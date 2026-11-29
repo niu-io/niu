@@ -24,3 +24,17 @@ it.each(official)('maps the official %s descriptor to its protocol, brand mark a
   expect(isBuiltinBrandIntegration(id)).toBe(true);
   expect(builtinBrandIntegrations).toContain(id);
 });
+
+it('recognizes every official endpoint host with its brand mark', async () => {
+  const { connectionIdentity } = await import('../../../app/lib/providers');
+  const hosts: Array<[string, string]> = [
+    ['https://generativelanguage.googleapis.com/v1beta', 'google'], ['https://api.openai.com/v1', 'openai'],
+    ['https://api.anthropic.com/v1', 'anthropic'], ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen'],
+    ['https://open.bigmodel.cn/api/paas/v4', 'zai'], ['https://ark.cn-beijing.volces.com/api/v3', 'volcengine'],
+  ];
+  for (const [api_base, id] of hosts) {
+    const identity = connectionIdentity({ name: 'x', api_base, adapter: 'openai' });
+    expect(identity.id).toBe(id);
+    expect(identity.logo).toBeTruthy();
+  }
+});
