@@ -80,6 +80,7 @@ fn from_directories<S: Clone + Send + Sync + 'static>(
     for path in [
         "/login",
         "/register",
+        "/reset-password",
         "/connect",
         "/setup",
         "/admin",

@@ -52,6 +52,7 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Session issued": "会话已签发",
   "Account created": "账户已创建",
   "Password changed": "密码已更改",
+  "Password reset link issued": "已生成密码重置链接",
   "Branding updated": "品牌设置已更新",
   "Payment gateway updated": "支付网关已更新",
   "Platform access granted": "平台访问权限已授予",

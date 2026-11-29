@@ -41,6 +41,14 @@ export const globalRoutes: RouteObject[] = [
     }),
   },
   {
+    id: 'reset-password',
+    path: 'reset-password',
+    lazy: bindLazy(routeImporters.resetPassword, {
+      destination: 'Global',
+      title: { en: 'Reset password', zh: '重置密码' },
+    }),
+  },
+  {
     id: 'setup',
     path: 'setup',
     lazy: bindLazy(routeImporters.setup, {

@@ -25,6 +25,16 @@ The dashboard restores a server session and checks its permissions before render
 
 Read the [security overview](/docs/security/overview/) for password sessions, expiry, revocation, cookies and deployment requirements. Self-registration and a complete OIDC/SAML login flow are not implemented; there is no current dashboard OAuth configuration workflow to follow.
 
+## Recover a forgotten password
+
+Niu does not send email, so password recovery is a hand-off from an administrator:
+
+1. A platform administrator, or an owner permitted to manage the member, opens **Members**, selects the person and chooses **Reset password**. The member must already have password sign-in.
+2. Niu shows a one-time reset link once. It expires after one hour, works once, and replaces any earlier unredeemed link. Send it through a trusted channel; anyone holding it can set that member's password until it is used or expires.
+3. The member opens the link, chooses a new password and signs in again. Using the link signs the member out of every session, and the old password stops working.
+
+The member's current password keeps working until the link is used. Issuing a link is recorded as `password_reset_issued` in the member's access activity and the platform audit log; redeeming it is recorded as `password_changed`. Automation can call [`issueMemberPasswordReset`](/docs/api/rest/issuememberpasswordreset/) and [`resetPassword`](/docs/api/rest/resetpassword/). The sign-in page's **Forgot password?** link explains these steps to the member. A sole installation administrator who has lost their password signs in with the `NIU_ADMIN_TOKENS` credential and uses account settings.
+
 ## Keep changes scoped
 
 Grant the smallest necessary authority. A workspace owner must not be able to grant company-wide or platform-wide access by changing a URL. Revoke unused sessions and credentials, and use [audit logs](/docs/reference/platform-audit/) to review recorded access changes. A missing audit event does not prove an operation was attempted or rejected.
@@ -52,6 +62,16 @@ Grant the smallest necessary authority. A workspace owner must not be able to gr
 4. 在运行管理自动化脚本之前，请先通过[会话端点](/docs/api/rest/getadminsessionidentity/)确认当前生效的作用域和权限。
 
 有关密码会话、过期、吊销、Cookie 及部署要求，请阅读[安全概览](/docs/security/overview/)。目前尚未实现自助注册及完整的 OIDC/SAML 登录流程；控制台中也没有可遵循的 OAuth 配置工作流。
+
+## 找回忘记的密码
+
+Niu 不发送邮件，因此密码找回由管理员代为交接：
+
+1. 平台管理员，或有权管理该成员的所有者，打开**成员**，选中对应成员并点击**重置密码**。该成员必须已启用密码登录。
+2. Niu 会一次性显示重置链接。链接一小时后过期、仅可使用一次，并会替换此前尚未使用的链接。请通过可信渠道发送；在链接被使用或过期之前，持有者可以设置该成员的密码。
+3. 成员打开链接、设置新密码并重新登录。使用链接后，该成员的所有会话都会被登出，旧密码随即失效。
+
+在链接被使用之前，成员的当前密码仍然有效。生成链接会在该成员的访问活动和平台审计日志中记录为 `password_reset_issued`，使用链接则记录为 `password_changed`。自动化可调用 [`issueMemberPasswordReset`](/docs/api/rest/issuememberpasswordreset/) 与 [`resetPassword`](/docs/api/rest/resetpassword/)。登录页的**忘记密码？**链接会向成员说明上述步骤。若唯一的实例管理员忘记了密码，可使用 `NIU_ADMIN_TOKENS` 凭证登录并在账户设置中修改。
 
 ## 保持权限变更的最小作用域
 

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Accounts
+
+- Password recovery. The sign-in page links to a **Forgot password?** guide, and owners and administrators can choose **Reset password** on a member to create a one-time link (single use, one hour, replaces earlier links). Opening the link lets the member set a new password and signs them out everywhere. Issuance and redemption are audited. Niu still sends no email, so the link is handed over by the administrator.
+
 ### Providers
 
 - Google AI Studio, OpenAI, Anthropic, Qwen (Alibaba Cloud Model Studio), GLM (Zhipu AI) and Volcengine Ark are prepared Provider presets pointing at their official endpoints. Add an API key from Admin → Providers to import and call their models over each service's documented protocol. These services publish prices only on web pages, so Niu never infers them: enter purchase rates manually. Qwen and GLM default to their mainland endpoints; edit the API base URL for international accounts.

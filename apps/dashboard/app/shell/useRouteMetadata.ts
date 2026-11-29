@@ -60,7 +60,7 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
     settingsArea ||
     supplierArea;
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
-  const loginArea = normalizedPath === '/login' || normalizedPath === '/register' || normalizedPath === '/setup';
+  const loginArea = normalizedPath === '/login' || normalizedPath === '/register' || normalizedPath === '/reset-password' || normalizedPath === '/setup';
   const publicModelsArea = normalizedPath === '/models' || normalizedPath.startsWith('/models/');
   const inviteArea = location.pathname === '/invite' || location.pathname.startsWith('/invite/');
   const activityArea = location.pathname === '/activity' || location.pathname.startsWith('/activity/');
@@ -127,7 +127,9 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
               ? t('Initial setup', '初始化设置')
               : normalizedPath === '/register'
                 ? t('Request account', '申请注册账号')
-                : t('Sign in', '登录')
+                : normalizedPath === '/reset-password'
+                  ? t('Reset password', '重置密码')
+                  : t('Sign in', '登录')
               : supplierArea
                 ? normalizedPath === '/admin'
                   ? t('Overview', '总览')

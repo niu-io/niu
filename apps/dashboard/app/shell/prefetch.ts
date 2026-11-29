@@ -60,6 +60,7 @@ export const routeImporters = {
   connect: memoImport('connect', () => import('@/features/connect/page')),
   login: memoImport('login', () => import('@/features/login/page')),
   register: memoImport('register', () => import('@/features/login/register-page')),
+  resetPassword: memoImport('resetPassword', () => import('@/features/login/reset-page')),
   setup: memoImport('setup', () => import('@/features/login/setup-page')),
   invite: memoImport('invite', () => import('@/features/invitations/accept-page')),
   adminOverview: memoImport('adminOverview', () => import('@/features/admin-overview/page')),

@@ -1012,6 +1012,174 @@ pub async fn change_password(
     Ok(response)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetPasswordInput {
+    token: String,
+    password: String,
+}
+
+/// # OpenAPI
+/// ```openapi
+/// {
+///   "path": "/api/v1/members/{operator}/password/reset",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "issueMemberPasswordReset",
+///     "tags": ["Authentication"],
+///     "summary": "Issue a one-time password reset link for a member",
+///     "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
+///     "security": [{ "bearerAuth": [] }],
+///     "x-niu-implementation": "implemented",
+///     "parameters": [
+///       { "in": "path", "name": "operator", "required": true, "schema": { "type": "string", "format": "uuid" } }
+///     ],
+///     "responses": {
+///       "201": {
+///         "description": "Reset secret issued.",
+///         "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } },
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["token", "expires_at_unix"],
+///               "properties": {
+///                 "token": { "type": "string", "writeOnly": true },
+///                 "expires_at_unix": { "type": "integer", "format": "int64" }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": { "description": "Missing, expired or revoked administrative session." },
+///       "403": { "description": "Role or supplied Origin is not permitted." },
+///       "404": { "description": "Member is outside the caller's scope." },
+///       "409": { "description": "The member has no password sign-in, was revoked, or shares an account identity across organizations." },
+///       "501": { "description": "Password sign-in has not been configured." },
+///       "503": { "description": "Durable storage is unavailable." }
+///     }
+///   }
+/// }
+/// ```
+pub async fn issue_password_reset(
+    State(state): State<AppState>,
+    Path(operator): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let authorization = authorize_operator_management(&state, &headers, operator).await?;
+    runtime(&state)?.check_origin(&headers)?;
+    let issued = state
+        .store
+        .issue_member_password_reset(operator, audit_actor(authorization))
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"token":issued.token,"expires_at_unix":issued.expires_at_unix})),
+    )
+        .into_response())
+}
+
+/// # OpenAPI
+/// ```openapi
+/// {
+///   "path": "/api/v1/auth/password/reset",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "resetPassword",
+///     "tags": ["Authentication"],
+///     "summary": "Set a new password with a one-time reset link",
+///     "description": "Public. Redeems the single-use secret issued by an administrator or owner, saves the new password and signs the member out of every session; no session is created, so sign in again afterwards. Unknown, malformed, expired and already used secrets return the same 400. Attempts share the sign-in admission limits. Passwords must contain at least 8 characters and at most 1024 bytes. Responses are not cached.",
+///     "security": [],
+///     "x-niu-implementation": "implemented",
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["token", "password"],
+///             "properties": {
+///               "token": { "type": "string", "maxLength": 128, "writeOnly": true },
+///               "password": { "type": "string", "minLength": 8, "maxLength": 1024, "writeOnly": true }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Password saved; every session of the member was revoked.",
+///         "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } },
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["sign_in_required"],
+///               "properties": { "sign_in_required": { "type": "boolean", "const": true } }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid request, password policy failure, or the reset link is invalid or expired." },
+///       "403": { "description": "Browser Origin is not permitted." },
+///       "429": {
+///         "description": "Sign-in admission limit or bounded password-worker capacity reached.",
+///         "headers": { "Retry-After": { "schema": { "type": "string", "const": "60" } } }
+///       },
+///       "501": { "description": "Password sign-in has not been configured." },
+///       "503": { "description": "Durable storage or credential processing is unavailable." }
+///     }
+///   }
+/// }
+/// ```
+pub async fn reset_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    input: Result<Json<ResetPasswordInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    use sha2::{Digest, Sha256};
+    let runtime = runtime(&state)?;
+    runtime.check_origin(&headers)?;
+    let Json(input) = input.map_err(|_| ApiError::invalid_request("Invalid password reset"))?;
+    if input.token.len() > 128 {
+        return Err(ApiError::invalid_request("Invalid password reset"));
+    }
+    // Attempts per secret and per client share the sign-in budget; the secret is never logged.
+    let bucket: String = Sha256::digest(input.token.as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let client_ip = crate::request_source::current_ip().map(|ip| ip.to_string());
+    if !state
+        .store
+        .admit_member_password_login_with_ip(
+            &format!("password-reset-{bucket}@niu.internal"),
+            client_ip.as_deref(),
+        )
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::sign_in_limited());
+    }
+    let hash = hash_member_password_for_admin(&state, &headers, input.password).await?;
+    state
+        .store
+        .redeem_member_password_reset(&input.token, &hash)
+        .await
+        .map_err(|error| match error {
+            niu_storage::StoreError::Unauthorized => ApiError::invalid_request(
+                "This reset link is invalid or has expired. Ask your administrator for a new one.",
+            ),
+            other => ApiError::from_store(other),
+        })?;
+    Ok(Json(json!({"sign_in_required":true})))
+}
+
 #[cfg(test)]
 mod development_tests {
     use super::*;

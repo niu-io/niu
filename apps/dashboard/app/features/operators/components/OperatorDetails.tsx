@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ListRowsSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import { AdminRequestError, formatExpiry, type NamedResource, type Operator, type OperatorAuditEvent, type OperatorSession } from '../api';
-import type { ConfirmTarget, CredentialView } from './operator-types';
+import type { ConfirmTarget, CredentialView, ResetLinkView } from './operator-types';
 
 const expiryChoices = [
   { label: '7 days', days: 7 },
@@ -50,6 +50,9 @@ function expiryStateLabel(status: SessionStatus) {
 function activityLabel(action: string) {
   switch (action) {
     case 'role_changed': return translateUI('Role changed');
+    case 'password_changed': return translateUI('Password changed');
+    case 'password_reset_issued': return translateUI('Password reset link issued');
+    case 'password_login_succeeded': return translateUI('Password login succeeded');
     case 'operator_created': return translateUI('User added');
     case 'session_created': return translateUI('Access token created');
     case 'session_revoked': return translateUI('Session revoked');
@@ -69,6 +72,7 @@ type OperatorDetailsProps = {
   hasMoreEvents: boolean;
   busy: boolean;
   credential: CredentialView | null;
+  resetLink: ResetLinkView | null;
   confirmTarget: ConfirmTarget;
   canChangeRole: boolean;
   roleOpening?: boolean;
@@ -78,6 +82,8 @@ type OperatorDetailsProps = {
   onSaveRole: (role: Operator['role'], expectedRole: Operator['role']) => Promise<Operator>;
   onReloadRole: () => Promise<Operator>;
   onDismissCredential: () => void;
+  onIssuePasswordReset: () => void;
+  onDismissResetLink: () => void;
   onIssueSession: (expiresInSeconds: number) => void;
   onConfirm: (target: ConfirmTarget) => void;
   onRevokeSession: (sessionId: string) => void;
@@ -86,7 +92,7 @@ type OperatorDetailsProps = {
   onSubviewChange?: (active: boolean) => void;
 };
 
-export default function OperatorDetails({ operator, organizations, projects, sessions, sessionsLoading, events, eventsLoading, hasMoreEvents, busy, credential, confirmTarget, canChangeRole, roleOpening = false, roleOpenError = '', onRetryRoleOpen, roleRefreshError, onSaveRole, onReloadRole, onDismissCredential, onIssueSession, onConfirm, onRevokeSession, onRevokeOperator, onLoadMoreEvents, onSubviewChange }: OperatorDetailsProps) {
+export default function OperatorDetails({ operator, organizations, projects, sessions, sessionsLoading, events, eventsLoading, hasMoreEvents, busy, credential, resetLink, confirmTarget, canChangeRole, roleOpening = false, roleOpenError = '', onRetryRoleOpen, roleRefreshError, onSaveRole, onReloadRole, onDismissCredential, onIssuePasswordReset, onDismissResetLink, onIssueSession, onConfirm, onRevokeSession, onRevokeOperator, onLoadMoreEvents, onSubviewChange }: OperatorDetailsProps) {
   const { t: uiT } = useUILocale();
   const [draftRole, setDraftRole] = useState<Operator['role']>(operator?.role ?? 'viewer');
   const [expectedRole, setExpectedRole] = useState<Operator['role']>(operator?.role ?? 'viewer');
@@ -138,6 +144,7 @@ export default function OperatorDetails({ operator, organizations, projects, ses
   const [expiryDays, setExpiryDays] = useState(30);
   const [expandedHistoryFor, setExpandedHistoryFor] = useState<string | null>(null);
   const [tokenCopy, setTokenCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [linkCopy, setLinkCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [subview, setSubview] = useState<'role' | 'token' | null>(null);
   const subviewTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -211,6 +218,28 @@ export default function OperatorDetails({ operator, organizations, projects, ses
         {tokenCopy === 'failed' && <span role="alert" className="text-sm text-destructive">{uiT("Copy failed. Select the token and copy it manually.")}</span>}
       </div>
     </section>}
+    {resetLink?.operatorId === operator.id && <section className="operator-credential" aria-labelledby="operator-reset-title" role="status">
+      <div className="operator-credential-title"><span><KeyRound size={16} /></span><div><h3 id="operator-reset-title">{uiT("Send this password reset link", "请将此密码重置链接发给用户")}</h3><p>{uiT("Shown once · single use · expires", "仅显示一次 · 仅可使用一次 · 有效期至")}{" "}{formatExpiry(resetLink.expires_at_unix)}. {uiT("Using it signs the member out everywhere.", "使用后该成员的所有会话将被登出。")}</p></div></div>
+      <div className="grid gap-2">
+        <Label htmlFor="operator-reset-link">{uiT("Reset link", "重置链接")}</Label>
+        <Input id="operator-reset-link" className="mono operator-token-input" readOnly value={resetLink.url} onFocus={event => event.target.select()} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" onClick={() => {
+          void navigator.clipboard?.writeText(resetLink.url)
+            .then(() => setLinkCopy('copied'))
+            .catch(() => setLinkCopy('failed'));
+        }}>{linkCopy === 'copied' ? uiT("Copied") : uiT("Copy link", "复制链接")}</Button>
+        <Button type="button" variant="outline" onClick={() => { setLinkCopy('idle'); onDismissResetLink(); }}>{uiT("Done — hide link", "完成 · 隐藏链接")}</Button>
+        {linkCopy === 'failed' && <span role="alert" className="text-sm text-destructive">{uiT("Copy failed. Select the link and copy it manually.", "复制失败，请选中链接后手动复制。")}</span>}
+      </div>
+    </section>}
+    <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+      <div><h3 className="text-sm font-medium">{uiT("Password", "密码")}</h3><p className="mt-1 text-sm text-muted-foreground">{uiT("Create a one-time link so this member can set a new password. Their current password keeps working until they use it.", "生成一次性链接，让该成员自行设置新密码。在其使用链接之前，原密码仍然有效。")}</p></div>
+      {operator.revoked
+        ? <span className="operator-revoked-note">{uiT("User access revoked")}</span>
+        : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onIssuePasswordReset}><KeyRound size={14} />{uiT("Reset password", "重置密码")}</Button>}
+    </div>
     <div className="flex flex-wrap items-center justify-between gap-3 py-4">
       <div><h3 className="text-sm font-medium">{uiT("Access sessions")}</h3><p className="mt-1 text-sm text-muted-foreground">{uiT("Revoking a session leaves this user’s other sessions active.")}</p></div>
       {operator.revoked

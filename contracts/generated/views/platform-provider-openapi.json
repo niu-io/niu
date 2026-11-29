@@ -13936,6 +13936,95 @@
         }
       }
     },
+    "/api/v1/members/{operator}/password/reset": {
+      "post": {
+        "operationId": "issueMemberPasswordReset",
+        "tags": [
+          "Users and sessions"
+        ],
+        "summary": "Issue a one-time password reset link for a member",
+        "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operator",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Reset secret issued.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "token",
+                    "expires_at_unix"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "writeOnly": true
+                    },
+                    "expires_at_unix": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or revoked administrative session."
+          },
+          "403": {
+            "description": "Role or supplied Origin is not permitted."
+          },
+          "404": {
+            "description": "Member is outside the caller's scope."
+          },
+          "409": {
+            "description": "The member has no password sign-in, was revoked, or shares an account identity across organizations."
+          },
+          "501": {
+            "description": "Password sign-in has not been configured."
+          },
+          "503": {
+            "description": "Durable storage is unavailable."
+          }
+        },
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
     "/api/v1/organizations/{organization}/billing/media-rates/{revision}/retire": {
       "post": {
         "operationId": "retireCustomerMediaRate",
@@ -26018,7 +26107,8 @@
               "operator_revoked",
               "password_changed",
               "password_login_succeeded",
-              "role_changed"
+              "role_changed",
+              "password_reset_issued"
             ]
           },
           "actor_kind": {
