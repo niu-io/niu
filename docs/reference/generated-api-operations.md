@@ -5598,6 +5598,177 @@ HTTP 429: Setup admission limit reached.
 
 HTTP 501: Password authentication is not configured.
 
+## Issue a one-time password reset link for a member
+
+`POST /api/v1/members/{operator}/password/reset`
+
+Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.
+
+Implementation: `implemented`. Operation: `issueMemberPasswordReset`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`operator` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 201: Reset secret issued.
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "token",
+    "expires_at_unix"
+  ],
+  "properties": {
+    "token": {
+      "type": "string",
+      "writeOnly": true
+    },
+    "expires_at_unix": {
+      "type": "integer",
+      "format": "int64"
+    }
+  }
+}
+```
+
+HTTP 401: Missing, expired or revoked administrative session.
+
+HTTP 403: Role or supplied Origin is not permitted.
+
+HTTP 404: Member is outside the caller's scope.
+
+HTTP 409: The member has no password sign-in, was revoked, or shares an account identity across organizations.
+
+HTTP 501: Password sign-in has not been configured.
+
+HTTP 503: Durable storage is unavailable.
+
+## Set a new password with a one-time reset link
+
+`POST /api/v1/auth/password/reset`
+
+Public. Redeems the single-use secret issued by an administrator or owner, saves the new password and signs the member out of every session; no session is created, so sign in again afterwards. Unknown, malformed, expired and already used secrets return the same 400. Attempts share the sign-in admission limits. Passwords must contain at least 8 characters and at most 1024 bytes. Responses are not cached.
+
+Implementation: `implemented`. Operation: `resetPassword`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "token",
+    "password"
+  ],
+  "properties": {
+    "token": {
+      "type": "string",
+      "maxLength": 128,
+      "writeOnly": true
+    },
+    "password": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 1024,
+      "writeOnly": true
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Password saved; every session of the member was revoked.
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sign_in_required"
+  ],
+  "properties": {
+    "sign_in_required": {
+      "type": "boolean",
+      "const": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid request, password policy failure, or the reset link is invalid or expired.
+
+HTTP 403: Browser Origin is not permitted.
+
+HTTP 429: Sign-in admission limit or bounded password-worker capacity reached.
+
+Response header: `Retry-After`.
+
+```json
+{
+  "type": "string",
+  "const": "60"
+}
+```
+
+HTTP 501: Password sign-in has not been configured.
+
+HTTP 503: Durable storage or credential processing is unavailable.
+
 ## List platform operation audit logs
 
 `GET /api/v1/admin/audit`

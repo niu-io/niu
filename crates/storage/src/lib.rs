@@ -180,6 +180,8 @@ pub use member_invitations::{
 };
 pub use member_profiles::MemberProfile;
 mod password_logins;
+mod password_resets;
+pub use password_resets::{IssuedPasswordReset, PASSWORD_RESET_TTL_SECONDS};
 pub mod passwords;
 pub use password_logins::{PasswordLoginCredential, VerifiedPasswordLogin};
 mod registrations;

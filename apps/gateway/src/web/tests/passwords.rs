@@ -3051,3 +3051,321 @@ async fn atomic_customer_onboarding_and_member_creation_roll_back_on_duplicate_e
     assert_eq!(retry_zero_rev.1, json!({ "revision": 1 }));
     assert_ne!(legacy_id, owner_id);
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn administrator_issued_reset_link_is_scoped_single_use_and_revokes_sessions(pool: PgPool) {
+    let mut state = test_state(None, pool.clone());
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    let store = state.store.clone();
+    let scope = store.default_workspace().await.unwrap();
+    let make_member = |name: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .create_operator(
+                    OperatorScope {
+                        organization_id: scope.organization_id,
+                        project_id: Some(scope.project_id),
+                    },
+                    name,
+                    OperatorRole::Viewer,
+                    3600,
+                    OperatorAuditActor::Installation,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let member = make_member("Reset viewer").await;
+    let unconfigured = make_member("Reset unconfigured").await;
+    let foreign_organization = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations(id,name) VALUES($1,'Foreign reset organization')")
+        .bind(foreign_organization)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let foreign_owner = store
+        .create_operator(
+            OperatorScope {
+                organization_id: foreign_organization,
+                project_id: None,
+            },
+            "Foreign reset owner",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let app = router(state);
+    let password_path = format!("/api/v1/members/{}/password", member.operator_id);
+    let issue_path = format!("{password_path}/reset");
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            &password_path,
+            Some(ADMIN),
+            None,
+            json!({"email":"reset@example.test","password":"synthetic first passphrase"}),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // Setting a password revokes the member's earlier sessions; sign in to hold a live one.
+    let signed_in = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        json!({"email":"reset@example.test","password":"synthetic first passphrase"}),
+    )
+    .await;
+    assert_eq!(signed_in.0, StatusCode::OK);
+    let live_token = signed_in.2["token"].as_str().unwrap().to_owned();
+
+    // Issuing is a management action: anonymous, foreign-scope and self-service callers are refused.
+    for (credential, expected) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(foreign_owner.token.as_str()), StatusCode::NOT_FOUND),
+        (Some(live_token.as_str()), StatusCode::FORBIDDEN),
+    ] {
+        let denied = request(
+            &app,
+            Method::POST,
+            &issue_path,
+            credential,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(denied.0, expected);
+        assert!(denied.2.get("token").is_none());
+    }
+    // A member without password sign-in has nothing to reset.
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            &format!(
+                "/api/v1/members/{}/password/reset",
+                unconfigured.operator_id
+            ),
+            Some(ADMIN),
+            None,
+            Value::Null,
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+
+    let first = request(
+        &app,
+        Method::POST,
+        &issue_path,
+        Some(ADMIN),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::CREATED);
+    assert_eq!(first.1["cache-control"], "no-store");
+    let first_token = first.2["token"].as_str().unwrap().to_owned();
+    assert!(first_token.starts_with("niu_reset_"));
+    assert!(first.2["expires_at_unix"].as_i64().unwrap() > 0);
+    // Only a digest is stored.
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM member_password_reset_tokens WHERE operator_id=$1",
+    )
+    .bind(member.operator_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 1);
+
+    // Re-issuing replaces the earlier unredeemed link.
+    let second = request(
+        &app,
+        Method::POST,
+        &issue_path,
+        Some(ADMIN),
+        None,
+        Value::Null,
+    )
+    .await;
+    let second_token = second.2["token"].as_str().unwrap().to_owned();
+    assert_ne!(first_token, second_token);
+    let reset_path = "/api/v1/auth/password/reset";
+    let invalid_link = request(
+        &app,
+        Method::POST,
+        reset_path,
+        None,
+        None,
+        json!({"token":first_token,"password":"synthetic replacement passphrase"}),
+    )
+    .await;
+    assert_eq!(invalid_link.0, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid_link.1["cache-control"], "no-store");
+    // Malformed and unknown secrets are indistinguishable from a replaced one.
+    for token in [
+        "not-a-reset-token".to_owned(),
+        format!("niu_reset_{}", "0".repeat(64)),
+    ] {
+        let rejected = request(
+            &app,
+            Method::POST,
+            reset_path,
+            None,
+            None,
+            json!({"token":token,"password":"synthetic replacement passphrase"}),
+        )
+        .await;
+        assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.2, invalid_link.2);
+    }
+    // A password-policy failure does not consume the link.
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            reset_path,
+            None,
+            None,
+            json!({"token":second_token,"password":"short"}),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The member is still signed in before redemption.
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/api/v1/session",
+            Some(&live_token),
+            None,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    let redeemed = request(
+        &app,
+        Method::POST,
+        reset_path,
+        None,
+        None,
+        json!({"token":second_token,"password":"synthetic replacement passphrase"}),
+    )
+    .await;
+    assert_eq!(redeemed.0, StatusCode::OK);
+    assert_eq!(redeemed.2, json!({"sign_in_required":true}));
+    // Every existing session ends; the old password stops working and the new one signs in.
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/api/v1/session",
+            Some(&live_token),
+            None,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            None,
+            json!({"email":"reset@example.test","password":"synthetic first passphrase"}),
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            None,
+            json!({"email":"reset@example.test","password":"synthetic replacement passphrase"}),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // A spent link cannot be replayed.
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            reset_path,
+            None,
+            None,
+            json!({"token":second_token,"password":"synthetic replay passphrase"}),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let events: Vec<(String,)> = sqlx::query_as(
+        "SELECT action FROM operator_audit_events WHERE target_operator_id=$1 AND action IN ('password_reset_issued','password_changed') ORDER BY created_at, id",
+    )
+    .bind(member.operator_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let issued = events
+        .iter()
+        .filter(|event| event.0 == "password_reset_issued")
+        .count();
+    assert_eq!(issued, 2);
+    // An expired link is refused even though its secret is otherwise valid.
+    let third = request(
+        &app,
+        Method::POST,
+        &issue_path,
+        Some(ADMIN),
+        None,
+        Value::Null,
+    )
+    .await;
+    let third_token = third.2["token"].as_str().unwrap().to_owned();
+    sqlx::query("UPDATE member_password_reset_tokens SET expires_at_unix = extract(epoch FROM now())::bigint - 1 WHERE operator_id=$1 AND used_at IS NULL")
+        .bind(member.operator_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            reset_path,
+            None,
+            None,
+            json!({"token":third_token,"password":"synthetic late passphrase"}),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+}

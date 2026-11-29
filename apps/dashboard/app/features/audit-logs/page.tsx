@@ -20,7 +20,7 @@ const categories: Record<PlatformAuditCategory | 'all', string> = {
 const names: Record<string, string> = {
     password_login_succeeded: 'Password login succeeded', session_created: 'Session issued',
     session_revoked: 'Session revoked', operator_created: 'Account created', operator_revoked: 'Account revoked',
-    role_changed: 'Role changed', password_changed: 'Password changed', branding_updated: 'Branding updated',
+    role_changed: 'Role changed', password_changed: 'Password changed', password_reset_issued: 'Password reset link issued', branding_updated: 'Branding updated',
     payment_gateway_updated: 'Payment gateway updated', platform_access_granted: 'Platform access granted',
     platform_access_revoked: 'Platform access revoked', vendor_created: 'Provider connection created',
     vendor_retired: 'Provider connection retired', vendor_updated: 'Provider connection updated', vendor_seeded: 'Provider connection imported',

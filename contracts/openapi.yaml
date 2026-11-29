@@ -419,6 +419,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1registrations~1{registration}~1reject'
   /api/v1/members/{operator}/password:
     $ref: './password-sessions.openapi.yaml#/paths/~1api~1v1~1members~1{operator}~1password'
+  /api/v1/members/{operator}/password/reset:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1members~1{operator}~1password~1reset'
+  /api/v1/auth/password/reset:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1auth~1password~1reset'
   /api/v1/organizations/{organization}/billing/media-rates/{revision}/retire:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1media-rates~1{revision}~1retire'
   /api/v1/organizations/{organization}/billing/media-rate-models:
@@ -2926,7 +2930,7 @@ components:
       required: [id, action, actor_kind, actor_operator_id, target_operator_id, target_session_id, organization_id, project_id, before_role, after_role, created_at]
       properties:
         id: { type: string, format: uuid }
-        action: { type: string, enum: [operator_created, session_created, session_revoked, operator_revoked, password_changed, password_login_succeeded, role_changed] }
+        action: { type: string, enum: [operator_created, session_created, session_revoked, operator_revoked, password_changed, password_login_succeeded, role_changed, password_reset_issued] }
         actor_kind: { type: string, enum: [installation, operator] }
         actor_operator_id: { type: [string, 'null'], format: uuid, description: Null only for installation actors. }
         target_operator_id: { type: string, format: uuid }

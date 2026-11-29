@@ -44,6 +44,21 @@ signIn(input: {
 }, options?: RequestOptions): Promise<MemberSignIn>;
 ```
 
+### resetPassword
+
+```typescript
+/**
+ * Redeem a one-time reset secret issued by an administrator or owner. Revokes every session of
+ * the member; sign in again afterwards. Invalid, expired and spent secrets return the same 400.
+ */
+resetPassword(input: {
+    token: string;
+    password: string;
+}, options?: RequestOptions): Promise<{
+    sign_in_required: true;
+}>;
+```
+
 ### signOut
 
 ```typescript

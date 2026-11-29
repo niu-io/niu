@@ -1898,6 +1898,11 @@ export class NiuAdminClient {
     return this.request(`/members/${uuid(operatorId)}/password`, input, options, 'PUT');
   }
 
+  /** Issue a single-use, one-hour password reset secret. It is returned once; deliver it through a trusted channel. */
+  issueMemberPasswordReset(operatorId: string, options?: RequestOptions): Promise<{ token: string; expires_at_unix: number }> {
+    return this.request(`/members/${uuid(operatorId)}/password/reset`, undefined, options, 'POST');
+  }
+
   updateOperatorRole(operatorId: string, input: OperatorRoleUpdate, options?: RequestOptions): Promise<{ data: OperatorAccessView }> {
     const roles = ['owner', 'admin', 'viewer'];
     if (!roles.includes(input.role) || !roles.includes(input.expected_role)) throw new TypeError('A supported role and expected_role are required');

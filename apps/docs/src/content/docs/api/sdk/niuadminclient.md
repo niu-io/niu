@@ -217,6 +217,16 @@ setMemberPassword(operatorId: string, input: MemberPasswordInput, options?: Requ
 }>;
 ```
 
+### issueMemberPasswordReset
+
+```typescript
+/** Issue a single-use, one-hour password reset secret. It is returned once; deliver it through a trusted channel. */
+issueMemberPasswordReset(operatorId: string, options?: RequestOptions): Promise<{
+    token: string;
+    expires_at_unix: number;
+}>;
+```
+
 ### updateOperatorRole
 
 ```typescript
