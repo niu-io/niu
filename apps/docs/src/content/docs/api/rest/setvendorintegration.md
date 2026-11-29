@@ -77,6 +77,7 @@ Location: **path**. **Required.**
         "babelark",
         "qiniu",
         "deepseek",
+        "google",
         "custom",
         null
       ]
@@ -128,6 +129,7 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
             "custom",
             null
           ]
@@ -142,6 +144,7 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
             "custom"
           ]
         },

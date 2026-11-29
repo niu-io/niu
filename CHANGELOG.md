@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Providers
+
+- Google AI Studio is a prepared Provider preset. Add a Gemini API key from Admin → Providers to import and call Gemini models through the native Gemini protocol. Google publishes prices only on an HTML page, so Niu never infers them: enter purchase rates manually.
+
 ## [0.4.2] - 2026-11-28
 
 ### Pricing and margins

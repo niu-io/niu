@@ -70,7 +70,7 @@ pub struct IntegrationInput {
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -81,7 +81,7 @@ pub struct IntegrationInput {
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -203,7 +203,7 @@ pub async fn read_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -214,7 +214,7 @@ pub async fn read_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -276,7 +276,7 @@ pub async fn read_provider(
 ///                   "openrouter",
 ///                   "newapi",
 ///                   "litellm",
-///                   "fastrouter", "babelark", "qiniu", "deepseek",
+///                   "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                   "custom"
 ///                 ]
 ///               },
@@ -319,6 +319,7 @@ pub async fn save_provider(
                     | "babelark"
                     | "qiniu"
                     | "deepseek"
+                    | "google"
             )
         })
         || kind.is_none()
@@ -399,7 +400,7 @@ pub async fn save_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -410,7 +411,7 @@ pub async fn save_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -532,7 +533,7 @@ pub async fn read_vendor(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -543,7 +544,7 @@ pub async fn read_vendor(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -608,7 +609,7 @@ pub async fn read_vendor(
 ///                   "openrouter",
 ///                   "newapi",
 ///                   "litellm",
-///                   "fastrouter", "babelark", "qiniu", "deepseek",
+///                   "fastrouter", "babelark", "qiniu", "deepseek", "google",
 ///                   "custom",
 ///                   null
 ///                 ]
@@ -652,6 +653,7 @@ pub async fn save_vendor(
                     | "babelark"
                     | "qiniu"
                     | "deepseek"
+                    | "google"
             )
         })
         || kind.is_none() && !input.integration_type.is_null()

@@ -86,7 +86,7 @@ export default function ProviderSettings() {
   )
     .trim()
     .toLowerCase();
-  const builtInBrandIdentity = ['openrouter', 'qiniu', 'deepseek', 'babelark', 'fastrouter'].includes(resolvedSlug)
+  const builtInBrandIdentity = ['openrouter', 'qiniu', 'deepseek', 'google', 'babelark', 'fastrouter'].includes(resolvedSlug)
     ? identifyProvider(resolvedSlug)
     : undefined;
   const dirty = profile && Object.keys(empty).some(key => draft[key as keyof typeof empty].trim() !== profile[key as keyof typeof empty]);

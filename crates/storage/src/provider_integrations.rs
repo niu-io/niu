@@ -89,6 +89,7 @@ impl Store {
                         | "babelark"
                         | "qiniu"
                         | "deepseek"
+                        | "google"
                 )
             })
         {
