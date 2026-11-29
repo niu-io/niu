@@ -33,7 +33,7 @@ export default function ResetPasswordRoute() {
   const context = useDashboardContext();
   const location = useLocation();
   // Keep the secret only in memory and drop it from the address bar and history entry.
-  const [token] = useState(() => tokenFromHash(location.hash));
+  const [token, setToken] = useState(() => tokenFromHash(location.hash));
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -44,7 +44,21 @@ export default function ResetPasswordRoute() {
   const activeRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (location.hash) window.history.replaceState(window.history.state, '', location.pathname + location.search);
+    const consumeHash = (rawHash: string) => {
+      if (!rawHash) return;
+      const next = tokenFromHash(rawHash);
+      if (next) {
+        setToken(next);
+        setDone(false);
+        setErrorMessage('');
+        setInvalidField('');
+      }
+      window.history.replaceState(window.history.state, '', `${location.pathname}${location.search}`);
+    };
+    consumeHash(location.hash || window.location.hash);
+    const onHashChange = () => consumeHash(window.location.hash);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, [location.hash, location.pathname, location.search]);
   useEffect(() => () => activeRequest.current?.abort(), []);
 

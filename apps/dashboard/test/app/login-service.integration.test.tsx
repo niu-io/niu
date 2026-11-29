@@ -33,7 +33,8 @@ describe('account sign-in service availability', () => {
   it('renders clean email and password sign-in without access-token mode or /setup link once initialized', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ password_login: true, browser_token_login: true, setup_required: false })));
     showLogin();
-    await screen.findByText(/Need an account or forgot your password\? Ask your organization owner for an invitation or contact your installation administrator\./);
+    await screen.findByText(/Need an account\? Ask your organization owner for an invitation or contact your installation administrator\./);
+    expect(screen.getByRole('link', { name: 'Forgot password?' }).getAttribute('href')).toBe('/reset-password');
     expect(screen.queryByRole('button', { name: 'Use an access token' })).toBeNull();
     expect(screen.queryByLabelText('User access token')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Administrator token sign-in' })).toBeNull();

@@ -76,6 +76,15 @@ describe('password reset page', () => {
     expect(screen.getByRole('link', { name: 'Sign in' }).getAttribute('href')).toBe('/login');
   });
 
+  it('transitions to the reset form when a valid token hash arrives on an already-open guide page', async () => {
+    view('/reset-password');
+    expect(screen.getByRole('heading', { name: 'Forgot your password?' })).toBeTruthy();
+    window.history.pushState(null, '', `/reset-password#token=${token}`);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(await screen.findByRole('heading', { name: 'Set a new password' })).toBeTruthy();
+    expect(window.location.hash).toBe('');
+  });
+
   it('shows the server explanation for an expired or spent link', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(
       { error: { message: 'This reset link is invalid or has expired. Ask your administrator for a new one.' } },
