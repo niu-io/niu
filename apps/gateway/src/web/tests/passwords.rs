@@ -3118,12 +3118,24 @@ async fn administrator_issued_reset_link_is_scoped_single_use_and_revokes_sessio
         .0,
         StatusCode::OK
     );
+    // Setting a password revokes the member's earlier sessions; sign in to hold a live one.
+    let signed_in = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        json!({"email":"reset@example.test","password":"synthetic first passphrase"}),
+    )
+    .await;
+    assert_eq!(signed_in.0, StatusCode::OK);
+    let live_token = signed_in.2["token"].as_str().unwrap().to_owned();
 
     // Issuing is a management action: anonymous, foreign-scope and self-service callers are refused.
     for (credential, expected) in [
         (None, StatusCode::UNAUTHORIZED),
         (Some(foreign_owner.token.as_str()), StatusCode::NOT_FOUND),
-        (Some(member.token.as_str()), StatusCode::FORBIDDEN),
+        (Some(live_token.as_str()), StatusCode::FORBIDDEN),
     ] {
         let denied = request(
             &app,
@@ -3235,18 +3247,7 @@ async fn administrator_issued_reset_link_is_scoped_single_use_and_revokes_sessio
         StatusCode::BAD_REQUEST
     );
 
-    // The member is signed in before redemption.
-    let signed_in = request(
-        &app,
-        Method::POST,
-        "/api/v1/auth/login",
-        None,
-        None,
-        json!({"email":"reset@example.test","password":"synthetic first passphrase"}),
-    )
-    .await;
-    assert_eq!(signed_in.0, StatusCode::OK);
-    let live_token = signed_in.2["token"].as_str().unwrap().to_owned();
+    // The member is still signed in before redemption.
     assert_eq!(
         request(
             &app,
