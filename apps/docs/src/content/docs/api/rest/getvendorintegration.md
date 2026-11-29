@@ -88,6 +88,11 @@ Content type: `application/json`.
             "qiniu",
             "deepseek",
             "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             null
           ]
@@ -103,6 +108,11 @@ Content type: `application/json`.
             "qiniu",
             "deepseek",
             "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom"
           ]
         },

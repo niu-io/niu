@@ -9,9 +9,9 @@ description: "Generated TypeScript declaration for ProviderServiceDescriptor"
 
 ```typescript
 export type ProviderServiceDescriptor = {
-    id: 'openrouter' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google';
+    id: 'openrouter' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine';
     name: string;
-    protocol: 'openrouter' | 'openai' | 'gemini';
+    protocol: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark';
     api_base: string;
     website: string;
     price_support: 'model_catalog' | 'native_ratios' | 'requires_qualification' | 'official_catalog_unqualified' | 'official_markdown' | 'official_page_json';

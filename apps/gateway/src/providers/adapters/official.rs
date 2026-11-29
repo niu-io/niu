@@ -1,0 +1,136 @@
+use super::{ProviderAdapter, types::*};
+use serde_json::Value;
+
+/// First-party model Providers that publish prices only on human-readable
+/// pages (or per-region consoles). They share one explicit rule: Niu never
+/// fetches, scrapes or infers a tariff from these services. Inference and model
+/// discovery use the documented wire protocol; purchase rates are entered by an
+/// administrator, and `pricing` always reports why no quote is available.
+pub struct Official {
+    id: &'static str,
+    name: &'static str,
+    protocol: &'static str,
+    api_base: &'static str,
+    website: &'static str,
+    price_source: &'static str,
+    capabilities: &'static [&'static str],
+}
+
+impl ProviderAdapter for Official {
+    fn descriptor(&self) -> Descriptor {
+        Descriptor {
+            id: self.id,
+            name: self.name,
+            protocol: self.protocol,
+            api_base: self.api_base,
+            website: self.website,
+            // Not fetched: `pricing()` is answered without a source read.
+            price_support: PriceSupport::OfficialCatalog,
+            price_source: self.price_source,
+            adapter_version: ADAPTER_VERSION,
+            capabilities: self.capabilities,
+            price_currency: None,
+        }
+    }
+    fn pricing(&self, _document: &Value) -> Pricing {
+        Pricing::unavailable_with_recovery(
+            self.price_source,
+            "official_price_feed_not_machine_readable",
+            recovery::QUALIFY_MONETARY_BASIS,
+        )
+    }
+}
+
+const CAPS: &[&str] = &[
+    "official_endpoint",
+    "model_catalog_discovery",
+    "no_machine_readable_prices",
+];
+
+pub static GOOGLE: Official = Official {
+    id: "google",
+    name: "Google AI Studio",
+    protocol: "gemini",
+    api_base: "https://generativelanguage.googleapis.com/v1beta",
+    website: "https://aistudio.google.com/apikey",
+    price_source: "https://ai.google.dev/gemini-api/docs/pricing",
+    capabilities: CAPS,
+};
+pub static OPENAI: Official = Official {
+    id: "openai",
+    name: "OpenAI",
+    protocol: "openai",
+    api_base: "https://api.openai.com/v1",
+    website: "https://platform.openai.com/api-keys",
+    price_source: "https://platform.openai.com/docs/pricing",
+    capabilities: CAPS,
+};
+pub static ANTHROPIC: Official = Official {
+    id: "anthropic",
+    name: "Anthropic",
+    protocol: "anthropic",
+    api_base: "https://api.anthropic.com/v1",
+    website: "https://console.anthropic.com/settings/keys",
+    price_source: "https://docs.anthropic.com/en/docs/about-claude/pricing",
+    capabilities: CAPS,
+};
+/// Alibaba Cloud Model Studio (DashScope), China (Beijing) region OpenAI-compatible endpoint.
+/// International accounts replace the host with `dashscope-intl.aliyuncs.com`.
+pub static QWEN: Official = Official {
+    id: "qwen",
+    name: "Qwen (Alibaba Cloud Model Studio)",
+    protocol: "openai",
+    api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    website: "https://bailian.console.aliyun.com/?tab=model#/api-key",
+    price_source: "https://help.aliyun.com/zh/model-studio/models",
+    capabilities: CAPS,
+};
+/// Zhipu AI (Z.ai) open platform, mainland endpoint. International accounts use `https://api.z.ai/api/paas/v4`.
+pub static GLM: Official = Official {
+    id: "glm",
+    name: "GLM (Zhipu AI)",
+    protocol: "openai",
+    api_base: "https://open.bigmodel.cn/api/paas/v4",
+    website: "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+    price_source: "https://open.bigmodel.cn/pricing",
+    capabilities: CAPS,
+};
+/// Volcengine Ark (Doubao, Seedance), China (Beijing) region.
+pub static VOLCENGINE: Official = Official {
+    id: "volcengine",
+    name: "Volcengine Ark",
+    protocol: "ark",
+    api_base: "https://ark.cn-beijing.volces.com/api/v3",
+    website: "https://console.volcengine.com/ark/region:ark+cn-beijing/apikey",
+    price_source: "https://www.volcengine.com/docs/82379",
+    capabilities: CAPS,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_endpoints_never_infer_prices() {
+        for adapter in [&GOOGLE, &OPENAI, &ANTHROPIC, &QWEN, &GLM, &VOLCENGINE] {
+            let descriptor = adapter.descriptor();
+            assert!(
+                descriptor.api_base.starts_with("https://"),
+                "{}",
+                descriptor.id
+            );
+            assert_eq!(descriptor.price_currency, None, "{}", descriptor.id);
+            let quote = adapter.pricing(&Value::Null);
+            assert_eq!(quote.status, "unavailable", "{}", descriptor.id);
+            assert_eq!(
+                quote.reason,
+                Some("official_price_feed_not_machine_readable")
+            );
+            assert_eq!(quote.recovery, Some("qualify_monetary_basis"));
+            assert!(quote.prices.is_empty());
+        }
+        assert_eq!(GOOGLE.descriptor().protocol, "gemini");
+        assert_eq!(ANTHROPIC.descriptor().protocol, "anthropic");
+        assert_eq!(VOLCENGINE.descriptor().protocol, "ark");
+    }
+}

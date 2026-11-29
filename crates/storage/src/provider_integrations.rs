@@ -90,6 +90,11 @@ impl Store {
                         | "qiniu"
                         | "deepseek"
                         | "google"
+                        | "openai"
+                        | "anthropic"
+                        | "qwen"
+                        | "glm"
+                        | "volcengine"
                 )
             })
         {

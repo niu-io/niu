@@ -3,7 +3,7 @@ mod babelark;
 mod deepseek;
 mod estimate;
 mod fastrouter;
-mod google;
+mod official;
 mod openrouter;
 mod qiniu;
 mod types;
@@ -27,14 +27,19 @@ pub(crate) trait ProviderAdapter: Sync {
     }
     fn pricing(&self, document: &Value) -> Pricing;
 }
-pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 6] {
+pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 11] {
     [
         &openrouter::ADAPTER,
         &fastrouter::ADAPTER,
         &babelark::ADAPTER,
         &qiniu::ADAPTER,
         &deepseek::ADAPTER,
-        &google::ADAPTER,
+        &official::GOOGLE,
+        &official::OPENAI,
+        &official::ANTHROPIC,
+        &official::QWEN,
+        &official::GLM,
+        &official::VOLCENGINE,
     ]
 }
 pub(crate) fn find(id: &str) -> Option<&'static dyn ProviderAdapter> {
@@ -300,6 +305,11 @@ mod tests {
             "qiniu",
             "deepseek",
             "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             "newapi",
         ] {

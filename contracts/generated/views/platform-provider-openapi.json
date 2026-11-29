@@ -4309,6 +4309,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4324,6 +4329,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4436,6 +4446,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4451,6 +4466,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4517,6 +4537,11 @@
                       "qiniu",
                       "deepseek",
                       "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom"
                     ]
                   },
@@ -4601,6 +4626,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4616,6 +4646,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4727,6 +4762,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4742,6 +4782,11 @@
                             "qiniu",
                             "deepseek",
                             "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4811,6 +4856,11 @@
                       "qiniu",
                       "deepseek",
                       "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom",
                       null
                     ]

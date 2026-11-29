@@ -206,7 +206,7 @@ export type CustomerUnitSpendingLimitRevision = {
   actor_name: string;
 };
 export type ProviderServiceDescriptor = {
-  id: 'openrouter' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google'; name: string; protocol: 'openrouter' | 'openai' | 'gemini'; api_base: string; website: string;
+  id: 'openrouter' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine'; name: string; protocol: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark'; api_base: string; website: string;
   price_support: 'model_catalog' | 'native_ratios' | 'requires_qualification' | 'official_catalog_unqualified' | 'official_markdown' | 'official_page_json';
   price_source: string;
   adapter_version: string; capabilities: string[]; price_currency: string | null;
@@ -225,7 +225,7 @@ export type ProviderPriceEvidence = {
 };
 export type ProviderPriceVersion = { revision: string; adapter: string; integration_revision: number; evidence: ProviderPriceEvidence; captured_at_ms: number };
 export type ProviderCostEstimate = { basis:'advertised_quote_estimate'; status:'available'|'partial'|'unavailable'; totals:Array<{currency:string;amount:string}>; unknown_meters:string[]; unsupported_price_dimensions:string[]; complete_for_supplied_meters:boolean; is_actual_provider_charge:false };
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine';
 /** Configuration identity only; does not establish upstream capability or pricing. */
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
