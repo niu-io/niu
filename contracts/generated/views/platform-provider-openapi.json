@@ -4308,6 +4308,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4322,6 +4328,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4433,6 +4445,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4447,6 +4465,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4512,6 +4536,12 @@
                       "babelark",
                       "qiniu",
                       "deepseek",
+                      "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom"
                     ]
                   },
@@ -4595,6 +4625,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4609,6 +4645,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4719,6 +4761,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4733,6 +4781,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4801,6 +4855,12 @@
                       "babelark",
                       "qiniu",
                       "deepseek",
+                      "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom",
                       null
                     ]

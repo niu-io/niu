@@ -14,6 +14,7 @@ const definitions = [
   ['cohere', 'Cohere', 'cohere-color', ['cohere', 'command']],
   ['nvidia', 'NVIDIA', 'nvidia-color', ['nvidia', 'nemotron']],
   ['bytedance', 'ByteDance', 'bytedance-color', ['bytedance', 'bytedance-seed', 'seed', 'seedance', 'seedream', 'doubao']],
+  ['volcengine', 'Volcengine', 'volcengine-color', ['volcengine']],
   ['openrouter', 'OpenRouter', 'openrouter', ['openrouter']],
   ['fastrouter', 'FastRouter', 'fastrouter', ['fastrouter']],
   ['babelark', 'BabelArk', 'babelark', ['babelark']],
@@ -112,7 +113,7 @@ export function modelProviderName(model: { provider_name?: string | null }): str
 export function connectionIdentity(vendor: { name: string; api_base: string; adapter: string }): ProviderIdentity {
   let host = '';
   try { host = new URL(vendor.api_base).hostname.toLowerCase(); } catch { /* Invalid endpoints keep the neutral mark. */ }
-  const domains: Record<string, string> = { 'openai.com': 'openai', 'anthropic.com': 'anthropic', 'openrouter.ai': 'openrouter', 'wecitytech.com': 'fastrouter', 'babelark.ai': 'babelark', 'deepseek.com': 'deepseek', 'dashscope.aliyuncs.com': 'qwen', 'dashscope-intl.aliyuncs.com': 'qwen', 'googleapis.com': 'google', 'moonshot.cn': 'moonshot', 'moonshot.ai': 'moonshot', 'mistral.ai': 'mistral', 'bigmodel.cn': 'zai', 'z.ai': 'zai', 'minimax.io': 'minimax', 'minimaxi.com': 'minimax', 'x.ai': 'xai', 'qiniu.com': 'qiniu', 'qnaigc.com': 'qiniu' };
+  const domains: Record<string, string> = { 'openai.com': 'openai', 'anthropic.com': 'anthropic', 'openrouter.ai': 'openrouter', 'wecitytech.com': 'fastrouter', 'babelark.ai': 'babelark', 'deepseek.com': 'deepseek', 'dashscope.aliyuncs.com': 'qwen', 'dashscope-intl.aliyuncs.com': 'qwen', 'googleapis.com': 'google', 'moonshot.cn': 'moonshot', 'moonshot.ai': 'moonshot', 'mistral.ai': 'mistral', 'bigmodel.cn': 'zai', 'z.ai': 'zai', 'minimax.io': 'minimax', 'minimaxi.com': 'minimax', 'x.ai': 'xai', 'volces.com': 'volcengine', 'qiniu.com': 'qiniu', 'qnaigc.com': 'qiniu' };
   const id = Object.entries(domains).find(([domain]) => host === domain || host.endsWith(`.${domain}`))?.[1];
   return providers.find(provider => provider.id === id) ?? { id: 'custom', name: vendor.adapter === 'openrouter' ? 'OpenRouter-compatible' : 'OpenAI-compatible' };
 }

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Providers
+
+- Google AI Studio, OpenAI, Anthropic, Qwen (Alibaba Cloud Model Studio), GLM (Zhipu AI) and Volcengine Ark are prepared Provider presets pointing at their official endpoints. Add an API key from Admin → Providers to import and call their models over each service's documented protocol. These services publish prices only on web pages, so Niu never infers them: enter purchase rates manually. Qwen and GLM default to their mainland endpoints; edit the API base URL for international accounts.
+
 ## [0.4.2] - 2026-11-28
 
 ### Pricing and margins
