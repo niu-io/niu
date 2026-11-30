@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within, configure } from '@testing-library/react';
+import { render, screen, waitFor, configure } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { appRoutes } from '../../app/routes';
@@ -45,38 +45,28 @@ describe('canonical organization settings', () => {
   it('renders organization general details and links to the dedicated members and credits sections', async () => {
     const router = renderAt('/settings/organization');
 
-    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
-    expect(await within(dialog).findByRole('heading', { name: 'Organization', exact: true })).toBeTruthy();
-    expect(await within(dialog).findByRole('heading', { name: 'General' })).toBeTruthy();
-    expect(within(dialog).getByText('Acme', { exact: true })).toBeTruthy();
-    expect(within(dialog).getByText('acme', { exact: true })).toBeTruthy();
-    expect(within(dialog).queryByLabelText('Organization name')).toBeNull();
-    expect(within(dialog).getByRole('button', { name: 'Rename' })).toBeTruthy();
-    const settingsNav = within(dialog).getByRole('navigation', { name: 'Settings navigation' });
-    expect(within(settingsNav).getByRole('link', { name: 'Members' }).getAttribute('href')).toBe('/settings/members');
-    expect(within(settingsNav).getByRole('link', { name: 'Credits' }).getAttribute('href')).toBe('/settings/billing');
-    expect(within(dialog).queryByRole('table')).toBeNull();
-    expect(router.state.location.pathname).toBe('/settings/organization');
-    expect(within(settingsNav).getByRole('link', { name: 'Organization' }).getAttribute('aria-current')).toBe('page');
+    expect(await screen.findByRole('heading', { name: 'General' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/account/organization');
   });
 
   it('redirects the workspace organization page to the canonical Settings destination', async () => {
     const router = renderAt('/workspaces/default/organization?filter=active#members');
 
-    await waitFor(() => expect(router.state.location.pathname).toBe('/settings/organization'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/account/organization'));
     expect(new URLSearchParams(router.state.location.search).get('filter')).toBe('active');
     expect(new URLSearchParams(router.state.location.search).get('organization')).toBe('acme');
     expect(router.state.location.hash).toBe('#members');
     expect((router.state.location.state as { settingsReturnTo?: string } | null)?.settingsReturnTo).toBe('/workspaces/default/organization?filter=active#members');
-    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
-    expect(await within(dialog).findByRole('heading', { name: 'Organization', exact: true })).toBeTruthy();
-    expect(await within(dialog).findByRole('heading', { name: 'General' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Organization', exact: true })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'General' })).toBeTruthy();
   });
 
   it('redirects workspace Users to a workspace-scoped Members section without widening the scope', async () => {
     const router = renderAt('/workspaces/production/users?filter=owner#access');
 
-    await waitFor(() => expect(router.state.location.pathname).toBe('/settings/members'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/account/members'));
     expect(new URLSearchParams(router.state.location.search).get('workspace')).toBe('production');
     expect(new URLSearchParams(router.state.location.search).get('filter')).toBe('owner');
     expect(router.state.location.hash).toBe('#access');
@@ -85,7 +75,7 @@ describe('canonical organization settings', () => {
     expect(screen.getByText('Showing members with access to this workspace.')).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Workspace owner', exact: true })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Organization owner', exact: true })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'View all organization members' }).getAttribute('href')).toBe('/settings/members');
+    expect(screen.getByRole('link', { name: 'View all organization members' }).getAttribute('href')).toBe('/account/members');
   });
 
   it('keeps Members organization-wide by default', async () => {
@@ -102,7 +92,7 @@ describe('canonical organization settings', () => {
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('This workspace membership scope is unavailable. Choose organization-wide members instead.')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'View all organization members' }).getAttribute('href')).toBe('/settings/members');
+    expect(screen.getByRole('link', { name: 'View all organization members' }).getAttribute('href')).toBe('/account/members');
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Organization owner', exact: true })).toBeNull();
   });

@@ -36,7 +36,7 @@ describe('workspace slugs', () => {
     render(<OrganizationCreateDialog context={{createOrganization: vi.fn()} as unknown as DashboardContext} open onOpenChange={vi.fn()}/>);
     const name = screen.getByLabelText('Organization name');
     await user.type(name, 'Studio');
-    expect(screen.getByText('/settings/organization?organization=studio')).toBeTruthy();
+    expect(screen.getByText('/account/organization?organization=studio')).toBeTruthy();
     expect(screen.queryByLabelText('Address identifier')).toBeNull();
     await user.click(screen.getByRole('button', {name: 'Edit address'}));
     const identifier = screen.getByLabelText('Address identifier') as HTMLInputElement;

@@ -121,6 +121,7 @@ fn from_directories<S: Clone + Send + Sync + 'static>(
         "/providers",
         "/suppliers",
         "/supplier-accounts",
+        "/account",
         "/activity",
         "/models",
     ] {

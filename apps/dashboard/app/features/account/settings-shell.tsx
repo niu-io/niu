@@ -5,7 +5,6 @@ import AccountProfile from './AccountProfile';
 import PasswordSettings from './PasswordSettings';
 import AccountBilling from '@/features/billing/AccountBilling';
 import OperatorsView from '@/features/operators/components/OperatorsView';
-import { OrganizationSettings } from '@/features/organization/settings-section';
 import { organizationDisplayName, resolveWorkspacePathSegment, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
@@ -33,6 +32,7 @@ export function SettingsContent({context, section}: {context: DashboardContext; 
   const passwordEditing = passwordEditingState.identity === identity && passwordEditingState.editing;
   useEffect(() => subscribeTheme(() => setTheme(readTheme())), []);
   useEffect(() => setProfileState({identity,value:context.session?.profile ?? null}), [identity,context.session?.profile]);
+  if (section === 'organization' || (section === 'members' && location.pathname.startsWith('/settings'))) return <Navigate replace to={`/account/${section}${location.search}${location.hash}`} />;
   if (!section || !['organization', 'account', 'appearance', 'billing', 'payments', 'members', 'about'].includes(section)) return <Navigate state={location.state} to={context.session?.kind === 'operator' ? '/settings/account' : '/settings/appearance'} replace />;
   if (section === 'account' && context.session?.kind !== 'operator') return <Navigate state={location.state} to="/settings/appearance" replace />;
   const lockedWorkspace = context.session?.kind === 'operator' ? context.session.operator?.project_id : null;
@@ -42,7 +42,6 @@ export function SettingsContent({context, section}: {context: DashboardContext; 
   const canViewBilling = context.session?.kind === 'installation' || (context.session?.operator?.project_id === null && ['owner', 'admin'].includes(context.session.operator.role));
   const themeLabel = theme === 'light' ? t('Light', '浅色') : theme === 'dark' ? t('Dark', '深色') : t('System', '系统');
   return <div className="settings-page w-full min-w-0 space-y-8">
-    {section === 'organization' && <OrganizationSettings key={context.organization?.id} context={context} />}
     {personal ? <div hidden={section !== 'account'}>
       <div hidden={passwordEditing} className="settings-section">
         <header className="settings-section-heading">

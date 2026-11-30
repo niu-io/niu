@@ -302,7 +302,7 @@ describe('dashboard route layout', () => {
     expect(nav.getByRole('link', { name: 'Overview', exact: true }).getAttribute('data-active')).toBe('false');
     const tabs = within(await screen.findByRole('tablist', { name: 'Activity sections' }));
     await userEvent.click(tabs.getByRole('tab', { name: 'Logs' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/activity/logs'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/account/logs'));
   });
 
 

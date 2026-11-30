@@ -11,7 +11,8 @@ import { prefetchRouteIntent } from '@/shell/prefetch';
 import { organizationDisplayName, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
 import { settingsHref } from '@/features/account/settings-routes';
 import { useLocale, useLocale as useUILocale } from '@/shell/ui-locale';
-import { IconArrowLeft, IconBuildings, IconPencil, IconPlus, IconSettings, IconUsers } from '@tabler/icons-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { IconBuildings, IconPencil, IconPlus, IconSettings, IconUsers } from '@tabler/icons-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 
@@ -95,14 +96,14 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
   return <div className="organization-settings w-full min-w-0">
     <PageHeader
       title={t('Organization', '组织')}
-      action={!subview && context.createOrganization ? (
+      action={context.createOrganization ? (
         <Button ref={organizationTrigger} variant="outline" size="sm" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('organization'); }}>
           <IconBuildings size={16} />
           {t('Create organization', '新建组织')}
         </Button>
       ) : undefined}
     />
-    <div hidden={Boolean(subview)}>
+    <div>
     {!organization && context.workspaceLoading ? <FormSectionSkeleton fields={2} label={t('Loading organization…', '加载组织…')} /> : !organization ? <Empty><EmptyHeader><EmptyMedia variant="icon"><IconBuildings size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No organization is available. Create a workspace to get started.")}</EmptyDescription></EmptyHeader></Empty> : <>
       <section className="settings-section" aria-labelledby="organization-details-title">
         <div className="settings-section-heading flex flex-wrap items-center justify-between gap-3">
@@ -166,17 +167,11 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
     </>}
     </div>
     {subview === 'rename' && organization && (
-      <section className="space-y-4" aria-labelledby="organization-rename-title">
-        <Button type="button" variant="ghost" size="sm" data-settings-back disabled={renaming} onClick={() => { setRenameError(''); closeSubview(); }}>
-          <IconArrowLeft size={16} aria-hidden="true" />
-          {t('Back to Organization', '返回组织')}
-        </Button>
-        <header className="space-y-1">
-          <h3 id="organization-rename-title">{t('Rename organization', '重命名')}</h3>
-          <p className="text-sm text-muted-foreground">{t('Update the display name for this organization. Its URL slug remains unchanged.', '名称会更新，路径标识不变。')}</p>
-        </header>
+      <Dialog open onOpenChange={open => { if (!open) closeSubview(); }}>
+        <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); subviewTrigger.current?.focus(); }}>
+          <DialogHeader><DialogTitle>{t('Rename organization', '重命名')}</DialogTitle></DialogHeader>
         <form className="grid max-w-md gap-4" onSubmit={handleRename}>
-          <div className="grid gap-1.5">
+          <div className="grid gap-2">
             <Label htmlFor="organization-rename-name">{t('Organization name', '名称')}</Label>
             <Input
               id="organization-rename-name"
@@ -192,7 +187,7 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             />
           </div>
           {renameError ? <p role="alert" className="text-sm text-destructive">{uiT(renameError)}</p> : null}
-          <div className="flex flex-wrap justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="outline" disabled={renaming} onClick={() => { setRenameError(''); closeSubview(); }}>
               {t('Cancel', '取消')}
             </Button>
@@ -202,27 +197,17 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             >
               {renaming ? t('Saving…', '保存中…') : t('Save name', '保存')}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </section>
+        </DialogContent>
+      </Dialog>
     )}
     {subview === 'join' && (
-      <section className="space-y-4" aria-labelledby="organization-join-subview-title">
-        <Button type="button" variant="ghost" size="sm" data-settings-back disabled={joining} onClick={() => { setJoinToken(''); setJoinError(''); closeSubview(); }}>
-          <IconArrowLeft size={16} aria-hidden="true" />
-          {t('Back to Organization', '返回组织')}
-        </Button>
-        <header className="space-y-1">
-          <h3 id="organization-join-subview-title">{t('Join an existing organization', '加入组织')}</h3>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              'Paste the member access token issued directly by an organization owner to link that organization to your account.',
-              '粘贴组织所有者签发的访问令牌。',
-            )}
-          </p>
-        </header>
+      <Dialog open onOpenChange={open => { if (!open) closeSubview(); }}>
+        <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); subviewTrigger.current?.focus(); }}>
+          <DialogHeader><DialogTitle>{t('Join an existing organization', '加入组织')}</DialogTitle></DialogHeader>
         <form className="grid max-w-md gap-4" onSubmit={handleJoinOrganization}>
-          <div className="grid gap-1.5">
+          <div className="grid gap-2">
             <Label htmlFor="organization-join-token">{t('Member access token', '访问令牌')}</Label>
             <Input
               id="organization-join-token"
@@ -239,19 +224,20 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             />
           </div>
           {joinError ? <p role="alert" className="text-sm text-destructive">{uiT(joinError)}</p> : null}
-          <div className="flex flex-wrap justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="outline" disabled={joining} onClick={() => { setJoinToken(''); setJoinError(''); closeSubview(); }}>
               {t('Cancel', '取消')}
             </Button>
             <Button type="submit" disabled={joining || !joinToken.trim()}>
               {joining ? t('Joining…', '正在加入…') : t('Join organization', '加入组织')}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </section>
+        </DialogContent>
+      </Dialog>
     )}
-    <WorkspaceCreateDialog withinSettings context={context} open={subview === 'workspace'} onOpenChange={closeCreation}/>
-    <OrganizationCreateDialog withinSettings context={context} open={subview === 'organization'} onOpenChange={closeCreation}/>
+    <WorkspaceCreateDialog context={context} open={subview === 'workspace'} onOpenChange={closeCreation}/>
+    <OrganizationCreateDialog context={context} open={subview === 'organization'} onOpenChange={closeCreation}/>
   </div>;
 }
 

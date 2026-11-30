@@ -1,4 +1,5 @@
 import type { RouteObject } from 'react-router';
+import LegacyActivity from '@/features/activity/legacy-page';
 import { bindLazy } from '../lazy-route';
 import {
   GenerationsRedirect,
@@ -23,13 +24,14 @@ export const accountRoutes: RouteObject[] = [
       destination: 'Global',
     }),
   },
+  { path: 'activity/:section?', element: <LegacyActivity /> },
   {
     id: 'global-activity',
-    path: 'activity/:section?',
+    path: 'account/:section?',
     lazy: bindLazy(routeImporters.globalActivity, {
       destination: 'Global',
-      navTo: '/activity',
-      title: { en: 'Activity', zh: '活动' },
+      navTo: '/account',
+      title: { en: 'Organization & activity', zh: '组织与活动' },
     }),
   },
   {

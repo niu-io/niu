@@ -1,7 +1,7 @@
 import {
   IconArrowLeft,
   IconBook,
-  IconChartLine,
+  IconBuildings,
   IconLayoutSidebarLeftCollapse as PanelLeftClose,
   IconLayoutSidebarLeftExpand as PanelLeftOpen,
   IconShieldLock,
@@ -9,7 +9,6 @@ import {
 } from '@tabler/icons-react';
 import type { PlatformRegistrationQueuePage } from '@niu-io/sdk';
 import { Button } from '@/components/ui/button';
-import AgentConnection from './AgentConnection';
 import { createContext, useContext, useEffect, useState, type RefObject } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
@@ -216,13 +215,12 @@ export function ShellAccount() {
   return <SidebarFooter className="gap-2 p-3 group-data-[collapsible=icon]:px-0">
     <SidebarMenu>
       {workspaceAreas && value.context.token && !adminScope && <SidebarMenuItem>
-        <SidebarMenuButton asChild tooltip={t('Account activity', '账户活动')} isActive={pathname === '/activity' || pathname.startsWith('/activity/')}>
-          <ProductRailLink to="/activity" aria-label={t('Account activity', '账户活动')}>
-            <IconChartLine aria-hidden="true" /><span className="truncate group-data-[collapsible=icon]:hidden">{t('Account activity', '账户活动')}</span>
+        <SidebarMenuButton asChild tooltip={t('Organization & activity', '组织与活动')} isActive={pathname === '/account' || pathname.startsWith('/account/')}>
+          <ProductRailLink to="/account" aria-label={t('Organization & activity', '组织与活动')}>
+            <IconBuildings aria-hidden="true" /><span className="truncate group-data-[collapsible=icon]:hidden">{t('Organization & activity', '组织与活动')}</span>
           </ProductRailLink>
         </SidebarMenuButton>
       </SidebarMenuItem>}
-      {workspaceAreas && !adminScope && <SidebarMenuItem><AgentConnection sidebar /></SidebarMenuItem>}
       <SidebarMenuItem>
         <SidebarMenuButton asChild tooltip={docsLinkLabel}>
           <a href={`${import.meta.env.BASE_URL}docs/`} target="_blank" rel="noopener" aria-label={docsLinkLabel}>

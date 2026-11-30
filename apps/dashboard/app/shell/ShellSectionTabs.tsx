@@ -34,11 +34,13 @@ export default function ShellSectionTabs({ context }: {
   let label = '';
   let preserveSearch = false;
 
-  if (location.pathname.startsWith('/activity')) {
-    label = t('Activity sections', '活动页面');
+  if (location.pathname.startsWith('/account')) {
+    label = t('Organization & activity', '组织与活动');
     entries = [
-      { path: '/activity', label: t('Overview', '概览') },
-      { path: '/activity/logs', label: t('Logs', '请求日志') },
+      { path: '/account', label: t('Activity', '活动') },
+      { path: '/account/logs', label: t('Logs', '请求日志') },
+      { path: '/account/organization', label: t('Organization', '组织') },
+      ...(context.organization && context.session?.permissions?.manage_operators ? [{ path: '/account/members', label: t('Members', '成员') }] : []),
     ];
     preserveSearch = true;
   } else if (location.pathname.startsWith('/settings')) {
@@ -49,8 +51,7 @@ export default function ShellSectionTabs({ context }: {
       (context.session?.operator?.project_id === null && ['owner', 'admin'].includes(context.session.operator.role));
     const accountPath = personal ? '/settings/account' : '/settings/appearance';
     entries = [
-      ...(context.organization ? [{ path: '/settings/organization', label: t('Organization', '组织') }] : []),
-      ...(context.organization && context.session?.permissions?.manage_operators ? [{ path: '/settings/members', label: t('Members', '成员') }] : []),
+
       ...(billing ? [{ path: '/settings/billing', label: t('Credits', '额度') }] : []),
       { path: accountPath, label: personal ? t('Account', '账户') : t('Preferences', '偏好') },
     ];

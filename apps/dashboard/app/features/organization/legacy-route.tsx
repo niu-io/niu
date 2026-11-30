@@ -35,6 +35,6 @@ export default function OrganizationLegacyRoute() {
   return <Navigate
     replace
     state={state}
-    to={`/settings/organization${search ? `?${search}` : ''}${location.hash}`}
+    to={`/account/organization${search ? `?${search}` : ''}${location.hash}`}
   />;
 }

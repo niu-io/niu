@@ -13,7 +13,7 @@ describe('canonical settings routes', () => {
     for (const section of ['organization', 'account', 'appearance', 'billing', 'members', 'about'] as const) {
       expect(canonicalSettingsSection(section, operator)).toBe(section);
     }
-    expect(settingsHref('organization')).toBe('/settings/organization');
+    expect(settingsHref('organization')).toBe('/account/organization');
     expect(settingsHref('billing')).toBe('/settings/billing');
   });
 
