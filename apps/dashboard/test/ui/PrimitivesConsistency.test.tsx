@@ -405,8 +405,10 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(dialog).not.toContain('leading-none');
     const surfaces = readFileSync(resolve(process.cwd(), 'app/styles/surfaces.css'), 'utf8');
     const overview = readFileSync(resolve(process.cwd(), 'app/styles/overview.css'), 'utf8');
+    const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
     expect(surfaces).not.toMatch(/\.provider-intro\s*\{[^}]*margin:\s*-/);
     expect(overview).not.toMatch(/\.operator-error\s*\{[^}]*margin:\s*-/);
+    expect(shell).not.toMatch(/\.dashboard-login-(?:status|error|intro)\s*\{[^}]*\bmargin:/);
   });
 
   it('promotes ShellSectionTabs into #dashboard-page-tabs without stacking nested tab bars inside Guardrails or detail routes', () => {

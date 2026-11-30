@@ -60,7 +60,7 @@
 .dashboard-login-card { width: min(100%, 360px); padding: 0; border: 0; background: transparent; }
 .dashboard-login-header { margin-bottom: 24px; }
 .dashboard-login h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.035em; line-height: 1.18; }
-.dashboard-login-intro { margin: 8px 0 0; color: var(--muted-foreground); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
+.dashboard-login-intro { margin-top: 8px; color: var(--muted-foreground); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
 .dashboard-login-form { display: grid; gap: 16px; }
 .dashboard-login-field { display: grid; gap: 7px; }
 .dashboard-login-field [data-slot="label"] { color: color-mix(in srgb, var(--foreground) 90%, var(--muted-foreground)); font-size: 13px; font-weight: 500; }
@@ -70,8 +70,8 @@
 .dashboard-login-form [data-slot="input"]:focus-visible { border-color: color-mix(in oklab, var(--primary) 50%, var(--ring)); background: var(--popover); box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 16%, transparent); }
 .dashboard-login-hint { margin: 2px 0 0; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.45; }
 .dashboard-login-access-help { margin-top: 12px; }
-.dashboard-login-status { margin: 0; padding: 10px 13px; border-radius: 10px; border: 0; background: color-mix(in srgb, var(--info) 9%, var(--card)); color: var(--foreground); font-size: 13px; line-height: 1.45; }
-.dashboard-login-error { margin: 0; padding: 10px 13px; border-radius: 10px; border: 0; background: color-mix(in srgb, var(--destructive) 10%, var(--card)); color: var(--destructive-ink); font-size: 13px; line-height: 1.45; }
+.dashboard-login-status { padding: 10px 13px; border-radius: 10px; border: 0; background: color-mix(in srgb, var(--info) 9%, var(--card)); color: var(--foreground); font-size: 13px; line-height: 1.45; }
+.dashboard-login-error { padding: 10px 13px; border-radius: 10px; border: 0; background: color-mix(in srgb, var(--destructive) 10%, var(--card)); color: var(--destructive-ink); font-size: 13px; line-height: 1.45; }
 .dashboard-login-unavailable { display: grid; gap: 10px; }
 .dashboard-login-unavailable > [data-slot="button"] { width: 100%; height: 38px; border-radius: 10px; }
 .dashboard-login-submit[data-slot="button"] { width: 100%; height: 42px; min-height: 42px; margin-top: 4px; border-radius: 10px; font-size: 14px; font-weight: 600; }
