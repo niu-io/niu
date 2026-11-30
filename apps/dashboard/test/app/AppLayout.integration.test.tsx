@@ -252,7 +252,7 @@ describe('dashboard route layout', () => {
     const router = renderAt('/workspaces/production?period=month#activity');
     await screen.findByRole('heading', {name:'Overview',level:1});
     await userEvent.click(screen.getByRole('button',{name:'Account menu'}));
-    await userEvent.click(screen.getByRole('menuitem',{name:'Account & org settings',exact:true}));
+    await userEvent.click(screen.getByRole('menuitem',{name:'Settings',exact:true}));
     await waitFor(() => expect(router.state.location.pathname).toBe('/settings/appearance'));
     const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
     expect(within(settingsDialog).getByRole('navigation',{name:'Settings navigation'})).toBeTruthy();
@@ -288,11 +288,12 @@ describe('dashboard route layout', () => {
 
   it('links to standalone Docs in a new tab without selecting a dashboard route', async () => {
     mockHealth(); renderAt('/workspaces/default');
-    const docs = await screen.findByRole('link', { name: 'Docs (opens in a new tab)' });
+    expect(screen.queryByRole('link', { name: 'Docs (opens in a new tab)' })).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
+    const docs = await screen.findByRole('menuitem', { name: 'Docs (opens in a new tab)' });
     expect(docs.getAttribute('href')).toBe('/docs/');
     expect(docs.getAttribute('target')).toBe('_blank');
     expect(docs.getAttribute('rel')).toBe('noopener');
-    expect(docs.getAttribute('data-active')).toBe('false');
   });
 
 
@@ -605,7 +606,7 @@ describe('dashboard route layout', () => {
     trigger.focus();
     await user.keyboard('{Enter}');
     expect(await screen.findByRole('menuitem', { name: 'Sign out' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Account & org settings', exact: true })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Settings', exact: true })).toBeTruthy();
     expect(screen.queryByRole('menuitemradio', { name: 'Light' })).toBeNull();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).toBeNull();
