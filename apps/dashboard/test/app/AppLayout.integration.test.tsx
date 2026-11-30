@@ -288,11 +288,12 @@ describe('dashboard route layout', () => {
 
   it('links to standalone Docs in a new tab without selecting a dashboard route', async () => {
     mockHealth(); renderAt('/workspaces/default');
-    const docs = await screen.findByRole('link', { name: 'Docs (opens in a new tab)' });
+    expect(screen.queryByRole('link', { name: 'Docs (opens in a new tab)' })).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
+    const docs = await screen.findByRole('menuitem', { name: 'Docs (opens in a new tab)' });
     expect(docs.getAttribute('href')).toBe('/docs/');
     expect(docs.getAttribute('target')).toBe('_blank');
     expect(docs.getAttribute('rel')).toBe('noopener');
-    expect(docs.getAttribute('data-active')).toBe('false');
   });
 
 

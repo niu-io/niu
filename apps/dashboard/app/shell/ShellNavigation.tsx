@@ -1,6 +1,5 @@
 import {
   IconArrowLeft,
-  IconBook,
   IconBuildings,
   IconLayoutSidebarLeftCollapse as PanelLeftClose,
   IconLayoutSidebarLeftExpand as PanelLeftOpen,
@@ -203,8 +202,6 @@ export function ShellAccount() {
   const canActivateAdmin = Boolean(session?.admin_mode?.available);
   const adminScope = (pathname === '/admin' || pathname.startsWith('/admin/')) && hasActiveAdmin;
   const workspaceAreas = Boolean(session?.operator || session?.kind === 'installation');
-  const docsLabel = t('Docs', '文档');
-  const docsLinkLabel = t('Docs (opens in a new tab)', '文档（在新标签页打开）');
   const returnWorkspaceName = value.context.workspace ? workspaceDisplayName(value.context.workspace.name) : '';
   const roleSwitch = value.context.roleSwitch;
   const footerLinks = adminScope
@@ -221,14 +218,6 @@ export function ShellAccount() {
           </ProductRailLink>
         </SidebarMenuButton>
       </SidebarMenuItem>}
-      <SidebarMenuItem>
-        <SidebarMenuButton asChild tooltip={docsLinkLabel}>
-          <a href={`${import.meta.env.BASE_URL}docs/`} target="_blank" rel="noopener" aria-label={docsLinkLabel}>
-            <IconBook aria-hidden="true" />
-            <span className="group-data-[collapsible=icon]:hidden">{docsLabel}</span>
-          </a>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
       {footerLinks.map(item => (
         <SidebarMenuItem key={item.to}>
           {item.activateAdmin ? (
