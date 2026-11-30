@@ -129,7 +129,7 @@ function chargeLabel(request: Request) {
   return translateUI(({owner_funded: 'No Niu charge', pending: 'Pending settlement', unpriced: 'No rate', not_charged: 'Not charged'} as Record<string,string>)[request.customer_charge_status] ?? 'Unknown');
 }
 
-function GlobalActivity({token, models}: {token: string; models: string[]}) {
+function GlobalActivity({token, models, organizationId}: {token: string; models: string[]; organizationId?: string}) {
   const { t: uiT, format: uiF } = useUILocale();
   const location = useLocation(), navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -144,7 +144,7 @@ function GlobalActivity({token, models}: {token: string; models: string[]}) {
   function rememberRequest(attempt: string) {
     primeQuery<ReturnPoint>(token, returnKey, { attempt, depth: Object.fromEntries(pages.map(item => [item.workspace.id, item.cursors?.length ?? 0])) });
   }
-  const cachedWorkspaces = peekQuery<{ data: Workspace[] }>(token, '/api/v1/workspaces', { persist: true })?.data;
+  const cachedWorkspaces = peekQuery<{ data: Workspace[] }>(token, '/api/v1/workspaces', { persist: true })?.data.filter(workspace => workspace.organization_id === organizationId);
   const initialPages = (() => {
     if (!cachedWorkspaces || selectedId || returnPoint.current) return [];
     const hydrated: WorkspacePage[] = [];
@@ -171,7 +171,7 @@ function GlobalActivity({token, models}: {token: string; models: string[]}) {
     olderController.current?.abort();
     olderController.current = null;
     setError('');
-    const currentWorkspaces = peekQuery<{ data: Workspace[] }>(token, '/api/v1/workspaces', { persist: true })?.data;
+    const currentWorkspaces = peekQuery<{ data: Workspace[] }>(token, '/api/v1/workspaces', { persist: true })?.data.filter(workspace => workspace.organization_id === organizationId);
     if (!currentWorkspaces || revision > 0) {
       setLoading(true);
     } else if (!selectedId && pages.length === 0 && currentWorkspaces.length > 0) {
@@ -182,7 +182,8 @@ function GlobalActivity({token, models}: {token: string; models: string[]}) {
       '/api/v1/workspaces',
       sig => read<{data: Workspace[]}>('/api/v1/workspaces', token, sig),
       { signal: controller.signal, persist: true, force: revision > 0 },
-    ).then(async ({ data: workspaceList }) => {
+    ).then(async ({ data }) => {
+      const workspaceList = data.filter(workspace => workspace.organization_id === organizationId);
       if (controller.signal.aborted) return;
       setWorkspaces(workspaceList);
       if (selectedId) {
@@ -212,8 +213,8 @@ function GlobalActivity({token, models}: {token: string; models: string[]}) {
       }
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => {controller.abort(); olderController.current?.abort();};
-  }, [token, selectedId, revision, pageQuery]);
-  useEffect(() => {setOlder(false);}, [token, selectedId, revision, pageQuery]);
+  }, [token, organizationId, selectedId, revision, pageQuery]);
+  useEffect(() => {setOlder(false);}, [token, organizationId, selectedId, revision, pageQuery]);
   async function loadOlder() {
     if (loading || olderController.current) return;
     const controller = new AbortController();
@@ -248,7 +249,7 @@ function GlobalActivity({token, models}: {token: string; models: string[]}) {
   }
   const workspaceFilterMenu = <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" size="sm" disabled={loading} aria-label={uiT("Filter Activity by workspace")} className="min-w-0"><span className="max-w-52 truncate">{selected ? name(selected) : selectedId ? uiT("Unavailable workspace") : uiT("All workspaces")}</span><IconChevronDown size={16} className="shrink-0"/></Button></DropdownMenuTrigger><DropdownMenuContent align="end" collisionPadding={16} className="max-h-80 max-w-[calc(100vw-32px)] overflow-y-auto"><DropdownMenuRadioGroup value={selected ? scopeSegment(selected, workspaces) : selectedId} onValueChange={chooseWorkspace}><DropdownMenuRadioItem value="">{uiT("All workspaces")}</DropdownMenuRadioItem>{workspaces.map(workspace => <DropdownMenuRadioItem key={workspace.id} value={scopeSegment(workspace, workspaces)}><span className="min-w-0 whitespace-normal break-words">{name(workspace)}{workspace.organization_name ? ` · ${organizationDisplayName(workspace.organization_name)}` : ''}</span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu>;
   return <div className="grid min-w-0 grid-cols-1 gap-4">
-    <PageHeader title={section === 'logs' ? uiT("Logs") : uiT("Overview")} action={<>{workspaceFilterMenu}{!selected && <Button variant="ghost" size="icon-sm" aria-label={uiT("Refresh Activity")} disabled={loading || older} onClick={()=>setRevision(value=>value+1)}><IconRefresh size={16}/></Button>}</>} />
+    <PageHeader title={section === 'logs' ? uiT("Request logs", "请求日志") : uiT("Usage", "用量")} action={<>{workspaceFilterMenu}{!selected && <Button variant="ghost" size="icon-sm" aria-label={uiT("Refresh Activity")} disabled={loading || older} onClick={()=>setRevision(value=>value+1)}><IconRefresh size={16}/></Button>}</>} />
     {error && <Alert variant="destructive"><AlertDescription><p>{uiT(error)}</p><div className="mt-2 flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={()=>setRevision(value=>value+1)}>{uiT("Try again")}</Button>{selectedId && <Button variant="outline" size="sm" onClick={()=>chooseWorkspace('')}>{uiT("Show all workspaces")}</Button>}</div></AlertDescription></Alert>}
     {loading && !selected && !pages.length ? (section === 'overview' ? <div className="space-y-4"><MetricStripSkeleton count={3} label={uiT("Loading Activity…")} /><TableSkeleton columns={4} rows={3} label="" /></div> : <TableSkeleton columns={6} rows={6} label={uiT("Loading Activity…")} />) : selected && !error ? <GatewayActivity key={`${selected.id}:${section}:${revision}`} token={token} models={models} initialScope={{organizationId: selected.organization_id, projectId: selected.id}} workspaceRoute={`/workspaces/${scopeSegment(selected, workspaces)}`} statisticsOnly={section==='overview'}/> : !selectedId && !error && (!loading || pages.length > 0) && <>
       {!workspaces.length ? <Empty className="min-h-40 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconActivity size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No workspaces are available.")}</EmptyDescription></EmptyHeader></Empty> : section === 'overview' ? <>
@@ -293,5 +294,5 @@ export default function GlobalActivityRoute() {
   const location = useLocation();
   if (location.pathname.replace(/\/$/, '') === '/account/organization') return <OrganizationSettingsRoute />;
   if (location.pathname.replace(/\/$/, '') === '/account/members') return <ConnectGate>{context => <SettingsContent context={context} section="members" />}</ConnectGate>;
-  return <ConnectGate>{({token,models})=><GlobalActivity key={params.get('settlement') ?? ''} token={token} models={models.map(model=>model.id)}/>}</ConnectGate>;
+  return <ConnectGate>{({token,models,organization})=><GlobalActivity organizationId={organization?.id} key={JSON.stringify([organization?.id,params.get('settlement')])} token={token} models={models.map(model=>model.id)}/>}</ConnectGate>;
 }

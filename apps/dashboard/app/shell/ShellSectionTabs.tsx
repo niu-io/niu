@@ -35,12 +35,12 @@ export default function ShellSectionTabs({ context }: {
   let preserveSearch = false;
 
   if (location.pathname.startsWith('/account')) {
-    label = t('Organization & activity', '组织与活动');
+    label = t('Organization', '组织');
     entries = [
-      { path: '/account', label: t('Activity', '活动') },
-      { path: '/account/logs', label: t('Logs', '请求日志') },
-      { path: '/account/organization', label: t('Organization', '组织') },
+      { path: '/account/organization', label: t('Overview', '概览') },
       ...(context.organization && context.session?.permissions?.manage_operators ? [{ path: '/account/members', label: t('Members', '成员') }] : []),
+      { path: '/account', label: t('Usage', '用量') },
+      { path: '/account/logs', label: t('Request logs', '请求日志') },
     ];
     preserveSearch = true;
   } else if (location.pathname.startsWith('/settings')) {

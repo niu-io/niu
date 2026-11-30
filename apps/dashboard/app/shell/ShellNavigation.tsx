@@ -212,9 +212,9 @@ export function ShellAccount() {
   return <SidebarFooter className="gap-2 p-3 group-data-[collapsible=icon]:px-0">
     <SidebarMenu>
       {workspaceAreas && value.context.token && !adminScope && <SidebarMenuItem>
-        <SidebarMenuButton asChild tooltip={t('Organization & activity', '组织与活动')} isActive={pathname === '/account' || pathname.startsWith('/account/')}>
-          <ProductRailLink to="/account" aria-label={t('Organization & activity', '组织与活动')}>
-            <IconBuildings aria-hidden="true" /><span className="truncate group-data-[collapsible=icon]:hidden">{t('Organization & activity', '组织与活动')}</span>
+        <SidebarMenuButton asChild tooltip={t('Organization', '组织')} isActive={pathname === '/account' || pathname.startsWith('/account/')}>
+          <ProductRailLink to="/account/organization" aria-label={t('Organization', '组织')}>
+            <IconBuildings aria-hidden="true" /><span className="truncate group-data-[collapsible=icon]:hidden">{t('Organization', '组织')}</span>
           </ProductRailLink>
         </SidebarMenuButton>
       </SidebarMenuItem>}

@@ -58,7 +58,7 @@ export default function AccountMenu({ context, workspacePath, supplierArea = fal
             {!supplierOnly && <>
               <DropdownMenuItem asChild><Link onClick={dismissMobileSidebar} to={workspacePath}><IconFolder />{t('Workspace', '工作空间')}</Link></DropdownMenuItem>
               <DropdownMenuItem asChild><Link onClick={dismissMobileSidebar} to="/generations"><IconSparkles />{t('Generations', '多模态生成')}</Link></DropdownMenuItem>
-              <DropdownMenuItem asChild><Link onClick={dismissMobileSidebar} to="/account"><IconBuildings />{t('Organization & activity', '组织与活动')}</Link></DropdownMenuItem>
+              <DropdownMenuItem asChild><Link onClick={dismissMobileSidebar} to="/account/organization"><IconBuildings />{t('Organization', '组织')}</Link></DropdownMenuItem>
               <DropdownMenuItem asChild><Link onClick={dismissMobileSidebar} to={modelsHref}><Boxes />{t('Models', '模型')}</Link></DropdownMenuItem>
             </>}
             {platformAdmin && <DropdownMenuItem asChild><Link onClick={dismissMobileSidebar} to="/admin/providers"><IconShieldLock />{t('Admin', '管理后台')}</Link></DropdownMenuItem>}
@@ -102,7 +102,7 @@ export default function AccountMenu({ context, workspacePath, supplierArea = fal
           </>}
           {organizationSwitchError && <DropdownMenuLabel role="alert" className="text-destructive whitespace-normal">{uiT(organizationSwitchError)}</DropdownMenuLabel>}
           {(!supplierOnly && organization) && <DropdownMenuSeparator />}
-          {!supplierOnly && token && (!showDestinations || !mobile) && (!sidebar || location.pathname.startsWith('/admin') || (!installation && !session?.operator)) && <DropdownMenuItem asChild><Link onMouseEnter={() => prefetchRouteIntent('/account')} onFocus={() => prefetchRouteIntent('/account')} onClick={dismissMobileSidebar} to="/account"><IconBuildings size={18}/>{t('Organization & activity', '组织与活动')}</Link></DropdownMenuItem>}
+          {!supplierOnly && token && (!showDestinations || !mobile) && (!sidebar || location.pathname.startsWith('/admin') || (!installation && !session?.operator)) && <DropdownMenuItem asChild><Link onMouseEnter={() => prefetchRouteIntent('/account/organization')} onFocus={() => prefetchRouteIntent('/account/organization')} onClick={dismissMobileSidebar} to="/account/organization"><IconBuildings size={18}/>{t('Organization', '组织')}</Link></DropdownMenuItem>}
           <DropdownMenuItem asChild><Link onMouseEnter={() => prefetchRouteIntent(settingsHref(!token || installation ? 'appearance' : 'account'))} onFocus={() => prefetchRouteIntent(settingsHref(!token || installation ? 'appearance' : 'account'))} onClick={dismissMobileSidebar} state={{settingsReturnTo: location.pathname + location.search + location.hash}} to={settingsHref(!token || installation ? 'appearance' : 'account')}><IconSettings size={18}/>{t('Settings', '设置')}</Link></DropdownMenuItem>
           <DropdownMenuItem asChild><a href={`${import.meta.env.BASE_URL}docs/`} target="_blank" rel="noopener" aria-label={t('Docs (opens in a new tab)', '文档（在新标签页打开）')}><IconBook />{t('Docs', '文档')}</a></DropdownMenuItem>
           {!token && <><DropdownMenuSeparator /><DropdownMenuItem asChild><Link onMouseEnter={() => prefetchRouteIntent('/login')} onFocus={() => prefetchRouteIntent('/login')} onClick={dismissMobileSidebar} to="/login" state={{ from: `${location.pathname}${location.search}${location.hash}` }}><KeyRound size={18}/>{t('Sign in', '登录')}</Link></DropdownMenuItem></>}

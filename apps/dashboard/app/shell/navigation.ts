@@ -24,7 +24,7 @@ export type NavItem = {
 
 export const navigation: Array<NavItem> = [
   { destination: 'Settings', to: '/settings', label: 'Settings', labelZh: '设置', icon: IconSettings },
-  { destination: 'Global', to: '/account', label: 'Organization & activity', labelZh: '组织与活动', icon: IconBuildings },
+  { destination: 'Global', to: '/account/organization', label: 'Organization', labelZh: '组织', icon: IconBuildings },
   { destination: 'Global', to: '/generations', label: 'Generations', labelZh: '多模态生成', icon: IconSparkles },
   { destination: 'Workspace', to: '.', label: 'Overview', labelZh: '概览', icon: LayoutDashboard },
   { destination: 'Workspace', to: 'models', label: 'Models', labelZh: '模型', icon: Boxes },

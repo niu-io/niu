@@ -238,10 +238,6 @@ export function prefetchRouteData(
 
   if (parts[0] === 'account') {
     prefetchGet(token, '/api/v1/workspaces', { persist: true });
-    if (ws) {
-      prefetchGet(token, `/api/v1/workspaces/${ws.id}/requests?limit=100`);
-      prefetchGet(token, workspaceKeyPath(ws.id));
-    }
     return;
   }
 
