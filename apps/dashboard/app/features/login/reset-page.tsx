@@ -20,6 +20,12 @@ import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale, useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
 
 const UTF8 = new TextEncoder();
+const RESEND_COOLDOWN_SECONDS = 60;
+
+function parseRetryAfterSeconds(header: string | null) {
+  const parsed = Number.parseInt(header?.trim() ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 300) : RESEND_COOLDOWN_SECONDS;
+}
 
 /** The reset secret rides in the URL fragment so it never reaches server logs or Referer headers. */
 function tokenFromLocation(hash: string, search: string) {
@@ -51,6 +57,8 @@ export default function ResetPasswordRoute() {
   const [email, setEmail] = useState(() => initialEmailFromSearch(location.search));
   const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
   const [requestSentTo, setRequestSentTo] = useState('');
+  const [resendCount, setResendCount] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -69,6 +77,8 @@ export default function ResetPasswordRoute() {
         setToken(next);
         setDone(false);
         setRequestSentTo('');
+        setResendCount(0);
+        setResendCooldown(0);
         setErrorMessage('');
         setInvalidField('');
       }
@@ -97,7 +107,68 @@ export default function ResetPasswordRoute() {
     return () => controller.abort();
   }, [token]);
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendCooldown(seconds => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
   useEffect(() => () => activeRequest.current?.abort(), []);
+
+  async function sendForgotPasswordEmail(targetEmail: string, isResend: boolean) {
+    setInvalidField('');
+    setErrorMessage('');
+    setSubmitting(true);
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    try {
+      const response = await fetch('/api/v1/auth/password/forgot', {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ email: targetEmail }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        if (response.status === 429) {
+          if (isResend) {
+            setResendCooldown(parseRetryAfterSeconds(response.headers.get('retry-after')));
+          }
+          setErrorMessage(t('Too many requests. Wait a minute and try again.', '请求过于频繁，请稍等一分钟后重试。'));
+        } else if (response.status === 400) {
+          setRequestSentTo('');
+          setResendCount(0);
+          setResendCooldown(0);
+          setInvalidField('forgot-email');
+          setErrorMessage(t('Enter a valid email address.', '请输入有效的邮箱地址。'));
+        } else if (response.status === 501) {
+          setRequestSentTo('');
+          setResendCount(0);
+          setResendCooldown(0);
+          setEmailResetEnabled(false);
+        } else {
+          setErrorMessage(
+            t(
+              'Could not send the reset email right now. Try again shortly, or ask your administrator for a reset link.',
+              '暂时无法发送重置邮件。请稍后重试，或联系管理员获取重置链接。',
+            ),
+          );
+        }
+        return;
+      }
+      setRequestSentTo(targetEmail.toLowerCase());
+      setResendCount(count => (isResend ? count + 1 : 0));
+      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+    } catch {
+      if (!controller.signal.aborted) {
+        setErrorMessage(t('Could not reach the service. Try again.', '无法连接服务，请重试。'));
+      }
+    } finally {
+      if (activeRequest.current === controller && !controller.signal.aborted) setSubmitting(false);
+    }
+  }
 
   async function submitEmailRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,45 +184,12 @@ export default function ResetPasswordRoute() {
       event.currentTarget.querySelector<HTMLElement>('#forgot-email')?.focus();
       return;
     }
-    setInvalidField('');
-    setErrorMessage('');
-    setSubmitting(true);
-    activeRequest.current?.abort();
-    const controller = new AbortController();
-    activeRequest.current = controller;
-    try {
-      const response = await fetch('/api/v1/auth/password/forgot', {
-        method: 'POST',
-        headers: { accept: 'application/json', 'content-type': 'application/json' },
-        body: JSON.stringify({ email: normalized }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        if (response.status === 429) {
-          setErrorMessage(t('Too many requests. Wait a minute and try again.', '请求过于频繁，请稍等一分钟后重试。'));
-        } else if (response.status === 400) {
-          setInvalidField('forgot-email');
-          setErrorMessage(t('Enter a valid email address.', '请输入有效的邮箱地址。'));
-        } else if (response.status === 501) {
-          setEmailResetEnabled(false);
-        } else {
-          setErrorMessage(
-            t(
-              'Could not send the reset email right now. Try again shortly, or ask your administrator for a reset link.',
-              '暂时无法发送重置邮件。请稍后重试，或联系管理员获取重置链接。',
-            ),
-          );
-        }
-        return;
-      }
-      setRequestSentTo(normalized.toLowerCase());
-    } catch {
-      if (!controller.signal.aborted) {
-        setErrorMessage(t('Could not reach the service. Try again.', '无法连接服务，请重试。'));
-      }
-    } finally {
-      if (activeRequest.current === controller && !controller.signal.aborted) setSubmitting(false);
-    }
+    await sendForgotPasswordEmail(normalized, false);
+  }
+
+  async function resendEmailRequest() {
+    if (submitting || resendCooldown > 0 || !requestSentTo) return;
+    await sendForgotPasswordEmail(requestSentTo, true);
   }
 
   async function submitNewPassword(event: FormEvent<HTMLFormElement>) {
@@ -329,17 +367,42 @@ export default function ResetPasswordRoute() {
           ) : requestSentTo ? (
             <div className="space-y-4">
               <p className="dashboard-login-status" role="status">
-                {t(
-                  'If an active account exists for {0}, we sent a one-time password reset link. Check your inbox and spam folder — the link expires in 1 hour.',
-                  '如果 {0} 已注册且处于有效状态，我们已发送包含一次性密码重置链接的邮件。请检查收件箱及垃圾邮件，链接有效期为 1 小时。',
+                {(resendCount > 0
+                  ? t(
+                    'If an active account exists for {0}, we sent a new one-time password reset link. Use the newest email — earlier links are no longer valid.',
+                    '如果 {0} 已注册且处于有效状态，我们已重新发送一次性密码重置链接。请使用最新一封邮件中的链接，旧链接已失效。',
+                  )
+                  : t(
+                    'If an active account exists for {0}, we sent a one-time password reset link. Check your inbox and spam folder — the link expires in 1 hour.',
+                    '如果 {0} 已注册且处于有效状态，我们已发送包含一次性密码重置链接的邮件。请检查收件箱及垃圾邮件，链接有效期为 1 小时。',
+                  )
                 ).replace('{0}', requestSentTo)}
               </p>
+              {errorMessage && <p className="dashboard-login-error" role="alert">{errorMessage}</p>}
               <div className="flex flex-col gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   className="w-full"
-                  onClick={() => { setRequestSentTo(''); setErrorMessage(''); }}
+                  disabled={submitting || resendCooldown > 0}
+                  onClick={() => void resendEmailRequest()}
+                >
+                  {submitting
+                    ? t('Sending…', '发送中…')
+                    : resendCooldown > 0
+                      ? t('Resend email in {0}s', '{0} 秒后可重新发送').replace('{0}', String(resendCooldown))
+                      : t('Resend email', '重新发送邮件')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="w-full"
+                  onClick={() => {
+                    setRequestSentTo('');
+                    setResendCount(0);
+                    setResendCooldown(0);
+                    setErrorMessage('');
+                  }}
                 >
                   {t('Use a different email', '使用其他邮箱')}
                 </Button>

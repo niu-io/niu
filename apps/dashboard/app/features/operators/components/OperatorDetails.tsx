@@ -241,7 +241,7 @@ export default function OperatorDetails({ operator, organizations, projects, ses
         ? <span className="operator-revoked-note">{uiT("User access revoked")}</span>
         : emailResetEnabled
           ? <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(true)}><IconMail size={14} />{uiT("Send reset email", "发送重置邮件")}</Button>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(true)}><IconMail size={14} />{resetLink?.operatorId === operator.id && resetLink.emailed ? uiT("Resend reset email", "重新发送邮件") : uiT("Send reset email", "发送重置邮件")}</Button>
               <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(false)}><KeyRound size={14} />{uiT("Create reset link", "生成重置链接")}</Button>
             </div>
           : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(false)}><KeyRound size={14} />{uiT("Reset password", "重置密码")}</Button>}
