@@ -243,3 +243,5 @@ Admin report request inspection stays inside the active report sheet. Preserve r
 Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.
 
 Organization and membership management belong in the account navigation alongside activity and logs. Keep MCP installation in onboarding. Sidebar destinations open navigable product areas.
+
+Name navigation destinations for the entity users manage and tabs for their tasks. Verify that permissions, amounts and logs match the selected scope. Keep default views limited to information and actions needed for the current decision.

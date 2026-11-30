@@ -691,3 +691,11 @@ it('describes incomplete evidence as a record condition in financial reports', (
   expect(report).toContain('Incomplete records');
   expect(report).not.toContain('待核对请求');
 });
+
+it('orders organization navigation by task and keeps personal settings separate', () => {
+  const shell = readFileSync(resolve('app/shell/ShellSectionTabs.tsx'), 'utf8');
+  const tabs = shell.slice(shell.indexOf("label = t('Organization', '组织')"), shell.indexOf('preserveSearch = true'));
+  expect([...tabs.matchAll(/path: '(.*?)'/g)].map(entry => entry[1])).toEqual([
+    '/account/organization', '/account/members', '/account', '/account/logs',
+  ]);
+});

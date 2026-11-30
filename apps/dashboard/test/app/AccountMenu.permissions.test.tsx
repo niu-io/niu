@@ -60,7 +60,7 @@ it('does not expose a Provider portal for legacy memberships', async () => {
 it('adds administration without removing customer navigation', async () => {
   await open({ ...customer, kind: 'installation', operator: null });
   expect(screen.getByRole('menuitem', { name: 'Admin', exact: true }).getAttribute('href')).toBe('/admin/providers');
-  for (const name of ['Workspace', 'Generations', 'Activity', 'Models', 'Settings']) {
+  for (const name of ['Workspace', 'Generations', 'Organization', 'Models', 'Settings']) {
     expect(screen.getByRole('menuitem', { name, exact: true })).toBeTruthy();
   }
   expect(screen.getByRole('menuitem', { name: 'Settings', exact: true }).getAttribute('href')).toBe('/settings/appearance');

@@ -464,7 +464,7 @@ export function useWorkspaceController({
           { replace: true },
         );
       };
-      if (settingsArea || location.pathname === '/account/organization') {
+      if (settingsArea || location.pathname === '/account' || location.pathname.startsWith('/account/')) {
         setWorkspace(firstWorkspace ?? null);
         setWorkspaceError(null);
         stayOnSettings();
