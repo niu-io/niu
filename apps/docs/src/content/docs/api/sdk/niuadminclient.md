@@ -220,10 +220,13 @@ setMemberPassword(operatorId: string, input: MemberPasswordInput, options?: Requ
 ### issueMemberPasswordReset
 
 ```typescript
-/** Issue a single-use, one-hour password reset secret. It is returned once; deliver it through a trusted channel. */
-issueMemberPasswordReset(operatorId: string, options?: RequestOptions): Promise<{
+/** Issue a single-use, one-hour password reset secret. Set `sendEmail: true` to email the link directly when email delivery is configured. */
+issueMemberPasswordReset(operatorId: string, options?: RequestOptions & {
+    sendEmail?: boolean;
+}): Promise<{
     token: string;
     expires_at_unix: number;
+    emailed: boolean;
 }>;
 ```
 

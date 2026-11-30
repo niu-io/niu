@@ -248,7 +248,13 @@ export default function LoginRoute() {
               <div className="dashboard-login-field">
                 <div className="flex items-baseline justify-between gap-3">
                   <Label htmlFor="local-password">{t('Password', '密码')}</Label>
-                  <Link className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground" to="/reset-password" tabIndex={submitting ? -1 : undefined}>{t('Forgot password?', '忘记密码？')}</Link>
+                  <Link
+                    className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    to={username.trim() ? `/reset-password?email=${encodeURIComponent(username.trim())}` : '/reset-password'}
+                    tabIndex={submitting ? -1 : undefined}
+                  >
+                    {t('Forgot password?', '忘记密码？')}
+                  </Link>
                 </div>
                 <Input
                   id="local-password"

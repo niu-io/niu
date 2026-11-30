@@ -655,6 +655,7 @@ pub async fn configuration(State(state): State<AppState>) -> Result<Json<Value>,
         "password_login": password_login,
         "browser_token_login": password_login,
         "demo_login": state.password_auth.as_ref().is_some_and(|auth| auth.demo_login.is_some()),
+        "password_reset_email": password_login && state.email.is_some(),
         "setup_required": setup_required,
         "registration_mode": registration_mode.as_str(),
     })))
@@ -685,6 +686,7 @@ pub async fn configuration(State(state): State<AppState>) -> Result<Json<Value>,
 ///                     "password_login",
 ///                     "browser_token_login",
 ///                     "demo_login",
+///                     "password_reset_email",
 ///                     "setup_required",
 ///                     "registration_mode",
 ///                     "branding",
@@ -696,6 +698,7 @@ pub async fn configuration(State(state): State<AppState>) -> Result<Json<Value>,
 ///                     "password_login": { "type": "boolean" },
 ///                     "browser_token_login": { "type": "boolean" },
 ///                     "demo_login": { "type": "boolean" },
+///                     "password_reset_email": { "type": "boolean" },
 ///                     "setup_required": { "type": "boolean" },
 ///                     "registration_mode": { "type": "string", "enum": ["disabled", "approval_required"] },
 ///                     "branding": {
@@ -756,6 +759,7 @@ pub async fn public_config(State(state): State<AppState>) -> Result<Json<Value>,
             "password_login": password_login,
             "browser_token_login": password_login,
             "demo_login": state.password_auth.as_ref().is_some_and(|auth| auth.demo_login.is_some()),
+            "password_reset_email": password_login && state.email.is_some(),
             "setup_required": setup_required,
             "registration_mode": registration_mode.as_str(),
             "branding": {
@@ -1019,6 +1023,30 @@ pub struct ResetPasswordInput {
     password: String,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct IssuePasswordResetInput {
+    #[serde(default)]
+    send_email: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgotPasswordInput {
+    email: String,
+}
+
+async fn brand_display_name(state: &AppState) -> String {
+    state
+        .store
+        .branding_configuration_snapshot()
+        .await
+        .ok()
+        .map(|(_, settings)| settings.display_name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Niu".to_owned())
+}
+
 /// # OpenAPI
 /// ```openapi
 /// {
@@ -1028,36 +1056,52 @@ pub struct ResetPasswordInput {
 ///     "operationId": "issueMemberPasswordReset",
 ///     "tags": ["Authentication"],
 ///     "summary": "Issue a one-time password reset link for a member",
-///     "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
+///     "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ \"send_email\": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
 ///     "security": [{ "bearerAuth": [] }],
 ///     "x-niu-implementation": "implemented",
 ///     "parameters": [
 ///       { "in": "path", "name": "operator", "required": true, "schema": { "type": "string", "format": "uuid" } }
 ///     ],
+///     "requestBody": {
+///       "required": false,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "properties": {
+///               "send_email": { "type": "boolean", "default": false }
+///             }
+///           }
+///         }
+///       }
+///     },
 ///     "responses": {
 ///       "201": {
-///         "description": "Reset secret issued.",
+///         "description": "Reset secret issued (and emailed when send_email was true).",
 ///         "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } },
 ///         "content": {
 ///           "application/json": {
 ///             "schema": {
 ///               "type": "object",
 ///               "additionalProperties": false,
-///               "required": ["token", "expires_at_unix"],
+///               "required": ["token", "expires_at_unix", "emailed"],
 ///               "properties": {
 ///                 "token": { "type": "string", "writeOnly": true },
-///                 "expires_at_unix": { "type": "integer", "format": "int64" }
+///                 "expires_at_unix": { "type": "integer", "format": "int64" },
+///                 "emailed": { "type": "boolean" }
 ///               }
 ///             }
 ///           }
 ///         }
 ///       },
+///       "400": { "description": "Invalid JSON body." },
 ///       "401": { "description": "Missing, expired or revoked administrative session." },
 ///       "403": { "description": "Role or supplied Origin is not permitted." },
 ///       "404": { "description": "Member is outside the caller's scope." },
 ///       "409": { "description": "The member has no password sign-in, was revoked, or shares an account identity across organizations." },
-///       "501": { "description": "Password sign-in has not been configured." },
-///       "503": { "description": "Durable storage is unavailable." }
+///       "501": { "description": "Password sign-in or outbound email delivery has not been configured." },
+///       "503": { "description": "Durable storage or outbound email delivery is unavailable." }
 ///     }
 ///   }
 /// }
@@ -1066,19 +1110,168 @@ pub async fn issue_password_reset(
     State(state): State<AppState>,
     Path(operator): Path<Uuid>,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
     let authorization = authorize_operator_management(&state, &headers, operator).await?;
-    runtime(&state)?.check_origin(&headers)?;
+    let auth = runtime(&state)?;
+    auth.check_origin(&headers)?;
+    let input: IssuePasswordResetInput = if body.is_empty() || body.as_ref() == b"null" {
+        IssuePasswordResetInput::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| ApiError::invalid_request("Invalid password reset request"))?
+    };
+    let mailer = if input.send_email {
+        Some(state.email.as_deref().ok_or_else(|| {
+            ApiError::unsupported_message(
+                "Password reset email delivery is not configured on this deployment",
+            )
+        })?)
+    } else {
+        None
+    };
     let issued = state
         .store
         .issue_member_password_reset(operator, audit_actor(authorization))
         .await
         .map_err(ApiError::from_store)?;
+    if let Some(mailer) = mailer {
+        let brand = brand_display_name(&state).await;
+        let reset_url = format!("{}/reset-password#token={}", auth.origin, issued.token);
+        if mailer
+            .send_password_reset(&issued.email, &reset_url, &brand)
+            .await
+            .is_err()
+        {
+            let _ = state
+                .store
+                .revoke_member_password_reset(&issued.token)
+                .await;
+            return Err(ApiError::storage_unavailable());
+        }
+    }
     Ok((
         StatusCode::CREATED,
-        Json(json!({"token":issued.token,"expires_at_unix":issued.expires_at_unix})),
+        Json(json!({
+            "token": issued.token,
+            "expires_at_unix": issued.expires_at_unix,
+            "emailed": input.send_email,
+        })),
     )
         .into_response())
+}
+
+/// # OpenAPI
+/// ```openapi
+/// {
+///   "path": "/api/v1/auth/password/forgot",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "requestPasswordReset",
+///     "tags": ["Authentication"],
+///     "summary": "Request a one-time password reset email",
+///     "description": "Public. Available when password authentication and transactional email delivery are configured. Accepts an email address and, if an active password-enabled member matches, emails a single-use reset link valid for one hour (replacing any earlier unredeemed link). Unknown and revoked addresses return the exact same 202 response so accounts cannot be enumerated. Attempts share the sign-in admission limits. Responses are not cached.",
+///     "security": [],
+///     "x-niu-implementation": "implemented",
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["email"],
+///             "properties": {
+///               "email": { "type": "string", "maxLength": 254 }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "202": {
+///         "description": "Request accepted; an email is sent if an active matching account exists.",
+///         "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } },
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["status"],
+///               "properties": { "status": { "type": "string", "const": "accepted" } }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid email address or malformed request body." },
+///       "403": { "description": "Browser Origin is not permitted." },
+///       "429": {
+///         "description": "Sign-in admission limit reached.",
+///         "headers": { "Retry-After": { "schema": { "type": "string", "const": "60" } } }
+///       },
+///       "501": { "description": "Password sign-in or outbound email delivery has not been configured." },
+///       "503": { "description": "Durable storage or outbound email delivery is unavailable." }
+///     }
+///   }
+/// }
+/// ```
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    input: Result<Json<ForgotPasswordInput>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    use sha2::{Digest, Sha256};
+    let auth = runtime(&state)?;
+    let mailer = state.email.as_deref().ok_or_else(|| {
+        ApiError::unsupported_message(
+            "Password reset email delivery is not configured on this deployment",
+        )
+    })?;
+    auth.check_origin(&headers)?;
+    let Json(input) =
+        input.map_err(|_| ApiError::invalid_request("Enter a valid email address"))?;
+    if input.email.len() > 254 || !niu_storage::is_valid_email_address(&input.email) {
+        return Err(ApiError::invalid_request("Enter a valid email address"));
+    }
+    let normalized = input.email.trim().to_ascii_lowercase();
+    let bucket: String = Sha256::digest(normalized.as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let client_ip = crate::request_source::current_ip().map(|ip| ip.to_string());
+    if !state
+        .store
+        .admit_member_password_login_with_ip(
+            &format!("password-forgot-{bucket}@niu.internal"),
+            client_ip.as_deref(),
+        )
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::sign_in_limited());
+    }
+    if let Some(issued) = state
+        .store
+        .issue_self_service_password_reset(&normalized)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        let brand = brand_display_name(&state).await;
+        let reset_url = format!("{}/reset-password#token={}", auth.origin, issued.token);
+        if mailer
+            .send_password_reset(&issued.email, &reset_url, &brand)
+            .await
+            .is_err()
+        {
+            let _ = state
+                .store
+                .revoke_member_password_reset(&issued.token)
+                .await;
+            return Err(ApiError::storage_unavailable());
+        }
+    }
+    Ok((StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))).into_response())
 }
 
 /// # OpenAPI
@@ -1173,7 +1366,7 @@ pub async fn reset_password(
         .await
         .map_err(|error| match error {
             niu_storage::StoreError::Unauthorized => ApiError::invalid_request(
-                "This reset link is invalid or has expired. Ask your administrator for a new one.",
+                "This reset link is invalid or has expired. Request a new link or ask your administrator.",
             ),
             other => ApiError::from_store(other),
         })?;

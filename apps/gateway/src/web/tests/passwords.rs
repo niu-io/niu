@@ -3369,3 +3369,219 @@ async fn administrator_issued_reset_link_is_scoped_single_use_and_revokes_sessio
         StatusCode::BAD_REQUEST
     );
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn self_service_and_admin_email_password_reset_uses_resend_and_never_enumerates(
+    pool: PgPool,
+) {
+    use axum::routing::post as axum_post;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct MockResend {
+        sent: Arc<Mutex<Vec<Value>>>,
+        status: Arc<Mutex<StatusCode>>,
+    }
+    let mock = MockResend {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        status: Arc::new(Mutex::new(StatusCode::OK)),
+    };
+    let mock_router = Router::new()
+        .route(
+            "/emails",
+            axum_post(
+                |axum::extract::State(cap): axum::extract::State<MockResend>,
+                 axum::Json(body): axum::Json<Value>| async move {
+                    let status = *cap.status.lock().unwrap();
+                    if status.is_success() {
+                        cap.sent.lock().unwrap().push(body);
+                    }
+                    status
+                },
+            ),
+        )
+        .with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    let store = state.store.clone();
+    let scope = store.default_workspace().await.unwrap();
+    let member = store
+        .create_operator(
+            OperatorScope {
+                organization_id: scope.organization_id,
+                project_id: Some(scope.project_id),
+            },
+            "Email reset member",
+            OperatorRole::Viewer,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // Without mailer configured, capability is false and /forgot returns 501.
+    let no_mail_app = router(state.clone());
+    let cfg_off = request(
+        &no_mail_app,
+        Method::GET,
+        "/api/v1/auth/config",
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(cfg_off.0, StatusCode::OK);
+    assert_eq!(cfg_off.2["password_reset_email"], false);
+    let forgot_off = request(
+        &no_mail_app,
+        Method::POST,
+        "/api/v1/auth/password/forgot",
+        None,
+        None,
+        json!({"email": "anyone@example.test"}),
+    )
+    .await;
+    assert_eq!(forgot_off.0, StatusCode::NOT_IMPLEMENTED);
+
+    // Enable mock Resend mailer.
+    state.email = Some(Arc::new(crate::email::Mailer::for_test(
+        format!("http://{addr}/emails"),
+        "re_test_key".to_owned(),
+        "Niu <no-reply@niu.io>".to_owned(),
+    )));
+    let app = router(state);
+    let cfg_on = request(
+        &app,
+        Method::GET,
+        "/api/v1/auth/config",
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(cfg_on.2["password_reset_email"], true);
+
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            &format!("/api/v1/members/{}/password", member.operator_id),
+            Some(ADMIN),
+            None,
+            json!({"email": "email-reset@example.test", "password": "synthetic initial passphrase"}),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // Unknown email gets the exact same 202 and sends zero emails.
+    let unknown = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/forgot",
+        None,
+        None,
+        json!({"email": "nobody@example.test"}),
+    )
+    .await;
+    assert_eq!(unknown.0, StatusCode::ACCEPTED);
+    assert_eq!(unknown.2, json!({"status": "accepted"}));
+    assert_eq!(unknown.1["cache-control"], "no-store");
+    assert!(mock.sent.lock().unwrap().is_empty());
+
+    // Active account gets the same 202 and receives a working single-use reset link.
+    let known = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/forgot",
+        None,
+        None,
+        json!({"email": "EMAIL-RESET@example.test"}),
+    )
+    .await;
+    assert_eq!(known.0, StatusCode::ACCEPTED);
+    assert_eq!(known.2, unknown.2);
+    let sent = mock.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["to"], json!(["email-reset@example.test"]));
+    let text = sent[0]["text"].as_str().unwrap();
+    let prefix = "https://niu.example.test/reset-password#token=";
+    let start = text.find(prefix).unwrap() + prefix.len();
+    let emailed_token: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    assert!(emailed_token.starts_with("niu_reset_"));
+
+    // Redeem the emailed link and sign in with the new password.
+    let redeemed = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/reset",
+        None,
+        None,
+        json!({"token": emailed_token, "password": "synthetic emailed replacement"}),
+    )
+    .await;
+    assert_eq!(redeemed.0, StatusCode::OK);
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/api/v1/auth/login",
+            None,
+            None,
+            json!({"email": "email-reset@example.test", "password": "synthetic emailed replacement"}),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // Admin can also trigger send_email=true directly.
+    let admin_emailed = request(
+        &app,
+        Method::POST,
+        &format!("/api/v1/members/{}/password/reset", member.operator_id),
+        Some(ADMIN),
+        None,
+        json!({"send_email": true}),
+    )
+    .await;
+    assert_eq!(admin_emailed.0, StatusCode::CREATED);
+    assert_eq!(admin_emailed.2["emailed"], true);
+    assert_eq!(mock.sent.lock().unwrap().len(), 2);
+
+    // Upstream delivery failure returns 503 and rolls back the unmailed token.
+    *mock.status.lock().unwrap() = StatusCode::BAD_GATEWAY;
+    let failed = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/forgot",
+        None,
+        None,
+        json!({"email": "email-reset@example.test"}),
+    )
+    .await;
+    assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE);
+    let unredeemed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM member_password_reset_tokens WHERE operator_id=$1 AND used_at IS NULL",
+    )
+    .bind(member.operator_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unredeemed, 0);
+}

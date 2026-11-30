@@ -7,7 +7,7 @@ description: "POST /api/v1/members/{operator}/password/reset"
 
 `POST /api/v1/members/{operator}/password/reset`
 
-Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.
+Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ "send_email": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.
 
 Operation: `issueMemberPasswordReset`.
 
@@ -29,7 +29,9 @@ Set `NIU_ORIGIN` to your installation origin (without `/v1`). Replace path, quer
 
 ```sh
 curl --fail-with-body -X POST "$NIU_ORIGIN/api/v1/members/{operator}/password/reset" \
-  -H "Authorization: Bearer $NIU_BEARER_TOKEN"
+  -H "Authorization: Bearer $NIU_BEARER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data @request.json
 ```
 
 ## Parameters
@@ -47,13 +49,30 @@ Location: **path**. **Required.**
 
 ## Request body
 
-No request body is declared.
+### application/json
+
+Optional.
+
+
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "send_email": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}
+```
 
 ## Responses
 
 ### HTTP 201
 
-Reset secret issued.
+Reset secret issued (and emailed when send_email was true).
 
 Response headers:
 
@@ -76,7 +95,8 @@ Content type: `application/json`.
   "additionalProperties": false,
   "required": [
     "token",
-    "expires_at_unix"
+    "expires_at_unix",
+    "emailed"
   ],
   "properties": {
     "token": {
@@ -86,10 +106,17 @@ Content type: `application/json`.
     "expires_at_unix": {
       "type": "integer",
       "format": "int64"
+    },
+    "emailed": {
+      "type": "boolean"
     }
   }
 }
 ```
+
+### HTTP 400
+
+Invalid JSON body.
 
 ### HTTP 401
 
@@ -109,14 +136,14 @@ The member has no password sign-in, was revoked, or shares an account identity a
 
 ### HTTP 501
 
-Password sign-in has not been configured.
+Password sign-in or outbound email delivery has not been configured.
 
 ### HTTP 503
 
-Durable storage is unavailable.
+Durable storage or outbound email delivery is unavailable.
 
 ## Behavior and supported scope
 
-Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.
+Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ "send_email": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.
 
 **Supported scope:** implemented

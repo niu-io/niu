@@ -3,7 +3,7 @@ import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { workspaceDisplayName } from '@/shell/workspace-route';
 import { useEffect, useRef, useState } from 'react';
-import { IconArrowLeft, IconBan as Ban, IconChevronDown as ChevronDown, IconKey as KeyRound, IconLoader2 as Loader2, IconPencil } from "@tabler/icons-react";
+import { IconArrowLeft, IconBan as Ban, IconChevronDown as ChevronDown, IconKey as KeyRound, IconLoader2 as Loader2, IconMail, IconPencil } from "@tabler/icons-react";
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -73,6 +73,7 @@ type OperatorDetailsProps = {
   busy: boolean;
   credential: CredentialView | null;
   resetLink: ResetLinkView | null;
+  emailResetEnabled?: boolean;
   confirmTarget: ConfirmTarget;
   canChangeRole: boolean;
   roleOpening?: boolean;
@@ -82,7 +83,7 @@ type OperatorDetailsProps = {
   onSaveRole: (role: Operator['role'], expectedRole: Operator['role']) => Promise<Operator>;
   onReloadRole: () => Promise<Operator>;
   onDismissCredential: () => void;
-  onIssuePasswordReset: () => void;
+  onIssuePasswordReset: (sendEmail?: boolean) => void;
   onDismissResetLink: () => void;
   onIssueSession: (expiresInSeconds: number) => void;
   onConfirm: (target: ConfirmTarget) => void;
@@ -92,7 +93,7 @@ type OperatorDetailsProps = {
   onSubviewChange?: (active: boolean) => void;
 };
 
-export default function OperatorDetails({ operator, organizations, projects, sessions, sessionsLoading, events, eventsLoading, hasMoreEvents, busy, credential, resetLink, confirmTarget, canChangeRole, roleOpening = false, roleOpenError = '', onRetryRoleOpen, roleRefreshError, onSaveRole, onReloadRole, onDismissCredential, onIssuePasswordReset, onDismissResetLink, onIssueSession, onConfirm, onRevokeSession, onRevokeOperator, onLoadMoreEvents, onSubviewChange }: OperatorDetailsProps) {
+export default function OperatorDetails({ operator, organizations, projects, sessions, sessionsLoading, events, eventsLoading, hasMoreEvents, busy, credential, resetLink, emailResetEnabled = false, confirmTarget, canChangeRole, roleOpening = false, roleOpenError = '', onRetryRoleOpen, roleRefreshError, onSaveRole, onReloadRole, onDismissCredential, onIssuePasswordReset, onDismissResetLink, onIssueSession, onConfirm, onRevokeSession, onRevokeOperator, onLoadMoreEvents, onSubviewChange }: OperatorDetailsProps) {
   const { t: uiT } = useUILocale();
   const [draftRole, setDraftRole] = useState<Operator['role']>(operator?.role ?? 'viewer');
   const [expectedRole, setExpectedRole] = useState<Operator['role']>(operator?.role ?? 'viewer');
@@ -219,9 +220,9 @@ export default function OperatorDetails({ operator, organizations, projects, ses
       </div>
     </section>}
     {resetLink?.operatorId === operator.id && <section className="operator-credential" aria-labelledby="operator-reset-title" role="status">
-      <div className="operator-credential-title"><span><KeyRound size={16} /></span><div><h3 id="operator-reset-title">{uiT("Send this password reset link", "请将此密码重置链接发给用户")}</h3><p>{uiT("Shown once · single use · expires", "仅显示一次 · 仅可使用一次 · 有效期至")}{" "}{formatExpiry(resetLink.expires_at_unix)}. {uiT("Using it signs the member out everywhere.", "使用后该成员的所有会话将被登出。")}</p></div></div>
+      <div className="operator-credential-title"><span>{resetLink.emailed ? <IconMail size={16} /> : <KeyRound size={16} />}</span><div><h3 id="operator-reset-title">{resetLink.emailed ? uiT("Password reset email sent", "已发送密码重置邮件") : uiT("Send this password reset link", "请将此密码重置链接发给用户")}</h3><p>{uiT("Shown once · single use · expires", "仅显示一次 · 仅可使用一次 · 有效期至")}{" "}{formatExpiry(resetLink.expires_at_unix)}. {uiT("Using it signs the member out everywhere.", "使用后该成员的所有会话将被登出。")}</p></div></div>
       <div className="grid gap-2">
-        <Label htmlFor="operator-reset-link">{uiT("Reset link", "重置链接")}</Label>
+        <Label htmlFor="operator-reset-link">{resetLink.emailed ? uiT("Fallback reset link", "备用重置链接") : uiT("Reset link", "重置链接")}</Label>
         <Input id="operator-reset-link" className="mono operator-token-input" readOnly value={resetLink.url} onFocus={event => event.target.select()} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -235,10 +236,15 @@ export default function OperatorDetails({ operator, organizations, projects, ses
       </div>
     </section>}
     <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-      <div><h3 className="text-sm font-medium">{uiT("Password", "密码")}</h3><p className="mt-1 text-sm text-muted-foreground">{uiT("Create a one-time link so this member can set a new password. Their current password keeps working until they use it.", "生成一次性链接，让该成员自行设置新密码。在其使用链接之前，原密码仍然有效。")}</p></div>
+      <div><h3 className="text-sm font-medium">{uiT("Password", "密码")}</h3><p className="mt-1 text-sm text-muted-foreground">{emailResetEnabled ? uiT("Email a one-time reset link to this member or create a link to share directly. Their current password keeps working until they use it.", "向该成员发送一次性重置邮件，或直接生成重置链接手动分享。在其使用链接之前，原密码仍然有效。") : uiT("Create a one-time link so this member can set a new password. Their current password keeps working until they use it.", "生成一次性链接，让该成员自行设置新密码。在其使用链接之前，原密码仍然有效。")}</p></div>
       {operator.revoked
         ? <span className="operator-revoked-note">{uiT("User access revoked")}</span>
-        : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onIssuePasswordReset}><KeyRound size={14} />{uiT("Reset password", "重置密码")}</Button>}
+        : emailResetEnabled
+          ? <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(true)}><IconMail size={14} />{uiT("Send reset email", "发送重置邮件")}</Button>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(false)}><KeyRound size={14} />{uiT("Create reset link", "生成重置链接")}</Button>
+            </div>
+          : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onIssuePasswordReset(false)}><KeyRound size={14} />{uiT("Reset password", "重置密码")}</Button>}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-3 py-4">
       <div><h3 className="text-sm font-medium">{uiT("Access sessions")}</h3><p className="mt-1 text-sm text-muted-foreground">{uiT("Revoking a session leaves this user’s other sessions active.")}</p></div>

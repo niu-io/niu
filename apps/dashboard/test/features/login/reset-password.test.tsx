@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import ResetPasswordRoute from '@/features/login/reset-page';
+import { invalidateAuthConfigCache } from '@/lib/auth-config';
 import { saveLocale } from '@/shell/locale';
 
 vi.mock('@/shell/branding', () => ({
@@ -14,7 +15,7 @@ vi.mock('@/shell/dashboard-context', () => ({
 
 const token = `niu_reset_${'a'.repeat(64)}`;
 
-function view(entry: string | { pathname: string; hash: string }) {
+function view(entry: string | { pathname: string; search?: string; hash?: string }) {
   saveLocale('en');
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   return render(
@@ -27,19 +28,75 @@ function view(entry: string | { pathname: string; hash: string }) {
   );
 }
 
+beforeEach(() => invalidateAuthConfigCache());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('password reset page', () => {
-  it('explains the administrator-issued link when no secret is present', () => {
+  it('shows the self-service forgot-password email form when email delivery is enabled', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/config') {
+        return Response.json({ password_login: true, password_reset_email: true });
+      }
+      if (url === '/api/v1/auth/password/forgot' && init?.method === 'POST') {
+        return Response.json({ status: 'accepted' }, { status: 202 });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    view({ pathname: '/reset-password', search: '?email=user%40example.test' });
+
+    const emailInput = await screen.findByLabelText('Email') as HTMLInputElement;
+    expect(emailInput.value).toBe('user@example.test');
+    await user.click(screen.getByRole('button', { name: 'Send reset link' }));
+
+    expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeTruthy();
+    const forgotCall = fetchMock.mock.calls.find(([u]) => String(u) === '/api/v1/auth/password/forgot') as [string, RequestInit];
+    expect(JSON.parse(String(forgotCall[1].body))).toEqual({ email: 'user@example.test' });
+    expect(screen.getByRole('link', { name: 'Back to sign in' }).getAttribute('href')).toBe('/login');
+  });
+
+  it('validates the email locally and surfaces 429 rate limits on forgot-password requests', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/config') {
+        return Response.json({ password_login: true, password_reset_email: true });
+      }
+      if (url === '/api/v1/auth/password/forgot') {
+        return Response.json({}, { status: 429 });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
     view('/reset-password');
+
+    const emailInput = await screen.findByLabelText('Email');
+    await user.type(emailInput, 'not-an-email');
+    await user.click(screen.getByRole('button', { name: 'Send reset link' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/valid email/);
+    expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/api/v1/auth/password/forgot')).toHaveLength(0);
+
+    await user.clear(emailInput);
+    await user.type(emailInput, 'member@example.test');
+    await user.click(screen.getByRole('button', { name: 'Send reset link' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Too many requests/);
+  });
+
+  it('explains the administrator-issued link when email delivery is disabled', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ password_login: true, password_reset_email: false })));
+    view('/reset-password');
+    expect(await screen.findByText(/Email password recovery is not configured/)).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Forgot your password?' })).toBeTruthy();
-    expect(screen.getByText(/does not email password resets/)).toBeTruthy();
     expect(screen.queryByLabelText('New password')).toBeNull();
     expect(screen.getByRole('link', { name: 'Back to sign in' }).getAttribute('href')).toBe('/login');
   });
 
-  it('ignores a malformed secret instead of showing the form', () => {
+  it('ignores a malformed secret instead of showing the form', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ password_login: true, password_reset_email: false })));
     view({ pathname: '/reset-password', hash: '#token=not-a-reset-token' });
+    expect(await screen.findByText(/Email password recovery is not configured/)).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Forgot your password?' })).toBeTruthy();
   });
 
@@ -77,8 +134,9 @@ describe('password reset page', () => {
   });
 
   it('transitions to the reset form when a valid token hash arrives on an already-open guide page', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ password_login: true, password_reset_email: false })));
     view('/reset-password');
-    expect(screen.getByRole('heading', { name: 'Forgot your password?' })).toBeTruthy();
+    expect(await screen.findByText(/Email password recovery is not configured/)).toBeTruthy();
     window.history.pushState(null, '', `/reset-password#token=${token}`);
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     expect(await screen.findByRole('heading', { name: 'Set a new password' })).toBeTruthy();

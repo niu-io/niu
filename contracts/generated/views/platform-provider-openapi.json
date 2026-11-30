@@ -13943,7 +13943,7 @@
           "Users and sessions"
         ],
         "summary": "Issue a one-time password reset link for a member",
-        "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. The secret is shown only in this response and only its digest is stored; give it to the member through a trusted channel as the `token` of the sign-in page's reset form. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
+        "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ \"send_email\": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
         "security": [
           {
             "bearerAuth": []
@@ -13961,9 +13961,26 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "send_email": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
-            "description": "Reset secret issued.",
+            "description": "Reset secret issued (and emailed when send_email was true).",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -13979,7 +13996,8 @@
                   "additionalProperties": false,
                   "required": [
                     "token",
-                    "expires_at_unix"
+                    "expires_at_unix",
+                    "emailed"
                   ],
                   "properties": {
                     "token": {
@@ -13989,11 +14007,17 @@
                     "expires_at_unix": {
                       "type": "integer",
                       "format": "int64"
+                    },
+                    "emailed": {
+                      "type": "boolean"
                     }
                   }
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid JSON body."
           },
           "401": {
             "description": "Missing, expired or revoked administrative session."
@@ -14008,10 +14032,10 @@
             "description": "The member has no password sign-in, was revoked, or shares an account identity across organizations."
           },
           "501": {
-            "description": "Password sign-in has not been configured."
+            "description": "Password sign-in or outbound email delivery has not been configured."
           },
           "503": {
-            "description": "Durable storage is unavailable."
+            "description": "Durable storage or outbound email delivery is unavailable."
           }
         },
         "x-niu-authority": {

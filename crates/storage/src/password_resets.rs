@@ -23,9 +23,10 @@ fn well_formed(token: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The one-time secret and its expiry; shown to the issuing administrator exactly once.
+/// The one-time secret, account email and expiry; shown or emailed once.
 pub struct IssuedPasswordReset {
     pub token: String,
+    pub email: String,
     pub expires_at_unix: i64,
 }
 
@@ -40,15 +41,15 @@ impl Store {
         let mut tx = self.begin_tx().await?;
         let (organization_id, project_id) =
             lock_operator_management_target(&mut tx, operator_id, actor).await?;
-        let configured: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE operator_id=$1)",
+        let email: Option<String> = sqlx::query_scalar(
+            "SELECT email FROM member_password_credentials WHERE operator_id=$1",
         )
         .bind(operator_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !configured {
+        let Some(email) = email else {
             return Err(StoreError::Conflict);
-        }
+        };
         let identity_id = crate::account_organization_creation::ensure_operator_identity_in_tx(
             &mut tx,
             operator_id,
@@ -120,8 +121,119 @@ impl Store {
         crate::commit_tx(tx).await?;
         Ok(IssuedPasswordReset {
             token,
+            email,
             expires_at_unix,
         })
+    }
+
+    /// Issue a self-service reset token for an active account matching `email`.
+    /// Unknown emails and revoked accounts return `Ok(None)` so callers cannot enumerate accounts.
+    pub async fn issue_self_service_password_reset(
+        &self,
+        email: &str,
+    ) -> Result<Option<IssuedPasswordReset>, StoreError> {
+        let Some(normalized) = crate::password_logins::email_address(email) else {
+            return Ok(None);
+        };
+        let mut tx = self.begin_tx().await?;
+        let cred_operator_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT operator_id FROM member_password_credentials WHERE email = $1 FOR UPDATE",
+        )
+        .bind(&normalized)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(cred_operator_id) = cred_operator_id else {
+            return Ok(None);
+        };
+        let identity_id: Uuid = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT identity_id FROM account_memberships WHERE operator_id = $1), $1)",
+        )
+        .bind(cred_operator_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let active_operator: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT o.id, o.organization_id, o.project_id \
+             FROM admin_operators o \
+             WHERE o.organization_id IS NOT NULL \
+               AND o.revoked_at IS NULL \
+               AND (o.id = $1 OR EXISTS (
+                   SELECT 1 FROM account_memberships m
+                   WHERE m.operator_id = o.id AND m.identity_id = $2
+               )) \
+             ORDER BY (o.id = $1) DESC, o.created_at, o.id \
+             LIMIT 1 \
+             FOR UPDATE",
+        )
+        .bind(cred_operator_id)
+        .bind(identity_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((actor_operator_id, organization_id, project_id)) = active_operator else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "DELETE FROM member_password_reset_tokens WHERE token_hash IN (
+                SELECT token_hash FROM member_password_reset_tokens
+                WHERE (used_at IS NOT NULL AND used_at < now() - interval '7 days')
+                   OR expires_at_unix < extract(epoch FROM now())::bigint - 604800
+                LIMIT 128 FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM member_password_reset_tokens WHERE operator_id = $1 AND used_at IS NULL",
+        )
+        .bind(cred_operator_id)
+        .execute(&mut *tx)
+        .await?;
+        let token = format!(
+            "{TOKEN_PREFIX}{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let digest = token_digest(&token);
+        let expires_at_unix: i64 = sqlx::query_scalar(
+            "INSERT INTO member_password_reset_tokens (token_hash, operator_id, expires_at_unix) \
+             VALUES ($1, $2, extract(epoch FROM now())::bigint + $3) RETURNING expires_at_unix",
+        )
+        .bind(digest.as_slice())
+        .bind(cred_operator_id)
+        .bind(PASSWORD_RESET_TTL_SECONDS)
+        .fetch_one(&mut *tx)
+        .await?;
+        insert_operator_audit_event(
+            &mut tx,
+            OperatorAuditActor::Operator(actor_operator_id),
+            "password_reset_issued",
+            actor_operator_id,
+            None,
+            OperatorScope {
+                organization_id,
+                project_id,
+            },
+        )
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(Some(IssuedPasswordReset {
+            token,
+            email: normalized,
+            expires_at_unix,
+        }))
+    }
+
+    /// Best-effort rollback for an unredeemed reset token when outbound email delivery fails.
+    pub async fn revoke_member_password_reset(&self, token: &str) -> Result<(), StoreError> {
+        if !well_formed(token) {
+            return Ok(());
+        }
+        let digest = token_digest(token);
+        sqlx::query(
+            "DELETE FROM member_password_reset_tokens WHERE token_hash = $1 AND used_at IS NULL",
+        )
+        .bind(digest.as_slice())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Consume a link and bind an already computed password hash. Unknown, expired, spent and
