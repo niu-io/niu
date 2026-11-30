@@ -1274,22 +1274,15 @@ function CommercialStatement({ token }: { token: string }) {
               <div className="table-wrap"><Table className="commercial-position-table" aria-label={uiT("Provider commercial positions")}>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>{uiT("Provider / model")}</TableHead>
-                    <TableHead className="text-right">{uiT("Net contribution")}</TableHead>
-                    <TableHead className="hidden md:table-cell">{uiT("Agreed offer quote")}</TableHead>
-                    <TableHead className="text-right">{uiT("Gross charges")}</TableHead>
+                    <TableHead>{uiT("Model", "模型")}</TableHead>
                     <TableHead className="text-right">{uiT("Net revenue")}</TableHead>
-                    <TableHead className="text-right">{uiT("Customer cash applied")}</TableHead>
-                    <TableHead className="text-right">{uiT("Customer unpaid credit")}</TableHead>
-                    <TableHead className="text-right">{uiT("Provider payable")}</TableHead>
-                    <TableHead className="text-right">{uiT("Recorded upstream cost")}</TableHead>
+                    <TableHead className="text-right">{uiT("Recorded payable", "已记录应付")}</TableHead>
+                    <TableHead className="text-right">{uiT("Net contribution", "净贡献")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {displayedRows.map(row => {
                     const priorRow = priorRowMap.get(`${row.supplier_id}:${row.model_alias}`);
-                    const rowCharge =
-                      row.customer_charge_nanos !== null ? BigInt(row.customer_charge_nanos) : null;
                     const rowNetRev =
                       row.net_customer_revenue_nanos !== null
                         ? BigInt(row.net_customer_revenue_nanos)
@@ -1298,35 +1291,17 @@ function CommercialStatement({ token }: { token: string }) {
                       priorRow?.net_customer_revenue_nanos != null
                         ? BigInt(priorRow.net_customer_revenue_nanos)
                         : null;
-                    const rowCashApplied =
-                      row.customer_cash_applied_nanos !== null
-                        ? BigInt(row.customer_cash_applied_nanos)
-                        : null;
-                    const rowUnpaidCredit =
-                      row.customer_outstanding_credit_nanos !== null
-                        ? BigInt(row.customer_outstanding_credit_nanos)
-                        : null;
                     const rowPayable =
                       row.earning_nanos !== null ? BigInt(row.earning_nanos) : null;
-                    const rowUpstreamCost =
-                      row.known_upstream_cost_subtotal_nanos !== null
-                        ? BigInt(row.known_upstream_cost_subtotal_nanos)
-                        : null;
                     const rowContrib =
                       row.net_contribution_nanos !== null
                         ? BigInt(row.net_contribution_nanos)
                         : null;
-                    const rowGifts =
-                      row.consumed_gift_allowance_nanos !== null
-                        ? BigInt(row.consumed_gift_allowance_nanos)
-                        : 0n;
-                    const rowRefunds =
-                      row.customer_refunds_nanos !== null ? BigInt(row.customer_refunds_nanos) : 0n;
                     const unresolved = BigInt(row.unresolved_attempts || '0');
 
                     return (
                       <TableRow key={row.supplier_id + ':' + row.model_alias + ':' + row.currency}>
-                        <TableCell data-label={uiT("Provider / model")} className="align-top whitespace-normal">
+                        <TableCell data-label={uiT("Model", "模型")} className="align-top whitespace-normal">
                           <div className="font-medium text-foreground">{row.model_alias}</div>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground mt-0.5">
                             <Link
@@ -1336,84 +1311,17 @@ function CommercialStatement({ token }: { token: string }) {
                               {row.supplier_name}
                             </Link>
                           </div>
-                        </TableCell>
-
-                        <TableCell data-label={uiT("Net contribution")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          {rowContrib !== null ? (
-                            <div>
-                              <div className="font-medium">
-                                <StatementMoney amount={rowContrib} currency={row.currency} />
-                              </div>
-                              <div className="text-xs text-muted-foreground">
-                                {formatMarginPercent(rowContrib, rowNetRev)}
-                              </div>
-                            </div>
-                          ) : unresolved > 0n ? (
-                            row.pending_attempts?.length && position ? <ReportRequests key={[position.from, position.until, row.currency, row.supplier_id, row.model_alias, token].join('|')}
-                              row={row} from={position.from} until={position.until} token={token} /> : <Badge variant="outline">{uiT("Pending (")}{unresolved.toString()} {uiT("unresolved)")}</Badge>
-                          ) : (
-                            <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
-                          )}
-                          {!!row.matched_request_examples?.length && position && (
-                            <ReportRequests matched row={row} from={position.from} until={position.until} token={token} />
-                          )}
-                        </TableCell>
-
-                        <TableCell data-label={uiT("Agreed offer quote")} className="align-top whitespace-normal hidden md:table-cell text-xs max-w-[240px]">
-                          {row.offers.length === 0 ? (
-                            <span className="text-muted-foreground">{uiT("No quote in")}{" "}{row.currency}</span>
-                          ) : (
-                            row.offers.map(offer => (
-                              <div
-                                key={offer.offer_id + ':' + offer.route_alias + ':' + offer.state}
-                                className="space-y-0.5"
-                              >
-                                <span className="text-muted-foreground">
-                                  {offer.rate_kind === 'text' ? (
-                                    uiF("In {0} · Out {1} / 1M", [
-                                      offer.prompt_rate == null ? '—' : formatRateMoney(offer.prompt_rate, row.currency),
-                                      offer.completion_rate == null ? '—' : formatRateMoney(offer.completion_rate, row.currency),
-                                    ])
-                                  ) : offer.media_rates.length === 0
-                                      ? uiT("Media rate")
-                                      : offer.media_rates
-                                          .map(
-                                            rate =>
-                                              `${rate.tariff.dimensions.resolution} · ${currencySymbol(rate.tariff.currency)}${formatUnits(
-                                                rate.tariff.amount_units,
-                                                rate.tariff.decimal_places,
-                                              )}`,
-                                          )
-                                          .join(', ')}
-                                </span>
-                              </div>
-                            ))
-                          )}
-                        </TableCell>
-
-                        <TableCell data-label={uiT("Gross charges")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          <div>
-                            {rowCharge === null ? (
-                              <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
-                            ) : (
-                              <StatementMoney amount={rowCharge} currency={row.currency} />
-                            )}
-                          </div>
-                          {(rowGifts > 0n || rowRefunds > 0n) && (
-                            <div className="text-xs text-muted-foreground">
-                              {rowGifts > 0n ? uiF("Gift -{0}", [formatStatementMoney(rowGifts, row.currency)]) : ''}
-                              {rowRefunds > 0n
-                                ? uiF(" Refund -{0}", [formatStatementMoney(rowRefunds, row.currency)])
-                                : ''}
-                            </div>
-                          )}
+                          {position && <div className="flex flex-wrap gap-x-3 print:hidden">
+                            {!!row.pending_attempts?.length && <ReportRequests row={row} from={position.from} until={position.until} token={token} />}
+                            {!!row.matched_request_examples?.length && <ReportRequests matched row={row} from={position.from} until={position.until} token={token} />}
+                          </div>}
                         </TableCell>
 
                         <TableCell data-label={uiT("Net revenue")} className="text-right align-top whitespace-nowrap tabular-nums">
                           <div>
                             {rowNetRev === null ? (
                               <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>
-                                {unresolved > 0n ? uiT("Pending") : '—'}
+                                {'—'}
                               </span>
                             ) : (
                               <StatementMoney amount={rowNetRev} currency={row.currency} />
@@ -1426,62 +1334,24 @@ function CommercialStatement({ token }: { token: string }) {
                           )}
                         </TableCell>
 
-                        <TableCell data-label={uiT("Customer cash applied")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          <div>
-                            {rowCashApplied === null ? (
-                              <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>
-                                {unresolved > 0n ? uiT("Pending") : '—'}
-                              </span>
-                            ) : (
-                              <StatementMoney amount={rowCashApplied} currency={row.currency} />
-                            )}
-                          </div>
+                        <TableCell data-label={uiT("Recorded payable", "已记录应付")} className="text-right align-top tabular-nums">
+                          {rowPayable === null ? '—' : <StatementMoney amount={rowPayable} currency={row.currency} />}
                         </TableCell>
-
-                        <TableCell data-label={uiT("Customer unpaid credit")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          <div>
-                            {rowUnpaidCredit === null ? (
-                              <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>
-                                {unresolved > 0n ? uiT("Pending") : '—'}
-                              </span>
-                            ) : (
-                              <StatementMoney amount={rowUnpaidCredit} currency={row.currency} />
-                            )}
-                          </div>
-                        </TableCell>
-
-                        <TableCell data-label={uiT("Provider payable")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          {rowPayable === null ? (
-                            <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
-                          ) : (
+                        <TableCell data-label={uiT("Net contribution")} className="text-right align-top whitespace-nowrap tabular-nums">
+                          {rowContrib !== null ? (
                             <div>
-                              <div><StatementMoney amount={rowPayable} currency={row.currency} /></div>
-                              <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                                <div>
-                                  {uiT("Settled")}{' '}
-                                  {row.settled_earning_nanos
-                                    ? formatStatementMoney(row.settled_earning_nanos, row.currency)
-                                    : formatStatementMoney(0n, row.currency)}
-                                </div>
-                                <div>
-                                  {uiT("Unpaid")}{' '}
-                                  {row.unsettled_earning_nanos
-                                    ? formatStatementMoney(row.unsettled_earning_nanos, row.currency)
-                                    : formatStatementMoney(0n, row.currency)}
-                                </div>
+                              <div className="font-medium">
+                                <StatementMoney amount={rowContrib} currency={row.currency} />
+                              </div>
+                              <div className="text-xs text-muted-foreground">
+                                {formatMarginPercent(rowContrib, rowNetRev)}
                               </div>
                             </div>
+                          ) : unresolved > 0n ? (
+                            <span>{uiT("Incomplete data", "数据不全")}</span>
+                          ) : (
+                            <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
                           )}
-                        </TableCell>
-
-                        <TableCell data-label={uiT("Recorded upstream cost")} className="text-right align-top whitespace-nowrap tabular-nums">
-                          <div>
-                            {rowUpstreamCost === null ? (
-                              <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
-                            ) : (
-                              <StatementMoney amount={rowUpstreamCost} currency={row.currency} />
-                            )}
-                          </div>
                         </TableCell>
 
                       </TableRow>
@@ -1558,13 +1428,6 @@ function StatementRow({
       </TableCell>
     </TableRow>
   );
-}
-
-function formatUnits(units: string, places: number) {
-  const amount = BigInt(units);
-  const scale = 10n ** BigInt(places);
-  const fraction = (amount % scale).toString().padStart(places, '0').replace(/0+$/, '');
-  return `${amount / scale}${fraction ? '.' + fraction : ''}`;
 }
 
 function formatInstant(value: string) {
