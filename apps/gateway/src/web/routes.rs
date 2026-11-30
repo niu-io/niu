@@ -932,6 +932,24 @@ fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
             .layer(middleware::from_fn(password_response_headers)),
     )
     .route(
+        "/api/v1/members/{operator}/password/reset",
+        axum::routing::post(crate::admin::passwords::issue_password_reset)
+            .layer(DefaultBodyLimit::max(1024))
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
+        "/api/v1/auth/password/forgot",
+        axum::routing::post(crate::admin::passwords::forgot_password)
+            .layer(DefaultBodyLimit::max(1024))
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
+        "/api/v1/auth/password/reset",
+        axum::routing::post(crate::admin::passwords::reset_password)
+            .layer(DefaultBodyLimit::max(4096))
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
         "/api/v1/setup/default-workspace",
         axum::routing::post(crate::admin::default_workspace),
     )

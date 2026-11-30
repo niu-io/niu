@@ -89,6 +89,12 @@ impl Store {
                         | "babelark"
                         | "qiniu"
                         | "deepseek"
+                        | "google"
+                        | "openai"
+                        | "anthropic"
+                        | "qwen"
+                        | "glm"
+                        | "volcengine"
                 )
             })
         {

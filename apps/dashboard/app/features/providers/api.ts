@@ -1,6 +1,6 @@
 import type { VideoSchema } from './video-schema';
 import type { CatalogMetadata } from '@/shell/dashboard-context';
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine';
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
   effective_type: ProviderIntegrationType;
@@ -8,9 +8,9 @@ export type ProviderIntegration = {
   revision: number;
 };
 export const integrationLabels: Record<ProviderIntegrationType, string> = {
-  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek',
+  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark',
 };
-export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'babelark', 'fastrouter'] as const;
+export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'babelark', 'fastrouter'] as const;
 export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[number];
 export const gatewayIntegrationTypes: ProviderIntegrationType[] = ['custom', 'newapi', 'litellm'];
 export function isBuiltinBrandIntegration(value: string | null | undefined): value is BuiltinBrandIntegrationType {

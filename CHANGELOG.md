@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-11-30
+
+### Accounts
+
+- Password recovery with Resend email delivery and administrator hand-off. Configure `NIU_RESEND_API_KEY` and `NIU_EMAIL_FROM` to let members request a one-time password reset email directly from **Forgot password?** (`/reset-password`, `POST /api/v1/auth/password/forgot`, always returning an identical `202` response so accounts cannot be enumerated), resend after a 60-second cooldown, and let owners and administrators choose **Send reset email** / **Resend reset email** or **Create reset link** on a member (`POST /api/v1/members/{operator}/password/reset`). Links are single use, expire after one hour, replace earlier unredeemed links, sign the member out everywhere on redemption, and record `password_reset_issued` and `password_changed` audit events. Deployments without outbound email configured fall back cleanly to the administrator hand-off guide and manual link generation.
+
+### Providers
+
+- Google AI Studio, OpenAI, Anthropic, Qwen (Alibaba Cloud Model Studio), GLM (Zhipu AI) and Volcengine Ark are prepared Provider presets pointing at their official endpoints. Add an API key from Admin → Providers to import and call their models over each service's documented protocol. These services publish prices only on web pages, so Niu never infers them: enter purchase rates manually. Qwen and GLM default to their mainland endpoints; edit the API base URL for international accounts.
+
 ## [0.4.2] - 2026-11-28
 
 ### Pricing and margins

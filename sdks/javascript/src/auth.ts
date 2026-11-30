@@ -106,6 +106,35 @@ export class NiuAuthClient {
     }, options) as Promise<MemberSignIn>;
   }
 
+  /**
+   * Request a one-time password reset email when transactional email delivery is configured.
+   * Returns `{ status: 'accepted' }` without revealing whether the address exists.
+   */
+  requestPasswordReset(input: { email: string }, options: RequestOptions = {}): Promise<{ status: 'accepted' }> {
+    if (typeof input.email !== 'string' || !input.email.trim() || new TextEncoder().encode(input.email).length > 254) {
+      throw new TypeError('A bounded email address is required');
+    }
+    return this.#request('/auth/password/forgot', {
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ email: input.email }),
+    }, options) as Promise<{ status: 'accepted' }>;
+  }
+
+  /**
+   * Redeem a one-time reset secret issued by an administrator or owner. Revokes every session of
+   * the member; sign in again afterwards. Invalid, expired and spent secrets return the same 400.
+   */
+  resetPassword(input: { token: string; password: string }, options: RequestOptions = {}): Promise<{ sign_in_required: true }> {
+    if (typeof input.token !== 'string' || !/^niu_reset_[0-9a-f]{64}$/.test(input.token)
+      || typeof input.password !== 'string' || [...input.password].length < 8 || new TextEncoder().encode(input.password).length > 1024) {
+      throw new TypeError('A reset token is required; the new password needs at least 8 characters and at most 1024 bytes');
+    }
+    return this.#request('/auth/password/reset', {
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ token: input.token, password: input.password }),
+    }, options) as Promise<{ sign_in_required: true }>;
+  }
+
   signOut(token: string, options: RequestOptions = {}): Promise<void> {
     if (typeof token !== 'string' || !token.length || token.length > 256 || /\s/.test(token)) {
       throw new TypeError('A bounded member bearer session is required');

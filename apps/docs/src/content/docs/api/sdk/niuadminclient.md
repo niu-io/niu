@@ -217,6 +217,19 @@ setMemberPassword(operatorId: string, input: MemberPasswordInput, options?: Requ
 }>;
 ```
 
+### issueMemberPasswordReset
+
+```typescript
+/** Issue a single-use, one-hour password reset secret. Set `sendEmail: true` to email the link directly when email delivery is configured. */
+issueMemberPasswordReset(operatorId: string, options?: RequestOptions & {
+    sendEmail?: boolean;
+}): Promise<{
+    token: string;
+    expires_at_unix: number;
+    emailed: boolean;
+}>;
+```
+
 ### updateOperatorRole
 
 ```typescript

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu annotated handler operations",
-    "version": "0.4.2"
+    "version": "0.4.3"
   },
   "paths": {
     "/api/v1/auth/agents": {
@@ -5210,6 +5210,7 @@
                         "password_login",
                         "browser_token_login",
                         "demo_login",
+                        "password_reset_email",
                         "setup_required",
                         "registration_mode",
                         "branding",
@@ -5225,6 +5226,9 @@
                           "type": "boolean"
                         },
                         "demo_login": {
+                          "type": "boolean"
+                        },
+                        "password_reset_email": {
                           "type": "boolean"
                         },
                         "setup_required": {
@@ -5397,6 +5401,288 @@
           },
           "501": {
             "description": "Password authentication is not configured."
+          }
+        }
+      }
+    },
+    "/api/v1/members/{operator}/password/reset": {
+      "post": {
+        "operationId": "issueMemberPasswordReset",
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Issue a one-time password reset link for a member",
+        "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ \"send_email\": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operator",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "send_email": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Reset secret issued (and emailed when send_email was true).",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "token",
+                    "expires_at_unix",
+                    "emailed"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "writeOnly": true
+                    },
+                    "expires_at_unix": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "emailed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON body."
+          },
+          "401": {
+            "description": "Missing, expired or revoked administrative session."
+          },
+          "403": {
+            "description": "Role or supplied Origin is not permitted."
+          },
+          "404": {
+            "description": "Member is outside the caller's scope."
+          },
+          "409": {
+            "description": "The member has no password sign-in, was revoked, or shares an account identity across organizations."
+          },
+          "501": {
+            "description": "Password sign-in or outbound email delivery has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or outbound email delivery is unavailable."
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password/forgot": {
+      "post": {
+        "operationId": "requestPasswordReset",
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Request a one-time password reset email",
+        "description": "Public. Available when password authentication and transactional email delivery are configured. Accepts an email address and, if an active password-enabled member matches, emails a single-use reset link valid for one hour (replacing any earlier unredeemed link). Unknown and revoked addresses return the exact same 202 response so accounts cannot be enumerated. Attempts share the sign-in admission limits. Responses are not cached.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Request accepted; an email is sent if an active matching account exists.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "accepted"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email address or malformed request body."
+          },
+          "403": {
+            "description": "Browser Origin is not permitted."
+          },
+          "429": {
+            "description": "Sign-in admission limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "const": "60"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Password sign-in or outbound email delivery has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or outbound email delivery is unavailable."
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password/reset": {
+      "post": {
+        "operationId": "resetPassword",
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Set a new password with a one-time reset link",
+        "description": "Public. Redeems the single-use secret issued by an administrator or owner, saves the new password and signs the member out of every session; no session is created, so sign in again afterwards. Unknown, malformed, expired and already used secrets return the same 400. Attempts share the sign-in admission limits. Passwords must contain at least 8 characters and at most 1024 bytes. Responses are not cached.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "token",
+                  "password"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "writeOnly": true
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 1024,
+                    "writeOnly": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password saved; every session of the member was revoked.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sign_in_required"
+                  ],
+                  "properties": {
+                    "sign_in_required": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, password policy failure, or the reset link is invalid or expired."
+          },
+          "403": {
+            "description": "Browser Origin is not permitted."
+          },
+          "429": {
+            "description": "Sign-in admission limit or bounded password-worker capacity reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "const": "60"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Password sign-in has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or credential processing is unavailable."
           }
         }
       }
@@ -24422,6 +24708,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -24436,6 +24728,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -24534,6 +24832,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -24548,6 +24852,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -24613,6 +24923,12 @@
                       "babelark",
                       "qiniu",
                       "deepseek",
+                      "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom"
                     ]
                   },
@@ -24683,6 +24999,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -24697,6 +25019,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -24795,6 +25123,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -24809,6 +25143,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -24877,6 +25217,12 @@
                       "babelark",
                       "qiniu",
                       "deepseek",
+                      "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom",
                       null
                     ]

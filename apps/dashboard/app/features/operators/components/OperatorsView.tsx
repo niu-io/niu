@@ -34,7 +34,8 @@ import InviteMemberForm from './InviteMemberForm';
 import OperatorDirectory from './OperatorDirectory';
 import OperatorDetails from './OperatorDetails';
 import PendingInvitations from './PendingInvitations';
-import type { ConfirmTarget, CredentialView } from './operator-types';
+import type { ConfirmTarget, CredentialView, ResetLinkView } from './operator-types';
+import { loadAuthConfig } from '@/lib/auth-config';
 
 type OperatorsViewProps = { token: string; session: AdminSession; refreshWorkspace?: () => Promise<void>; initialOrganization?: string; initialWorkspace?: string };
 
@@ -79,7 +80,22 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
   const [issuedInvitation, setIssuedInvitation] = useState<CreatedMemberInvitation | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [credential, setCredential] = useState<CredentialView | null>(null);
+  const [resetLink, setResetLink] = useState<ResetLinkView | null>(null);
+  const [emailResetEnabled, setEmailResetEnabled] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>(null);
+
+  useEffect(() => {
+    if (!canManage) return;
+    const controller = new AbortController();
+    void loadAuthConfig({ signal: controller.signal })
+      .then(config => {
+        if (!controller.signal.aborted) setEmailResetEnabled(Boolean(config.password_reset_email));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEmailResetEnabled(false);
+      });
+    return () => controller.abort();
+  }, [canManage]);
   const auditRevision = useRef(0);
   const auditController = useRef<AbortController | null>(null);
   const auditContext = useRef({ operatorId: selectedOperatorId, organization, project, token, actor: session.kind + ':' + (session.operator?.id ?? '') });
@@ -113,7 +129,7 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
     if (busy) return;
     const trigger = returnTrigger.current ?? (createOpen ? createButtonRef.current : detailTriggerRef.current);
     setOpenedRoleContext(''); setRoleRefreshError(''); setSelectedOperatorId('');
-    setCredential(null); setConfirmTarget(null); setRevokeTarget(null);
+    setCredential(null); setResetLink(null); setConfirmTarget(null); setRevokeTarget(null);
     setIssuedInvitation(null); setCreateOpen(false); setCancelInvitation(null);
     setError('');
     requestAnimationFrame(() => { (trigger?.isConnected ? trigger : createButtonRef.current)?.focus(); });
@@ -482,12 +498,39 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
     });
   }
 
+  function onIssuePasswordReset(sendEmail = false) {
+    if (!selectedOperator) return;
+    const operatorId = selectedOperator.id;
+    void perform(async () => {
+      const result = await request<{ token: string; expires_at_unix: number; emailed?: boolean }>(
+        token,
+        `/api/v1/members/${operatorId}/password/reset`,
+        'POST',
+        sendEmail ? { send_email: true } : undefined,
+      ).catch(reason => {
+        if (reason instanceof AdminRequestError && reason.status === 409) {
+          throw new Error(uiT('This member has no password sign-in yet, or their account is shared with other organizations. Set an initial password during customer setup instead.', '该成员尚未启用密码登录，或其账户由多个组织共用。请在客户设置中为其设置初始密码。'));
+        }
+        throw reason;
+      });
+      // The secret travels in the URL fragment so it never reaches server logs or Referer headers.
+      setResetLink({
+        operatorId,
+        url: `${window.location.origin}/reset-password#token=${result.token}`,
+        expires_at_unix: result.expires_at_unix,
+        emailed: Boolean(result.emailed),
+      });
+      await loadAudit(operatorId);
+    });
+  }
+
   function onRevokeOperator(operator: Operator) {
     void perform(async () => {
       await request<void>(token, '/api/v1/members/' + operator.id, 'DELETE');
       setOperators(previous => previous.map(item => item.id === operator.id ? { ...item, revoked: true } : item));
       setSessions(previous => previous.map(item => ({ ...item, revoked: true })));
       if (credential?.operatorId === operator.id) setCredential(null);
+      if (resetLink?.operatorId === operator.id) setResetLink(null);
       setConfirmTarget(null);
       setRevokeTarget(null);
       await loadAudit(operator.id);
@@ -555,8 +598,12 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
         hasMoreEvents={Boolean(auditCursor)}
         busy={busy}
         credential={credential}
+        resetLink={resetLink}
+        emailResetEnabled={emailResetEnabled}
         confirmTarget={confirmTarget}
         onDismissCredential={() => setCredential(null)}
+        onIssuePasswordReset={onIssuePasswordReset}
+        onDismissResetLink={() => setResetLink(null)}
         onIssueSession={onIssueSession}
         onConfirm={setConfirmTarget}
         onRevokeSession={sessionId => {

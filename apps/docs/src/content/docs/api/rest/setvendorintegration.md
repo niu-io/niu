@@ -77,6 +77,12 @@ Location: **path**. **Required.**
         "babelark",
         "qiniu",
         "deepseek",
+        "google",
+        "openai",
+        "anthropic",
+        "qwen",
+        "glm",
+        "volcengine",
         "custom",
         null
       ]
@@ -128,6 +134,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             null
           ]
@@ -142,6 +154,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom"
           ]
         },

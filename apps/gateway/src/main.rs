@@ -11,6 +11,7 @@ mod config;
 mod currency;
 mod customer_response;
 mod customer_units;
+mod email;
 mod encryption_check;
 mod encryption_rotation;
 mod enterprise;

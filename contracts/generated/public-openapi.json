@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Gateway API",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session or explicit delegated workspace capability stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` field names refer to workspaces.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units;\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -18333,6 +18333,7 @@
                         "password_login",
                         "browser_token_login",
                         "demo_login",
+                        "password_reset_email",
                         "setup_required",
                         "registration_mode",
                         "branding",
@@ -18348,6 +18349,9 @@
                           "type": "boolean"
                         },
                         "demo_login": {
+                          "type": "boolean"
+                        },
+                        "password_reset_email": {
                           "type": "boolean"
                         },
                         "setup_required": {
@@ -19039,6 +19043,200 @@
         "tags": [
           "Authentication"
         ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/api/v1/auth/password/forgot": {
+      "post": {
+        "operationId": "requestPasswordReset",
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Request a one-time password reset email",
+        "description": "Public. Available when password authentication and transactional email delivery are configured. Accepts an email address and, if an active password-enabled member matches, emails a single-use reset link valid for one hour (replacing any earlier unredeemed link). Unknown and revoked addresses return the exact same 202 response so accounts cannot be enumerated. Attempts share the sign-in admission limits. Responses are not cached.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Request accepted; an email is sent if an active matching account exists.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "accepted"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email address or malformed request body."
+          },
+          "403": {
+            "description": "Browser Origin is not permitted."
+          },
+          "429": {
+            "description": "Sign-in admission limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "const": "60"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Password sign-in or outbound email delivery has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or outbound email delivery is unavailable."
+          }
+        },
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/api/v1/auth/password/reset": {
+      "post": {
+        "operationId": "resetPassword",
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Set a new password with a one-time reset link",
+        "description": "Public. Redeems the single-use secret issued by an administrator or owner, saves the new password and signs the member out of every session; no session is created, so sign in again afterwards. Unknown, malformed, expired and already used secrets return the same 400. Attempts share the sign-in admission limits. Passwords must contain at least 8 characters and at most 1024 bytes. Responses are not cached.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "token",
+                  "password"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "writeOnly": true
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 1024,
+                    "writeOnly": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password saved; every session of the member was revoked.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sign_in_required"
+                  ],
+                  "properties": {
+                    "sign_in_required": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, password policy failure, or the reset link is invalid or expired."
+          },
+          "403": {
+            "description": "Browser Origin is not permitted."
+          },
+          "429": {
+            "description": "Sign-in admission limit or bounded password-worker capacity reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "const": "60"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Password sign-in has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or credential processing is unavailable."
+          }
+        },
         "x-niu-authority": {
           "audience": "public",
           "principals": [

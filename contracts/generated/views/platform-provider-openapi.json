@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Platform & Provider Administration API",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session,\nplatform authority, explicit delegated workspace capability or Provider membership stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` path segments refer to workspaces; legacy `provider` paths refer to Providers.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units; Provider purchase rates and customer charges are separate.\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -4308,6 +4308,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4322,6 +4328,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4433,6 +4445,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4447,6 +4465,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4512,6 +4536,12 @@
                       "babelark",
                       "qiniu",
                       "deepseek",
+                      "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom"
                     ]
                   },
@@ -4595,6 +4625,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4609,6 +4645,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4719,6 +4761,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom",
                             null
                           ]
@@ -4733,6 +4781,12 @@
                             "babelark",
                             "qiniu",
                             "deepseek",
+                            "google",
+                            "openai",
+                            "anthropic",
+                            "qwen",
+                            "glm",
+                            "volcengine",
                             "custom"
                           ]
                         },
@@ -4801,6 +4855,12 @@
                       "babelark",
                       "qiniu",
                       "deepseek",
+                      "google",
+                      "openai",
+                      "anthropic",
+                      "qwen",
+                      "glm",
+                      "volcengine",
                       "custom",
                       null
                     ]
@@ -13865,6 +13925,119 @@
         "tags": [
           "Users and sessions"
         ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/members/{operator}/password/reset": {
+      "post": {
+        "operationId": "issueMemberPasswordReset",
+        "tags": [
+          "Users and sessions"
+        ],
+        "summary": "Issue a one-time password reset link for a member",
+        "description": "Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ \"send_email\": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operator",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "send_email": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Reset secret issued (and emailed when send_email was true).",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "token",
+                    "expires_at_unix",
+                    "emailed"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "writeOnly": true
+                    },
+                    "expires_at_unix": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "emailed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON body."
+          },
+          "401": {
+            "description": "Missing, expired or revoked administrative session."
+          },
+          "403": {
+            "description": "Role or supplied Origin is not permitted."
+          },
+          "404": {
+            "description": "Member is outside the caller's scope."
+          },
+          "409": {
+            "description": "The member has no password sign-in, was revoked, or shares an account identity across organizations."
+          },
+          "501": {
+            "description": "Password sign-in or outbound email delivery has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or outbound email delivery is unavailable."
+          }
+        },
         "x-niu-authority": {
           "audience": "platform",
           "principals": [
@@ -25958,7 +26131,8 @@
               "operator_revoked",
               "password_changed",
               "password_login_succeeded",
-              "role_changed"
+              "role_changed",
+              "password_reset_issued"
             ]
           },
           "actor_kind": {

@@ -40,6 +40,7 @@ export default [
       route('connect', 'features/connect/page.tsx', { id: 'connect' }),
       route('login', 'features/login/page.tsx', { id: 'login' }),
       route('register', 'features/login/register-page.tsx', { id: 'register' }),
+      route('reset-password', 'features/login/reset-page.tsx', { id: 'reset-password' }),
       route('setup', 'features/login/setup-page.tsx', { id: 'setup' }),
       route('invite/:token', 'features/invitations/accept-page.tsx', { id: 'invite' }),
       redirectRoute('legacy-providers', 'providers'),

@@ -44,6 +44,35 @@ signIn(input: {
 }, options?: RequestOptions): Promise<MemberSignIn>;
 ```
 
+### requestPasswordReset
+
+```typescript
+/**
+ * Request a one-time password reset email when transactional email delivery is configured.
+ * Returns `{ status: 'accepted' }` without revealing whether the address exists.
+ */
+requestPasswordReset(input: {
+    email: string;
+}, options?: RequestOptions): Promise<{
+    status: 'accepted';
+}>;
+```
+
+### resetPassword
+
+```typescript
+/**
+ * Redeem a one-time reset secret issued by an administrator or owner. Revokes every session of
+ * the member; sign in again afterwards. Invalid, expired and spent secrets return the same 400.
+ */
+resetPassword(input: {
+    token: string;
+    password: string;
+}, options?: RequestOptions): Promise<{
+    sign_in_required: true;
+}>;
+```
+
 ### signOut
 
 ```typescript

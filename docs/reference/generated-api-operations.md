@@ -5412,6 +5412,7 @@ Content type: `application/json`.
         "password_login",
         "browser_token_login",
         "demo_login",
+        "password_reset_email",
         "setup_required",
         "registration_mode",
         "branding",
@@ -5427,6 +5428,9 @@ Content type: `application/json`.
           "type": "boolean"
         },
         "demo_login": {
+          "type": "boolean"
+        },
+        "password_reset_email": {
           "type": "boolean"
         },
         "setup_required": {
@@ -5597,6 +5601,286 @@ HTTP 409: Initial administrator setup has already been completed or the email is
 HTTP 429: Setup admission limit reached.
 
 HTTP 501: Password authentication is not configured.
+
+## Issue a one-time password reset link for a member
+
+`POST /api/v1/members/{operator}/password/reset`
+
+Requires installation administration or an owner permitted to manage the target member's scope. The member must already have password sign-in; otherwise set an initial password instead. Returns a single-use secret that expires in one hour and replaces any earlier unredeemed link for the member. Pass `{ "send_email": true }` when transactional email delivery is configured to email the reset link directly to the member's saved email address. Redeeming it signs the member out everywhere. Issuance is recorded as password_reset_issued in the member's access activity. Responses are not cached.
+
+Implementation: `implemented`. Operation: `issueMemberPasswordReset`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`operator` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Optional.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "send_email": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 201: Reset secret issued (and emailed when send_email was true).
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "token",
+    "expires_at_unix",
+    "emailed"
+  ],
+  "properties": {
+    "token": {
+      "type": "string",
+      "writeOnly": true
+    },
+    "expires_at_unix": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "emailed": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid JSON body.
+
+HTTP 401: Missing, expired or revoked administrative session.
+
+HTTP 403: Role or supplied Origin is not permitted.
+
+HTTP 404: Member is outside the caller's scope.
+
+HTTP 409: The member has no password sign-in, was revoked, or shares an account identity across organizations.
+
+HTTP 501: Password sign-in or outbound email delivery has not been configured.
+
+HTTP 503: Durable storage or outbound email delivery is unavailable.
+
+## Request a one-time password reset email
+
+`POST /api/v1/auth/password/forgot`
+
+Public. Available when password authentication and transactional email delivery are configured. Accepts an email address and, if an active password-enabled member matches, emails a single-use reset link valid for one hour (replacing any earlier unredeemed link). Unknown and revoked addresses return the exact same 202 response so accounts cannot be enumerated. Attempts share the sign-in admission limits. Responses are not cached.
+
+Implementation: `implemented`. Operation: `requestPasswordReset`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "email"
+  ],
+  "properties": {
+    "email": {
+      "type": "string",
+      "maxLength": 254
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 202: Request accepted; an email is sent if an active matching account exists.
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "accepted"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid email address or malformed request body.
+
+HTTP 403: Browser Origin is not permitted.
+
+HTTP 429: Sign-in admission limit reached.
+
+Response header: `Retry-After`.
+
+```json
+{
+  "type": "string",
+  "const": "60"
+}
+```
+
+HTTP 501: Password sign-in or outbound email delivery has not been configured.
+
+HTTP 503: Durable storage or outbound email delivery is unavailable.
+
+## Set a new password with a one-time reset link
+
+`POST /api/v1/auth/password/reset`
+
+Public. Redeems the single-use secret issued by an administrator or owner, saves the new password and signs the member out of every session; no session is created, so sign in again afterwards. Unknown, malformed, expired and already used secrets return the same 400. Attempts share the sign-in admission limits. Passwords must contain at least 8 characters and at most 1024 bytes. Responses are not cached.
+
+Implementation: `implemented`. Operation: `resetPassword`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "token",
+    "password"
+  ],
+  "properties": {
+    "token": {
+      "type": "string",
+      "maxLength": 128,
+      "writeOnly": true
+    },
+    "password": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 1024,
+      "writeOnly": true
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Password saved; every session of the member was revoked.
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sign_in_required"
+  ],
+  "properties": {
+    "sign_in_required": {
+      "type": "boolean",
+      "const": true
+    }
+  }
+}
+```
+
+HTTP 400: Invalid request, password policy failure, or the reset link is invalid or expired.
+
+HTTP 403: Browser Origin is not permitted.
+
+HTTP 429: Sign-in admission limit or bounded password-worker capacity reached.
+
+Response header: `Retry-After`.
+
+```json
+{
+  "type": "string",
+  "const": "60"
+}
+```
+
+HTTP 501: Password sign-in has not been configured.
+
+HTTP 503: Durable storage or credential processing is unavailable.
 
 ## List platform operation audit logs
 
@@ -25316,6 +25600,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             null
           ]
@@ -25330,6 +25620,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom"
           ]
         },
@@ -25420,6 +25716,12 @@ Content type: `application/json`.
         "babelark",
         "qiniu",
         "deepseek",
+        "google",
+        "openai",
+        "anthropic",
+        "qwen",
+        "glm",
+        "volcengine",
         "custom"
       ]
     },
@@ -25468,6 +25770,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             null
           ]
@@ -25482,6 +25790,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom"
           ]
         },
@@ -25583,6 +25897,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             null
           ]
@@ -25597,6 +25917,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom"
           ]
         },
@@ -25690,6 +26016,12 @@ Content type: `application/json`.
         "babelark",
         "qiniu",
         "deepseek",
+        "google",
+        "openai",
+        "anthropic",
+        "qwen",
+        "glm",
+        "volcengine",
         "custom",
         null
       ]
@@ -25739,6 +26071,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom",
             null
           ]
@@ -25753,6 +26091,12 @@ Content type: `application/json`.
             "babelark",
             "qiniu",
             "deepseek",
+            "google",
+            "openai",
+            "anthropic",
+            "qwen",
+            "glm",
+            "volcengine",
             "custom"
           ]
         },

@@ -122,7 +122,8 @@ Content type: `application/json`.
               "operator_revoked",
               "password_changed",
               "password_login_succeeded",
-              "role_changed"
+              "role_changed",
+              "password_reset_issued"
             ]
           },
           "actor_kind": {

@@ -20,7 +20,7 @@ Set `NIU_VENDOR_ENCRYPTION_KEY` in the deployment secret store before saving cre
 
 ## Connect model supply
 
-1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint.
+1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**, **Google AI Studio**, **OpenAI**, **Anthropic**, **Qwen**, **GLM**, **Volcengine Ark**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint.
 2. For a prepared preset, enter your upstream API key and click **Connect and import models** to create the Provider, save the encrypted credential, verify the upstream catalog, and import discovered model routes in one step. Or open an existing Provider's **API keys** section to add a credential manually.
 3. Configure or review the upstream models exposed by that credential and the public model aliases you intend to offer. Select only capabilities supported by the actual model and adapter.
 4. Check the connection and inspect its result. Saving a credential or seeing a model in a catalog does not establish successful generation.
@@ -77,7 +77,7 @@ Niu 支持通过 `NIU_OPERATING_MODE` 配置两种安装实例运行模式：
 
 ## 连接模型供应
 
-1. 打开**管理后台 → 模型供应商**（**Admin → Providers**）并点击**新建模型供应商**（**New Provider**）。选择预设模板（**OpenRouter**、**FastRouter**、**BabelArk**、**Qiniu**、**DeepSeek**），或选择 **Custom** 配置任意 OpenAI 兼容、Anthropic Messages、New API 或 LiteLLM 端点。
+1. 打开**管理后台 → 模型供应商**（**Admin → Providers**）并点击**新建模型供应商**（**New Provider**）。选择预设模板（**OpenRouter**、**FastRouter**、**BabelArk**、**Qiniu**、**DeepSeek**、**Google AI Studio**、**OpenAI**、**Anthropic**、**Qwen**、**GLM**、**Volcengine Ark**），或选择 **Custom** 配置任意 OpenAI 兼容、Anthropic Messages、New API 或 LiteLLM 端点。
 2. 使用预设模板时，输入上游 API 密钥并点击**连接并导入模型**（**Connect and import models**），即可一步完成创建模型供应商、加密保存凭证、校验上游目录并导入所发现的模型路由；您也可以打开现有模型供应商的 **API 密钥**（**API keys**）部分手动添加凭证。
 3. 配置或核对该凭证所暴露的上游模型，以及您计划公开提供的模型别名。请仅勾选实际模型和适配器确实支持的能力。
 4. 执行连接检查并查看检查结果。保存凭证或在目录中看到某个模型，并不代表模型生成调用一定能够成功。
