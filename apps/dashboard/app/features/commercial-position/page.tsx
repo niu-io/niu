@@ -4,7 +4,8 @@ import { MetricStripSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, peekQuery } from '@/lib/query-cache';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useLocale } from '@/shell/ui-locale';
-import { workspacePathSegment } from '@/shell/workspace-route';
+import { requestOutcomeLabel } from '@/lib/request-status';
+import type { GatewayRequest } from '@/features/executions/components/GatewayRequestDetailSheet';
 import { providerPathSegment } from '@/shell/provider-route';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -53,12 +54,43 @@ async function fetchPeriodBundle(
   return { position, summary };
 }
 
+function ReportRequestDetail({ token, workspace, attempt }: {
+  token: string; workspace: string; attempt: string;
+}) {
+  const { t } = useLocale();
+  const [record, setRecord] = useState<GatewayRequest>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError('');
+    request<{data: GatewayRequest}>(token, `/api/v1/workspaces/${encodeURIComponent(workspace)}/requests/${encodeURIComponent(attempt)}`, 'GET', undefined, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setRecord(result.data); })
+      .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : t('Could not load request', '请求加载失败')); });
+    return () => controller.abort();
+  }, [token, workspace, attempt, retry, t]);
+  if (error) return <Alert variant="destructive"><AlertDescription>{error}
+    <Button variant="link" onClick={() => setRetry(value => value + 1)}>{t('Retry')}</Button>
+  </AlertDescription></Alert>;
+  if (!record) return <TableSkeleton label={t("Loading request", "正在加载请求")} columns={2} rows={2} />;
+  const fields = [
+    [t('Execution', '执行结果'), requestOutcomeLabel(record)],
+    [t('Customer charge', '客户扣费'), record.customer_charge_nanos != null && record.customer_charge_currency
+      ? formatFinancialMoney(record.customer_charge_nanos, record.customer_charge_currency) : t('Unrecorded', '未记录')],
+    [t('Input tokens', '输入 Token'), record.prompt_tokens ?? '—'],
+    [t('Output tokens', '输出 Token'), record.completion_tokens ?? '—'],
+  ];
+  return <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 py-2 text-sm">{fields.map(([label, value]) =>
+    <div className="contents" key={label}><dt className="text-muted-foreground">{label}</dt><dd>{value}</dd></div>
+  )}</dl>;
+}
+
 function ReportRequests({ row, from, until, token, matched = false }: {
   matched?: boolean;
   row: CommercialPositionRow; from: string; until: string; token: string;
 }) {
   const { t: uiT } = useLocale();
-  const { workspaces } = useDashboardContext();
+  const [expanded, setExpanded] = useState<string | null>(null);
   const field = matched ? 'matched_request_examples' : 'pending_attempts';
   const first = row[field] ?? [];
   const [rest, setRest] = useState<Array<(typeof first)[number]>>([]);
@@ -91,6 +123,7 @@ function ReportRequests({ row, from, until, token, matched = false }: {
   }
   const hasMore = !finished && BigInt(attempts.length) < BigInt(matched ? row.matched_attempts : row.unresolved_attempts);
   return <Sheet onOpenChange={open => {
+    if (!open) setExpanded(null);
     if (open && hasMore && rest.length === 0 && !error) void more();
   }}>
     <SheetTrigger asChild><Button variant="link" size="sm">{matched ? `${uiT("Matched requests", "已匹配请求")} (${row.matched_attempts})` : `${uiT("Pending (")}${row.unresolved_attempts} ${uiT("unresolved)")}`}</Button></SheetTrigger>
@@ -101,13 +134,14 @@ function ReportRequests({ row, from, until, token, matched = false }: {
       </SheetHeader>
       <div className="space-y-4 px-4 pb-4">
         <ul className="divide-y">{attempts.map(attempt => {
-          const workspace = workspaces?.find(item => item.id === attempt.workspace_id);
           const reference = attempt.reference || attempt.attempt;
           return <li className="space-y-1 py-3" key={attempt.attempt}>
-            {workspace ? <Link className="break-all text-sm font-medium underline underline-offset-4"
-              to={`/workspaces/${encodeURIComponent(workspacePathSegment(workspace, workspaces))}/executions#gateway-attempt-${encodeURIComponent(reference)}`}>
+            {attempt.workspace_id ? <Button variant="link" size="sm" className="h-auto max-w-full break-all p-0" aria-expanded={expanded === attempt.attempt}
+              onClick={() => setExpanded(current => current === attempt.attempt ? null : attempt.attempt)}>
               {reference}
-            </Link> : <code className="break-all text-xs">{reference}</code>}
+            </Button> : <span>{reference}</span>}
+            {attempt.workspace_id && expanded === attempt.attempt && <ReportRequestDetail key={attempt.attempt} token={token}
+              workspace={attempt.workspace_id} attempt={attempt.attempt} />}
             {'execution' in attempt && <p className="text-sm">{[
               attempt.execution !== 'confirmed_completed' && uiT("Execution unconfirmed", "执行结果未确认"),
               attempt.usage_confidence !== 'provider_reported' && uiT("Usage unconfirmed", "用量未确认"),

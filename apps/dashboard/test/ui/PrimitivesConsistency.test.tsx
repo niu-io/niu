@@ -679,3 +679,9 @@ it('keeps routing ranges with advanced controls and starts with the rule name', 
   expect(editor.indexOf('id="pool-name"')).toBeLessThan(editor.indexOf('aria-expanded={advancedPool}'));
   expect(editor).toMatch(/\{advancedPool && <p[^>]*>\s*\{t\(\s*'Higher priority/);
 });
+
+it('keeps financial request inspection inside the admin report', () => {
+  const report = readFileSync(resolve('app/features/commercial-position/page.tsx'), 'utf8');
+  expect(report).not.toContain('/executions#gateway-attempt');
+  expect(report).toContain('aria-expanded={expanded === attempt.attempt}');
+});
