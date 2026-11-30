@@ -134,7 +134,7 @@ function GlobalActivity({token, models, organizationId}: {token: string; models:
   const location = useLocation(), navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const selectedId = params.get('workspace') ?? '';
-  const section = location.pathname === '/account/logs' ? 'logs' : 'overview';
+  const section = location.pathname.replace(/\/$/, '') === '/account/logs' ? 'logs' : 'overview';
   const pendingOnly = section === 'logs' && params.get('settlement') === 'pending';
   const pageQuery = pendingOnly ? 'limit=100&pending_settlement=true' : 'limit=100';
   const navigationType = useNavigationType();

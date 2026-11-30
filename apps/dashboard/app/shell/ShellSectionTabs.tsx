@@ -35,6 +35,7 @@ export default function ShellSectionTabs({ context }: {
   let preserveSearch = false;
 
   if (location.pathname.startsWith('/account')) {
+    selected = location.pathname.replace(/\/$/, '');
     label = t('Organization', '组织');
     entries = [
       { path: '/account/organization', label: t('Overview', '概览') },
