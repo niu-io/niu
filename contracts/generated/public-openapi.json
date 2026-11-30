@@ -18333,6 +18333,7 @@
                         "password_login",
                         "browser_token_login",
                         "demo_login",
+                        "password_reset_email",
                         "setup_required",
                         "registration_mode",
                         "branding",
@@ -18348,6 +18349,9 @@
                           "type": "boolean"
                         },
                         "demo_login": {
+                          "type": "boolean"
+                        },
+                        "password_reset_email": {
                           "type": "boolean"
                         },
                         "setup_required": {
@@ -19039,6 +19043,99 @@
         "tags": [
           "Authentication"
         ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/api/v1/auth/password/forgot": {
+      "post": {
+        "operationId": "requestPasswordReset",
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Request a one-time password reset email",
+        "description": "Public. Available when password authentication and transactional email delivery are configured. Accepts an email address and, if an active password-enabled member matches, emails a single-use reset link valid for one hour (replacing any earlier unredeemed link). Unknown and revoked addresses return the exact same 202 response so accounts cannot be enumerated. Attempts share the sign-in admission limits. Responses are not cached.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Request accepted; an email is sent if an active matching account exists.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "accepted"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid email address or malformed request body."
+          },
+          "403": {
+            "description": "Browser Origin is not permitted."
+          },
+          "429": {
+            "description": "Sign-in admission limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string",
+                  "const": "60"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Password sign-in or outbound email delivery has not been configured."
+          },
+          "503": {
+            "description": "Durable storage or outbound email delivery is unavailable."
+          }
+        },
         "x-niu-authority": {
           "audience": "public",
           "principals": [

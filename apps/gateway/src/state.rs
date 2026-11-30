@@ -40,6 +40,7 @@ pub struct AppState {
     pub(crate) route_registry_reload: Arc<tokio::sync::Mutex<()>>,
     pub(crate) trusted_proxies: Arc<Vec<ipnet::IpNet>>,
     pub(crate) password_auth: Option<Arc<crate::admin::passwords::Runtime>>,
+    pub(crate) email: Option<Arc<crate::email::Mailer>>,
     pub(crate) payments: Option<Arc<crate::payments::Runtime>>,
     pub(crate) epay_payments: Option<Arc<crate::payments::EPayRuntime>>,
     #[allow(clippy::type_complexity)]
@@ -321,6 +322,7 @@ impl AppState {
         state.password_auth = crate::admin::passwords::Runtime::from_env()
             .await?
             .map(Arc::new);
+        state.email = crate::email::Mailer::from_env()?.map(Arc::new);
         if let Some(ref runtime) = state.password_auth
             && env::var("NIU_DEMO_ACCOUNT_ENABLED").as_deref() == Ok("1")
         {
@@ -420,6 +422,7 @@ impl AppState {
             image_detectors: Arc::new(image_detectors),
             media_detectors: Arc::new(media_detectors),
             password_auth: None,
+            email: None,
             detectors: Arc::new(detectors),
             payments: None,
             stripe_payments: None,

@@ -421,6 +421,8 @@ paths:
     $ref: './password-sessions.openapi.yaml#/paths/~1api~1v1~1members~1{operator}~1password'
   /api/v1/members/{operator}/password/reset:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1members~1{operator}~1password~1reset'
+  /api/v1/auth/password/forgot:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1auth~1password~1forgot'
   /api/v1/auth/password/reset:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1auth~1password~1reset'
   /api/v1/organizations/{organization}/billing/media-rates/{revision}/retire:

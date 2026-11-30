@@ -107,6 +107,20 @@ export class NiuAuthClient {
   }
 
   /**
+   * Request a one-time password reset email when transactional email delivery is configured.
+   * Returns `{ status: 'accepted' }` without revealing whether the address exists.
+   */
+  requestPasswordReset(input: { email: string }, options: RequestOptions = {}): Promise<{ status: 'accepted' }> {
+    if (typeof input.email !== 'string' || !input.email.trim() || new TextEncoder().encode(input.email).length > 254) {
+      throw new TypeError('A bounded email address is required');
+    }
+    return this.#request('/auth/password/forgot', {
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ email: input.email }),
+    }, options) as Promise<{ status: 'accepted' }>;
+  }
+
+  /**
    * Redeem a one-time reset secret issued by an administrator or owner. Revokes every session of
    * the member; sign in again afterwards. Invalid, expired and spent secrets return the same 400.
    */

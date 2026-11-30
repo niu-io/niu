@@ -44,6 +44,20 @@ signIn(input: {
 }, options?: RequestOptions): Promise<MemberSignIn>;
 ```
 
+### requestPasswordReset
+
+```typescript
+/**
+ * Request a one-time password reset email when transactional email delivery is configured.
+ * Returns `{ status: 'accepted' }` without revealing whether the address exists.
+ */
+requestPasswordReset(input: {
+    email: string;
+}, options?: RequestOptions): Promise<{
+    status: 'accepted';
+}>;
+```
+
 ### resetPassword
 
 ```typescript

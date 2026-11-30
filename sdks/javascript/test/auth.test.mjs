@@ -172,16 +172,33 @@ test('reset links are redeemed exactly once per call and validated before any re
   assert.equal(calls.length,1);
 });
 
+test('self-service password reset requests post only the email and validate before calling', async () => {
+  const calls = [];
+  const client = new NiuAuthClient({baseURL:'https://niu.example/api/v1/',fetch:async(url,init)=>{
+    calls.push({url,init}); return Response.json({status:'accepted'},{status:202});
+  }});
+  assert.deepEqual(await client.requestPasswordReset({email:'user@example.test',extra:'ignored'}),{status:'accepted'});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,'https://niu.example/api/v1/auth/password/forgot');
+  assert.deepEqual(JSON.parse(calls[0].init.body),{email:'user@example.test'});
+  assert.throws(()=>client.requestPasswordReset({email:''}),/email/);
+  assert.equal(calls.length,1);
+});
+
 test('administrators issue a one-time reset secret without sending a body', async () => {
   const calls = [];
   const client = new NiuAdminClient({adminToken:'admin-token',fetch:async(url,init)=>{
-    calls.push({url,init}); return Response.json({token:`niu_reset_${'b'.repeat(64)}`,expires_at_unix:123},{status:201});
+    calls.push({url,init}); return Response.json({token:`niu_reset_${'b'.repeat(64)}`,expires_at_unix:123,emailed:Boolean(init.body)},{status:201});
   }});
   const operator = '11111111-1111-4111-8111-111111111111';
   const issued = await client.issueMemberPasswordReset(operator);
   assert.equal(issued.expires_at_unix,123);
+  assert.equal(issued.emailed,false);
   assert.match(calls[0].url,new RegExp(`/members/${operator}/password/reset$`));
   assert.equal(calls[0].init.method,'POST');
   assert.equal(calls[0].init.body,undefined);
+  const emailed = await client.issueMemberPasswordReset(operator,{sendEmail:true});
+  assert.equal(emailed.emailed,true);
+  assert.deepEqual(JSON.parse(calls[1].init.body),{send_email:true});
   assert.throws(()=>client.issueMemberPasswordReset('not-a-uuid'));
 });

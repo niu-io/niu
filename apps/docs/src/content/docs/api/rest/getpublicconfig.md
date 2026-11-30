@@ -56,6 +56,7 @@ Content type: `application/json`.
         "password_login",
         "browser_token_login",
         "demo_login",
+        "password_reset_email",
         "setup_required",
         "registration_mode",
         "branding",
@@ -71,6 +72,9 @@ Content type: `application/json`.
           "type": "boolean"
         },
         "demo_login": {
+          "type": "boolean"
+        },
+        "password_reset_email": {
           "type": "boolean"
         },
         "setup_required": {

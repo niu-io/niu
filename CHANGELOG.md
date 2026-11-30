@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Accounts
 
-- Password recovery. The sign-in page links to a **Forgot password?** guide, and owners and administrators can choose **Reset password** on a member to create a one-time link (single use, one hour, replaces earlier links). Opening the link lets the member set a new password and signs them out everywhere. Issuance and redemption are audited. Niu still sends no email, so the link is handed over by the administrator.
+- Password recovery with Resend email delivery and administrator hand-off. Configure `NIU_RESEND_API_KEY` and `NIU_EMAIL_FROM` to let members request a one-time password reset email directly from **Forgot password?** (`/reset-password`, `POST /api/v1/auth/password/forgot`, always returning an identical `202` response so accounts cannot be enumerated) and let owners and administrators choose **Send reset email** or **Create reset link** on a member (`POST /api/v1/members/{operator}/password/reset`). Links are single use, expire after one hour, replace earlier unredeemed links, sign the member out everywhere on redemption, and record `password_reset_issued` and `password_changed` audit events. Deployments without outbound email configured fall back cleanly to the administrator hand-off guide and manual link generation.
 
 ### Providers
 

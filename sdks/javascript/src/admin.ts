@@ -1898,9 +1898,13 @@ export class NiuAdminClient {
     return this.request(`/members/${uuid(operatorId)}/password`, input, options, 'PUT');
   }
 
-  /** Issue a single-use, one-hour password reset secret. It is returned once; deliver it through a trusted channel. */
-  issueMemberPasswordReset(operatorId: string, options?: RequestOptions): Promise<{ token: string; expires_at_unix: number }> {
-    return this.request(`/members/${uuid(operatorId)}/password/reset`, undefined, options, 'POST');
+  /** Issue a single-use, one-hour password reset secret. Set `sendEmail: true` to email the link directly when email delivery is configured. */
+  issueMemberPasswordReset(
+    operatorId: string,
+    options?: RequestOptions & { sendEmail?: boolean },
+  ): Promise<{ token: string; expires_at_unix: number; emailed: boolean }> {
+    const body = options?.sendEmail ? { send_email: true } : undefined;
+    return this.request(`/members/${uuid(operatorId)}/password/reset`, body, options, 'POST');
   }
 
   updateOperatorRole(operatorId: string, input: OperatorRoleUpdate, options?: RequestOptions): Promise<{ data: OperatorAccessView }> {
