@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import ResetPasswordRoute from '@/features/login/reset-page';
@@ -29,7 +29,10 @@ function view(entry: string | { pathname: string; search?: string; hash?: string
 }
 
 beforeEach(() => invalidateAuthConfigCache());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('password reset page', () => {
   it('shows the self-service forgot-password email form when email delivery is enabled', async () => {
@@ -54,7 +57,83 @@ describe('password reset page', () => {
     expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeTruthy();
     const forgotCall = fetchMock.mock.calls.find(([u]) => String(u) === '/api/v1/auth/password/forgot') as [string, RequestInit];
     expect(JSON.parse(String(forgotCall[1].body))).toEqual({ email: 'user@example.test' });
+    const resendButton = screen.getByRole('button', { name: 'Resend email in 60s' }) as HTMLButtonElement;
+    expect(resendButton.disabled).toBe(true);
     expect(screen.getByRole('link', { name: 'Back to sign in' }).getAttribute('href')).toBe('/login');
+  });
+
+  it('enables resending after the 60-second cooldown and surfaces Retry-After on 429', async () => {
+    let forgotAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/config') {
+        return Response.json({ password_login: true, password_reset_email: true });
+      }
+      if (url === '/api/v1/auth/password/forgot' && init?.method === 'POST') {
+        forgotAttempts += 1;
+        if (forgotAttempts === 3) {
+          return Response.json({}, { status: 429, headers: { 'Retry-After': '45' } });
+        }
+        return Response.json({ status: 'accepted' }, { status: 202 });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.useFakeTimers();
+    view({ pathname: '/reset-password', search: '?email=user%40example.test' });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe('user@example.test');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('heading', { name: 'Check your email' })).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Resend email in 60s' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Advance through the 60-second cooldown one second at a time.
+    for (let i = 0; i < 60; i += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+    }
+
+    const resendReady = screen.getByRole('button', { name: 'Resend email' }) as HTMLButtonElement;
+    expect(resendReady.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(resendReady);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(forgotAttempts).toBe(2);
+    expect(screen.getByRole('status').textContent).toMatch(/earlier links are no longer valid/);
+    expect((screen.getByRole('button', { name: 'Resend email in 60s' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Next cooldown expires -> backend returns 429 with Retry-After: 45.
+    for (let i = 0; i < 60; i += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+    }
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Resend email' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(forgotAttempts).toBe(3);
+    expect(screen.getByRole('alert').textContent).toMatch(/Too many requests/);
+    expect((screen.getByRole('button', { name: 'Resend email in 45s' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Switching email clears cooldown and returns to the form.
+    fireEvent.click(screen.getByRole('button', { name: 'Use a different email' }));
+    expect(screen.getByRole('heading', { name: 'Forgot your password?' })).toBeTruthy();
   });
 
   it('validates the email locally and surfaces 429 rate limits on forgot-password requests', async () => {

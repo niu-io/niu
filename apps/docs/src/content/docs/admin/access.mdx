@@ -34,7 +34,7 @@ Niu supports two password recovery paths depending on whether transactional emai
 Configure `NIU_RESEND_API_KEY` and `NIU_EMAIL_FROM` (a verified sender address such as `Niu <no-reply@niu.io>`) alongside `NIU_AUTH_PUBLIC_ORIGIN`:
 
 1. A member clicks **Forgot password?** on `/login` and enters their email address on `/reset-password`.
-2. Niu calls [`requestPasswordReset`](/docs/api/rest/requestpasswordreset/) and always returns an identical neutral confirmation (`202 Accepted`) so accounts cannot be enumerated. If an active password-enabled member matches, Niu emails a one-time reset link valid for one hour and replaces any earlier unredeemed link.
+2. Niu calls [`requestPasswordReset`](/docs/api/rest/requestpasswordreset/) and always returns an identical neutral confirmation (`202 Accepted`) so accounts cannot be enumerated. If an active password-enabled member matches, Niu emails a one-time reset link valid for one hour and replaces any earlier unredeemed link. The confirmation screen allows resending after a 60-second cooldown, which issues a fresh link and invalidates the previous one.
 3. The member opens the link from their inbox, chooses a new password, and signs in again. Redeeming the link signs the member out of every existing session.
 4. Platform administrators and permitted owners can also open **Members**, select a member, and choose **Send reset email** (or **Create reset link** to copy a one-time hand-off URL directly).
 
@@ -85,7 +85,7 @@ Grant the smallest necessary authority. A workspace owner must not be able to gr
 在已配置 `NIU_AUTH_PUBLIC_ORIGIN` 的基础上配置 `NIU_RESEND_API_KEY` 与 `NIU_EMAIL_FROM`（经验证的发件地址，例如 `Niu <no-reply@niu.io>`）：
 
 1. 成员在 `/login` 点击**忘记密码？**，并在 `/reset-password` 输入自己的邮箱地址。
-2. Niu 调用 [`requestPasswordReset`](/docs/api/rest/requestpasswordreset/) 并始终返回完全一致的中性确认（`202 Accepted`），避免暴露账号是否存在。若存在匹配且已启用密码登录的有效成员，Niu 会发送一封包含一次性重置链接的邮件（有效期一小时，并作废此前尚未使用的链接）。
+2. Niu 调用 [`requestPasswordReset`](/docs/api/rest/requestpasswordreset/) 并始终返回完全一致的中性确认（`202 Accepted`），避免暴露账号是否存在。若存在匹配且已启用密码登录的有效成员，Niu 会发送一封包含一次性重置链接的邮件（有效期一小时，并作废此前尚未使用的链接）。确认页支持在 60 秒冷却后重新发送邮件，每次重发都会生成新链接并作废旧链接。
 3. 成员打开邮件中的链接、设置新密码并重新登录。使用链接后，该成员的所有现有会话都会被登出。
 4. 平台管理员及有权管理该成员的所有者也可以在**成员**详情中选择**发送重置邮件**（或选择**生成重置链接**手动复制交接）。
 
