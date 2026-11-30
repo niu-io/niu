@@ -133,7 +133,7 @@ export function preloadRouteChunk(pathname: string): void {
   if (parts[0] === 'connect') { void routeImporters.connect(); return; }
   if (parts[0] === 'models') { void routeImporters.publicModels(); void routeImporters.models(); return; }
   if (parts[0] === 'settings') { void routeImporters.accountSettings(); return; }
-  if (parts[0] === 'activity') { void routeImporters.globalActivity(); return; }
+  if (parts[0] === 'account') { void routeImporters.globalActivity(); return; }
   if (parts[0] === 'generations' || parts[0] === 'chat') {
     void routeImporters.generationsLayout();
     void routeImporters.playground();
@@ -236,7 +236,7 @@ export function prefetchRouteData(
     return;
   }
 
-  if (parts[0] === 'activity') {
+  if (parts[0] === 'account') {
     prefetchGet(token, '/api/v1/workspaces', { persist: true });
     if (ws) {
       prefetchGet(token, `/api/v1/workspaces/${ws.id}/requests?limit=100`);
@@ -366,7 +366,7 @@ export function scheduleWorkspaceWarmup(snapshot: RouterSessionSnapshot): () => 
     preloadRouteChunk('/workspaces/default/assets');
     preloadRouteChunk('/workspaces/default/models');
     preloadRouteChunk('/generations');
-    preloadRouteChunk('/activity');
+    preloadRouteChunk('/account');
 
     if (canManagePlatform(snapshot.session)) {
       preloadRouteChunk('/admin/providers');

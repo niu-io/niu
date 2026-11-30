@@ -3,13 +3,12 @@ import { IconCheck, IconCopy } from '@tabler/icons-react';
 import McpIcon from '@/components/McpIcon';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { SidebarMenuButton } from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { useLocale } from './ui-locale';
 
 const mcpPackage = 'https://github.com/niu-io/niu/releases/download/v0.3.2/niu-io-mcp-0.3.2.tgz';
 
-export default function AgentConnection({ sidebar = false }: { sidebar?: boolean }) {
+export default function AgentConnection() {
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -33,17 +32,10 @@ export default function AgentConnection({ sidebar = false }: { sidebar?: boolean
       }}
     >
       <DialogTrigger asChild>
-        {sidebar ? (
-          <SidebarMenuButton tooltip={entryLabel} aria-label={entryLabel}>
-            <McpIcon />
-            <span className="truncate group-data-[collapsible=icon]:hidden">{entryLabel}</span>
-          </SidebarMenuButton>
-        ) : (
           <Button variant="secondary" className="justify-start">
             <McpIcon />
             {entryLabel}
           </Button>
-        )}
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader className="text-left">

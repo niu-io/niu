@@ -280,7 +280,7 @@ export function OrganizationCreateDialog({ context, open, onOpenChange, withinSe
     }
   }
 
-  const organizationAddress = createPath({ pathname: '/settings/organization', search: new URLSearchParams({ organization: slug }).toString() });
+  const organizationAddress = createPath({ pathname: '/account/organization', search: new URLSearchParams({ organization: slug }).toString() });
   const form = <form onSubmit={submitCreate} className="niu-modal-form">
         <div className="grid gap-2">
           <Label htmlFor="organization-name">{t('Organization name', '组织名称')}</Label>

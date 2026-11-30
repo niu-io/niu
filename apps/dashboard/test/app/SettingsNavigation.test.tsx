@@ -102,7 +102,7 @@ describe('settings routes', () => {
     }
   });
 
-  it('links organization and members to their canonical Settings homes', () => {
+  it('keeps organization and members outside personal settings', () => {
     render(
       <MemoryRouter initialEntries={['/settings/organization']}>
         <SidebarProvider>
@@ -110,9 +110,8 @@ describe('settings routes', () => {
         </SidebarProvider>
       </MemoryRouter>,
     );
-    expect(screen.getByRole('link', { name: 'Organization' }).getAttribute('href')).toBe('/settings/organization');
-    expect(screen.getByRole('link', { name: 'Organization' }).getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('link', { name: 'Members' }).getAttribute('href')).toBe('/settings/members');
+    expect(screen.queryByRole('link', { name: 'Organization' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Members' })).toBeNull();
   });
 
   it('keeps the legacy Payments path selected on Billing navigation', () => {

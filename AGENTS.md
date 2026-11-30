@@ -288,3 +288,5 @@ Show the customer charge state once per request-detail field. Reserve secondary 
 Admin report request inspection stays inside the active report sheet. Preserve report filters, the loaded list and keyboard focus when inspecting matched or unresolved requests.
 
 Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.
+
+Organization and membership management belong in the account navigation alongside activity and logs. Keep MCP installation in onboarding. Sidebar destinations open navigable product areas.

@@ -56,14 +56,14 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
   const usesSelectedWorkspace =
     workspaceDirectoryArea ||
     isGlobalChat ||
-    location.pathname.startsWith('/activity') ||
+    location.pathname.startsWith('/account') ||
     settingsArea ||
     supplierArea;
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
   const loginArea = normalizedPath === '/login' || normalizedPath === '/register' || normalizedPath === '/reset-password' || normalizedPath === '/setup';
   const publicModelsArea = normalizedPath === '/models' || normalizedPath.startsWith('/models/');
   const inviteArea = location.pathname === '/invite' || location.pathname.startsWith('/invite/');
-  const activityArea = location.pathname === '/activity' || location.pathname.startsWith('/activity/');
+  const activityArea = location.pathname === '/account' || location.pathname.startsWith('/account/');
 
   const searchParams = new URLSearchParams(location.search);
   const videoSessionRoute = isGlobalChat && (location.pathname.startsWith('/generations/video-') || searchParams.has('video-session'));

@@ -17,7 +17,7 @@ function mockData(fail=false){vi.stubGlobal('fetch',vi.fn(async (input:unknown,i
  return Response.json({data:[request],summary:summary(),next_cursor:null});
 }));}
 function CurrentQuery(){const [query]=useSearchParams();return <output aria-label="Current query">{query.toString()}</output>;}
-function open(path='/activity'){render(<MemoryRouter initialEntries={[path]}><CurrentQuery/><Routes><Route path="/activity/:section?" element={<GlobalActivityRoute/>}/><Route path="/workspaces/a/executions" element={<p>Application request details</p>}/></Routes></MemoryRouter>);}
+function open(path='/account'){render(<MemoryRouter initialEntries={[path]}><CurrentQuery/><Routes><Route path="/account/:section?" element={<GlobalActivityRoute/>}/><Route path="/workspaces/a/executions" element={<p>Application request details</p>}/></Routes></MemoryRouter>);}
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 function RequestDetail() {
   const navigate = useNavigate();
@@ -50,7 +50,7 @@ describe('Global Activity',()=>{
 
  });
  it('keeps the reporting period when comparing two workspaces',async()=>{
-  mockData();open('/activity/logs?workspace=a&from=2026-11-01&to=2026-11-24&settlement=pending&keyId=only-a');
+  mockData();open('/account/logs?workspace=a&from=2026-11-01&to=2026-11-24&settlement=pending&keyId=only-a');
   const user=userEvent.setup();
   await screen.findByText('a scoped Logs');
   await user.click(screen.getByRole('button',{name:'Filter Activity by workspace'}));
@@ -59,15 +59,15 @@ describe('Global Activity',()=>{
   const query = new URLSearchParams(screen.getByLabelText('Current query').textContent ?? '');
   expect(Object.fromEntries(query)).toEqual({workspace:'b', from:'2026-11-01', to:'2026-11-24', settlement:'pending'});
  });
- it('loads scoped logs from its sidebar destination',async()=>{mockData();open('/activity/logs?workspace=b');expect(await screen.findByText('b scoped Logs')).toBeTruthy();});
+ it('loads scoped logs from its sidebar destination',async()=>{mockData();open('/account/logs?workspace=b');expect(await screen.findByText('b scoped Logs')).toBeTruthy();});
  it('links global requests to diagnostics in their own workspace',async()=>{
-  mockData();open('/activity/logs');
+  mockData();open('/account/logs');
   const links=await screen.findAllByRole('link',{name:/Open model-one request/});
   expect(links.map(link=>link.getAttribute('href')).sort()).toEqual(['/workspaces/a/executions#gateway-attempt-run-1001','/workspaces/b/executions#gateway-attempt-run-1001']);
   expect(screen.getAllByText('No Niu charge').length).toBeGreaterThanOrEqual(2);
  });
  it.each(['click','Enter',' '])('opens request details from the whole row using %s',async action=>{
-  mockData();open('/activity/logs');const user=userEvent.setup();
+  mockData();open('/account/logs');const user=userEvent.setup();
   const row=await screen.findByRole('row',{name:/Open model-one request in Application at/});
   if(action==='click')await user.click(row);else {row.focus();await user.keyboard(action==='Enter' ? '{Enter}' : ' ');}
   expect(await screen.findByText('Application request details')).toBeTruthy();
@@ -83,7 +83,7 @@ describe('Global Activity',()=>{
   saveLocale('en');
  });
  it('recovers from an unavailable workspace by clearing the scope',async()=>{
-  mockData();open('/activity?workspace=outside');const user=userEvent.setup();
+  mockData();open('/account?workspace=outside');const user=userEvent.setup();
   await user.click(await screen.findByRole('button',{name:'Show all workspaces'}));
   expect(await screen.findByRole('region',{name:'All workspace totals'})).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
@@ -96,7 +96,7 @@ describe('Global Activity',()=>{
   expect(screen.queryByRole('alert')).toBeNull();
  });
  it('rejects a workspace outside the authorized list before requesting its activity',async()=>{
-  mockData();open('/activity?workspace=outside');
+  mockData();open('/account?workspace=outside');
   expect((await screen.findByRole('alert')).textContent).toContain('This workspace is unavailable or you do not have access.');
   await waitFor(()=>expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1));
  });
@@ -124,7 +124,7 @@ describe('Global Activity',()=>{
     if(path==='/api/v1/workspaces')return Response.json({data:[workspaces[0]]});
     return Response.json({data:path.includes('after=')?[request,{...request,attempt_id:'older',model:'older-model'}]:[request],summary:summary(),next_cursor:path.includes('after=')?null:'older-page'});
   }));
-  open('/activity/logs');const user=userEvent.setup();
+  open('/account/logs');const user=userEvent.setup();
   await user.click(await screen.findByRole('button',{name:'Load older requests'}));
   await screen.findByRole('link',{name:/Open older-model request/});
   expect(screen.getAllByRole('row',{name:/Open model-one request/})).toHaveLength(1);
@@ -138,8 +138,8 @@ describe('Global Activity',()=>{
     const older = path.includes('after=');
     return Response.json({data: [older ? {...request, attempt_id: 'older', reference: 'run-1002', model: 'older-model'} : request], summary: summary(), next_cursor: older ? null : 'page-two'});
   }));
-  render(<MemoryRouter initialEntries={['/activity/logs']}><Routes>
-    <Route path="/activity/logs" element={<GlobalActivityRoute/>}/>
+  render(<MemoryRouter initialEntries={['/account/logs']}><Routes>
+    <Route path="/account/logs" element={<GlobalActivityRoute/>}/>
     <Route path="/workspaces/a/executions" element={<RequestDetail/>}/>
   </Routes></MemoryRouter>);
   const user = userEvent.setup();
@@ -158,7 +158,7 @@ describe('Global Activity',()=>{
     const cursor=path.includes('after=second')?'first':path.includes('after=first')?'second':'first';
     return Response.json({data:[{...request,attempt_id:`request-${olderReads}`}],summary:summary(),next_cursor:cursor});
   }));
-  open('/activity/logs');const user=userEvent.setup();
+  open('/account/logs');const user=userEvent.setup();
   await user.click(await screen.findByRole('button',{name:'Load older requests'}));
   await screen.findByText('2 loaded · newest first · all time');
   await user.click(screen.getByRole('button',{name:'Load older requests'}));
@@ -187,7 +187,7 @@ describe('Global Activity',()=>{
       next_cursor:null,
     });
   }));
-  open('/activity/logs');
+  open('/account/logs');
   expect((await screen.findAllByText('1.25 Credits')).length).toBeGreaterThanOrEqual(1);
   expect(screen.queryByText('Unknown')).toBeNull();
  });
@@ -215,7 +215,7 @@ describe('Global Activity',()=>{
   expect(totals.textContent).toContain('1 request without a customer rate');
   expect(totals.textContent).toContain('6 with own API keys (not billed by Niu; Provider charges may still apply)');
   const inspectLink=await screen.findByRole('link',{name:'Inspect'});
-  expect(inspectLink.getAttribute('href')).toBe('/activity/logs');
+  expect(inspectLink.getAttribute('href')).toBe('/account/logs');
   expect(await screen.findByRole('cell',{name:'No rate set'})).toBeTruthy();
  });
 
@@ -235,7 +235,7 @@ describe('Global Activity',()=>{
       next_cursor: null,
     });
   }));
-  open('/activity');
+  open('/account');
   expect((await screen.findAllByText('$0.00')).length).toBeGreaterThanOrEqual(2);
  });
 
