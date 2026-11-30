@@ -865,6 +865,22 @@ function EvaluationsView({
                       </p>
                     )}
                     <EvaluationComparisonTable comparison={comparison} />
+                    {!!comparison.changed_verdicts?.length && (
+                      <details>
+                        <summary className="cursor-pointer">{uiT('Changed verdicts', '判定变化')} ({comparison.changed_verdicts.length})</summary>
+                        <Table>
+                          <TableHeader><TableRow><TableHead>{uiT('Sample')}</TableHead><TableHead>{uiT('Baseline')}</TableHead><TableHead>{uiT('Current')}</TableHead></TableRow></TableHeader>
+                          <TableBody>{comparison.changed_verdicts.map(pair => (
+                            <TableRow key={pair.sample}>
+                              <TableCell className="break-words">{pair.sample}</TableCell>
+                              {(['baseline', 'current'] as const).map(side => (
+                                <TableCell key={side}><Link className="underline underline-offset-4" to={`/workspaces/${encodeURIComponent(routeWorkspace)}/executions#gateway-attempt-${encodeURIComponent(pair[side === 'baseline' ? 'baseline_attempt' : 'current_attempt'])}`}>{uiT(formatEvalToken(pair[side]))}</Link></TableCell>
+                              ))}
+                            </TableRow>
+                          ))}</TableBody>
+                        </Table>
+                      </details>
+                    )}
                     <p className="text-sm text-muted-foreground">
                       {uiT(
                         'All submitted operation attempts are included. Unknown charges stay unknown; no winner is inferred.',
