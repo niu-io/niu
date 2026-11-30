@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-11-30
+
+### Changed
+
+- Open a model’s seven-day earnings from Standard Pricing and inspect the requests behind matched revenue and procurement costs.
+- Compare changed verdicts on shared evaluation samples and open the baseline and current requests directly.
+- Open a linked request even when its table row is outside the rendered view.
+
 ## [0.4.3] - 2026-11-30
 
 ### Accounts
@@ -679,7 +687,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/niu-io/niu/compare/v0.4.2...v0.4.4
 [0.4.2]: https://github.com/niu-io/niu/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/niu-io/niu/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/niu-io/niu/compare/v0.3.2...v0.4.0
