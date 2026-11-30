@@ -286,3 +286,5 @@ Promotion lists keep dates, scope, and actions visible when a quote is expanded.
 Show the customer charge state once per request-detail field. Reserve secondary text for distinct information such as a refund or unresolved settlement.
 
 Admin report request inspection stays inside the active report sheet. Preserve report filters, the loaded list and keyboard focus when inspecting matched or unresolved requests.
+
+Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.

@@ -685,3 +685,9 @@ it('keeps financial request inspection inside the admin report', () => {
   expect(report).not.toContain('/executions#gateway-attempt');
   expect(report).toContain('aria-expanded={expanded === attempt.attempt}');
 });
+
+it('describes incomplete evidence as a record condition in financial reports', () => {
+  const report = readFileSync(resolve('app/features/commercial-position/page.tsx'), 'utf8');
+  expect(report).toContain('Incomplete records');
+  expect(report).not.toContain('待核对请求');
+});

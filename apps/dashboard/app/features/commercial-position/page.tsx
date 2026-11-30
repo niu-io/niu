@@ -126,29 +126,32 @@ function ReportRequests({ row, from, until, token, matched = false }: {
     if (!open) setExpanded(null);
     if (open && hasMore && rest.length === 0 && !error) void more();
   }}>
-    <SheetTrigger asChild><Button variant="link" size="sm">{matched ? `${uiT("Matched requests", "已匹配请求")} (${row.matched_attempts})` : `${uiT("Pending (")}${row.unresolved_attempts} ${uiT("unresolved)")}`}</Button></SheetTrigger>
+    <SheetTrigger asChild><Button variant="link" size="sm">{matched ? `${uiT("Charges with payables", "扣费与应付已匹配")} (${row.matched_attempts})` : `${uiT("Incomplete records", "记录不全")} (${row.unresolved_attempts})`}</Button></SheetTrigger>
     <SheetContent className="overflow-y-auto">
       <SheetHeader>
-        <SheetTitle>{matched ? uiT("Matched requests", "已匹配请求") : uiT("Unresolved attempts", "待核对请求")}</SheetTitle>
+        <SheetTitle>{matched ? uiT("Charges with payables", "扣费与应付已匹配") : uiT("Incomplete records", "记录不全")}</SheetTitle>
         <SheetDescription>{row.model_alias} · {row.supplier_name} · {row.currency}</SheetDescription>
       </SheetHeader>
       <div className="space-y-4 px-4 pb-4">
         <ul className="divide-y">{attempts.map(attempt => {
           const reference = attempt.reference || attempt.attempt;
+          const missing = 'execution' in attempt ? [
+            attempt.execution !== 'confirmed_completed' && uiT("Execution result", "执行结果"),
+            attempt.usage_confidence !== 'provider_reported' && uiT("Provider usage", "上游用量"),
+            attempt.charge_missing && uiT("Customer charge", "客户扣费"),
+            attempt.revenue_source_missing && uiT("Revenue source", "收入来源"),
+            attempt.payable_missing && uiT("Supplier payable", "采购应付"),
+          ].filter(Boolean) : [];
           return <li className="space-y-1 py-3" key={attempt.attempt}>
-            {attempt.workspace_id ? <Button variant="link" size="sm" className="h-auto max-w-full break-all p-0" aria-expanded={expanded === attempt.attempt}
+            {attempt.workspace_id ? <Button variant="link" size="sm" className="h-auto max-w-full justify-start break-all p-0" aria-expanded={expanded === attempt.attempt}
               onClick={() => setExpanded(current => current === attempt.attempt ? null : attempt.attempt)}>
-              {reference}
+              {reference}<IconChevronDown aria-hidden="true" size={14} className={expanded === attempt.attempt ? "rotate-180" : ""} />
             </Button> : <span>{reference}</span>}
             {attempt.workspace_id && expanded === attempt.attempt && <ReportRequestDetail key={attempt.attempt} token={token}
               workspace={attempt.workspace_id} attempt={attempt.attempt} />}
-            {'execution' in attempt && <p className="text-sm">{[
-              attempt.execution !== 'confirmed_completed' && uiT("Execution unconfirmed", "执行结果未确认"),
-              attempt.usage_confidence !== 'provider_reported' && uiT("Usage unconfirmed", "用量未确认"),
-              attempt.charge_missing && uiT("Customer charge missing", "缺少客户扣费"),
-              attempt.revenue_source_missing && uiT("Revenue source unverified", "收入来源未核定"),
-              attempt.payable_missing && uiT("Supplier payable missing", "缺少采购应付"),
-            ].filter(Boolean).join(' · ')}</p>}
+            {missing.length > 0 && <p className="text-sm text-muted-foreground">
+              {uiT("Unverified", "未确认")} · {missing.join(' · ')}
+            </p>}
           </li>;
         })}</ul>
         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
