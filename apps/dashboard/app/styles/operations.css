@@ -105,8 +105,7 @@
   .gateway-request-table.has-column-controls thead .request-column-controls { padding: 2px; }}
 @media (max-width: 600px) {
   .gateway-request-table.is-mobile-diagnosis { table-layout: fixed; }
-  .gateway-request-table.is-mobile-diagnosis .request-column-status { width: 84px; white-space: normal; }
-  .gateway-request-table.is-mobile-diagnosis .gateway-table-status { white-space: normal; }
+  .gateway-request-table.is-mobile-diagnosis .request-column-status { width: 100px; white-space: normal; }
   .gateway-request-table.is-mobile-diagnosis .request-column-charge { width: 106px; font-size: 11px; }
   .gateway-request-table.is-mobile-diagnosis tbody th { white-space: normal; }
   .gateway-request-table.is-mobile-diagnosis thead .request-column-controls { width: 36px; }}

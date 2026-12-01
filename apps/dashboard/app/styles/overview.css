@@ -60,7 +60,7 @@
 .gateway-request-table tbody tr:hover { background: color-mix(in srgb, var(--sidebar-accent) 50%, transparent); }
 .gateway-request-table tbody tr.is-focused { background: var(--muted); box-shadow: inset 3px 0 var(--primary); }
 .gateway-request-table tbody tr:last-child > * { border-bottom: 0; }
-.gateway-table-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 12%, var(--card)); color: var(--warning); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.gateway-table-status { display: inline-block; max-inline-size: 100%; overflow-wrap: anywhere; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 12%, var(--card)); color: var(--warning); font-size: 12px; font-weight: 500; white-space: normal; }
 .gateway-table-status.is-complete { background: color-mix(in srgb, var(--success) 11%, var(--card)); color: var(--success); }
 .gateway-table-status.is-failed { background: color-mix(in srgb, var(--destructive) 10%, var(--card)); color: var(--destructive-ink); }
 .gateway-request-detail { position: relative; }
