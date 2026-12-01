@@ -322,3 +322,5 @@ Filtered operation directories must scope the active detail and request runner t
 Provider preset connection actions require a loaded configured-Provider directory so existing integrations cannot briefly appear as new choices.
 
 Catalog controls, results and counts must follow the current URL on same-route navigation and browser history traversal. Model detail return links preserve catalog search, filters and sort in their destination URL. Opening the bare directory restores its defaults. API Explorer search and group filters also travel in its URL so reload, sign-in and return from an operation reference restore the visible request. Customer directory search and type filters must survive opening a customer, inspecting detail tabs and returning through browser history or the parent breadcrumb.
+
+Request log search must survive a reload. Opening a request from a log creates one browser history entry; inspecting its neighbors replaces that detail entry. Back and dismissal return to the same filtered log. Direct and unavailable detail links provide in-place recovery even without a prior list entry.
