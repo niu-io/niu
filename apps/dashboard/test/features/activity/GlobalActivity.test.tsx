@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useSearchParams, useNavigate } from 'react-router';
-import GlobalActivityRoute, {activityTotals} from '@/features/activity/global-page';
+import GlobalActivityRoute, {activityTotals, handle} from '@/features/activity/global-page';
 import { saveLocale } from '@/shell/locale';
 vi.mock('@/shell/ConnectGate',()=>({default:({children}: {children: (value: unknown)=>unknown})=>children({token:'authorized-token',models:[]})}));
 vi.mock('@/features/executions/components/GatewayActivity',()=>({default:({initialScope,statisticsOnly}: {initialScope:{projectId:string};statisticsOnly:boolean})=><p>{initialScope.projectId} scoped {statisticsOnly ? 'Overview' : 'Logs'}</p>}));
@@ -25,6 +25,9 @@ function RequestDetail() {
 }
 
 describe('Global Activity',()=>{
+ it('identifies the organization for framework entry and lazy route navigation',()=>{
+  expect(handle).toMatchObject({ destination: 'Global', navTo: '/account/organization', title: { en: 'Organization', zh: '组织' } });
+ });
  it('adds exact usage and charges without combining currencies',()=>{
   const totals=activityTotals([{page:{summary:summary()}},{page:{summary:summary('5','CNY')}}]);
   expect(totals.tokens).toBe(18014398509481990n);
