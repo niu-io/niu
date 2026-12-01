@@ -275,7 +275,7 @@ export default function RegisterRoute() {
               <Button type="button" variant="ghost" size="sm" aria-label={uiT('Language')}>
                 <IconLanguage size={16} aria-hidden="true" />
                 <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
-                <IconChevronDown size={14} aria-hidden="true" />
+                <IconChevronDown size={14} className="max-[380px]:hidden" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
