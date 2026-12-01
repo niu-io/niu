@@ -20,3 +20,20 @@ Verified staging product revision `ece6c3a7`.
 - The authenticated inventory exercised 328 route entries and query variants across two existing workspaces. Separate administrator captures covered 32 entries, including redirects. The interaction sweep opened 30 tab states, 47 menu states and nine Provider preset forms at each width.
 - A workspace model trial reached the composer with the chosen model, workspace, key and displayed rate. Organization rename, customer creation and price revision dialogs were opened and dismissed. The appearance preference was saved, verified after reload and restored.
 - Registration submission, email delivery, paid generation, price publication, destructive saves and real upstream credential provisioning were outside the verified journeys. The available catalog was populated. Private account screenshots are retained separately from the public repository.
+
+## Follow-up journey review
+
+Three further passes exercised sign-in continuity, keyboard and narrow-screen navigation, and organization member inspection. The authenticated layout pass covered seven organization, workspace and generation destinations at 320, 390 and 1366 CSS pixels. The narrow sign-in pass used English and Chinese on sign-in, registration and password recovery. Runtime observations came from the deployed application with actual staging data.
+
+| Finding | Observed failure | End-to-end acceptance |
+| --- | --- | --- |
+| Recovery detour (niu-4lb4) | Visiting password recovery discarded the catalog trial destination. | Followed Try, opened recovery, returned with the email and model target retained, and signed in to the selected model. |
+| Sign-in validation (niu-qrhc) | Invalid input left focus on the submit button. Its notice remained after correction. | An invalid email and a missing password each received focus and an associated error. Editing the other field preserved the notice. Editing the indicated field cleared it. |
+| Off-canvas keyboard focus (niu-zltx) | Desktop keyboard navigation entered eight offscreen filter controls before reaching search. | Closed filters were skipped. Enter opened the drawer, choosing an image filter updated the URL, and Escape restored focus. Selecting a model and returning retained the search and filter on desktop and phone. Generation history could also be opened and dismissed from the keyboard. |
+| Narrow authentication header (niu-zqna) | At 320 pixels the English sign-in header extended 38 pixels beyond the page. | All header controls fit one row at 320 pixels and both preference menus opened. The 18 page, locale and width combinations had no page overflow. |
+| Member directory (niu-lz64) | Both displayed Chinese status terms returned zero results. Compact rows retained a separate top border on each cell. | The two queries returned all 2 active and 18 revoked entries in the existing directory. Clearing restored the full list. Each mobile member row retained a single separator. |
+| Trial refresh (niu-6dbg) | Reloading an empty model trial reopened an unrelated saved transcript and changed the selected model. | After a real sign-in, the selected model survived a cold reload, a matching unsent draft survived another reload, and clearing the verification draft was acknowledged. Explicitly opening a saved chat still displayed its transcript. |
+
+The 390-pixel customer access list, Provider model browser and unit economics report were also inspected with populated rows. Each stayed within the viewport and stacked cells had no top border.
+
+The combined staging product revision was `8cbad601`. Password recovery email delivery and paid model invocation were outside these exercises. Private account and conversation captures are kept outside the public tree.
