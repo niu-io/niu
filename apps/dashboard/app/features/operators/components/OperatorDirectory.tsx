@@ -44,7 +44,8 @@ export default function OperatorDirectory({ operators, organizations, projects, 
   const actionTriggers = useRef(new Map<string, HTMLButtonElement>());
   const terms = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matches = operators.filter(operator => {
-    const text = [operator.name, roleLabel(operator.role, uiT), displayScope(operator, organizations, projects), operator.revoked ? 'Revoked' : 'Active'].join(' ').toLocaleLowerCase();
+    const status = operator.revoked ? 'Revoked' : 'Active';
+    const text = [operator.name, roleLabel(operator.role, uiT), displayScope(operator, organizations, projects), status, uiT(status)].join(' ').toLocaleLowerCase();
     return terms.every(term => text.includes(term));
   });
   return <section aria-label={uiT("Workspace members", "工作空间成员")} className="operator-directory space-y-4">
