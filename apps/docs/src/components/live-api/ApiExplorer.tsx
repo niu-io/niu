@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   IconChevronDown,
-  IconExternalLink,
   IconFileCode,
   IconSearch,
 } from '@tabler/icons-react';
@@ -38,7 +37,6 @@ const GROUP_ZH: Record<string, string> = {
 export default function ApiExplorer() {
   const { isZh, t } = useLocale();
   const [groups, setGroups] = useState<OperationGroup[]>([]);
-  const [operations, setOperations] = useState<OperationDescriptor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -64,7 +62,6 @@ export default function ApiExplorer() {
         if (controller.signal.aborted) return;
         const indexed = indexPublicOperations(doc);
         setGroups(indexed.groups);
-        setOperations(indexed.operations);
         setSelectedSlug((current) => {
           if (indexed.bySlug.has(current)) return current;
           if (indexed.bySlug.has(DEFAULT_OPERATION_SLUG)) return DEFAULT_OPERATION_SLUG;
@@ -121,14 +118,13 @@ export default function ApiExplorer() {
     [filteredGroups],
   );
 
-  const selectedOperation = useMemo(
-    () =>
-      operations.find((op) => op.slug === selectedSlug) ??
-      filteredGroups[0]?.operations[0] ??
-      operations[0] ??
-      null,
-    [operations, selectedSlug, filteredGroups],
-  );
+  const selectedOperation = useMemo(() => {
+    for (const group of filteredGroups) {
+      const selected = group.operations.find((operation) => operation.slug === selectedSlug);
+      if (selected) return selected;
+    }
+    return filteredGroups[0]?.operations[0];
+  }, [filteredGroups, selectedSlug]);
 
   function selectOperation(op: OperationDescriptor) {
     setSelectedSlug(op.slug);
@@ -279,7 +275,7 @@ export default function ApiExplorer() {
 
         {/* Right selected operation detail & live runner */}
         <div className="docs-explorer-detail">
-          {selectedOperation ? (
+          {selectedOperation && (
             <>
               <div className="docs-explorer-detail-head">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -295,7 +291,6 @@ export default function ApiExplorer() {
                   <Button asChild variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
                     <a href={`/docs/api/rest/${selectedOperation.slug}/`}>
                       <span>{t('Open full spec', '查看完整文档')}</span>
-                      <IconExternalLink size={13} />
                     </a>
                   </Button>
                 </div>
@@ -362,10 +357,6 @@ export default function ApiExplorer() {
                 </div>
               )}
             </>
-          ) : (
-            <div className="rounded-[var(--radius-panel)] border border-border/80 bg-card p-6 text-sm text-muted-foreground">
-              {t('Select an operation from the list to inspect and test it.', '从左侧列表选择一个接口进行查看和在线调试。')}
-            </div>
           )}
         </div>
       </div>
