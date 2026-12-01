@@ -5,7 +5,7 @@ description: "Generated endpoint reference from the complete Niu OpenAPI contrac
 
 <!-- Generated from the checked-in source. Do not edit this reference by hand. -->
 
-[Download the full OpenAPI JSON](/docs/openapi/public.json). Authentication, parameters, request bodies and response schemas below come from that same contract.
+[Download the public OpenAPI JSON](/docs/openapi/public.json) for model, console and customer workspace integrations. For platform and Provider administration, use `contracts/generated/views/platform-provider-openapi.json` from the matching Niu release.
 
 The contract includes endpoints with explicit limitations or stub status. Read the scope on each operation.
 
