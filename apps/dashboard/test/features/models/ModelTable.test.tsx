@@ -19,6 +19,13 @@ afterEach(() => {
   cleanup();
 });
 const models = Array.from({ length: 25 }, (_, i) => ({ id: `openai/model-${i}`, provider: 'openrouter', provider_name: 'OpenRouter', public_catalog: true, catalog: {output_modalities:['text']} }));
+it('names the standalone model detail page with its primary heading', () => {
+  render(<MemoryRouter initialEntries={['/models/openai/model-24']}>
+    <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={models} /></SidebarProvider>} /></Routes>
+  </MemoryRouter>);
+  expect(screen.getByRole('heading', { level: 1, name: 'Model 24' })).toBeTruthy();
+});
+
 it('searches and opens a model without losing the catalog filter on return', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter initialEntries={['/models']}><Routes><Route path="/models/*" element={<SidebarProvider><Link to="/models">Models breadcrumb</Link><ModelTable models={models} /></SidebarProvider>} /></Routes></MemoryRouter>);
