@@ -123,6 +123,46 @@ Content type: `application/json`.
     "shared_operations": {
       "type": "integer"
     },
+    "changed_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sample": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "current": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "baseline_attempt": {
+            "type": "string"
+          },
+          "current_attempt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample",
+          "baseline",
+          "current",
+          "baseline_attempt",
+          "current_attempt"
+        ]
+      }
+    },
     "left_unmatched_samples": {
       "type": "integer"
     },
@@ -314,6 +354,7 @@ Content type: `application/json`.
     "quality_comparable",
     "matched_verified_samples",
     "shared_operations",
+    "changed_verdicts",
     "left_unmatched_samples",
     "right_unmatched_samples",
     "left_summary",

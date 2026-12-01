@@ -680,8 +680,8 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     const attemptId = matched?.attempt_id??requested;
     if(matched?.reference&&requested!==matched.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${matched.reference}`},{replace:true});
     const target = document.getElementById(`gateway-attempt-${attemptId}`);
+    if (matched) setSelectedAttempt(attemptId);
     if (!target) return;
-    setSelectedAttempt(attemptId);
     if (!requestOpener.current?.isConnected) requestOpener.current = target;
     target.classList.add('is-focused');
     target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
