@@ -20,7 +20,7 @@ import { loadAuthConfig } from '@/lib/auth-config';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useBranding } from '@/shell/branding';
 import { useDashboardContext } from '@/shell/dashboard-context';
-import { safeLoginReturn } from '@/shell/login-return';
+import { authJourneyHref, safeLoginReturn } from '@/shell/login-return';
 import { useLocale, useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
 
 const UTF8 = new TextEncoder();
@@ -246,10 +246,7 @@ export default function RegisterRoute() {
     }
   }
 
-  const loginParams = new URLSearchParams();
-  if (submittedEmail) loginParams.set('email', submittedEmail);
-  if (returnTo !== '/workspaces/default/') loginParams.set('returnTo', returnTo);
-  const loginHref = `/login${loginParams.size ? `?${loginParams.toString()}` : ''}`;
+  const loginHref = authJourneyHref('/login', returnTo, submittedEmail);
 
   return (
     <main className="dashboard-login">
@@ -277,7 +274,7 @@ export default function RegisterRoute() {
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="ghost" size="sm" aria-label={uiT('Language')}>
                 <IconLanguage size={16} aria-hidden="true" />
-                <span>{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+                <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
                 <IconChevronDown size={14} aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>

@@ -1,3 +1,4 @@
+import { authJourneyHref } from '@/shell/login-return';
 import ThemeMenu from '@/shell/ThemeMenu';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -55,6 +56,7 @@ export default function ResetPasswordRoute() {
   // Keep the secret only in memory and drop it from the address bar and history entry.
   const [token, setToken] = useState(() => tokenFromLocation(location.hash, location.search));
   const [email, setEmail] = useState(() => initialEmailFromSearch(location.search));
+  const loginHref = authJourneyHref('/login', new URLSearchParams(location.search).get('returnTo'), initialEmailFromSearch(location.search));
   const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
   const [requestSentTo, setRequestSentTo] = useState('');
   const [resendCount, setResendCount] = useState(0);
@@ -286,7 +288,7 @@ export default function ResetPasswordRoute() {
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="ghost" size="sm" aria-label={uiT('Language')}>
                 <IconLanguage size={16} aria-hidden="true" />
-                <span>{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+                <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
                 <IconChevronDown size={14} aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
@@ -313,7 +315,7 @@ export default function ResetPasswordRoute() {
                   '密码已修改，所有已有会话均已登出。请使用新密码登录。',
                 )}
               </p>
-              <Button asChild className="w-full"><Link to="/login">{t('Sign in', '登录')}</Link></Button>
+              <Button asChild className="w-full"><Link to={loginHref}>{t('Sign in', '登录')}</Link></Button>
             </div>
           ) : token ? (
             <form className="dashboard-login-form space-y-4" onSubmit={event => void submitNewPassword(event)} noValidate>
@@ -407,7 +409,7 @@ export default function ResetPasswordRoute() {
                   {t('Use a different email', '使用其他邮箱')}
                 </Button>
                 <Button asChild variant="ghost" className="w-full">
-                  <Link to="/login">{t('Back to sign in', '返回登录')}</Link>
+                  <Link to={loginHref}>{t('Back to sign in', '返回登录')}</Link>
                 </Button>
               </div>
             </div>
@@ -443,7 +445,7 @@ export default function ResetPasswordRoute() {
                 {submitting ? t('Sending…', '发送中…') : t('Send reset link', '发送重置链接')}
               </Button>
               <Button asChild variant="outline" className="w-full">
-                <Link to="/login">{t('Back to sign in', '返回登录')}</Link>
+                <Link to={loginHref}>{t('Back to sign in', '返回登录')}</Link>
               </Button>
             </form>
           ) : (
@@ -465,7 +467,7 @@ export default function ResetPasswordRoute() {
                   '实例管理员也可使用管理员令牌登录，并在账户设置中修改密码。',
                 )}
               </p>
-              <Button asChild variant="outline" className="w-full"><Link to="/login">{t('Back to sign in', '返回登录')}</Link></Button>
+              <Button asChild variant="outline" className="w-full"><Link to={loginHref}>{t('Back to sign in', '返回登录')}</Link></Button>
             </div>
           )}
         </section>
