@@ -54,7 +54,6 @@ export function WorkspaceActivityTable({ context, workspaces, organizationScope 
   const { t: uiT, format: uiF } = useUILocale();
   const { locale, isZh, t } = useLocale();
   const date = (value: number) => new Intl.DateTimeFormat(locale, {month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'}).format(value);
-  const orgById = new Map(context.organizations.map(item => [item.id, item]));
   const showOrganization = !organizationScope && (
     context.organizations.length > 1 ||
     new Set(context.workspaces.map(item => item.organization_id)).size > 1);
@@ -63,7 +62,6 @@ export function WorkspaceActivityTable({ context, workspaces, organizationScope 
         <TableBody>{workspaces.map(workspace => {
           const name = workspaceDisplayName(workspace.name);
           const path = `/workspaces/${workspacePathSegment(workspace, context.workspaces)}`;
-          const orgMeta = orgById.get(workspace.organization_id);
           return <TableRow key={workspace.id}>
             <TableCell className="whitespace-normal min-w-48"><Link to={path} className="font-medium hover:underline break-words">{name}</Link><DropdownMenu>
               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={uiF("Actions for {0}", [name])}><IconDotsVertical aria-hidden="true"/></Button></DropdownMenuTrigger>
@@ -74,7 +72,7 @@ export function WorkspaceActivityTable({ context, workspaces, organizationScope 
                 {context.session?.permissions.manage_operators && <DropdownMenuItem asChild><Link to={`/account/members?workspace=${encodeURIComponent(workspacePathSegment(workspace, context.workspaces))}`}><IconUsers/>{t('Members', '成员')}</Link></DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>{workspace.is_default && <Badge variant="secondary" className="ml-2">{t('Default', '默认')}</Badge>}
-              {showOrganization && <p className="mt-1 text-xs text-muted-foreground">{organizationDisplayName(workspace.organization_name, orgMeta?.account_kind)}</p>}
+              {showOrganization && <p className="mt-1 text-xs text-muted-foreground">{organizationDisplayName(workspace.organization_name)}</p>}
 
               {workspace.created_at_ms != null && <p className="mt-1 text-xs text-muted-foreground">{isZh ? `创建于 ${date(workspace.created_at_ms)}` : uiF("Created {0}", [date(workspace.created_at_ms)])}</p>}
               <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:hidden">
