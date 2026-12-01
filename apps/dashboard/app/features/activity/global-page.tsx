@@ -5,10 +5,11 @@ import { translateUI } from '@/shell/ui-locale';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useNavigationType, useSearchParams, type LoaderFunctionArgs } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useNavigationType, useSearchParams, type LoaderFunctionArgs } from 'react-router';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { SettingsContent } from '@/features/account/settings-shell';
 import OrganizationSettingsRoute from '@/features/organization/settings-section';
+import type { RouteHandle } from '@/shell/router-context';
 import ConnectGate from '@/shell/ConnectGate';
 import type { Workspace } from '@/shell/dashboard-context';
 import { organizationDisplayName, resolveWorkspacePathSegment, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
@@ -279,6 +280,12 @@ function GlobalActivity({token, models, organizationId}: {token: string; models:
     </>}
   </div>;
 }
+export const handle: RouteHandle = {
+  destination: 'Global',
+  navTo: '/account/organization',
+  title: { en: 'Organization', zh: '组织' },
+};
+
 export function clientLoader(args: LoaderFunctionArgs) {
   return loadCriticalRouteEndpoint(args, () => ({
     endpoint: '/api/v1/workspaces',
@@ -292,7 +299,11 @@ export default function GlobalActivityRoute() {
   const [params] = useSearchParams();
   useOptionalRouteLoaderData();
   const location = useLocation();
-  if (location.pathname.replace(/\/$/, '') === '/account/organization') return <OrganizationSettingsRoute />;
-  if (location.pathname.replace(/\/$/, '') === '/account/members') return <ConnectGate>{context => <SettingsContent context={context} section="members" />}</ConnectGate>;
+  const path = location.pathname.replace(/\/$/, '');
+  if (path === '/account/organization') return <OrganizationSettingsRoute />;
+  if (path === '/account/members') return <ConnectGate>{context => <SettingsContent context={context} section="members" />}</ConnectGate>;
+  if (path !== '/account' && path !== '/account/logs') {
+    return <Navigate replace to={`/account${location.search}${location.hash}`} />;
+  }
   return <ConnectGate>{({token,models,organization})=><GlobalActivity organizationId={organization?.id} key={JSON.stringify([organization?.id,params.get('settlement')])} token={token} models={models.map(model=>model.id)}/>}</ConnectGate>;
 }
