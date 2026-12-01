@@ -88,7 +88,6 @@
 .gateway-request-table-wrap { container-type: inline-size; width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
 .gateway-request-table.has-column-controls { min-width: 0; width: 100%; }
 .gateway-request-table.has-column-controls th, .gateway-request-table.has-column-controls td { padding: 10px 6px; }
-.gateway-request-table.has-column-controls tbody th small { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gateway-request-table.has-column-controls td.request-column-key { max-width: 148px; white-space: normal; overflow-wrap: break-word; }
 .gateway-request-table.has-column-controls td:last-child { width: 32px; padding: 0; }
 .gateway-request-table thead .request-column-controls { position: sticky; right: 0; width: 32px; padding: 2px; background: var(--background); }
@@ -202,7 +201,7 @@ body:has(.niu-workspace-sidebar-mobile[data-state="open"]) > [data-slot="sheet-o
 .gateway-request-table.is-mobile-summary .request-column-status { width: 100px; white-space: normal; }
 .gateway-request-table.is-mobile-summary tbody th { white-space: normal; }
 .gateway-request-table.is-mobile-summary tbody th button { white-space: normal; overflow-wrap: anywhere; }
-.gateway-request-table .request-summary-time { display: block; margin-top: 5px; font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
+.gateway-request-table .request-summary-time { display: block; white-space: normal; text-wrap: balance; margin-top: 5px; font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
 @media (max-width: 640px) {
   .cost-workbench .gateway-activity-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cost-workbench .gateway-activity-summary article:last-child { grid-column: auto; }
