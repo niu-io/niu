@@ -320,3 +320,5 @@ A global section shared by the framework and data routers declares its navigatio
 Filtered operation directories must scope the active detail and request runner to a visible result. A zero-result filter removes the runner. Clearing the filter restores the prior explicit selection when available.
 
 Provider preset connection actions require a loaded configured-Provider directory so existing integrations cannot briefly appear as new choices.
+
+Catalog controls, results and counts must follow the current URL on same-route navigation and browser history traversal. Model detail return links preserve catalog search, filters and sort in their destination URL. Opening the bare directory restores its defaults.

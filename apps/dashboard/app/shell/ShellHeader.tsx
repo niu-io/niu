@@ -301,7 +301,7 @@ export default function ShellHeader({
               <>
                 <BreadcrumbItem>
                   <BreadcrumbLink asChild>
-                    <ProductRailLink to={`${activeWorkspacePath}/models`}>
+                    <ProductRailLink to={`${activeWorkspacePath}/models${location.search}`}>
                       {t('Models', '模型')}
                     </ProductRailLink>
                   </BreadcrumbLink>
@@ -434,7 +434,7 @@ export default function ShellHeader({
             <BreadcrumbItem className="min-w-0">
               <h1 key={location.pathname} className="dashboard-route-title">
                 {destination === 'Models' && activePath.startsWith('models/') ? (
-                  <NavLink to={modelsHref}>
+                  <NavLink to={modelsHref + location.search}>
                     {t('Models', '模型')}
                   </NavLink>
                 ) : (
