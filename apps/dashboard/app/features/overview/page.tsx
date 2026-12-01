@@ -80,28 +80,18 @@ export default function OverviewRoute() {
         : <Button asChild><Link to={modelsHref} className="header-icon-action" aria-label={t('Browse models', '浏览模型')} title={t('Browse models', '浏览模型')}><Network aria-hidden="true" /><span>{t('Browse models', '浏览模型')}</span></Link></Button>}</div>} />
 
     {token && workspace && (
-      <section aria-label={t('Workspace status', '工作空间状态')} className="mb-5 grid gap-3 sm:grid-cols-3">
-        <Link to={modelsHref} className="flex items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5 transition-colors hover:bg-accent/50">
-          <div className="min-w-0">
-            <p className="text-xs text-muted-foreground">{t('Available models', '可用模型')}</p>
-            <p className="mt-1 text-lg font-semibold tabular-nums" aria-busy={catalogPending || undefined}>{catalogPending ? '—' : models.length}</p>
-          </div>
-          <span className="text-xs text-muted-foreground">{t('Browse', '查看')} →</span>
-        </Link>
-        <Link to={`${workspaceRoot}/keys`} className="flex items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5 transition-colors hover:bg-accent/50">
-          <div className="min-w-0">
-            <p className="text-xs text-muted-foreground">{t('Active API keys', '有效 API 密钥')}</p>
-            <p className="mt-1 text-lg font-semibold tabular-nums">{workspace.active_key_count ?? 0}</p>
-          </div>
-          <span className="text-xs text-muted-foreground">{t('Manage', '管理')} →</span>
-        </Link>
-        <Link to={`${workspaceRoot}/billing`} className="flex items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5 transition-colors hover:bg-accent/50">
-          <div className="min-w-0">
-            <p className="text-xs text-muted-foreground">{t('Credits & billing', '额度与账单')}</p>
-            <p className="mt-1 text-sm font-medium text-foreground">{t('Balance, top-ups & rates', '余额、充值与费率')}</p>
-          </div>
-          <span className="text-xs text-muted-foreground">{t('Open', '查看')} →</span>
-        </Link>
+      <section aria-label={t('Workspace status', '工作空间状态')} className="mb-5 flex flex-wrap items-end gap-x-8 gap-y-3 border-b pb-4">
+        {[
+          { label: t('Requests · 30 days', '近 30 天请求数'), value: workspace.requests_30d, to: `${workspaceRoot}/executions` },
+          { label: t('Active API keys', '有效 API 密钥'), value: workspace.active_key_count, to: `${workspaceRoot}/keys` },
+          { label: t('Available models', '可用模型'), value: catalogPending ? null : models.length, to: modelsHref },
+        ].map(({ label, value, to }) => (
+          <Link key={to} to={to} className="group grid gap-1">
+            <span className="text-sm text-muted-foreground">{label}</span>
+            <span className="text-xl font-semibold tabular-nums group-hover:underline">{value?.toLocaleString() ?? '—'}</span>
+          </Link>
+        ))}
+        <Button asChild variant="link" size="sm"><Link to={`${workspaceRoot}/billing`}>{t('Credits & billing', '额度与账单')}</Link></Button>
       </section>
     )}
 
