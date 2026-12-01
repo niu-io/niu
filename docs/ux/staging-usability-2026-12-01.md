@@ -49,3 +49,15 @@ The combined staging product revision was `8cbad601`. Password recovery email de
 At 320 CSS pixels the missing-model return link kept an unmatched search. Clearing it restored both published models, retained the chosen sort and focused search. Both empty views fit the viewport.
 
 The public journeys and customer directory were exercised at 390 and 1366 CSS pixels. Verification inspected the actual staging responses and rendered controls. No model invocation or customer mutation was submitted. The combined staging product revision was `ea324ea7`.
+
+## Workspace request and charge inspection
+
+Three further passes followed a charge from Usage into its log, tested record navigation and recovery, and compared actual phone and desktop pricing layouts.
+
+| Finding | Reproduced on staging | Hosted acceptance |
+| --- | --- | --- |
+| Request search and inspection (niu-ayj.27) | An unmatched search became three rows on refresh. Opening a row and pressing Back skipped the log entirely. The model button also returned focus to the containing row, and an unavailable deep link only offered Retry. | An unmatched search survived reload. Clearing it restored the full log and focused search. With two matching records, opening one and choosing Next created just one detail history entry. Back restored the filtered log, Forward restored the second request, and both direct and unavailable links could be dismissed in place. Exercised at 320 and 1366 CSS pixels. A separate rapid keyboard stress pass opened and immediately dismissed the sheet five consecutive times each at 390 and 1366px. |
+| Request status fit (niu-ayj.27) | The phone status cell had an 84px width and 96px scroll width. A visible ellipsis followed the completed status. | The first fix clipped AM/PM on a 320px screen. The final layout wrapped the full timestamp under the model name. Measured every populated status in the workspace log at 320, 390, 800 and 1366 CSS pixels. Checked the compact overview and cross-workspace log at 390px. |
+| Workspace base rates (niu-fzkj) | Three rate columns occupied 306px inside a 288px container on a 320px phone. The output column and explanatory note extended beyond the right edge. | At 320, 390, 800 and 1366 CSS pixels in English and Chinese, all three models and the input and output headings fit. The note was associated with the table and remained outside the scroll container. |
+
+The existing charge breakdown linked to two matching requests. The displayed charge agreed between list and detail, and both exported CSV records showed zero USD nanounits. The workspace had no issued usage statement to inspect. No model request was sent and no billing record was changed. Combined staging product revision `79fbe3e5`.
