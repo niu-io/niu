@@ -18,10 +18,9 @@ export default function ShellSectionTabs({ context }: {
   // render would desynchronize SSR markup and client hydration.
   const [tabsTarget, setTabsTarget] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    // The shell header mounts before route content and keeps this host for the
-    // lifetime of the layout, so resolve it once after hydration.
+    // Navigation can replace the header host while the section tabs stay mounted.
     setTabsTarget(document.getElementById('dashboard-page-tabs'));
-  }, []);
+  }, [location.pathname]);
   const workspace = context.workspace;
   const workspaces = context.workspaces ?? (workspace ? [workspace] : []);
   const workspaceSlug = workspace ? workspacePathSegment(workspace, workspaces) : '';

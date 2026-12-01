@@ -292,3 +292,5 @@ Model economics distinguishes incomplete records from operator tasks. Keep net r
 Organization and membership management belong in the account navigation alongside activity and logs. Keep MCP installation in onboarding. Sidebar destinations open navigable product areas.
 
 Name navigation destinations for the entity users manage and tabs for their tasks. Verify that permissions, amounts and logs match the selected scope. Keep default views limited to information and actions needed for the current decision.
+
+In entity overviews, use the entity name as the visible heading. Keep actions next to the name or list item they affect at wide and narrow widths. Place occasional actions for other entities in the page menu.
