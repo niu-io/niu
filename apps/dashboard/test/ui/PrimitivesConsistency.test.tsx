@@ -560,6 +560,8 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(docsStylesCss).toContain('html.is-scrolled header.header');
     expect(docsStylesCss).toContain('backdrop-filter: saturate(180%) blur(20px)');
 
+    expect(modelsCss).toContain(':is(.page-content, .public-models-main):has(.models-empty)');
+    expect(modelsCss).toContain('.public-models-main > .models-empty,');
     expect(modelsCss).toContain('.public-models-topbar { position: sticky;');
     expect(modelsCss).toContain('background: transparent; border-bottom: 1px solid transparent;');
     expect(modelsCss).toContain('.public-models-topbar[data-scrolled="true"]');
