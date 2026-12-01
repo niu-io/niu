@@ -243,22 +243,22 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
   const workspacePath = workspaceSegment ? `/workspaces/${encodeURIComponent(workspaceSegment)}` : '/workspaces/default';
   const ranked = useModelPopularity(models, publicMode ? '' : token, workspace?.organization_id, workspace?.id);
   const popularModels = ranked.models;
-  const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
+  const [pendingQuery, setPendingQuery] = useState<{ key: string; value: string } | null>(null);
+  const query = pendingQuery?.key === location.key ? pendingQuery.value : searchParams.get('q') ?? '';
+  useEffect(() => { setPendingQuery(null); }, [location.key]);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [providersSelected, setProvidersSelected] = useState<string[]>(() => searchParams.getAll('provider').filter(Boolean));
-  const [capabilities, setCapabilities] = useState<Record<CapabilityGroup, string[]>>(() => ({
+  const providersSelected = useMemo(() => searchParams.getAll('provider').filter(Boolean), [searchParams]);
+  const capabilities = useMemo<Record<CapabilityGroup, string[]>>(() => ({
     input: searchParams.getAll('input').filter(Boolean),
     output: searchParams.getAll('output').filter(Boolean),
     features: searchParams.getAll('cap').filter(Boolean),
-  }));
+  }), [searchParams]);
   const hasCapabilities = Object.values(capabilities).some(values => values.length > 0);
   const activeFilterCount =
     providersSelected.length +
     Object.values(capabilities).reduce((sum, list) => sum + list.length, 0);
-  const [sort, setSort] = useState<'recommended' | 'name' | 'context'>(() => {
-    const initial = searchParams.get('sort');
-    return initial === 'name' || initial === 'context' ? initial : 'recommended';
-  });
+  const sortParam = searchParams.get('sort');
+  const sort = sortParam === 'name' || sortParam === 'context' ? sortParam : 'recommended';
   function syncCatalogUrl(overrides: {
     query?: string;
     sort?: string;
@@ -286,27 +286,20 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     for (const item of nextProviders) next.append('provider', item);
     next.delete('source');
     if (next.toString() !== new URLSearchParams(location.search).toString()) {
-      setSearchParams(next, { replace: true });
+      setSearchParams(next, { replace: true, preventScrollReset: true });
     }
   }
   function toggleCapability(group: CapabilityGroup, value: string) {
-    setCapabilities(current => {
-      const nextCapabilities = {
-        ...current,
-        [group]: current[group].includes(value)
-          ? current[group].filter(item => item !== value)
-          : [...current[group], value],
-      };
-      syncCatalogUrl({ capabilities: nextCapabilities });
-      return nextCapabilities;
-    });
+    const values = capabilities[group];
+    syncCatalogUrl({ capabilities: {
+      ...capabilities,
+      [group]: values.includes(value) ? values.filter(item => item !== value) : [...values, value],
+    } });
     setLimit(20);
   }
   function clearAllFilters() {
     const cleared = emptyCapabilities();
-    setProvidersSelected([]);
-    setCapabilities(cleared);
-    setQuery('');
+    setPendingQuery(null);
     setLimit(20);
     syncCatalogUrl({ query: '', providers: [], capabilities: cleared });
     searchInputRef.current?.focus();
@@ -485,7 +478,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             </CollapsibleContent>
           </Collapsible>)}
           {providers.length > 0 && <Collapsible className="models-filter-group" defaultOpen><CollapsibleTrigger asChild><Button variant="ghost" className="models-filter-trigger">{uiT("Providers")}<ChevronDown size={15} aria-hidden="true" /></Button></CollapsibleTrigger><CollapsibleContent className="models-filter-content" role="region" aria-label={uiT("Provider filters")}><div className="models-filter-options">
-            {providers.map(provider => <Label key={provider}><Checkbox aria-label={provider} checked={providersSelected.includes(provider)} onCheckedChange={() => { setProvidersSelected(current => { const nextProviders = current.includes(provider) ? current.filter(id => id !== provider) : [...current, provider]; syncCatalogUrl({ providers: nextProviders }); return nextProviders; }); setLimit(20); }} />{provider}<span>{models.filter(model => modelProviderName(model) === provider).length}</span></Label>)}
+            {providers.map(provider => <Label key={provider}><Checkbox aria-label={provider} checked={providersSelected.includes(provider)} onCheckedChange={() => { syncCatalogUrl({ providers: providersSelected.includes(provider) ? providersSelected.filter(id => id !== provider) : [...providersSelected, provider] }); setLimit(20); }} />{provider}<span>{models.filter(model => modelProviderName(model) === provider).length}</span></Label>)}
           </div></CollapsibleContent></Collapsible>}
         </SidebarGroupContent></SidebarGroup></SidebarContent>
       </Sidebar>
@@ -500,7 +493,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
               value={query}
               onChange={event => {
                 const nextQuery = event.target.value;
-                setQuery(nextQuery);
+                setPendingQuery({ key: location.key, value: nextQuery });
                 setLimit(20);
                 syncCatalogUrl({ query: nextQuery });
               }}
@@ -510,7 +503,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           <div className="models-toolbar-controls">
             <ModelFilterButton activeCount={activeFilterCount} />
             <div className="models-sort-menu"><DropdownMenu><DropdownMenuTrigger asChild><Button aria-label={uiT("Sort models")} type="button" variant="outline" className="w-full justify-between font-normal">{sort === 'name' ? uiT("Name: A–Z") : sort === 'context' ? uiT("Context length") : uiT("Default order")}<ChevronDown size={16} aria-hidden="true" /></Button></DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-[var(--radix-dropdown-menu-trigger-width)]"><DropdownMenuRadioGroup value={sort} onValueChange={nextSort => { const validSort = nextSort === 'name' || nextSort === 'context' ? nextSort : 'recommended'; setSort(validSort); syncCatalogUrl({ sort: validSort }); }}>
+              <DropdownMenuContent align="end" className="w-[var(--radix-dropdown-menu-trigger-width)]"><DropdownMenuRadioGroup value={sort} onValueChange={nextSort => { const validSort = nextSort === 'name' || nextSort === 'context' ? nextSort : 'recommended'; syncCatalogUrl({ sort: validSort }); }}>
                 <DropdownMenuRadioItem value="recommended">{uiT("Default order")}</DropdownMenuRadioItem><DropdownMenuRadioItem value="name">{uiT("Name: A–Z")}</DropdownMenuRadioItem><DropdownMenuRadioItem value="context">{uiT("Context length")}</DropdownMenuRadioItem>
               </DropdownMenuRadioGroup></DropdownMenuContent>
             </DropdownMenu></div>
@@ -519,7 +512,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
 
         {(providersSelected.length > 0 || hasCapabilities) && <div className="flex flex-wrap gap-2 pt-3" aria-label={uiT("Active model filters")}>
           {capabilityGroups.flatMap(group => group.options.filter(([value]) => capabilities[group.id].includes(value)).map(([value, label]) => <Button key={`${group.id}-${value}`} variant="secondary" size="sm" aria-label={isZh ? uiF("Remove {0} {1} filter", [uiT(label), group.id === 'input' ? '输入' : group.id === 'output' ? '输出' : '能力']) : uiF("Remove {0} {1} filter", [label, group.id])} onClick={() => toggleCapability(group.id, value)}>{group.id === 'features' ? uiT(label) : `${uiT(group.id === 'input' ? 'Input' : 'Output')}: ${uiT(label)}`}<X size={12} aria-hidden="true" /></Button>))}
-          {providersSelected.map(provider => <Button key={provider} variant="secondary" size="sm" aria-label={uiF("Remove {0} provider filter", [provider])} onClick={() => { setProvidersSelected(current => { const nextProviders = current.filter(value => value !== provider); syncCatalogUrl({ providers: nextProviders }); return nextProviders; }); setLimit(20); }}>{uiT("Provider:")}{" "}{provider}<X size={12} aria-hidden="true" /></Button>)}
+          {providersSelected.map(provider => <Button key={provider} variant="secondary" size="sm" aria-label={uiF("Remove {0} provider filter", [provider])} onClick={() => { syncCatalogUrl({ providers: providersSelected.filter(value => value !== provider) }); setLimit(20); }}>{uiT("Provider:")}{" "}{provider}<X size={12} aria-hidden="true" /></Button>)}
         </div>}
         <div className="models-results-heading"><span aria-live="polite">{filtered.length.toLocaleString(readUILocale())} {filtered.length === 1 ? uiT("model") : uiT("models")}</span>{filtered.length > 0 && (providersSelected.length > 0 || hasCapabilities || query) && <Button variant="ghost" size="sm" onClick={clearAllFilters}>{uiT("Clear filters")}</Button>}</div>
         {filtered.length === 0 ? <Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Search aria-hidden="true"/></EmptyMedia><EmptyTitle>{uiT("No matching models")}</EmptyTitle><EmptyDescription>{uiT("Try another search or remove a filter.")}</EmptyDescription></EmptyHeader>{(providersSelected.length > 0 || hasCapabilities || query) && <EmptyContent><Button variant="outline" onClick={clearAllFilters}>{uiT("Clear filters")}</Button></EmptyContent>}</Empty> : <div className="models-cards">

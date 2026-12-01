@@ -173,7 +173,7 @@ export default function PublicModelsRoute() {
           </Link>
           <nav aria-label={t('Public resources', '公开导航')} className="public-models-nav">
             <Button asChild variant="secondary" size="sm">
-              <Link to="/models" aria-current={params['*'] ? undefined : 'page'}>
+              <Link to={params['*'] ? `/models${location.search}` : '/models'} aria-current={params['*'] ? undefined : 'page'}>
                 {t('Models', '模型')}
               </Link>
             </Button>

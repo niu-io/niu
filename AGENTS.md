@@ -308,3 +308,5 @@ Admin report request inspection stays inside the active report sheet. Preserve r
 Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.
 
 Provider preset connection actions require a loaded configured-Provider directory so existing integrations cannot briefly appear as new choices.
+
+Catalog controls, results and counts must follow the current URL on same-route navigation and browser history traversal. Model detail return links preserve catalog search, filters and sort in their destination URL. Opening the bare directory restores its defaults.
