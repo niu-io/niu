@@ -282,7 +282,7 @@ import PageFrame from '@astrojs/starlight/components/PageFrame.astro';
     'The contract includes endpoints with explicit limitations or stub status. Read the scope on each operation.': '契约中包含带有明确限制说明或桩（stub）状态的端点，请仔细阅读每个操作的支持范围。',
     'The reference is emitted from the TypeScript SDK source, including inferred return types. Import the public exports from `@niu-io/sdk`.': '本参考文档由 TypeScript SDK 源码（含推导出的返回类型）自动生成。请从 `@niu-io/sdk` 导入公开符号。',
     'Download OpenAPI JSON': '下载 OpenAPI JSON',
-    'Download the full OpenAPI JSON': '下载完整 OpenAPI JSON',
+    'Download the public OpenAPI JSON': '下载公开 OpenAPI JSON',
     'Download the annotated OpenAPI JSON': '下载已注解的 OpenAPI JSON',
     'SDK source': 'SDK 源码',
     'All SDK types': '所有 SDK 类型',
@@ -504,13 +504,14 @@ import PageFrame from '@astrojs/starlight/components/PageFrame.astro';
             ' 位于文档指南目录中。',
           )
           .replace(
-            ' Authentication, parameters, request bodies and response schemas below come from that same contract.',
-            ' 下方的身份认证、请求参数、请求体与响应结构均源自同一份契约。',
+            ' for model, console and customer workspace integrations. For platform and Provider administration, use ',
+            '，用于模型、控制台和客户工作空间集成。平台与供应商管理请使用对应 Niu 版本的 ',
           )
           .replace(
             /^The reference is emitted from the TypeScript SDK source, including inferred return types\. Import the public exports from <code[^>]*>@niu-io\/sdk<\/code>\.$/,
             '本参考文档由 TypeScript SDK 源码（含推导出的返回类型）自动生成。请从 <code>@niu-io/sdk</code> 导入公开导出项。',
           );
+        html = html.replace(' from the matching Niu release.', '。');
         if (html !== el.innerHTML) {
           el.innerHTML = html;
         }

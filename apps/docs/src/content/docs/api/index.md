@@ -13,7 +13,7 @@ description: "SDK declarations and REST OpenAPI specifications generated from so
 
 [REST API specification](/docs/api/rest/) — 465 operations, including authentication, parameters, request bodies and response schemas from the bundled OpenAPI contract.
 
-[Download OpenAPI JSON](/docs/openapi/public.json).
+[Download the public OpenAPI JSON](/docs/openapi/public.json).
 
 ## Start with a tutorial
 
