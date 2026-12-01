@@ -237,3 +237,5 @@ Provider model directories size rows to their available container. Keep model id
 Promotion lists keep dates, scope, and actions visible when a quote is expanded. Give the comparison the full row width inside the dialog at desktop, tablet, and phone sizes.
 
 Show the customer charge state once per request-detail field. Reserve secondary text for distinct information such as a refund or unresolved settlement.
+
+Filtered operation directories must scope the active detail and request runner to a visible result. A zero-result filter removes the runner. Clearing the filter restores the prior explicit selection when available.
