@@ -37,3 +37,15 @@ Three further passes exercised sign-in continuity, keyboard and narrow-screen na
 The 390-pixel customer access list, Provider model browser and unit economics report were also inspected with populated rows. Each stayed within the viewport and stacked cells had no top border.
 
 The combined staging product revision was `8cbad601`. Password recovery email delivery and paid model invocation were outside these exercises. Private account and conversation captures are kept outside the public tree.
+
+## Directory navigation and task recovery
+
+| Journey | Reproduced on staging | Verified after repair |
+| --- | --- | --- |
+| Public and workspace model directories (niu-ayj.49) | Searching for one model and then choosing Models in the public header left one result under the bare catalog URL. Reloading the identical URL showed two. | Search, image input and name order survived detail navigation and reload. Opening the bare catalog restored the full list and default order. Browser Back and Forward restored their respective states. The signed-in workspace breadcrumb also carried the filters. |
+| API Explorer (niu-2gto) | Filtering to model discovery displayed GET /v1/models, while the sign-in link targeted the unfiltered explorer. Reloading changed the request to POST /v1/chat/completions. | The query and group survived opening the full reference, browser Back, reload and an actual sign-in. The selected request remained GET /v1/models. An unmatched query stayed empty across reload. |
+| Customer directory (niu-vjf6) | Searching for a customer, opening that account and using browser Back dropped the active search. | The query, customer type and matching records survived Back and reload. The desktop parent breadcrumb also restored them after switching detail tabs. Clearing an unmatched filter restored a populated list. |
+
+At 320 CSS pixels the missing-model return link kept an unmatched search. Clearing it restored both published models, retained the chosen sort and focused search. Both empty views fit the viewport.
+
+The public journeys and customer directory were exercised at 390 and 1366 CSS pixels. Verification inspected the actual staging responses and rendered controls. No model invocation or customer mutation was submitted. The combined staging product revision was `ea324ea7`.
