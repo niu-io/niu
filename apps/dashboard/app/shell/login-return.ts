@@ -11,3 +11,11 @@ export function safeLoginReturn(value: unknown, basePrefix = ''): string | null 
     return pathname + parsed.search + parsed.hash;
   } catch { return null; }
 }
+
+export function authJourneyHref(path: '/login' | '/register' | '/reset-password', returnTo: string | null, email = '') {
+  const params = new URLSearchParams();
+  if (email.trim()) params.set('email', email.trim());
+  const destination = safeLoginReturn(returnTo);
+  if (destination && destination !== '/workspaces/default/') params.set('returnTo', destination);
+  return params.size ? `${path}?${params}` : path;
+}

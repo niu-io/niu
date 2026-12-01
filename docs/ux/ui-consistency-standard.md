@@ -7,6 +7,11 @@ Label downloadable API contracts by their audience when the adjacent reference c
 
 Programmatic dialogs restore keyboard focus to the control that opened them. If saving removes the opener, restore focus to an available control in the same directory.
 
+Collapsed off-canvas sidebars exclude their controls from keyboard navigation. Opening a desktop drawer from its controlling button moves focus into it. Dismissing the drawer returns focus to the opener. Compact icon rails remain operable.
+
+Authentication detours preserve the approved sign-in destination. Field validation focuses and identifies the invalid input, and editing that field clears its validation notice. Authentication header resources and preference menus stay reachable at 320 CSS pixels in both languages.
+
+
 This document defines the mandatory, product-wide UI and interaction standards for the Niu dashboard. Every new or modified page, dialog, menu, composer, and status surface must conform to these rules so the product looks and behaves as one coherent system rather than a collection of ad-hoc overrides.
 
 In narrow headers, truncate the parent breadcrumb before clipping a short current page title. Keep the workspace picker and page actions reachable.
