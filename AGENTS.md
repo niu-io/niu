@@ -1,6 +1,8 @@
 # Niu public repository
 
 
+Directory search includes the status text displayed in the active language. Responsive tables that turn records into stacked lists keep separators between records and remove inherited cell borders within each record.
+
 Standalone catalog detail pages provide a level-one heading identifying the model or its unavailable state. Embedded details retain the heading hierarchy of their parent shell.
 
 Label downloadable API contracts by their audience when the adjacent reference covers a broader set of operations.
