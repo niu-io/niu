@@ -45,7 +45,7 @@ describe('canonical organization settings', () => {
   it('renders organization general details and links to the dedicated members and credits sections', async () => {
     const router = renderAt('/settings/organization');
 
-    expect(await screen.findByRole('heading', { name: 'General' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Acme' })).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Rename' })).toBeTruthy();
     expect(router.state.location.pathname).toBe('/account/organization');
@@ -60,7 +60,7 @@ describe('canonical organization settings', () => {
     expect(router.state.location.hash).toBe('#members');
     expect((router.state.location.state as { settingsReturnTo?: string } | null)?.settingsReturnTo).toBe('/workspaces/default/organization?filter=active#members');
     expect(await screen.findByRole('heading', { name: 'Organization', exact: true })).toBeTruthy();
-    expect(await screen.findByRole('heading', { name: 'General' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Acme' })).toBeTruthy();
   });
 
   it('redirects workspace Users to a workspace-scoped Members section without widening the scope', async () => {

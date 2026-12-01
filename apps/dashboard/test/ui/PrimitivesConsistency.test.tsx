@@ -699,3 +699,10 @@ it('orders organization navigation by task and keeps personal settings separate'
     '/account/organization', '/account/members', '/account', '/account/logs',
   ]);
 });
+
+it('keeps organization names and row actions together', () => {
+  const overview = readFileSync(resolve('app/features/organization/settings-section.tsx'), 'utf8');
+  expect(overview).toMatch(/<h2[^>]+id="organization-details-title"[^>]*>\{organizationDisplayName/);
+  expect(overview).not.toContain('className="min-w-0 flex-1"');
+  expect(overview).toContain('DropdownMenuTrigger');
+});

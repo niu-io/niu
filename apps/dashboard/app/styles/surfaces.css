@@ -413,11 +413,6 @@
 .settings-section-group { display: flex; flex-direction: column; }
 
 /* Organization settings use divided rows instead of nested card slabs. */
-.organization-workspaces { gap: 0; margin: 10px 0 0; }
-.organization-workspaces > li { display: flex; min-height: 44px; align-items: center; gap: 4px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-.organization-workspaces > li:first-child { border-top: 0; }
-.organization-workspaces > li > a:first-child { flex: 1 1 auto; min-width: 0; padding: 10px 4px; border-radius: 8px; background: transparent; justify-content: flex-start; }
-.organization-workspaces > li > a:first-child:hover { background: color-mix(in srgb, var(--muted) 70%, transparent); }
 
 /* About: a centered identity and resource composition that uses the frame deliberately. */
 .settings-about { display: flex; width: min(100%, 560px); margin: auto; flex-direction: column; gap: 24px; text-align: center; }
