@@ -253,3 +253,5 @@ An organization overview shows recent activity across its visible workspaces and
 Organization surfaces display the saved organization name, using “Default organization” for the legacy seeded name “Personal workspace”. Personal billing classification and technical slugs do not establish member scope or replace custom organization names. Verify identity across overview, members, workspace selection and invitations.
 
 A global section shared by the framework and data routers declares its navigation handle in its route module so direct loads and in-app navigation resolve the same scope, title and breadcrumbs.
+
+Filtered operation directories must scope the active detail and request runner to a visible result. A zero-result filter removes the runner. Clearing the filter restores the prior explicit selection when available.
