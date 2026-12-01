@@ -309,3 +309,5 @@ Organization surfaces display the saved organization name, using “Default orga
 A global section shared by the framework and data routers declares its navigation handle in its route module so direct loads and in-app navigation resolve the same scope, title and breadcrumbs.
 
 Filtered operation directories must scope the active detail and request runner to a visible result. A zero-result filter removes the runner. Clearing the filter restores the prior explicit selection when available.
+
+Provider preset connection actions require a loaded configured-Provider directory so existing integrations cannot briefly appear as new choices.
