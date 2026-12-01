@@ -235,3 +235,12 @@ test('docs API explorer stays native inside the unified Starlight shell with zer
   const markdownContent = readFileSync(join(docsRoot, 'src/components/MarkdownContent.astro'), 'utf8');
   assert.match(markdownContent, /OperationTryIt/, 'REST operation pages must mount native OperationTryIt');
 });
+
+test('API Explorer navigation preserves filter context in the sign-in destination', () => {
+  const source = readFileSync(new URL('../src/components/live-api/ApiExplorer.tsx', import.meta.url), 'utf8');
+  for (const field of ['q', 'group']) {
+    assert.ok(source.includes(`url.searchParams.get('${field}')`));
+    assert.ok(source.includes(`updateExplorerLocation('${field}',`));
+  }
+  assert.match(source, /replaceState\(window.history.state,/);
+});
