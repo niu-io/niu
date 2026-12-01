@@ -78,6 +78,8 @@ export function CustomerDetail({
   const { currency: platformCurrency } = usePlatformCurrency();
   const [search, setSearch] = useSearchParams();
   const routeLocation = useLocation();
+  const directorySearch = routeLocation.state?.customerDirectorySearch;
+  const directoryHref = '/admin/customers' + (typeof directorySearch === 'string' && directorySearch.startsWith('?') ? directorySearch : '');
   const rawTab = search.get('tab');
   const activeTab: DetailTab = rawTab === 'pricing' || rawTab === 'access' ? rawTab : 'overview';
 
@@ -85,7 +87,7 @@ export function CustomerDetail({
     const next = new URLSearchParams(search);
     if (nextTab === 'overview') next.delete('tab');
     else next.set('tab', nextTab);
-    setSearch(next, { replace: true });
+    setSearch(next, { replace: true, state: routeLocation.state });
   }
 
   const client = useMemo(
@@ -130,7 +132,7 @@ export function CustomerDetail({
     return (
       <section className="empty-region min-w-0 space-y-5" aria-label={uiT('Customer details', '客户详情')}>
         <Button asChild variant="ghost" size="sm" className="-ml-2 w-fit">
-          <Link to="/admin/customers">
+          <Link to={directoryHref}>
             <IconArrowLeft size={15} aria-hidden="true" />
             <span>{uiT('Customers')}</span>
           </Link>
@@ -144,7 +146,7 @@ export function CustomerDetail({
     return (
       <section className="empty-region min-w-0 space-y-5" aria-label={uiT('Customer details', '客户详情')}>
         <Button asChild variant="ghost" size="sm" className="-ml-2 w-fit">
-          <Link to="/admin/customers">
+          <Link to={directoryHref}>
             <IconArrowLeft size={15} aria-hidden="true" />
             <span>{uiT('Customers')}</span>
           </Link>
@@ -164,7 +166,7 @@ export function CustomerDetail({
               <EmptyDescription>{uiT('This customer account could not be found in the current directory.', '当前客户列表中未找到该客户账号。')}</EmptyDescription>
             </EmptyHeader>
             <Button asChild variant="outline" size="sm">
-              <Link to="/admin/customers">{uiT('Back to Customers', '返回客户管理')}</Link>
+              <Link to={directoryHref}>{uiT('Back to Customers', '返回客户管理')}</Link>
             </Button>
           </Empty>
         )}
@@ -174,7 +176,7 @@ export function CustomerDetail({
 
   if (!company) return null;
   if (company.slug && company.slug !== customerId) {
-    return <Navigate replace to={`/admin/customers/${encodeURIComponent(company.slug)}${routeLocation.search}${routeLocation.hash}`} />;
+    return <Navigate replace state={routeLocation.state} to={`/admin/customers/${encodeURIComponent(company.slug)}${routeLocation.search}${routeLocation.hash}`} />;
   }
   const currentCompany: Company = company;
 
