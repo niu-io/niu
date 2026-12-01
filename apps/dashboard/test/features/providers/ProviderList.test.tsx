@@ -269,13 +269,22 @@ it('presents Provider identity and actions without exposing preset endpoints in 
 });
 
 it('shows configured Providers once and excludes them from available presets', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) => ({ data: path.endsWith('/presets')
-    ? [
+  let releaseDirectory!: () => void;
+  const directory = new Promise<void>(resolve => { releaseDirectory = resolve; });
+  vi.mocked(request).mockImplementation(async (_token, path) => {
+    if (!path.endsWith('/presets')) {
+      await directory;
+      return { data: [{ id: 'prov-or', slug: 'openrouter', name: 'OpenRouter', members: 0, api_keys: 1, internal_api_keys: 1, internal_model_routes: 12 }] };
+    }
+    return { data: [
         { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', api_base: 'https://openrouter.ai/api/v1', website: 'https://openrouter.ai/keys' },
         { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', api_base: 'https://api.deepseek.com/v1', website: 'https://platform.deepseek.com/api_keys' },
-      ]
-    : [{ id: 'prov-or', slug: 'openrouter', name: 'OpenRouter', members: 0, api_keys: 1, internal_api_keys: 1, internal_model_routes: 12 }] }));
+      ] };
+  });
   render(<MemoryRouter><ProviderList /></MemoryRouter>);
+  await waitFor(() => expect(request).toHaveBeenCalledWith(expect.anything(), '/api/v1/admin/providers/presets', 'GET', undefined, expect.anything()));
+  expect(screen.queryByRole('button', { name: 'Connect OpenRouter' })).toBeNull();
+  releaseDirectory();
   const availableList = await screen.findByRole('list', { name: 'Available Providers' });
   expect(within(availableList).queryByText('OpenRouter')).toBeNull();
   const openLink = screen.getByRole('link', { name: 'OpenRouter', exact: true });
