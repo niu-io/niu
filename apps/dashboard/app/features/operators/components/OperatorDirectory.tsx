@@ -1,6 +1,6 @@
-import { useLocale as useUILocale } from '@/shell/ui-locale';
+import { translateUI, useLocale as useUILocale } from '@/shell/ui-locale';
 import { useRef } from 'react';
-import { workspaceDisplayName } from '@/shell/workspace-route';
+import { organizationDisplayName, workspaceDisplayName } from '@/shell/workspace-route';
 import { IconSearch, IconUsers } from '@tabler/icons-react';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from '@/components/ui/empty';
 import { IconDots as MoreHorizontal } from '@tabler/icons-react';
@@ -12,9 +12,9 @@ import { TableSkeleton } from '@/components/PageSkeletons';
 import type { NamedResource, Operator } from '../api';
 
 function displayScope(operator: Operator, organizations: NamedResource[], projects: NamedResource[]) {
-  const organization = organizations.find(item => item.id === operator.organization_id)?.name ?? 'Organization';
-  if (!operator.project_id) return organization + ' · all workspaces';
-  const workspace = projects.find(item => item.id === operator.project_id)?.name ?? 'Workspace';
+  const organization = organizationDisplayName(organizations.find(item => item.id === operator.organization_id)?.name) || translateUI('Organization');
+  if (!operator.project_id) return organization + ' · ' + translateUI('All workspaces');
+  const workspace = projects.find(item => item.id === operator.project_id)?.name ?? translateUI('Workspace');
   return organization + ' · ' + workspaceDisplayName(workspace);
 }
 

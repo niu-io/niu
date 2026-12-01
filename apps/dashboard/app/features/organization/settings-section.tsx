@@ -123,7 +123,7 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
               size="sm"
               onClick={event => {
                 subviewTrigger.current = event.currentTarget;
-                setNameDraft(organization.name);
+                setNameDraft(organizationDisplayName(organization.name));
                 setRenameError('');
                 setRenameSaved(false);
                 setSubview('rename');
@@ -134,7 +134,6 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             </Button>
           )}
         </div>
-        {organization.slug && <p className="mt-1 break-all text-sm text-muted-foreground">{organization.slug}</p>}
         {requestTotal !== null && <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3">
           <div><dt className="text-sm text-muted-foreground">{t('Requests · 30 days', '近 30 天请求数')}</dt>
             <dd className="text-2xl font-semibold tabular-nums">{requestTotal.toLocaleString()}</dd></div>
@@ -154,6 +153,7 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
         <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); subviewTrigger.current?.focus(); }}>
           <DialogHeader><DialogTitle>{t('Rename organization', '重命名')}</DialogTitle></DialogHeader>
         <form className="grid max-w-md gap-4" onSubmit={handleRename}>
+          {organization.slug && <p className="break-all text-sm text-muted-foreground">{t('URL slug', '标识')} · {organization.slug}</p>}
           <div className="grid gap-2">
             <Label htmlFor="organization-rename-name">{t('Organization name', '名称')}</Label>
             <Input
@@ -176,7 +176,7 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             </Button>
             <Button
               type="submit"
-              disabled={renaming || !nameDraft.trim() || nameDraft.trim() === organization.name}
+              disabled={renaming || !nameDraft.trim() || nameDraft.trim() === organizationDisplayName(organization.name)}
             >
               {renaming ? t('Saving…', '保存中…') : t('Save name', '保存')}
             </Button>

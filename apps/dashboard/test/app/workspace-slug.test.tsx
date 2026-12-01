@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { OrganizationCreateDialog, WorkspaceCreateDialog } from '../../app/shell/WorkspaceSwitcher';
 import type { DashboardContext } from '../../app/shell/dashboard-context';
-import { workspaceSlugFromName, workspacePathSegment, resolveWorkspacePathSegment } from '../../app/shell/workspace-route';
+import { organizationDisplayName, workspaceSlugFromName, workspacePathSegment, resolveWorkspacePathSegment } from '../../app/shell/workspace-route';
 
 const { currencyState } = vi.hoisted(() => ({currencyState:{currency:'USD',error:'',reload:()=>{}}}));
 vi.mock('../../app/shell/platform-currency', () => ({usePlatformCurrency:()=>currencyState}));
@@ -127,4 +127,9 @@ describe('workspace slugs', () => {
     expect(screen.queryByLabelText(/Spending limit/)).toBeNull();
   });
 
+});
+
+it('preserves custom organization names and labels only the legacy default', () => {
+  expect(organizationDisplayName('  Finch Studio  ')).toBe('Finch Studio');
+  expect(organizationDisplayName('Personal workspace')).toBe('Default organization');
 });

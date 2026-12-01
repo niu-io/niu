@@ -28,11 +28,7 @@ export const accountRoutes: RouteObject[] = [
   {
     id: 'global-activity',
     path: 'account/:section?',
-    lazy: bindLazy(routeImporters.globalActivity, {
-      destination: 'Global',
-      navTo: '/account/organization',
-      title: { en: 'Organization', zh: '组织' },
-    }),
+    lazy: bindLazy(routeImporters.globalActivity),
   },
   {
     path: 'chat',

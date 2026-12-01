@@ -93,7 +93,7 @@ export default function AccountMenu({ context, workspacePath, supplierArea = fal
               if (next) selectOrganization(next);
             }}>
               {organizations.map(item => {
-                const orgLabel = organizationDisplayName(item.name, item.account_kind);
+                const orgLabel = organizationDisplayName(item.name);
                 return <DropdownMenuRadioItem key={item.id} value={item.id} disabled={workspaceLoading || Boolean(organizationSwitching) || Boolean(workspaceError && workspaceError.kind !== 'missing')}>
                   <Building2 /><span className="min-w-0 truncate" title={orgLabel}>{orgLabel}</span>
                 </DropdownMenuRadioItem>;

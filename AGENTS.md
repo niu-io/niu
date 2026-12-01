@@ -296,3 +296,7 @@ Name navigation destinations for the entity users manage and tabs for their task
 In entity overviews, use the entity name as the visible heading. Keep actions next to the name or list item they affect at wide and narrow widths. Place occasional actions for other entities in the page menu.
 
 An organization overview shows recent activity across its visible workspaces and a comparable workspace breakdown. Derive totals and rows from the same period and scope; suppress incomplete totals instead of reporting zero.
+
+Organization surfaces display the saved organization name, using “Default organization” for the legacy seeded name “Personal workspace”. Personal billing classification and technical slugs do not establish member scope or replace custom organization names. Verify identity across overview, members, workspace selection and invitations.
+
+A global section shared by the framework and data routers declares its navigation handle in its route module so direct loads and in-app navigation resolve the same scope, title and breadcrumbs.

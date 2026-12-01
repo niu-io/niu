@@ -55,6 +55,7 @@ export function SettingsContent({context, section}: {context: DashboardContext; 
       </div>
     </div> : null}
     {section === 'members' && <section aria-label={scopedWorkspace ? t('Workspace members', '工作空间成员') : t('Organization members', '组织成员')} className="space-y-6">
+      {!requestedWorkspace && context.organization && <h2 className="break-words text-xl font-semibold">{organizationDisplayName(context.organization.name)}</h2>}
       {scopedWorkspace && <header className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-base font-semibold">{t('Workspace members', '工作空间成员')} · {workspaceDisplayName(scopedWorkspace.name)}</h2>
         {!lockedWorkspace && <Button asChild variant="ghost" size="sm"><Link replace state={location.state} to={settingsHref('members')}>{t('View all organization members', '查看全部成员')}</Link></Button>}

@@ -6,10 +6,10 @@ export function workspaceDisplayName(name: string) {
   return name === 'Default project' ? 'Default workspace' : name;
 }
 
-export function organizationDisplayName(name?: string | null, accountKind?: 'personal' | 'organization') {
+export function organizationDisplayName(name?: string | null) {
   const trimmed = name?.trim() ?? '';
-  if (accountKind === 'personal' || trimmed === 'Personal workspace') {
-    return translateUI('Personal');
+  if (trimmed === 'Personal workspace') {
+    return translateUI('Default organization');
   }
   return trimmed;
 }

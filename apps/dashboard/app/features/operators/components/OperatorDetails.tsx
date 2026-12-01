@@ -1,7 +1,7 @@
 import { translateUI } from '@/shell/ui-locale';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { workspaceDisplayName } from '@/shell/workspace-route';
+import { organizationDisplayName, workspaceDisplayName } from '@/shell/workspace-route';
 import { useEffect, useRef, useState } from 'react';
 import { IconArrowLeft, IconBan as Ban, IconChevronDown as ChevronDown, IconKey as KeyRound, IconLoader2 as Loader2, IconMail, IconPencil } from "@tabler/icons-react";
 import { Button } from '@/components/ui/button';
@@ -27,7 +27,7 @@ function roleLabel(role: Operator['role'], uiT: (en: string, zh?: string) => str
 }
 
 function displayScope(operator: Operator, organizations: NamedResource[], projects: NamedResource[]) {
-  const organization = organizations.find(item => item.id === operator.organization_id)?.name ?? translateUI('Organization');
+  const organization = organizationDisplayName(organizations.find(item => item.id === operator.organization_id)?.name) || translateUI('Organization');
   if (!operator.project_id) return organization + ' · ' + translateUI('all workspaces');
   const workspace = projects.find(item => item.id === operator.project_id)?.name ?? translateUI('Workspace');
   return organization + ' · ' + workspaceDisplayName(workspace);
