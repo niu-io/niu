@@ -53,13 +53,15 @@ async function fetchPeriodBundle(
   return { position, summary };
 }
 
-function PendingAttempts({ row, from, until, token }: {
+function ReportRequests({ row, from, until, token, matched = false }: {
+  matched?: boolean;
   row: CommercialPositionRow; from: string; until: string; token: string;
 }) {
   const { t: uiT } = useLocale();
   const { workspaces } = useDashboardContext();
-  const first = row.pending_attempts ?? [];
-  const [rest, setRest] = useState<typeof first>([]);
+  const field = matched ? 'matched_request_examples' : 'pending_attempts';
+  const first = row[field] ?? [];
+  const [rest, setRest] = useState<Array<(typeof first)[number]>>([]);
   const [finished, setFinished] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -80,21 +82,21 @@ function PendingAttempts({ row, from, until, token }: {
         model: row.model_alias, pending_before: attempts[attempts.length - 1].attempt });
       const page = await request<CommercialPosition>(token, '/api/v1/admin/finance/position?' + params, 'GET', undefined, controller.signal);
       if (controller.signal.aborted) return;
-      const next = page.data[0]?.pending_attempts ?? [];
+      const next = page.data[0]?.[field] ?? [];
       setRest(previous => [...previous, ...next]);
       setFinished(next.length < 50);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof VendorRequestError ? cause.message : uiT("Could not load more requests.", "无法加载更多请求。"));
     } finally { if (!controller.signal.aborted) setLoading(false); }
   }
-  const hasMore = !finished && BigInt(attempts.length) < BigInt(row.unresolved_attempts);
+  const hasMore = !finished && BigInt(attempts.length) < BigInt(matched ? row.matched_attempts : row.unresolved_attempts);
   return <Sheet onOpenChange={open => {
     if (open && hasMore && rest.length === 0 && !error) void more();
   }}>
-    <SheetTrigger asChild><Button variant="link" size="sm">{uiT("Pending (")}{row.unresolved_attempts} {uiT("unresolved)")}</Button></SheetTrigger>
+    <SheetTrigger asChild><Button variant="link" size="sm">{matched ? `${uiT("Matched requests", "已匹配请求")} (${row.matched_attempts})` : `${uiT("Pending (")}${row.unresolved_attempts} ${uiT("unresolved)")}`}</Button></SheetTrigger>
     <SheetContent className="overflow-y-auto">
       <SheetHeader>
-        <SheetTitle>{uiT("Unresolved attempts", "待核对请求")}</SheetTitle>
+        <SheetTitle>{matched ? uiT("Matched requests", "已匹配请求") : uiT("Unresolved attempts", "待核对请求")}</SheetTitle>
         <SheetDescription>{row.model_alias} · {row.supplier_name} · {row.currency}</SheetDescription>
       </SheetHeader>
       <div className="space-y-4 px-4 pb-4">
@@ -106,13 +108,13 @@ function PendingAttempts({ row, from, until, token }: {
               to={`/workspaces/${encodeURIComponent(workspacePathSegment(workspace, workspaces))}/executions#gateway-attempt-${encodeURIComponent(reference)}`}>
               {reference}
             </Link> : <code className="break-all text-xs">{reference}</code>}
-            <p className="text-sm">{[
+            {'execution' in attempt && <p className="text-sm">{[
               attempt.execution !== 'confirmed_completed' && uiT("Execution unconfirmed", "执行结果未确认"),
               attempt.usage_confidence !== 'provider_reported' && uiT("Usage unconfirmed", "用量未确认"),
               attempt.charge_missing && uiT("Customer charge missing", "缺少客户扣费"),
               attempt.revenue_source_missing && uiT("Revenue source unverified", "收入来源未核定"),
               attempt.payable_missing && uiT("Supplier payable missing", "缺少采购应付"),
-            ].filter(Boolean).join(' · ')}</p>
+            ].filter(Boolean).join(' · ')}</p>}
           </li>;
         })}</ul>
         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
@@ -348,7 +350,9 @@ function CommercialStatement({ token }: { token: string }) {
   useEffect(() => {
     if (search.toString() !== normalizedSearch.toString()) setSearch(normalizedSearch, { replace: true });
   }, [search, normalizedSearch, setSearch]);
-  const {currency,ready:currencyReady,failed:currencyFailed,reload:reloadCurrency} = usePlatformCurrency();
+  const {currency:platformCurrency,ready:currencyReady,failed:currencyFailed,reload:reloadCurrency} = usePlatformCurrency();
+  const requestedCurrency = search.get('currency');
+  const currency = requestedCurrency && /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : platformCurrency;
   const interval = useMemo(() => resolveInterval(normalizedSearch, months, asOf, locale, uiF), [normalizedSearch, months, asOf, locale]);
 
   const scope = token || 'public';
@@ -1311,10 +1315,13 @@ function CommercialStatement({ token }: { token: string }) {
                               </div>
                             </div>
                           ) : unresolved > 0n ? (
-                            row.pending_attempts?.length && position ? <PendingAttempts key={[position.from, position.until, row.currency, row.supplier_id, row.model_alias, token].join('|')}
+                            row.pending_attempts?.length && position ? <ReportRequests key={[position.from, position.until, row.currency, row.supplier_id, row.model_alias, token].join('|')}
                               row={row} from={position.from} until={position.until} token={token} /> : <Badge variant="outline">{uiT("Pending (")}{unresolved.toString()} {uiT("unresolved)")}</Badge>
                           ) : (
                             <span className="text-muted-foreground" aria-label={uiT("Unavailable")}>—</span>
+                          )}
+                          {!!row.matched_request_examples?.length && position && (
+                            <ReportRequests matched row={row} from={position.from} until={position.until} token={token} />
                           )}
                         </TableCell>
 

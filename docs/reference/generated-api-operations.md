@@ -10650,7 +10650,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 `pending_limit` (query, optional)
 
-Maximum unresolved attempts per report row.
+Maximum request references per category per report row.
 
 ```json
 {
@@ -10663,7 +10663,7 @@ Maximum unresolved attempts per report row.
 
 `supplier` (query, optional)
 
-Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -10674,7 +10674,7 @@ Provide supplier, model and pending_before together to page unresolved attempts 
 
 `model` (query, optional)
 
-Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -10684,7 +10684,7 @@ Provide supplier, model and pending_before together to page unresolved attempts 
 
 `pending_before` (query, optional)
 
-Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -10888,6 +10888,34 @@ Content type: `application/json`.
               "string",
               "null"
             ]
+          },
+          "matched_request_examples": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "workspace_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "reference": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "attempt",
+                "workspace_id",
+                "reference"
+              ]
+            }
           },
           "pending_attempts": {
             "type": "array",
@@ -44697,6 +44725,46 @@ Content type: `application/json`.
     "shared_operations": {
       "type": "integer"
     },
+    "changed_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sample": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "current": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "baseline_attempt": {
+            "type": "string"
+          },
+          "current_attempt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample",
+          "baseline",
+          "current",
+          "baseline_attempt",
+          "current_attempt"
+        ]
+      }
+    },
     "left_unmatched_samples": {
       "type": "integer"
     },
@@ -44718,6 +44786,7 @@ Content type: `application/json`.
     "quality_comparable",
     "matched_verified_samples",
     "shared_operations",
+    "changed_verdicts",
     "left_unmatched_samples",
     "right_unmatched_samples",
     "left_summary",
@@ -47174,6 +47243,46 @@ Content type: `application/json`.
     "shared_operations": {
       "type": "integer"
     },
+    "changed_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sample": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "current": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "baseline_attempt": {
+            "type": "string"
+          },
+          "current_attempt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample",
+          "baseline",
+          "current",
+          "baseline_attempt",
+          "current_attempt"
+        ]
+      }
+    },
     "left_unmatched_samples": {
       "type": "integer"
     },
@@ -47195,6 +47304,7 @@ Content type: `application/json`.
     "quality_comparable",
     "matched_verified_samples",
     "shared_operations",
+    "changed_verdicts",
     "left_unmatched_samples",
     "right_unmatched_samples",
     "left_summary",

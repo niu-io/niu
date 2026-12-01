@@ -16,6 +16,13 @@ export type EvaluationComparison = {
     quality_comparable: boolean;
     matched_verified_samples: number;
     shared_operations: number;
+    changed_verdicts?: Array<{
+        sample: string;
+        baseline: EvaluationReceipt['results'][number]['judgment']['verdict'];
+        current: EvaluationReceipt['results'][number]['judgment']['verdict'];
+        baseline_attempt: string;
+        current_attempt: string;
+    }>;
     left_unmatched_samples: number;
     right_unmatched_samples: number;
     left_summary: EvaluationSummary;

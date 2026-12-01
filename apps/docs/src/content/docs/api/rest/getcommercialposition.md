@@ -37,7 +37,7 @@ curl --fail-with-body -X GET "$NIU_ORIGIN/api/v1/admin/finance/position" \
 
 ### pending_limit
 
-Location: **query**. Optional. Maximum unresolved attempts per report row.
+Location: **query**. Optional. Maximum request references per category per report row.
 
 ```json
 {
@@ -50,7 +50,7 @@ Location: **query**. Optional. Maximum unresolved attempts per report row.
 
 ### supplier
 
-Location: **query**. Optional. Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Location: **query**. Optional. Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -61,7 +61,7 @@ Location: **query**. Optional. Provide supplier, model and pending_before togeth
 
 ### model
 
-Location: **query**. Optional. Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Location: **query**. Optional. Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -71,7 +71,7 @@ Location: **query**. Optional. Provide supplier, model and pending_before togeth
 
 ### pending_before
 
-Location: **query**. Optional. Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Location: **query**. Optional. Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -289,6 +289,34 @@ Content type: `application/json`.
               "string",
               "null"
             ]
+          },
+          "matched_request_examples": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "workspace_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "reference": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "attempt",
+                "workspace_id",
+                "reference"
+              ]
+            }
           },
           "pending_attempts": {
             "type": "array",
