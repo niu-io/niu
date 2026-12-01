@@ -250,10 +250,15 @@ it('does not require commercial authorization for administrator-managed internal
 it('uses backend connection instructions rather than a bundled endpoint list', async () => {
   vi.mocked(request).mockImplementation(async (_token,path) => ({data:path.endsWith('/presets') ? [{id:'deepseek',name:'DeepSeek',protocol:'openai',api_base:'https://api.deepseek.com/v1',website:'https://platform.deepseek.com/api_keys',price_support:'official_catalog_unqualified',price_source:'https://api-docs.deepseek.com/quick_start/pricing/'}] : []}));
   render(<MemoryRouter><ProviderList/></MemoryRouter>);
-  const user=userEvent.setup();await user.click(await screen.findByRole('button',{name:'Connect DeepSeek'}));
+  const user = userEvent.setup();
+  const connect = await screen.findByRole('button', { name: 'Connect DeepSeek' });
+  connect.focus();
+  await user.keyboard('{Enter}');
   await user.click(screen.getByText('Connection settings'));
   expect((screen.getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com/v1');
   expect(screen.queryByRole('button',{name:'Connect OpenRouter'})).toBeNull();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(document.activeElement).toBe(connect));
 });
 
 it('presents Provider identity and actions without exposing preset endpoints in the directory', async () => {
