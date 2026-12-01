@@ -8,14 +8,12 @@ import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { WorkspaceCreateDialog, OrganizationCreateDialog } from '@/shell/WorkspaceSwitcher';
 import type { DashboardContext } from '@/shell/dashboard-context';
 import ConnectGate from '@/shell/ConnectGate';
-import { prefetchRouteIntent } from '@/shell/prefetch';
-import { organizationDisplayName, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
-import { settingsHref } from '@/features/account/settings-routes';
+import { organizationDisplayName } from '@/shell/workspace-route';
+import { WorkspaceActivityTable } from '@/features/workspace/WorkspaceDirectory';
 import { useLocale, useLocale as useUILocale } from '@/shell/ui-locale';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
-import { IconDots, IconBuildings, IconPencil, IconPlus, IconSettings, IconUsers } from '@tabler/icons-react';
+import { IconDots, IconBuildings, IconPencil, IconPlus } from '@tabler/icons-react';
 import { useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
 
 /**
  * Canonical organization general settings. Member management and shared
@@ -23,7 +21,7 @@ import { Link } from 'react-router';
  * than mounting a second copy of either management surface.
  */
 export function OrganizationSettings({ context }: { context: DashboardContext }) {
-  const { t: uiT, format: uiF } = useUILocale();
+  const { t: uiT } = useUILocale();
   const { t } = useLocale();
   const { organization, workspaces, session } = context;
   const [subview, setSubview] = useState<'workspace' | 'organization' | 'rename' | 'join' | null>(null);
@@ -48,8 +46,9 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState('');
   const entries = workspaces.filter(item => item.organization_id === organization?.id);
+  const hasCompleteUsage = entries.length > 0 && entries.every(item => item.requests_30d != null);
+  const requestTotal = hasCompleteUsage ? entries.reduce((sum, item) => sum + (item.requests_30d ?? 0), 0) : null;
   const canCreate = Boolean(session?.permissions.write && (session.kind === 'installation' || session.operator?.project_id === null));
-  const canManageMembers = Boolean(organization && session?.permissions?.manage_operators);
 
   async function handleRename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -136,11 +135,17 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
           )}
         </div>
         {organization.slug && <p className="mt-1 break-all text-sm text-muted-foreground">{organization.slug}</p>}
+        {requestTotal !== null && <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3">
+          <div><dt className="text-sm text-muted-foreground">{t('Requests · 30 days', '近 30 天请求数')}</dt>
+            <dd className="text-2xl font-semibold tabular-nums">{requestTotal.toLocaleString()}</dd></div>
+          <div><dt className="text-sm text-muted-foreground">{t('Active workspaces · 30 days', '近 30 天活跃工作空间')}</dt>
+            <dd className="text-2xl font-semibold tabular-nums">{entries.filter(item => (item.requests_30d ?? 0) > 0).length} / {entries.length}</dd></div>
+        </dl>}
         {renameSaved ? <p role="status" className="text-sm text-muted-foreground">{t('Organization name saved.', '已保存。')}</p> : null}
       </section>
       <section className="border-t pt-5" aria-labelledby="organization-workspaces-title">
         <div className="flex flex-wrap items-center gap-4"><div><h3 id="organization-workspaces-title" className="font-semibold">{t('Workspaces', '工作空间')}</h3></div>{canCreate && entries.length > 0 && <Button variant="outline" size="sm" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button>}</div>
-        {entries.length ? <ul className="mt-3 grid gap-1">{entries.map(item => { const seg = workspacePathSegment(item, workspaces); const overviewTo = `/workspaces/${seg}`; const settingsTo = `/workspaces/${seg}/settings`; const membersTo = `${settingsHref('members')}?workspace=${encodeURIComponent(seg)}`; return <li key={item.id} className="flex min-h-10 items-center gap-1"><Link className="min-w-0 break-words py-1 pr-2 hover:underline" to={overviewTo} onMouseEnter={() => prefetchRouteIntent(overviewTo)} onFocus={() => prefetchRouteIntent(overviewTo)}><span>{workspaceDisplayName(item.name)}</span></Link><Button asChild variant="ghost" size="icon"><Link to={settingsTo} onMouseEnter={() => prefetchRouteIntent(settingsTo)} onFocus={() => prefetchRouteIntent(settingsTo)} aria-label={uiF("Settings for {0}", [workspaceDisplayName(item.name)])} title={uiF("Settings for {0}", [workspaceDisplayName(item.name)])}><IconSettings size={16}/></Link></Button>{canManageMembers && <Button asChild variant="ghost" size="icon"><Link replace to={membersTo} onMouseEnter={() => prefetchRouteIntent(membersTo)} onFocus={() => prefetchRouteIntent(membersTo)} aria-label={uiF("Members for {0}", [workspaceDisplayName(item.name)])} title={uiF("Members for {0}", [workspaceDisplayName(item.name)])}><IconUsers size={16} /></Link></Button>}</li>; })}</ul> : <Empty className="min-h-36 py-6"><EmptyHeader><EmptyMedia variant="icon"><IconBuildings size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No workspaces yet.")}</EmptyDescription></EmptyHeader>{canCreate && <EmptyContent><Button variant="outline" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button></EmptyContent>}</Empty>}
+        {entries.length ? <WorkspaceActivityTable context={context} workspaces={entries} organizationScope /> : <Empty className="min-h-36 py-6"><EmptyHeader><EmptyMedia variant="icon"><IconBuildings size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No workspaces yet.")}</EmptyDescription></EmptyHeader>{canCreate && <EmptyContent><Button variant="outline" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button></EmptyContent>}</Empty>}
       </section>
     </>}
     </div>

@@ -247,3 +247,5 @@ Organization and membership management belong in the account navigation alongsid
 Name navigation destinations for the entity users manage and tabs for their tasks. Verify that permissions, amounts and logs match the selected scope. Keep default views limited to information and actions needed for the current decision.
 
 In entity overviews, use the entity name as the visible heading. Keep actions next to the name or list item they affect at wide and narrow widths. Place occasional actions for other entities in the page menu.
+
+An organization overview shows recent activity across its visible workspaces and a comparable workspace breakdown. Derive totals and rows from the same period and scope; suppress incomplete totals instead of reporting zero.
