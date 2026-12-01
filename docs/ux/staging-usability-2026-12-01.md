@@ -1,0 +1,22 @@
+# Staging visual and usability review, December 1, 2026
+
+The review followed a guest, a signed-in workspace member and an installation administrator through the hosted application. Browser captures used 1366, 800 and 390 CSS pixels at a viewport height of 850 pixels. The route inventory includes redirects, query variants and unavailable records. A rendered page establishes layout coverage. Task verification below records the interactions performed.
+
+| Surface | Observable problem | Hosted verification |
+| --- | --- | --- |
+| Organization navigation (niu-t8rd) | Direct entries displayed a missing-page title and workspace context over actual organization data. | Hard-loaded overview, members, usage, request logs, a legacy activity entry and an unknown section in English and Chinese. The active section and organization title matched at all three widths. |
+| API Explorer (niu-2gto) | Filtering the list could leave a different request ready to send, including a chargeable operation when the list was empty. | Filtered to one credits operation, then zero, then cleared the search. The request panel followed the result, disappeared and restored the original operation in sequence. |
+| Public model details (niu-b542) | The visible model name and missing-model message were absent from primary heading navigation. | Two published model details and the unavailable state each exposed one primary heading. Both signed-in model details retained their shell heading hierarchy. The guest trial link carried the selected model into sign-in. |
+| REST reference download (niu-caxn) | A download described as complete covered a smaller audience than the surrounding directory. | Read both language versions and downloaded the actual JSON. The directory linked 465 operation pages. The public file contained 270 HTTP operations on 214 paths. Both languages identified the release artifact for Provider and platform administration. |
+| Provider connection dialogs (niu-dxkp) | Dismissal left keyboard focus on the document body. | Opened the nine available presets using Enter at each width. Escape and Cancel restored focus to the respective buttons. When a real directory update removed the opener, dismissal focused Add Provider. |
+| Catalog empty states (niu-ua6) | The standalone catalog left most of the page blank below its missing-model and zero-result actions. | At desktop, intermediate and phone widths, missing-model regions grew from 287 pixels to 698, 722 and 738 pixels. Filtered regions grew to 549, 573 and 545 pixels. Browse models and Clear filters restored the populated list. |
+| Provider directory readiness (niu-3cbc) | Two already-configured Providers appeared briefly as new connection choices. | Delayed the real directory response by two seconds. The original page offered 11 connection buttons before settling at nine. The updated page offered zero until the directory arrived, then nine. |
+
+Verified staging product revision `ece6c3a7`.
+
+## Additional journeys
+
+- The public inventory sweep captured 994 entries at each width. Most were generated REST and SDK reference pages. Additional guest inspections covered both published model detail routes, a missing model, the registration and recovery forms and a branded missing-page response.
+- The authenticated inventory exercised 328 route entries and query variants across two existing workspaces. Separate administrator captures covered 32 entries, including redirects. The interaction sweep opened 30 tab states, 47 menu states and nine Provider preset forms at each width.
+- A workspace model trial reached the composer with the chosen model, workspace, key and displayed rate. Organization rename, customer creation and price revision dialogs were opened and dismissed. The appearance preference was saved, verified after reload and restored.
+- Registration submission, email delivery, paid generation, price publication, destructive saves and real upstream credential provisioning were outside the verified journeys. The available catalog was populated. Private account screenshots are retained separately from the public repository.
