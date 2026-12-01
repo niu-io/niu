@@ -255,14 +255,19 @@ export default function GatewayActivity({ token, models, initialScope, compact =
       )
     : undefined;
   const [requests, setRequests] = useState<GatewayRequest[]>(() => initialCachedActivity?.data ?? []);
-  const [selectedAttempt, setSelectedAttempt] = useState<string | null>(null);
+  const requestHashPrefix = '#gateway-attempt-';
+  const requestedAttempt = externalRequest?.attemptId ?? (location.hash.startsWith(requestHashPrefix)
+    ? location.hash.slice(requestHashPrefix.length) : null);
   const linkedIdentity = JSON.stringify([token, organization, project, location.hash, externalRequest?.attemptId, externalRequest?.nonce]);
   const [linkedRequest, setLinkedRequest] = useState<{identity:string;data:GatewayRequest} | null>(null);
   const [linkedError, setLinkedError] = useState('');
   const [linkedLoading, setLinkedLoading] = useState(false);
   const [linkedRevision, setLinkedRevision] = useState(0);
-  const selectedRequest = requests.find(item => item.attempt_id === selectedAttempt)
-    ?? (linkedRequest?.identity === linkedIdentity && linkedRequest.data.attempt_id === selectedAttempt ? linkedRequest.data : undefined);
+  const selectedRequest = requestedAttempt
+    ? requests.find(item => item.attempt_id === requestedAttempt || item.reference === requestedAttempt)
+      ?? (linkedRequest?.identity === linkedIdentity ? linkedRequest.data : undefined)
+    : undefined;
+  const selectedAttempt = selectedRequest?.attempt_id;
   const admissionDenial = selectedRequest?.execution === 'not_sent'
     && selectedRequest.dispatched_at === null
     && (selectedRequest.admission_denial?.kind === 'key_request_rate_disabled'
@@ -278,9 +283,9 @@ export default function GatewayActivity({ token, models, initialScope, compact =
   const requestOpener = useRef<HTMLElement | null>(null);
   function openRequest(attemptId: string, opener?: HTMLElement) {
     if (opener) requestOpener.current = opener;
-    setSelectedAttempt(attemptId);
+    if (externalRequest) onExternalRequestClose?.();
     const reference = requests.find(item => item.attempt_id === attemptId)?.reference ?? attemptId;
-    const insideDetail = location.hash.startsWith('#gateway-attempt-') || Boolean(externalRequest);
+    const insideDetail = location.hash.startsWith(requestHashPrefix);
     navigate({ pathname: location.pathname, search: location.search, hash: `#gateway-attempt-${reference}` }, {
       replace: insideDetail,
       state: insideDetail ? location.state : { ...location.state, requestListKey: location.key },
@@ -288,7 +293,6 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     });
   }
   function closeRequest() {
-    setSelectedAttempt(null);
     onExternalRequestClose?.();
     if (!location.hash.startsWith('#gateway-attempt-')) return;
     if (location.state?.requestListKey) navigate(-1);
@@ -345,7 +349,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     return () => controller.abort();
   }, [selectedAttempt, organization, project, token, payloadRevision]);
 
-  useEffect(() => setSelectedAttempt(null), [organization, project, token]);
+
   const [nextCursor, setNextCursor] = useState<string | null>(() => initialCachedActivity?.next_cursor ?? null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [loading, setLoading] = useState(() => Boolean(organization && project && !initialCachedActivity));
@@ -696,16 +700,15 @@ export default function GatewayActivity({ token, models, initialScope, compact =
   const latencySamples = latencyMetric === 'average' ? summary?.timing_count : percentileTiming?.sample_count;
 
   useEffect(() => {
-    if (externalRequest) {requestOpener.current=externalRequest.opener;if(requests.some(row=>row.attempt_id===externalRequest.attemptId))setSelectedAttempt(externalRequest.attemptId);return;}
+    if (externalRequest) { requestOpener.current = externalRequest.opener; return; }
     const prefix = '#gateway-attempt-';
-    if (!location.hash.startsWith(prefix)) { setSelectedAttempt(null); return; }
+    if (!location.hash.startsWith(prefix)) return;
     if (loading) return;
     const requested = location.hash.slice(prefix.length);
     const matched = requests.find(item=>item.attempt_id===requested||item.reference===requested);
     const attemptId = matched?.attempt_id??requested;
     if(matched?.reference&&requested!==matched.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${matched.reference}`},{replace:true,state:location.state});
     const target = document.getElementById(`gateway-attempt-${attemptId}`);
-    if (matched) setSelectedAttempt(attemptId);
     if (!target) return;
     if (!requestOpener.current?.isConnected) requestOpener.current = target;
     target.classList.add('is-focused');
@@ -725,7 +728,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
       .then(value=>{
         if (controller.signal.aborted) return;
         if (!value.data || (value.data.attempt_id !== attempt && value.data.reference !== attempt)) throw new Error('Invalid request details');
-        setLinkedRequest({identity:linkedIdentity,data:value.data});setSelectedAttempt(value.data.attempt_id);
+        setLinkedRequest({identity:linkedIdentity,data:value.data});
         if(!externalRequest&&value.data.reference&&attempt!==value.data.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${value.data.reference}`},{replace:true,state:location.state});
       })
       .catch(()=>{if (!controller.signal.aborted) setLinkedError('Could not open the linked request. It may be unavailable or outside this workspace.');})
