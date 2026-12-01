@@ -396,6 +396,8 @@ describe('Shared UI primitives layout safeguards', () => {
     const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
     expect(foundation).toContain(':where(table.table-fixed, .billing-transactions, .billing-invoices, .gateway-request-table, .activity-charge-breakdown table, .operator-session-table table) :where(th, td)');
     expect(foundation).toContain('text-overflow: ellipsis');
+    const overview = readFileSync(resolve(process.cwd(), 'app/styles/overview.css'), 'utf8');
+    expect(overview).toMatch(/\.gateway-table-status \{[^}]*max-inline-size: 100%[^}]*white-space: normal/);
     const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
     expect(shell).not.toMatch(/^\s*(?:th|td)\s*\{/m);
   });
