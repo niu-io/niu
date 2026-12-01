@@ -297,3 +297,5 @@ Filtered operation directories must scope the active detail and request runner t
 Admin report request inspection stays inside the active report sheet. Preserve report filters, the loaded list and keyboard focus when inspecting matched or unresolved requests.
 
 Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.
+
+Provider preset connection actions require a loaded configured-Provider directory so existing integrations cannot briefly appear as new choices.

@@ -33,7 +33,7 @@ export default function ProviderList() {
   const navigate = useNavigate();
   const scope = token || 'public';
   const initialProviders = token ? peekQuery<{ data: ProviderSummary[] }>(scope, PROVIDERS_PATH)?.data ?? null : null;
-  const [providers, setProviders] = useState<ProviderSummary[]>(() => initialProviders ?? []);
+  const [providers, setProviders] = useState<ProviderSummary[] | null>(initialProviders);
   const [loading, setLoading] = useState(() => Boolean(token && !initialProviders));
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
@@ -119,7 +119,7 @@ export default function ProviderList() {
     }
     finally { setBusy(false); }
   }
-  const visible = providers;
+  const visible = providers ?? [];
   return <>
     {preset && <ProviderConnectDialog key={preset.id} preset={preset} onCloseAutoFocus={event => {
       const target = dialogTrigger.current?.isConnected ? dialogTrigger.current : addTrigger.current;
@@ -142,7 +142,7 @@ export default function ProviderList() {
         <h2 id="provider-presets-title" className="text-[15px] font-semibold">{uiT("Available Providers")}</h2>
         <p className="text-sm text-muted-foreground">{uiT("Choose a Provider and enter its API key to import models.", "选择一个供应商并输入 API 密钥，即可导入模型。")}</p>
         {presetError && <p role="alert">{uiT(presetError)}<Button variant="ghost" onClick={() => setRevision(value => value + 1)}>{uiT("Retry")}</Button></p>}
-        {presetsLoading ? <TableSkeleton columns={2} rows={5} label={uiT("Loading Providers…")} /> : <ul className="space-y-2" aria-label={uiT("Available Providers")}>
+        {loading || presetsLoading ? <TableSkeleton columns={2} rows={5} label={uiT("Loading Providers…")} /> : providers && <ul className="space-y-2" aria-label={uiT("Available Providers")}>
           {providerPresets.filter(item => !visible.some(p => p.name.toLowerCase() === item.name.toLowerCase() || identifyProvider(p.name)?.id === item.id)).map(item => <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 rounded-[var(--radius-panel)] bg-card px-4 py-3"><span className="flex min-w-0 items-center gap-3 font-medium"><ProviderMark preset={item} /><span>{item.name}</span></span><Button variant="outline" size="sm" onClick={event => { dialogTrigger.current = event.currentTarget; setPreset(item); }} aria-label={uiF("Connect {0}", [item.name])}>{uiT("Connect")}</Button></li>)}
         </ul>}
       </section>
