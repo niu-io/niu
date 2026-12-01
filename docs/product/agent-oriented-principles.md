@@ -2,6 +2,12 @@
 
 Agreed direction, 2026-10-31. These principles govern subsequent product, integration, documentation and marketing refactoring. They supersede the earlier Token Platform positioning and human-first onboarding assumptions. They do not establish shipped capabilities, close acceptance gates, authorize migrations or resume publication. Decision record: `niu-aw8`; execution state lives in Beads.
 
+## Keep the dashboard simple to navigate
+
+Name a destination for the thing the user manages. Name its tabs for the decisions or tasks they come there for. Keep the selected organization or workspace consistent across the heading, filters, totals, logs and actions.
+
+Before adding a label, metric or control to the default view, identify what the user can decide or do with it. Put occasional setup actions in onboarding, reference material in the account menu, and diagnostic evidence beside the result it explains. During review, walk the task with real data and check what can be removed or deferred before adding explanatory copy.
+
 ## Positioning and responsibility
 
 **The Model Platform for Agents**

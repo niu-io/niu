@@ -30,10 +30,10 @@ pub struct PositionQuery {
 ///       }
 ///     ],
 ///     "parameters": [
-///       {"name":"pending_limit","in":"query","description":"Maximum unresolved attempts per report row.","schema":{"type":"integer","minimum":1,"maximum":50,"default":50}},
-///       {"name": "supplier", "in": "query", "description": "Provide supplier, model and pending_before together to page unresolved attempts for one report row.", "schema": {"type": "string", "format": "uuid"}},
-///       {"name": "model", "in": "query", "description": "Provide supplier, model and pending_before together to page unresolved attempts for one report row.", "schema": {"type": "string"}},
-///       {"name": "pending_before", "in": "query", "description": "Provide supplier, model and pending_before together to page unresolved attempts for one report row.", "schema": {"type": "string", "format": "uuid"}},
+///       {"name":"pending_limit","in":"query","description":"Maximum request references per category per report row.","schema":{"type":"integer","minimum":1,"maximum":50,"default":50}},
+///       {"name": "supplier", "in": "query", "description": "Provide supplier, model and pending_before together to page request references for one report row.", "schema": {"type": "string", "format": "uuid"}},
+///       {"name": "model", "in": "query", "description": "Provide supplier, model and pending_before together to page request references for one report row.", "schema": {"type": "string"}},
+///       {"name": "pending_before", "in": "query", "description": "Provide supplier, model and pending_before together to page request references for one report row.", "schema": {"type": "string", "format": "uuid"}},
 ///       {
 ///         "name": "currency",
 ///         "in": "query",
@@ -219,6 +219,19 @@ pub struct PositionQuery {
 ///                           "string",
 ///                           "null"
 ///                         ]
+///                       },
+///                       "matched_request_examples": {
+///                         "type": "array",
+///                         "maxItems": 50,
+///                         "items": {
+///                           "type": "object",
+///                           "properties": {
+///                             "attempt": {"type":"string","format":"uuid"},
+///                             "workspace_id": {"type":"string","format":"uuid"},
+///                             "reference": {"type":["string","null"]}
+///                           },
+///                           "required": ["attempt","workspace_id","reference"]
+///                         }
 ///                       },
 ///                       "pending_attempts": {
 ///                         "type": "array",

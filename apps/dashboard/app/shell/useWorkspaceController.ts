@@ -464,7 +464,7 @@ export function useWorkspaceController({
           { replace: true },
         );
       };
-      if (settingsArea) {
+      if (settingsArea || location.pathname === '/account' || location.pathname.startsWith('/account/')) {
         setWorkspace(firstWorkspace ?? null);
         setWorkspaceError(null);
         stayOnSettings();
@@ -730,7 +730,7 @@ export function useWorkspaceController({
       setWorkspaceLoadRevision(value => value + 1);
       navigate(
         {
-          pathname: '/settings/organization',
+          pathname: '/account/organization',
           search: createdOrg.slug ? `?organization=${encodeURIComponent(createdOrg.slug)}` : '',
         },
         { replace: true },

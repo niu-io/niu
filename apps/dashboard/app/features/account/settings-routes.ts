@@ -34,6 +34,7 @@ export function canonicalSettingsSection(
 }
 
 export function settingsHref(section: string): string {
+  if (section === 'organization' || section === 'members') return `/account/${section}`;
   return `/settings/${section === 'payments' ? 'billing' : section}`;
 }
 
@@ -62,7 +63,7 @@ export function legacySettingsTarget(
   query.delete('settings');
   const suffix = query.toString();
   return {
-    to: `/settings/${section}${suffix ? `?${suffix}` : ''}${hash}`,
+    to: `${settingsHref(section)}${suffix ? `?${suffix}` : ''}${hash}`,
     returnTo: `${pathname}${suffix ? `?${suffix}` : ''}${hash}`,
   };
 }

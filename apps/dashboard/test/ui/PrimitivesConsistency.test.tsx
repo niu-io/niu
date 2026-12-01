@@ -679,3 +679,30 @@ it('keeps routing ranges with advanced controls and starts with the rule name', 
   expect(editor.indexOf('id="pool-name"')).toBeLessThan(editor.indexOf('aria-expanded={advancedPool}'));
   expect(editor).toMatch(/\{advancedPool && <p[^>]*>\s*\{t\(\s*'Higher priority/);
 });
+
+it('keeps financial request inspection inside the admin report', () => {
+  const report = readFileSync(resolve('app/features/commercial-position/page.tsx'), 'utf8');
+  expect(report).not.toContain('/executions#gateway-attempt');
+  expect(report).toContain('aria-expanded={expanded === attempt.attempt}');
+});
+
+it('describes incomplete evidence as a record condition in financial reports', () => {
+  const report = readFileSync(resolve('app/features/commercial-position/page.tsx'), 'utf8');
+  expect(report).toContain('Incomplete records');
+  expect(report).not.toContain('待核对请求');
+});
+
+it('orders organization navigation by task and keeps personal settings separate', () => {
+  const shell = readFileSync(resolve('app/shell/ShellSectionTabs.tsx'), 'utf8');
+  const tabs = shell.slice(shell.indexOf("label = t('Organization', '组织')"), shell.indexOf('preserveSearch = true'));
+  expect([...tabs.matchAll(/path: '(.*?)'/g)].map(entry => entry[1])).toEqual([
+    '/account/organization', '/account/members', '/account', '/account/logs',
+  ]);
+});
+
+it('keeps organization names and row actions together', () => {
+  const overview = readFileSync(resolve('app/features/organization/settings-section.tsx'), 'utf8');
+  expect(overview).toMatch(/<h2[^>]+id="organization-details-title"[^>]*>\{organizationDisplayName/);
+  expect(overview).not.toContain('className="min-w-0 flex-1"');
+  expect(overview).toContain('DropdownMenuTrigger');
+});

@@ -234,6 +234,17 @@ WITH raw_bounds AS MATERIALIZED (
                THEN sum(charge::numeric-earning::numeric)
                    FILTER (WHERE charge IS NOT NULL AND earning IS NOT NULL)::text END AS margin_nanos
     FROM reconciliation GROUP BY provider_id,model_alias
+), matched AS (
+    SELECT id, project_id, public_reference, provider_id, model_alias,
+           row_number() OVER (PARTITION BY provider_id,model_alias ORDER BY id DESC) AS ordinal
+    FROM reconciliation
+    WHERE charge IS NOT NULL AND earning IS NOT NULL AND ($7::uuid IS NULL OR id < $7)
+      AND ($5::uuid IS NULL OR (provider_id = $5 AND model_alias = $6::text))
+), matched_examples AS (
+    SELECT provider_id,model_alias,jsonb_agg(jsonb_build_object(
+        'attempt',id::text,'workspace_id',project_id::text,'reference',public_reference
+    ) ORDER BY ordinal) AS attempts
+    FROM matched WHERE ordinal<=$8::int GROUP BY provider_id,model_alias
 ), pending AS (
     SELECT id,project_id,public_reference,provider_id,model_alias,execution,usage_confidence,charge,earning,revenue_source_missing,
            row_number() OVER (PARTITION BY provider_id,model_alias ORDER BY id DESC) AS ordinal
@@ -269,12 +280,14 @@ WITH raw_bounds AS MATERIALIZED (
                'known_upstream_cost_subtotal_nanos',totals.known_upstream_cost_subtotal_nanos,
                'upstream_cost_recorded_attempts',COALESCE(totals.upstream_cost_recorded_attempts,'0'),
                'unresolved_attempts',COALESCE(totals.unresolved_attempts,'0'),
+               'matched_request_examples',COALESCE(matched_examples.attempts,'[]'::jsonb),
                'pending_attempts',COALESCE(pending_examples.attempts,'[]'::jsonb),
                'matched_attempts',COALESCE(totals.matched_attempts,'0'),
                'cost_known_attempts',COALESCE(totals.cost_known_attempts,'0')) AS document
     FROM inventory JOIN provider_businesses business ON business.id=inventory.provider_id
     LEFT JOIN quotes USING(provider_id,model_alias)
     LEFT JOIN totals USING(provider_id,model_alias)
+    LEFT JOIN matched_examples USING(provider_id,model_alias)
     LEFT JOIN pending_examples USING(provider_id,model_alias)
     WHERE $5::uuid IS NULL OR (inventory.provider_id = $5 AND inventory.model_alias = $6)
 )

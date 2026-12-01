@@ -1,6 +1,6 @@
 import { IconRoute, IconFlask, IconPhoto, IconVideo, IconSettings, IconShieldLock } from "@tabler/icons-react";
 import { IconCpu as Boxes } from "@tabler/icons-react";
-import { IconChartLine as ChartNoAxesCombined } from "@tabler/icons-react";
+import { IconBuildings, IconChartLine as ChartNoAxesCombined } from "@tabler/icons-react";
 import { IconCreditCard as CreditCard } from "@tabler/icons-react";
 import { IconKey as KeyRound } from "@tabler/icons-react";
 import { IconLayoutDashboard as LayoutDashboard } from "@tabler/icons-react";
@@ -24,7 +24,7 @@ export type NavItem = {
 
 export const navigation: Array<NavItem> = [
   { destination: 'Settings', to: '/settings', label: 'Settings', labelZh: '设置', icon: IconSettings },
-  { destination: 'Global', to: '/activity', label: 'Activity', labelZh: '活动', icon: ChartNoAxesCombined },
+  { destination: 'Global', to: '/account/organization', label: 'Organization', labelZh: '组织', icon: IconBuildings },
   { destination: 'Global', to: '/generations', label: 'Generations', labelZh: '多模态生成', icon: IconSparkles },
   { destination: 'Workspace', to: '.', label: 'Overview', labelZh: '概览', icon: LayoutDashboard },
   { destination: 'Workspace', to: 'models', label: 'Models', labelZh: '模型', icon: Boxes },

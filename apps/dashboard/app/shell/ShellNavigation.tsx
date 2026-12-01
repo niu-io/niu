@@ -1,7 +1,6 @@
 import {
   IconArrowLeft,
-  IconBook,
-  IconChartLine,
+  IconBuildings,
   IconLayoutSidebarLeftCollapse as PanelLeftClose,
   IconLayoutSidebarLeftExpand as PanelLeftOpen,
   IconShieldLock,
@@ -9,7 +8,6 @@ import {
 } from '@tabler/icons-react';
 import type { PlatformRegistrationQueuePage } from '@niu-io/sdk';
 import { Button } from '@/components/ui/button';
-import AgentConnection from './AgentConnection';
 import { createContext, useContext, useEffect, useState, type RefObject } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import WorkspaceSwitcher from './WorkspaceSwitcher';
@@ -204,8 +202,6 @@ export function ShellAccount() {
   const canActivateAdmin = Boolean(session?.admin_mode?.available);
   const adminScope = (pathname === '/admin' || pathname.startsWith('/admin/')) && hasActiveAdmin;
   const workspaceAreas = Boolean(session?.operator || session?.kind === 'installation');
-  const docsLabel = t('Docs', '文档');
-  const docsLinkLabel = t('Docs (opens in a new tab)', '文档（在新标签页打开）');
   const returnWorkspaceName = value.context.workspace ? workspaceDisplayName(value.context.workspace.name) : '';
   const roleSwitch = value.context.roleSwitch;
   const footerLinks = adminScope
@@ -216,21 +212,12 @@ export function ShellAccount() {
   return <SidebarFooter className="gap-2 p-3 group-data-[collapsible=icon]:px-0">
     <SidebarMenu>
       {workspaceAreas && value.context.token && !adminScope && <SidebarMenuItem>
-        <SidebarMenuButton asChild tooltip={t('Account activity', '账户活动')} isActive={pathname === '/activity' || pathname.startsWith('/activity/')}>
-          <ProductRailLink to="/activity" aria-label={t('Account activity', '账户活动')}>
-            <IconChartLine aria-hidden="true" /><span className="truncate group-data-[collapsible=icon]:hidden">{t('Account activity', '账户活动')}</span>
+        <SidebarMenuButton asChild tooltip={t('Organization', '组织')} isActive={pathname === '/account' || pathname.startsWith('/account/')}>
+          <ProductRailLink to="/account/organization" aria-label={t('Organization', '组织')}>
+            <IconBuildings aria-hidden="true" /><span className="truncate group-data-[collapsible=icon]:hidden">{t('Organization', '组织')}</span>
           </ProductRailLink>
         </SidebarMenuButton>
       </SidebarMenuItem>}
-      {workspaceAreas && !adminScope && <SidebarMenuItem><AgentConnection sidebar /></SidebarMenuItem>}
-      <SidebarMenuItem>
-        <SidebarMenuButton asChild tooltip={docsLinkLabel}>
-          <a href={`${import.meta.env.BASE_URL}docs/`} target="_blank" rel="noopener" aria-label={docsLinkLabel}>
-            <IconBook aria-hidden="true" />
-            <span className="group-data-[collapsible=icon]:hidden">{docsLabel}</span>
-          </a>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
       {footerLinks.map(item => (
         <SidebarMenuItem key={item.to}>
           {item.activateAdmin ? (

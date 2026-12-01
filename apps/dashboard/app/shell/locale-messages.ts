@@ -5042,6 +5042,7 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "{0} with own API key (not billed by Niu; Provider charges may still apply)": "{0} 个请求使用自有 API 密钥（不经 Niu 扣费，Provider 仍可能计费）",
   "{0} with own API keys (not billed by Niu; Provider charges may still apply)": "{0} 个请求使用自有 API 密钥（不经 Niu 扣费，Provider 仍可能计费）",
   "Select or create an active API key to continue.": "请选择或创建一个有效的 API 密钥以继续。",
+  "Default organization": "默认组织",
   "Personal workspace": "个人工作空间",
   "Provider": "模型供应商",
   "Connect your domestic payment gateway to organization balance top-ups.": "连接国内支付网关，为组织余额充值。",

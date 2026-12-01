@@ -284,3 +284,17 @@ Provider model directories size rows to their available container. Keep model id
 Promotion lists keep dates, scope, and actions visible when a quote is expanded. Give the comparison the full row width inside the dialog at desktop, tablet, and phone sizes.
 
 Show the customer charge state once per request-detail field. Reserve secondary text for distinct information such as a refund or unresolved settlement.
+
+Admin report request inspection stays inside the active report sheet. Preserve report filters, the loaded list and keyboard focus when inspecting matched or unresolved requests.
+
+Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.
+
+Organization and membership management belong in the account navigation alongside activity and logs. Keep MCP installation in onboarding. Sidebar destinations open navigable product areas.
+
+Name navigation destinations for the entity users manage and tabs for their tasks. Verify that permissions, amounts and logs match the selected scope. Keep default views limited to information and actions needed for the current decision.
+
+In entity overviews, use the entity name as the visible heading. Keep actions next to the name or list item they affect at wide and narrow widths. Place occasional actions for other entities in the page menu.
+
+An organization overview shows recent activity across its visible workspaces and a comparable workspace breakdown. Derive totals and rows from the same period and scope; suppress incomplete totals instead of reporting zero.
+
+Organization surfaces display the saved organization name, using “Default organization” for the legacy seeded name “Personal workspace”. Personal billing classification and technical slugs do not establish member scope or replace custom organization names. Verify identity across overview, members, workspace selection and invitations.

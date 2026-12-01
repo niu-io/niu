@@ -1,4 +1,5 @@
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -7,13 +8,12 @@ import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { WorkspaceCreateDialog, OrganizationCreateDialog } from '@/shell/WorkspaceSwitcher';
 import type { DashboardContext } from '@/shell/dashboard-context';
 import ConnectGate from '@/shell/ConnectGate';
-import { prefetchRouteIntent } from '@/shell/prefetch';
-import { organizationDisplayName, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
-import { settingsHref } from '@/features/account/settings-routes';
+import { organizationDisplayName } from '@/shell/workspace-route';
+import { WorkspaceActivityTable } from '@/features/workspace/WorkspaceDirectory';
 import { useLocale, useLocale as useUILocale } from '@/shell/ui-locale';
-import { IconArrowLeft, IconBuildings, IconPencil, IconPlus, IconSettings, IconUsers } from '@tabler/icons-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { IconDots, IconBuildings, IconPencil, IconPlus } from '@tabler/icons-react';
 import { useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
 
 /**
  * Canonical organization general settings. Member management and shared
@@ -21,7 +21,7 @@ import { Link } from 'react-router';
  * than mounting a second copy of either management surface.
  */
 export function OrganizationSettings({ context }: { context: DashboardContext }) {
-  const { t: uiT, format: uiF } = useUILocale();
+  const { t: uiT } = useUILocale();
   const { t } = useLocale();
   const { organization, workspaces, session } = context;
   const [subview, setSubview] = useState<'workspace' | 'organization' | 'rename' | 'join' | null>(null);
@@ -46,8 +46,9 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState('');
   const entries = workspaces.filter(item => item.organization_id === organization?.id);
+  const hasCompleteUsage = entries.length > 0 && entries.every(item => item.requests_30d != null);
+  const requestTotal = hasCompleteUsage ? entries.reduce((sum, item) => sum + (item.requests_30d ?? 0), 0) : null;
   const canCreate = Boolean(session?.permissions.write && (session.kind === 'installation' || session.operator?.project_id === null));
-  const canManageMembers = Boolean(organization && session?.permissions?.manage_operators);
 
   async function handleRename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -95,18 +96,26 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
   return <div className="organization-settings w-full min-w-0">
     <PageHeader
       title={t('Organization', '组织')}
-      action={!subview && context.createOrganization ? (
-        <Button ref={organizationTrigger} variant="outline" size="sm" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('organization'); }}>
-          <IconBuildings size={16} />
-          {t('Create organization', '新建组织')}
-        </Button>
-      ) : undefined}
+      action={(context.createOrganization || (session?.kind === 'operator' && context.joinOrganization)) &&
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button ref={organizationTrigger} variant="ghost" size="icon" aria-label={t('Organization actions', '组织操作')}><IconDots /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {context.createOrganization && <DropdownMenuItem onSelect={() => { subviewTrigger.current = organizationTrigger.current; setSubview('organization'); }}>
+              {t('Create organization', '新建组织')}
+            </DropdownMenuItem>}
+            {session?.kind === 'operator' && context.joinOrganization && <DropdownMenuItem onSelect={() => { subviewTrigger.current = organizationTrigger.current; setJoinError(''); setSubview('join'); }}>
+              {t('Join organization', '加入组织')}
+            </DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>}
     />
-    <div hidden={Boolean(subview)}>
+    <div>
     {!organization && context.workspaceLoading ? <FormSectionSkeleton fields={2} label={t('Loading organization…', '加载组织…')} /> : !organization ? <Empty><EmptyHeader><EmptyMedia variant="icon"><IconBuildings size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No organization is available. Create a workspace to get started.")}</EmptyDescription></EmptyHeader></Empty> : <>
-      <section className="settings-section" aria-labelledby="organization-details-title">
-        <div className="settings-section-heading flex flex-wrap items-center justify-between gap-3">
-          <h3 id="organization-details-title">{t('General', '常规')}</h3>
+      <section className="pb-6" aria-labelledby="organization-details-title">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 id="organization-details-title" className="break-words text-xl font-semibold">{organizationDisplayName(organization.name)}</h2>
           {canCreate && context.renameOrganization && (
             <Button
               type="button"
@@ -114,7 +123,7 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
               size="sm"
               onClick={event => {
                 subviewTrigger.current = event.currentTarget;
-                setNameDraft(organization.name);
+                setNameDraft(organizationDisplayName(organization.name));
                 setRenameError('');
                 setRenameSaved(false);
                 setSubview('rename');
@@ -125,58 +134,27 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             </Button>
           )}
         </div>
-        <dl className="organization-details">
-          <div><dt>{t('Organization name', '名称')}</dt><dd>{organizationDisplayName(organization.name)}</dd></div>
-          {organization.slug ? <div><dt>{t('URL slug', '标识')}</dt><dd className="text-sm">{organization.slug}</dd></div> : null}
-        </dl>
+        {requestTotal !== null && <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3">
+          <div><dt className="text-sm text-muted-foreground">{t('Requests · 30 days', '近 30 天请求数')}</dt>
+            <dd className="text-2xl font-semibold tabular-nums">{requestTotal.toLocaleString()}</dd></div>
+          <div><dt className="text-sm text-muted-foreground">{t('Active workspaces · 30 days', '近 30 天活跃工作空间')}</dt>
+            <dd className="text-2xl font-semibold tabular-nums">{entries.filter(item => (item.requests_30d ?? 0) > 0).length} / {entries.length}</dd></div>
+        </dl>}
         {renameSaved ? <p role="status" className="text-sm text-muted-foreground">{t('Organization name saved.', '已保存。')}</p> : null}
       </section>
-      <section className="settings-section" aria-labelledby="organization-workspaces-title">
-        <div className="organization-section-heading settings-section-heading"><div><h3 id="organization-workspaces-title">{t('Workspaces', '工作空间')}</h3></div>{canCreate && entries.length > 0 && <Button variant="outline" size="sm" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button>}</div>
-        {entries.length ? <ul className="organization-workspaces">{entries.map(item => { const seg = workspacePathSegment(item, workspaces); const overviewTo = `/workspaces/${seg}`; const settingsTo = `/workspaces/${seg}/settings`; const membersTo = `${settingsHref('members')}?workspace=${encodeURIComponent(seg)}`; return <li key={item.id} className="flex items-center gap-2"><Link className="min-w-0 flex-1" to={overviewTo} onMouseEnter={() => prefetchRouteIntent(overviewTo)} onFocus={() => prefetchRouteIntent(overviewTo)}><span>{workspaceDisplayName(item.name)}</span></Link><Button asChild variant="ghost" size="icon"><Link to={settingsTo} onMouseEnter={() => prefetchRouteIntent(settingsTo)} onFocus={() => prefetchRouteIntent(settingsTo)} aria-label={uiF("Settings for {0}", [workspaceDisplayName(item.name)])} title={uiF("Settings for {0}", [workspaceDisplayName(item.name)])}><IconSettings size={16}/></Link></Button>{canManageMembers && <Button asChild variant="ghost" size="icon"><Link replace to={membersTo} onMouseEnter={() => prefetchRouteIntent(membersTo)} onFocus={() => prefetchRouteIntent(membersTo)} aria-label={uiF("Members for {0}", [workspaceDisplayName(item.name)])} title={uiF("Members for {0}", [workspaceDisplayName(item.name)])}><IconUsers size={16} /></Link></Button>}</li>; })}</ul> : <Empty className="min-h-36 py-6"><EmptyHeader><EmptyMedia variant="icon"><IconBuildings size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No workspaces yet.")}</EmptyDescription></EmptyHeader>{canCreate && <EmptyContent><Button variant="outline" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button></EmptyContent>}</Empty>}
+      <section className="border-t pt-5" aria-labelledby="organization-workspaces-title">
+        <div className="flex flex-wrap items-center gap-4"><div><h3 id="organization-workspaces-title" className="font-semibold">{t('Workspaces', '工作空间')}</h3></div>{canCreate && entries.length > 0 && <Button variant="outline" size="sm" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button>}</div>
+        {entries.length ? <WorkspaceActivityTable context={context} workspaces={entries} organizationScope /> : <Empty className="min-h-36 py-6"><EmptyHeader><EmptyMedia variant="icon"><IconBuildings size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No workspaces yet.")}</EmptyDescription></EmptyHeader>{canCreate && <EmptyContent><Button variant="outline" onClick={event => { subviewTrigger.current = event.currentTarget; setSubview('workspace'); }}><IconPlus size={16} />{t('Create workspace', '新建工作空间')}</Button></EmptyContent>}</Empty>}
       </section>
-      {session?.kind === 'operator' && context.joinOrganization && (
-        <section className="settings-section" aria-labelledby="organization-join-title">
-          <div className="settings-section-heading flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 space-y-1">
-            <h3 id="organization-join-title">{t('Join an existing organization', '加入组织')}</h3>
-            <p>
-              {t(
-                'Standard invitation links open directly without a token. Use a member access token only when issued directly by an organization owner.',
-                '邀请链接无需令牌；仅在所有者签发访问令牌时使用。',
-              )}
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={event => {
-              subviewTrigger.current = event.currentTarget;
-              setJoinToken('');
-              setJoinError('');
-              setSubview('join');
-            }}
-          >
-            {t('Join with token', '令牌加入')}
-          </Button>
-          </div>
-        </section>
-      )}
     </>}
     </div>
     {subview === 'rename' && organization && (
-      <section className="space-y-4" aria-labelledby="organization-rename-title">
-        <Button type="button" variant="ghost" size="sm" data-settings-back disabled={renaming} onClick={() => { setRenameError(''); closeSubview(); }}>
-          <IconArrowLeft size={16} aria-hidden="true" />
-          {t('Back to Organization', '返回组织')}
-        </Button>
-        <header className="space-y-1">
-          <h3 id="organization-rename-title">{t('Rename organization', '重命名')}</h3>
-          <p className="text-sm text-muted-foreground">{t('Update the display name for this organization. Its URL slug remains unchanged.', '名称会更新，路径标识不变。')}</p>
-        </header>
+      <Dialog open onOpenChange={open => { if (!open) closeSubview(); }}>
+        <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); subviewTrigger.current?.focus(); }}>
+          <DialogHeader><DialogTitle>{t('Rename organization', '重命名')}</DialogTitle></DialogHeader>
         <form className="grid max-w-md gap-4" onSubmit={handleRename}>
-          <div className="grid gap-1.5">
+          {organization.slug && <p className="break-all text-sm text-muted-foreground">{t('URL slug', '标识')} · {organization.slug}</p>}
+          <div className="grid gap-2">
             <Label htmlFor="organization-rename-name">{t('Organization name', '名称')}</Label>
             <Input
               id="organization-rename-name"
@@ -192,37 +170,27 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             />
           </div>
           {renameError ? <p role="alert" className="text-sm text-destructive">{uiT(renameError)}</p> : null}
-          <div className="flex flex-wrap justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="outline" disabled={renaming} onClick={() => { setRenameError(''); closeSubview(); }}>
               {t('Cancel', '取消')}
             </Button>
             <Button
               type="submit"
-              disabled={renaming || !nameDraft.trim() || nameDraft.trim() === organization.name}
+              disabled={renaming || !nameDraft.trim() || nameDraft.trim() === organizationDisplayName(organization.name)}
             >
               {renaming ? t('Saving…', '保存中…') : t('Save name', '保存')}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </section>
+        </DialogContent>
+      </Dialog>
     )}
     {subview === 'join' && (
-      <section className="space-y-4" aria-labelledby="organization-join-subview-title">
-        <Button type="button" variant="ghost" size="sm" data-settings-back disabled={joining} onClick={() => { setJoinToken(''); setJoinError(''); closeSubview(); }}>
-          <IconArrowLeft size={16} aria-hidden="true" />
-          {t('Back to Organization', '返回组织')}
-        </Button>
-        <header className="space-y-1">
-          <h3 id="organization-join-subview-title">{t('Join an existing organization', '加入组织')}</h3>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              'Paste the member access token issued directly by an organization owner to link that organization to your account.',
-              '粘贴组织所有者签发的访问令牌。',
-            )}
-          </p>
-        </header>
+      <Dialog open onOpenChange={open => { if (!open) closeSubview(); }}>
+        <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); subviewTrigger.current?.focus(); }}>
+          <DialogHeader><DialogTitle>{t('Join an existing organization', '加入组织')}</DialogTitle></DialogHeader>
         <form className="grid max-w-md gap-4" onSubmit={handleJoinOrganization}>
-          <div className="grid gap-1.5">
+          <div className="grid gap-2">
             <Label htmlFor="organization-join-token">{t('Member access token', '访问令牌')}</Label>
             <Input
               id="organization-join-token"
@@ -239,19 +207,20 @@ export function OrganizationSettings({ context }: { context: DashboardContext })
             />
           </div>
           {joinError ? <p role="alert" className="text-sm text-destructive">{uiT(joinError)}</p> : null}
-          <div className="flex flex-wrap justify-end gap-2">
+          <DialogFooter>
             <Button type="button" variant="outline" disabled={joining} onClick={() => { setJoinToken(''); setJoinError(''); closeSubview(); }}>
               {t('Cancel', '取消')}
             </Button>
             <Button type="submit" disabled={joining || !joinToken.trim()}>
               {joining ? t('Joining…', '正在加入…') : t('Join organization', '加入组织')}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </section>
+        </DialogContent>
+      </Dialog>
     )}
-    <WorkspaceCreateDialog withinSettings context={context} open={subview === 'workspace'} onOpenChange={closeCreation}/>
-    <OrganizationCreateDialog withinSettings context={context} open={subview === 'organization'} onOpenChange={closeCreation}/>
+    <WorkspaceCreateDialog context={context} open={subview === 'workspace'} onOpenChange={closeCreation}/>
+    <OrganizationCreateDialog context={context} open={subview === 'organization'} onOpenChange={closeCreation}/>
   </div>;
 }
 

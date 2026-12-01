@@ -102,7 +102,8 @@ export default [
       redirectRoute('legacy-supplier-accounts-portal', 'supplier-accounts/:provider/:section?'),
       route('models/*', 'features/models/public-page.tsx', { id: 'public-models' }),
       route('settings/:section?', 'features/account/settings-page.tsx', { id: 'account-settings' }),
-      route('activity/:section?', 'features/activity/global-page.tsx', { id: 'global-activity' }),
+      route('activity/:section?', 'features/activity/legacy-page.tsx'),
+      route('account/:section?', 'features/activity/global-page.tsx', { id: 'global-activity' }),
       redirectRoute('legacy-chat', 'chat'),
       route('generations', 'features/generations/layout.tsx', { id: 'generations-layout' }, [
         route('runs/:run', 'features/playground/page.tsx', { id: 'generations-run' }),

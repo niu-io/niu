@@ -18,10 +18,9 @@ export default function ShellSectionTabs({ context }: {
   // render would desynchronize SSR markup and client hydration.
   const [tabsTarget, setTabsTarget] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    // The shell header mounts before route content and keeps this host for the
-    // lifetime of the layout, so resolve it once after hydration.
+    // Navigation can replace the header host while the section tabs stay mounted.
     setTabsTarget(document.getElementById('dashboard-page-tabs'));
-  }, []);
+  }, [location.pathname]);
   const workspace = context.workspace;
   const workspaces = context.workspaces ?? (workspace ? [workspace] : []);
   const workspaceSlug = workspace ? workspacePathSegment(workspace, workspaces) : '';
@@ -34,11 +33,14 @@ export default function ShellSectionTabs({ context }: {
   let label = '';
   let preserveSearch = false;
 
-  if (location.pathname.startsWith('/activity')) {
-    label = t('Activity sections', '活动页面');
+  if (location.pathname.startsWith('/account')) {
+    selected = location.pathname.replace(/\/$/, '');
+    label = t('Organization', '组织');
     entries = [
-      { path: '/activity', label: t('Overview', '概览') },
-      { path: '/activity/logs', label: t('Logs', '请求日志') },
+      { path: '/account/organization', label: t('Overview', '概览') },
+      ...(context.organization && context.session?.permissions?.manage_operators ? [{ path: '/account/members', label: t('Members', '成员') }] : []),
+      { path: '/account', label: t('Usage', '用量') },
+      { path: '/account/logs', label: t('Request logs', '请求日志') },
     ];
     preserveSearch = true;
   } else if (location.pathname.startsWith('/settings')) {
@@ -49,8 +51,7 @@ export default function ShellSectionTabs({ context }: {
       (context.session?.operator?.project_id === null && ['owner', 'admin'].includes(context.session.operator.role));
     const accountPath = personal ? '/settings/account' : '/settings/appearance';
     entries = [
-      ...(context.organization ? [{ path: '/settings/organization', label: t('Organization', '组织') }] : []),
-      ...(context.organization && context.session?.permissions?.manage_operators ? [{ path: '/settings/members', label: t('Members', '成员') }] : []),
+
       ...(billing ? [{ path: '/settings/billing', label: t('Credits', '额度') }] : []),
       { path: accountPath, label: personal ? t('Account', '账户') : t('Preferences', '偏好') },
     ];

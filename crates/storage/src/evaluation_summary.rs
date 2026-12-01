@@ -118,6 +118,7 @@ pub(crate) fn compare(left: &Value, right: &Value) -> Value {
     let mut matched_left = Vec::new();
     let mut matched_right = Vec::new();
     let mut shared_operations = 0;
+    let mut changed_verdicts = Vec::new();
     if same_contract {
         for row in left["results"].as_array().into_iter().flatten() {
             if row["input_match"] != "verified" {
@@ -134,6 +135,17 @@ pub(crate) fn compare(left: &Value, right: &Value) -> Value {
                 })
             {
                 shared_operations += usize::from(row["operation_id"] == other["operation_id"]);
+                if left["evaluator"] == right["evaluator"]
+                    && row["judgment"]["verdict"] != other["judgment"]["verdict"]
+                {
+                    changed_verdicts.push(json!({
+                        "sample": row["sample"],
+                        "baseline": row["judgment"]["verdict"],
+                        "current": other["judgment"]["verdict"],
+                        "baseline_attempt": row["evaluated_attempt_id"],
+                        "current_attempt": other["evaluated_attempt_id"]
+                    }));
+                }
                 matched_left.push(row.clone());
                 matched_right.push(other.clone());
             }
@@ -145,7 +157,7 @@ pub(crate) fn compare(left: &Value, right: &Value) -> Value {
         "matched_verified_samples":matched_left.len(),"shared_operations":shared_operations,
         "left_unmatched_samples":left["results"].as_array().map_or(0,Vec::len)-matched_left.len(),
         "right_unmatched_samples":right["results"].as_array().map_or(0,Vec::len)-matched_right.len(),
-        "left_summary":summarize(&matched_left),"right_summary":summarize(&matched_right)})
+        "changed_verdicts":changed_verdicts,"left_summary":summarize(&matched_left),"right_summary":summarize(&matched_right)})
 }
 
 #[cfg(test)]
