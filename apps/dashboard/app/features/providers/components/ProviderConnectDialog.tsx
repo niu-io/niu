@@ -11,7 +11,7 @@ import { request, writeMayHaveCommitted, type ProviderConnection, type ProviderI
 import type { ProviderPreset } from '../provider-presets';
 
 /** Administrator-managed Provider setup, with saved-key recovery independent of catalog availability. */
-export default function ProviderConnectDialog({ preset, onClose, onSaved }: { preset: ProviderPreset; onClose: () => void; onSaved: () => void }) {
+export default function ProviderConnectDialog({ preset, onClose, onCloseAutoFocus, onSaved }: { preset: ProviderPreset; onClose: () => void; onCloseAutoFocus?: (event: Event) => void; onSaved: () => void }) {
   const { t, format } = useLocale();
   const { token, organization, refreshWorkspace } = useDashboardContext();
   const [name, setName] = useState(preset.name);
@@ -59,7 +59,7 @@ export default function ProviderConnectDialog({ preset, onClose, onSaved }: { pr
     } finally { setBusy(false); }
   }
   const nextHref = providerPath ? `/admin/providers/${encodeURIComponent(providerPath)}?autosync=1` : '/admin/providers';
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
     <DialogHeader><DialogTitle className="flex items-center gap-3"><ProviderMark preset={preset} />{format('Connect {0}', [preset.name])}</DialogTitle><DialogDescription>{t('Enter your API key to import models. Available models are enabled by default with no discount.', '输入 API 密钥并导入模型。可用模型将默认按无折扣启用。')}</DialogDescription></DialogHeader>
     <form onSubmit={event => void connect(event)} className="space-y-4">
       {imported === null ? <>
