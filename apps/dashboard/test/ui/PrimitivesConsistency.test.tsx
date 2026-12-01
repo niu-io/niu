@@ -392,6 +392,12 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(page).not.toContain('{date(row.published_at)}</TableCell>');
   });
 
+  it('keeps the customer rate note outside scrollable pricing columns', () => {
+    const page = readFileSync(resolve(process.cwd(), 'app/features/billing/page.tsx'), 'utf8');
+    expect(page).toContain('aria-describedby={omittedRateCategories');
+    expect(page).toMatch(/<\/Table><\/div>\{omittedRateCategories && <p id="billing-rate-note"/);
+  });
+
   it('prevents fixed-layout table cells from bleeding text over adjacent columns and keeps bare table rules inside @layer base', () => {
     const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
     expect(foundation).toContain(':where(table.table-fixed, .billing-transactions, .billing-invoices, .gateway-request-table, .activity-charge-breakdown table, .operator-session-table table) :where(th, td)');
