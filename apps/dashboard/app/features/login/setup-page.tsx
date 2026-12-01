@@ -209,7 +209,7 @@ export default function SetupRoute() {
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="sm" aria-label={uiT("Language")}>
               <IconLanguage size={16} aria-hidden="true" />
-              <span>{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+              <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
               <IconChevronDown size={14} aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>

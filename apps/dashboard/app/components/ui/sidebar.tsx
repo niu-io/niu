@@ -178,7 +178,17 @@ function Sidebar({
   variant?: "sidebar" | "floating" | "inset"
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const { isMobile, state, openMobile, setOpenMobile, setOpen } = useSidebar()
+  const desktopPanel = React.useRef<HTMLDivElement>(null)
+  const previousState = React.useRef(state)
+  React.useLayoutEffect(() => {
+    const wasClosed = previousState.current === "collapsed"
+    previousState.current = state
+    if (!wasClosed || state !== "expanded" || isMobile || collapsible !== "offcanvas" || !props.id) return
+    if (document.activeElement?.getAttribute("aria-controls") === props.id) {
+      desktopPanel.current?.querySelector<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled)")?.focus({ preventScroll: true })
+    }
+  }, [state, isMobile, collapsible, props.id])
   const { t } = useLocale()
 
   if (collapsible === "none") {
@@ -246,6 +256,8 @@ function Sidebar({
         )}
       />
       <div
+        ref={desktopPanel}
+        inert={state === "collapsed" && collapsible === "offcanvas" || undefined}
         data-slot="sidebar-container"
         className={cn(
           "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear md:flex",
@@ -259,6 +271,15 @@ function Sidebar({
           className
         )}
         {...props}
+        onKeyDown={event => {
+          props.onKeyDown?.(event)
+          if (event.defaultPrevented || event.key !== "Escape" || collapsible !== "offcanvas" || !props.id) return
+          const trigger = document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(props.id)}"]`)
+          if (!trigger) return
+          event.preventDefault()
+          setOpen(false)
+          trigger.focus({ preventScroll: true })
+        }}
       >
         <div
           data-sidebar="sidebar"

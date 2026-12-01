@@ -55,7 +55,10 @@ function ModelFilterCloseButton() {
   const { isMobile, toggleSidebar } = useSidebar();
   if (isMobile) return null;
   return (
-    <Button type="button" variant="ghost" size="icon-sm" aria-label={uiT("Close filters")} onClick={toggleSidebar}>
+    <Button type="button" variant="ghost" size="icon-sm" aria-label={uiT("Close filters")} onClick={() => {
+      toggleSidebar();
+      document.querySelector<HTMLButtonElement>('button[aria-controls="model-filters"]')?.focus({ preventScroll: true });
+    }}>
       <X size={15} aria-hidden="true" />
     </Button>
   );

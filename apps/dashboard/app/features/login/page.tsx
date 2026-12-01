@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { loadAuthConfig } from '@/lib/auth-config';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
-import { safeLoginReturn } from '@/shell/login-return';
+import { authJourneyHref, safeLoginReturn } from '@/shell/login-return';
 import { useBranding } from '@/shell/branding';
 import NiuBrand from '@/components/NiuBrand';
 import { useLocale, type Locale } from '@/shell/ui-locale';
@@ -39,6 +39,8 @@ export default function LoginRoute() {
   const inFlight = useRef(false);
   const [username, setUsername] = useState(() => searchParams.get('email') ?? '');
   const [password, setPassword] = useState('');
+  const [invalidField, setInvalidField] = useState<'local-username' | 'local-password' | null>(null);
+  const [credentialMismatch, setCredentialMismatch] = useState(false);
   const [localError, setLocalError] = useState('');
   const [pendingApprovalNotice, setPendingApprovalNotice] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -104,6 +106,8 @@ export default function LoginRoute() {
     const controller = new AbortController();
     request.current = controller;
     inFlight.current = true;
+    setInvalidField(null);
+    setCredentialMismatch(false);
     setLocalError('');
     setPendingApprovalNotice(false);
     setSubmitting(true);
@@ -122,6 +126,7 @@ export default function LoginRoute() {
           setPendingApprovalNotice(true);
           return;
         }
+        setCredentialMismatch(response.status === 401 && kind === 'password');
         setLocalError(response.status === 401
           ? kind === 'demo'
             ? t('Demo sign-in is unavailable. Try again later.', '演示登录暂不可用，请稍后再试。')
@@ -152,19 +157,34 @@ export default function LoginRoute() {
     else setLocalError('Demo sign-in is not available on this installation.');
   }, [directDemo, context.sessionChecked, checking, configurationFailed, context.token, demoLogin, signIn]);
 
+  function clearCredentialFeedback(field: 'local-username' | 'local-password') {
+    setPendingApprovalNotice(false);
+    if (invalidField === field || credentialMismatch) {
+      setInvalidField(null);
+      setCredentialMismatch(false);
+      setLocalError('');
+    }
+  }
+
+  function rejectField(field: 'local-username' | 'local-password', message: string) {
+    setInvalidField(field);
+    setCredentialMismatch(false);
+    setLocalError(message);
+    document.getElementById(field)?.focus();
+  }
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPendingApprovalNotice(false);
     const email = username.trim();
-    if (!email) { setLocalError(t('Enter your email address.', '请输入邮箱地址。')); return; }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setLocalError(t('Enter a valid email address.', '请输入有效的邮箱地址。')); return; }
-    if (!password) { setLocalError(t('Enter your password.', '请输入密码。')); return; }
+    if (!email) { rejectField('local-username', t('Enter your email address.', '请输入邮箱地址。')); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { rejectField('local-username', t('Enter a valid email address.', '请输入有效的邮箱地址。')); return; }
+    if (!password) { rejectField('local-password', t('Enter your password.', '请输入密码。')); return; }
     void signIn('password');
   };
 
-  const registerHref = returnTo !== '/workspaces/default/'
-    ? `/register?returnTo=${encodeURIComponent(returnTo)}`
-    : '/register';
+  const registerHref = authJourneyHref('/register', returnTo);
+  const recoveryHref = authJourneyHref('/reset-password', returnTo, username);
 
   return <main className="dashboard-login">
     <header className="dashboard-login-topbar">
@@ -178,7 +198,7 @@ export default function LoginRoute() {
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="sm" aria-label={uiT("Language")}>
               <IconLanguage size={16} aria-hidden="true" />
-              <span>{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+              <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
               <IconChevronDown size={14} aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
@@ -239,18 +259,20 @@ export default function LoginRoute() {
                   autoComplete="username"
                   disabled={submitting}
                   autoFocus
-                  onChange={event => { setUsername(event.target.value); setPendingApprovalNotice(false); }}
+                  onChange={event => { setUsername(event.target.value); clearCredentialFeedback('local-username'); }}
                   value={username}
                   required
-                  aria-describedby="login-error"
+                  aria-invalid={invalidField === 'local-username' || undefined}
+                  aria-describedby={invalidField === 'local-username' ? 'login-field-error' : undefined}
                 />
+                {invalidField === 'local-username' && <p id="login-field-error" className="dashboard-login-error" role="alert">{localError}</p>}
               </div>
               <div className="dashboard-login-field">
                 <div className="flex items-baseline justify-between gap-3">
                   <Label htmlFor="local-password">{t('Password', '密码')}</Label>
                   <Link
                     className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                    to={username.trim() ? `/reset-password?email=${encodeURIComponent(username.trim())}` : '/reset-password'}
+                    to={recoveryHref}
                     tabIndex={submitting ? -1 : undefined}
                   >
                     {t('Forgot password?', '忘记密码？')}
@@ -261,16 +283,18 @@ export default function LoginRoute() {
                   placeholder={t('Enter your password', '输入密码')}
                   autoComplete="current-password"
                   disabled={submitting}
-                  onChange={event => { setPassword(event.target.value); setPendingApprovalNotice(false); }}
+                  onChange={event => { setPassword(event.target.value); clearCredentialFeedback('local-password'); }}
                   type="password"
                   value={password}
                   required
-                  aria-describedby="login-error"
+                  aria-invalid={invalidField === 'local-password' || undefined}
+                  aria-describedby={invalidField === 'local-password' ? 'login-field-error' : undefined}
                 />
+                {invalidField === 'local-password' && <p id="login-field-error" className="dashboard-login-error" role="alert">{localError}</p>}
               </div>
             </>
           )}
-          {(localError || context.error) && (
+          {!invalidField && (localError || context.error) && (
             <div id="login-error" className="space-y-1.5" role="alert">
               <p className="dashboard-login-error">{t(localError || context.error)}</p>
             </div>

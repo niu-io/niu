@@ -48,7 +48,7 @@ describe('password reset page', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
-    view({ pathname: '/reset-password', search: '?email=user%40example.test' });
+    view({ pathname: '/reset-password', search: '?email=user%40example.test&returnTo=%2Fgenerations%3Fnew%3D1' });
 
     const emailInput = await screen.findByLabelText('Email') as HTMLInputElement;
     expect(emailInput.value).toBe('user@example.test');
@@ -59,7 +59,7 @@ describe('password reset page', () => {
     expect(JSON.parse(String(forgotCall[1].body))).toEqual({ email: 'user@example.test' });
     const resendButton = screen.getByRole('button', { name: 'Resend email in 60s' }) as HTMLButtonElement;
     expect(resendButton.disabled).toBe(true);
-    expect(screen.getByRole('link', { name: 'Back to sign in' }).getAttribute('href')).toBe('/login');
+    expect(screen.getByRole('link', { name: 'Back to sign in' }).getAttribute('href')).toBe('/login?email=user%40example.test&returnTo=%2Fgenerations%3Fnew%3D1');
   });
 
   it('enables resending after the 60-second cooldown and surfaces Retry-After on 429', async () => {
@@ -80,7 +80,7 @@ describe('password reset page', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     vi.useFakeTimers();
-    view({ pathname: '/reset-password', search: '?email=user%40example.test' });
+    view({ pathname: '/reset-password', search: '?email=user%40example.test&returnTo=%2Fgenerations%3Fnew%3D1' });
 
     await act(async () => {
       await Promise.resolve();
