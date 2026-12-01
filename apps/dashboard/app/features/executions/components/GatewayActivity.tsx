@@ -237,6 +237,8 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     httpStatus: searchParams.get('httpStatus') ?? '',
     operationId: searchParams.get('operationId') ?? '',
   }));
+  const initialSearch = !compact && !statisticsOnly && searchParams.get('q')?.trim();
+  if (initialSearch) initialQuery.set('q', initialSearch);
   const initialSort = searchParams.get('sort') ?? 'time_desc';
   if (initialSort !== 'time_desc') initialQuery.set('sort', initialSort);
   initialQuery.set('limit', compact ? '10' : '100');
@@ -277,11 +279,34 @@ export default function GatewayActivity({ token, models, initialScope, compact =
   function openRequest(attemptId: string, opener?: HTMLElement) {
     if (opener) requestOpener.current = opener;
     setSelectedAttempt(attemptId);
-    navigate({pathname:location.pathname,search:location.search,hash:`#gateway-attempt-${requests.find(item=>item.attempt_id===attemptId)?.reference??attemptId}`},{replace:true});
+    const reference = requests.find(item => item.attempt_id === attemptId)?.reference ?? attemptId;
+    const insideDetail = location.hash.startsWith('#gateway-attempt-') || Boolean(externalRequest);
+    navigate({ pathname: location.pathname, search: location.search, hash: `#gateway-attempt-${reference}` }, {
+      replace: insideDetail,
+      state: insideDetail ? location.state : { ...location.state, requestListKey: location.key },
+      preventScrollReset: true,
+    });
   }
+  function closeRequest() {
+    setSelectedAttempt(null);
+    onExternalRequestClose?.();
+    if (!location.hash.startsWith('#gateway-attempt-')) return;
+    if (location.state?.requestListKey) navigate(-1);
+    else navigate({ pathname: location.pathname, search: location.search }, { replace: true, preventScrollReset: true });
+  }
+  const requestSearchInput = useRef<HTMLInputElement>(null);
   const [dateMenuOpen, setDateMenuOpen] = useState(false);
-  const [quickFilter, setQuickFilter] = useState('');
-  const [requestSearch, setRequestSearch] = useState('');
+  const searchInUrl = compact || statisticsOnly ? '' : searchParams.get('q') ?? '';
+  const [draftSearch, setDraftSearch] = useState<{ key: string; value: string } | null>(null);
+  const quickFilter = draftSearch?.key === location.key ? draftSearch.value : searchInUrl;
+  useEffect(() => { setDraftSearch(null); }, [location.key]);
+  const [requestSearch, setRequestSearch] = useState(() => searchInUrl.trim());
+  function setQuickFilter(value: string) {
+    setDraftSearch({ key: location.key, value });
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set('q', value); else next.delete('q');
+    setSearchParams(next, { replace: true, preventScrollReset: true });
+  }
   useEffect(() => {
     const timer = window.setTimeout(() => setRequestSearch(quickFilter.trim()), 300);
     return () => window.clearTimeout(timer);
@@ -678,7 +703,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     const requested = location.hash.slice(prefix.length);
     const matched = requests.find(item=>item.attempt_id===requested||item.reference===requested);
     const attemptId = matched?.attempt_id??requested;
-    if(matched?.reference&&requested!==matched.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${matched.reference}`},{replace:true});
+    if(matched?.reference&&requested!==matched.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${matched.reference}`},{replace:true,state:location.state});
     const target = document.getElementById(`gateway-attempt-${attemptId}`);
     if (matched) setSelectedAttempt(attemptId);
     if (!target) return;
@@ -701,7 +726,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
         if (controller.signal.aborted) return;
         if (!value.data || (value.data.attempt_id !== attempt && value.data.reference !== attempt)) throw new Error('Invalid request details');
         setLinkedRequest({identity:linkedIdentity,data:value.data});setSelectedAttempt(value.data.attempt_id);
-        if(!externalRequest&&value.data.reference&&attempt!==value.data.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${value.data.reference}`},{replace:true});
+        if(!externalRequest&&value.data.reference&&attempt!==value.data.reference)navigate({pathname:location.pathname,search:location.search,hash:`${prefix}${value.data.reference}`},{replace:true,state:location.state});
       })
       .catch(()=>{if (!controller.signal.aborted) setLinkedError('Could not open the linked request. It may be unavailable or outside this workspace.');})
       .finally(()=>{if (!controller.signal.aborted) setLinkedLoading(false);});
@@ -722,7 +747,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
   }
   return <>
     {linkedLoading && <p role="status">{uiT("Loading linked request…")}</p>}
-    {linkedError && <div role="alert" className="page-error"><span>{uiT(linkedError)}</span><Button variant="outline" size="sm" onClick={()=>setLinkedRevision(value=>value+1)}>{uiT("Retry linked request")}</Button></div>}
+    {linkedError && <div role="alert" className="page-error"><span>{uiT(linkedError)}</span><Button variant="outline" size="sm" onClick={()=>setLinkedRevision(value=>value+1)}>{uiT("Retry linked request")}</Button><Button variant="outline" size="sm" onClick={() => { closeRequest(); requestSearchInput.current?.focus(); }}>{uiT("Back to requests", "返回请求列表")}</Button></div>}
     {error && <div role="alert" className="page-error"><div><p>{uiT(error)}</p>{requests.length > 0 && <p className="mt-1 text-sm text-muted-foreground">{uiT("Showing the last loaded requests. Refresh to get current activity.", "当前显示上次加载的请求。请刷新以获取最新活动。")}</p>}</div><Button variant="outline" size="sm" onClick={() => setRevision(value => value + 1)}>{uiT("Try again")}</Button></div>}
     {!project && <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><Activity aria-hidden="true"/></EmptyMedia><EmptyTitle>{uiT("Choose a workspace")}</EmptyTitle><EmptyDescription>{uiT("Select or create a workspace to view its activity.")}</EmptyDescription></EmptyHeader></Empty>}
     {project && <>
@@ -730,7 +755,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
       {!compact && <section className="request-toolbar" aria-label={uiT("Filter request activity")}>
         {statisticsOnly ? <span /> : <h2>{uiT("Requests")}{" "}<span>{summary?.request_count.toLocaleString(readUILocale()) ?? '—'}</span>{summary && summary.request_count > requests.length && <span>{uiF("{0} loaded", [requests.length.toLocaleString(readUILocale())])}</span>}{sort !== 'time_desc' && <span>{uiT(requestSorts.find(([value]) => value === sort)?.[1] ?? "Unknown sort")}</span>}</h2>}
         <div className="request-toolbar-actions">
-          {!statisticsOnly && <div className="request-search relative w-full min-w-0 sm:w-56"><SearchIcon size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input type="search" value={quickFilter} onChange={event => setQuickFilter(event.target.value)} maxLength={128} placeholder={uiT("Search requests…")} aria-label={uiT("Search requests")} title={uiT("Search by model, API key name, request reference, or HTTP status")} className="h-9 pl-8" /></div>}
+          {!statisticsOnly && <div className="request-search relative w-full min-w-0 sm:w-56"><SearchIcon size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input ref={requestSearchInput} type="search" value={quickFilter} onChange={event => setQuickFilter(event.target.value)} maxLength={128} placeholder={uiT("Search requests…")} aria-label={uiT("Search requests")} title={uiT("Search by model, API key name, request reference, or HTTP status")} className="h-9 pl-8" /></div>}
           <div className="request-filter-controls">
           <DropdownMenu open={filterMenuOpen} onOpenChange={open => { setFilterMenuOpen(open); if (!open) setMobileFilterField(null); }}><DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label={uiT("Filter requests")} title={uiT("Filter requests")}><ListFilter size={16} /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end" collisionPadding={16} className={isMobile ? "w-72 max-w-[calc(100vw-32px)]" : "w-52"}>
@@ -857,7 +882,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
           {histogramOpen && <><svg viewBox="0 0 960 90" preserveAspectRatio="none" role="img" aria-label={uiT("Requests over time")}><line x1="0" y1="88.5" x2="960" y2="88.5" stroke="var(--border)" strokeWidth={1} vectorEffect="non-scaling-stroke" /><line x1="0" y1="45" x2="960" y2="45" stroke="var(--border)" strokeOpacity={0.5} strokeDasharray="3 3" strokeWidth={1} vectorEffect="non-scaling-stroke" />{histogram.buckets.map((bucket, index) => { const span = Math.max(1, histogram.end - histogram.start); const slotX = (bucket.start - histogram.start) / span * 952 + 4; const slotWidth = Math.max(4, (bucket.end - bucket.start) / span * 952 - 4); const maxBarWidth = 28; const width = Math.min(maxBarWidth, slotWidth); const x = slotX + (slotWidth - width) / 2; const barHeight = bucket.count > 0 ? Math.max(5, bucket.count / histogram.max * 78) : 1.5; return <rect key={index} className="request-histogram-bar" x={x} y={88 - barHeight} width={width} height={barHeight} rx={bucket.count > 0 ? 2 : 0} fill="currentColor" opacity={bucket.count > 0 ? 0.85 : 0.14}><title>{timestamp(new Date(bucket.start).toISOString())}: {bucket.count === 1 ? uiT("1 request") : uiF("{0} requests", [bucket.count.toLocaleString(readUILocale())])}</title></rect>; })}</svg><div className="request-histogram-axis tabular-nums"><span>{timestamp(new Date(histogram.start).toISOString())}</span><span>{timestamp(new Date(histogram.end).toISOString())}</span></div></>}
         </section>}
         {loading && requests.length === 0 && <TableSkeleton columns={compact ? 4 : 7} rows={compact ? 4 : 6} label={uiT("Loading requests…")} />}
-        {!loading && !error && visibleRequests.length === 0 && (requests.length === 0 && showFirstUse ? emptyState : <Empty className="gateway-task-empty"><EmptyHeader><EmptyMedia variant="icon"><Activity aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={3}>{needle ? uiT("No matching requests") : inactiveKey ? uiT("No requests recorded for this key") : hasActivityFilters ? uiT("No matching requests") : uiT("No requests yet")}</EmptyTitle><EmptyDescription>{needle ? uiT("Adjust or clear the search to see more requests.") : inactiveKey ? uiT("This key is revoked or expired, so it cannot start new requests. Requests appear here only if it was used while active.") : hasActivityFilters ? uiT("Adjust or clear the filters to see more activity.") : firstRequestDescription}</EmptyDescription></EmptyHeader>{(Boolean(needle) || hasActivityFilters || !compact) && <EmptyContent className="flex-row flex-wrap justify-center gap-2">{needle ? <Button type="button" variant="outline" onClick={() => {setQuickFilter(''); setRequestSearch('');}}>{uiT("Clear search")}</Button> : hasActivityFilters ? <Button type="button" variant="outline" onClick={() => setFilters({ from: '', to: '', model: '', keyId: preferredKeyId ?? '', status: '' })}>{uiT("Clear filters")}</Button> : firstRequestAction}</EmptyContent>}</Empty>)}
+        {!loading && !error && visibleRequests.length === 0 && (requests.length === 0 && showFirstUse ? emptyState : <Empty className="gateway-task-empty"><EmptyHeader><EmptyMedia variant="icon"><Activity aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={3}>{needle ? uiT("No matching requests") : inactiveKey ? uiT("No requests recorded for this key") : hasActivityFilters ? uiT("No matching requests") : uiT("No requests yet")}</EmptyTitle><EmptyDescription>{needle ? uiT("Adjust or clear the search to see more requests.") : inactiveKey ? uiT("This key is revoked or expired, so it cannot start new requests. Requests appear here only if it was used while active.") : hasActivityFilters ? uiT("Adjust or clear the filters to see more activity.") : firstRequestDescription}</EmptyDescription></EmptyHeader>{(Boolean(needle) || hasActivityFilters || !compact) && <EmptyContent className="flex-row flex-wrap justify-center gap-2">{needle ? <Button type="button" variant="outline" onClick={() => {setQuickFilter(''); setRequestSearch(''); requestSearchInput.current?.focus();}}>{uiT("Clear search")}</Button> : hasActivityFilters ? <Button type="button" variant="outline" onClick={() => setFilters({ from: '', to: '', model: '', keyId: preferredKeyId ?? '', status: '' })}>{uiT("Clear filters")}</Button> : firstRequestAction}</EmptyContent>}</Empty>)}
         {visibleRequests.length > 0 && <div ref={setRequestTableNode} className="gateway-request-table-wrap"><ShadcnTable className={`gateway-request-table${compact ? ` is-compact${isMobile ? ' is-mobile-summary' : ''}` : ` has-column-controls${columnParameter === null ? ' has-default-columns' : ''}${isMobile && shownColumns.has('status') && [...shownColumns].every(column => column === 'status' || column === 'charge') ? ' is-mobile-diagnosis' : ''}`}`}><TableHeader><TableRow>{shownColumns.has('time') && <TableHead>{uiT("Time")}</TableHead>}<TableHead>{uiT("Model")}</TableHead>{requestColumns.filter(([name]) => name !== 'time' && shownColumns.has(name)).map(([name, label]) => <TableHead key={name} className={`request-column-${name}`}>{uiT(label)}</TableHead>)}{!compact && <TableHead className="request-column-controls"><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={uiT("Table settings")} title={uiT("Table settings")}><Settings2 size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-52"><DropdownMenuLabel>{uiT("Columns")}</DropdownMenuLabel><DropdownMenuCheckboxItem checked disabled>{uiT("Model")}</DropdownMenuCheckboxItem>{requestColumns.map(([name, label]) => <DropdownMenuCheckboxItem key={name} checked={shownColumns.has(name)} onCheckedChange={checked => toggleColumn(name, checked)} onSelect={event => event.preventDefault()}>{uiT(label)}</DropdownMenuCheckboxItem>)}<DropdownMenuSeparator /><DropdownMenuItem disabled={columnParameter === null} onSelect={resetColumns}>{uiT("Reset columns")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableHead>}</TableRow></TableHeader><TableBody>{visibleRequests.map(item => <TableRow id={`gateway-attempt-${item.attempt_id}`} aria-label={`${item.model.split('/').slice(-1)[0]} · ${timestamp(item.created_at)} · ${requestStatus(item)}`} tabIndex={0} onClick={event => openRequest(item.attempt_id, event.currentTarget)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openRequest(item.attempt_id, event.currentTarget); } }} key={item.attempt_id}>
           {shownColumns.has('time') && <TableCell className="request-column-time">{timestamp(item.created_at)}</TableCell>}<TableHead scope="row"><Button variant="link" className="h-auto p-0 text-left font-medium gap-2 max-w-full whitespace-nowrap" onClick={() => openRequest(item.attempt_id)}><ProviderLogo provider={modelIdentity({ id: item.model })} size="small" />{catalogTitle(item.model)}{catalogTitle(item.model) !== item.model.split('/').slice(-1)[0] && <span className="sr-only"> {item.model.split('/').slice(-1)[0]}</span>}</Button>{isMobile && !shownColumns.has('time') && <small className="request-summary-time">{timestamp(item.created_at)}</small>}</TableHead>{shownColumns.has('status') && <TableCell className="request-column-status"><span className={`gateway-table-status ${(['blocked', 'indeterminate'].includes(item.output_guardrail_outcome ?? '') || (item.timing?.http_status ?? 0) >= 400) ? 'is-failed' : item.execution === 'confirmed_completed' ? 'is-complete' : item.execution === 'confirmed_not_executed' ? 'is-failed' : 'is-pending'}`}>{requestStatus(item)}</span></TableCell>}{shownColumns.has('latency') && <TableCell className="request-column-latency">{requestLatency(item)}<span className="sr-only">{requestDurationLabel(item)}</span></TableCell>}{shownColumns.has('input') && <TableCell className="request-column-input">{item.prompt_tokens == null ? uiT("Unknown") : BigInt(item.prompt_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('output') && <TableCell className="request-column-output">{item.completion_tokens == null ? uiT("Unknown") : BigInt(item.completion_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('charge') && <TableCell className="request-column-charge">{requestCharge(item)}</TableCell>}{shownColumns.has('key') && <TableCell className="request-column-key">{item.key_name ?? uiT("Unknown")}</TableCell>}{!compact && <TableCell />}
         </TableRow>)}</TableBody></ShadcnTable></div>}
@@ -868,7 +893,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     </>}
     <GatewayRequestDetailSheet
       selectedRequest={selectedRequest}
-      onClose={() => { setSelectedAttempt(null); onExternalRequestClose?.(); if (location.hash.startsWith('#gateway-attempt-')) navigate({pathname:location.pathname,search:location.search,hash:''},{replace:true}); }}
+      onClose={closeRequest}
       detailHeading={detailHeading}
       detailSheet={detailSheet}
       requestOpener={requestOpener}

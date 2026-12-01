@@ -701,10 +701,11 @@ describe('gateway activity', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const user = userEvent.setup();
-    render(<MemoryRouter><GatewayActivity token="search-pagination" models={[]} initialScope={{organizationId: 'org-1', projectId: 'project-1'}} /></MemoryRouter>);
+    render(<MemoryRouter><RouteQuery/><GatewayActivity token="search-pagination" models={[]} initialScope={{organizationId: 'org-1', projectId: 'project-1'}} /></MemoryRouter>);
     await screen.findByRole('button', {name: 'current'});
     await user.type(screen.getByRole('searchbox', {name: 'Search requests'}), 'archived');
     await screen.findByRole('row', {name: /^first ·/});
+    expect(screen.getByLabelText('Route query').textContent).toContain('q=archived');
     expect(screen.queryByRole('button', {name: 'current'})).toBeNull();
     await user.click(screen.getByRole('button', {name: 'Load older requests'}));
     await screen.findByRole('row', {name: /^older ·/});
