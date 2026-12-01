@@ -323,9 +323,9 @@ function selectInitialComparison(
   items: SavedComparison[],
   draftSnapshot: ChatDraftSnapshot | undefined,
   requestedSession: string | null,
-  startWithNewChat: boolean,
+  skipHistoryFallback: boolean,
 ): SavedComparison | null {
-  if (startWithNewChat) return null;
+  if (skipHistoryFallback) return null;
   if (requestedSession) {
     return items.find(item => item.id === requestedSession || item.reference === requestedSession) ?? null;
   }
@@ -396,6 +396,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   }, [routeParamSession, location.pathname]);
   const requestedSession = pathSession ?? new URLSearchParams(location.search).get('session');
   const startWithNewChat = new URLSearchParams(location.search).get('new') === '1';
+  const trialModel = requestedSession ? null : new URLSearchParams(location.search).get('model');
+  const skipHistoryFallback = startWithNewChat || Boolean(trialModel);
   const selectionLocationKey = useRef(location.key);
   selectionLocationKey.current = location.key;
   const historyEndpoint = `/api/v1/workspaces/${workspaceId}/chats`;
@@ -403,9 +405,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const cachedHistory = token ? peekQuery<{data:SavedComparison[]}>(token,historyEndpoint,{persist:true})?.data : undefined;
   const cachedDraft = token ? peekQuery<ChatDraftSnapshot>(token,draftEndpoint) : undefined;
   const initialSelection = cachedHistory
-    ? selectInitialComparison(cachedHistory, cachedDraft, requestedSession, startWithNewChat)
+    ? selectInitialComparison(cachedHistory, cachedDraft, requestedSession, skipHistoryFallback)
     : null;
-  const initialDraftPayload = !requestedSession && !startWithNewChat && cachedDraft?.payload && cachedDraft.payload.sessionId === (initialSelection?.id ?? null)
+  const initialDraftPayload = !requestedSession && !startWithNewChat && cachedDraft?.payload && cachedDraft.payload.sessionId === (initialSelection?.id ?? null) && (!trialModel || cachedDraft.payload.models.includes(trialModel))
     ? cachedDraft.payload
     : null;
   const customizedModels = useRef(Boolean(initialSelection || initialDraftPayload));
@@ -590,9 +592,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         startNewComparison();setError('This session is unavailable or you no longer have access.');
         return;
       }
-      if(startWithNewChat) {startNewComparison();return;}
+      if (startWithNewChat || (trialModel && (saved.sessionId || !saved.models.includes(trialModel)))) {
+        startNewComparison();
+        return;
+      }
       if(!saved){
-        if(history[0]){openComparison(history[0]);return comparisonDraft(history[0],restoredKey);}
+        if(!trialModel && history[0]){openComparison(history[0]);return comparisonDraft(history[0],restoredKey);}
         return;
       }
       const matched = saved.sessionId
@@ -607,7 +612,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         return { ...saved, sessionId: matched.id };
       }
       const hasUnsentDraft = Boolean(saved.prompt.trim() || saved.attachments.length > 0);
-      if (!hasUnsentDraft && history[0]) {
+      if (!trialModel && !hasUnsentDraft && history[0]) {
         const fallback = history[0];
         openComparison(fallback);
         return comparisonDraft(fallback,restoredKey);
@@ -626,7 +631,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setHistory(cached??[]);
     setHistoryLoading(!cached);
     setHistoryError('');setSettingsSaving(false);setSettingsSaveError('');
-    const cachedSelection=cached ? selectInitialComparison(cached,cachedDraftSnapshot,requestedSession,startWithNewChat) : null;
+    const cachedSelection=cached ? selectInitialComparison(cached,cachedDraftSnapshot,requestedSession,skipHistoryFallback) : null;
     if(cachedSelection){
       openComparison(cachedSelection);
       if(!requestedSession&&!startWithNewChat&&cachedDraftSnapshot?.payload&&cachedDraftSnapshot.payload.sessionId===cachedSelection.id){
@@ -690,7 +695,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         // History may finish after the user has selected another session or a new chat.
         if (selectionLocationKey.current !== restoringLocationKey) return;
         const latestDraftSnapshot=token ? peekQuery<ChatDraftSnapshot>(token,draftEndpoint) : undefined;
-        const initial=selectInitialComparison(restored,latestDraftSnapshot,requestedSession,startWithNewChat);
+        const initial=selectInitialComparison(restored,latestDraftSnapshot,requestedSession,skipHistoryFallback);
         if(initial) {
           openComparison(initial);
           if(!requestedSession&&!startWithNewChat&&latestDraftSnapshot?.payload&&latestDraftSnapshot.payload.sessionId===initial.id){
@@ -834,7 +839,6 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const requestedKeyMissing = Boolean(workspaceKeysReady && !availableKeys.loading && !keyLoadError && !availableKeys.error && preferredKey && !workspaceKeys.some(key => key.id === preferredKey || key.slug === preferredKey));
   const keyBlocked = requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
   const hasUsableKey = Boolean(!keyBlocked && managedKey && workspaceKeysReady && !keyLoadError && session?.permissions.write !== false);
-  const preferredModel = new URLSearchParams(location.search).get('model');
   useEffect(() => {
     const resolved = workspaceKeys.find(key => key.slug === preferredKey || key.id === preferredKey);
     const preferred = resolved?.id ?? preferredKey;
@@ -858,14 +862,14 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
 
   useEffect(() => {
-    const preferred = preferredModel;
+    const preferred = trialModel;
     if (!preferred || !usableModels.includes(preferred)) return;
     customizedModels.current = true;
     setSelectedModels(current => startWithNewChat
       ? [preferred]
       : current.includes(preferred) ? current
-      : [preferred, ...current.filter(model => model !== preferred)].slice(0, maxComparisonModels));
-  }, [preferredModel, usableModels]);
+      : [preferred]);
+  }, [trialModel, usableModels]);
 
   useEffect(() => {
     if (modelsLoading || modelsError) return;

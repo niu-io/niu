@@ -1,6 +1,8 @@
 # Niu public repository
 
 
+A model-specific trial URL keeps its composer and matching unsent draft through a reload. Only an explicit saved-session destination can override that model intent with a conversation.
+
 Standalone catalog detail pages provide a level-one heading identifying the model or its unavailable state. Embedded details retain the heading hierarchy of their parent shell.
 
 Label downloadable API contracts by their audience when the adjacent reference covers a broader set of operations.
