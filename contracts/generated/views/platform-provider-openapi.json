@@ -13536,7 +13536,7 @@
       "post": {
         "operationId": "approvePlatformRegistration",
         "summary": "Approve a Limited Preview registration",
-        "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.",
+        "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.",
         "security": [
           {
             "bearerAuth": []
@@ -13603,11 +13603,15 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
-                    "data"
+                    "data",
+                    "notification_sent"
                   ],
                   "properties": {
                     "data": {
                       "$ref": "#/components/schemas/RegistrationRequestRecord"
+                    },
+                    "notification_sent": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -13645,7 +13649,7 @@
       "post": {
         "operationId": "rejectPlatformRegistration",
         "summary": "Reject a Limited Preview registration",
-        "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.",
+        "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.",
         "security": [
           {
             "bearerAuth": []
@@ -13704,11 +13708,15 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
-                    "data"
+                    "data",
+                    "notification_sent"
                   ],
                   "properties": {
                     "data": {
                       "$ref": "#/components/schemas/RegistrationRequestRecord"
+                    },
+                    "notification_sent": {
+                      "type": "boolean"
                     }
                   }
                 }

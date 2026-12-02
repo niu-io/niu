@@ -2,7 +2,7 @@
 //! approval workflow. No unauthenticated email enumeration is permitted.
 use super::{
     audit_actor,
-    passwords::{runtime, worker_error},
+    passwords::{brand_display_name, runtime, worker_error},
 };
 use crate::{error::ApiError, state::AppState};
 use axum::{
@@ -12,7 +12,7 @@ use axum::{
 };
 use niu_storage::{
     RegistrationMode, RegistrationStatus, RegistrationSubmissionInput,
-    validate_registration_submission_fields,
+    RegistrationSubmissionOutcome, validate_registration_submission_fields,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -268,7 +268,7 @@ pub async fn submit(
     }
 
     let password_hash = auth_runtime.hash_password_bounded(input.password).await?;
-    let _outcome = state
+    let outcome = state
         .store
         .submit_registration_request(RegistrationSubmissionInput {
             email: &fields.email,
@@ -280,6 +280,20 @@ pub async fn submit(
         })
         .await
         .map_err(ApiError::from_store)?;
+
+    if matches!(outcome, RegistrationSubmissionOutcome::Created { .. })
+        && let Some(mailer) = state.email.as_deref()
+    {
+        let brand = brand_display_name(&state).await;
+        let _ = mailer
+            .send_registration_received(
+                &fields.email,
+                &fields.applicant_name,
+                &fields.organization_name,
+                &brand,
+            )
+            .await;
+    }
 
     Ok((
         StatusCode::ACCEPTED,
@@ -487,7 +501,7 @@ pub async fn list(
 ///   "operation": {
 ///     "operationId": "approvePlatformRegistration",
 ///     "summary": "Approve a Limited Preview registration",
-///     "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.",
+///     "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.",
 ///     "security": [{ "bearerAuth": [] }],
 ///     "x-niu-implementation": "implemented",
 ///     "parameters": [
@@ -520,8 +534,11 @@ pub async fn list(
 ///             "schema": {
 ///               "type": "object",
 ///               "additionalProperties": false,
-///               "required": ["data"],
-///               "properties": { "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" } }
+///               "required": ["data", "notification_sent"],
+///               "properties": {
+///                 "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" },
+///                 "notification_sent": { "type": "boolean" }
+///               }
 ///             }
 ///           }
 ///         }
@@ -556,7 +573,28 @@ pub async fn approve(
         )
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": approved })))
+    let notification_sent = match (state.email.as_deref(), state.password_auth.as_deref()) {
+        (Some(mailer), Some(password_auth)) => {
+            let brand = brand_display_name(&state).await;
+            let login_url = format!("{}/login", password_auth.origin());
+            mailer
+                .send_registration_approved(
+                    &approved.email,
+                    &approved.applicant_name,
+                    &approved.organization_name,
+                    &approved.workspace_name,
+                    &login_url,
+                    &brand,
+                )
+                .await
+                .is_ok()
+        }
+        _ => false,
+    };
+    Ok(Json(json!({
+        "data": approved,
+        "notification_sent": notification_sent,
+    })))
 }
 
 /// Reject a pending Limited Preview registration.
@@ -568,7 +606,7 @@ pub async fn approve(
 ///   "operation": {
 ///     "operationId": "rejectPlatformRegistration",
 ///     "summary": "Reject a Limited Preview registration",
-///     "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.",
+///     "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.",
 ///     "security": [{ "bearerAuth": [] }],
 ///     "x-niu-implementation": "implemented",
 ///     "parameters": [
@@ -599,8 +637,11 @@ pub async fn approve(
 ///             "schema": {
 ///               "type": "object",
 ///               "additionalProperties": false,
-///               "required": ["data"],
-///               "properties": { "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" } }
+///               "required": ["data", "notification_sent"],
+///               "properties": {
+///                 "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" },
+///                 "notification_sent": { "type": "boolean" }
+///               }
 ///             }
 ///           }
 ///         }
@@ -633,5 +674,18 @@ pub async fn reject(
         )
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": rejected })))
+    let notification_sent = match state.email.as_deref() {
+        Some(mailer) => {
+            let brand = brand_display_name(&state).await;
+            mailer
+                .send_registration_rejected(&rejected.email, &rejected.applicant_name, &brand)
+                .await
+                .is_ok()
+        }
+        None => false,
+    };
+    Ok(Json(json!({
+        "data": rejected,
+        "notification_sent": notification_sent,
+    })))
 }

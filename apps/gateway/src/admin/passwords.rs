@@ -115,6 +115,10 @@ impl Runtime {
         self.local_development
     }
 
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
     pub(crate) async fn provision_local_account(
         &self,
         store: &niu_storage::Store,
@@ -1036,7 +1040,7 @@ pub struct ForgotPasswordInput {
     email: String,
 }
 
-async fn brand_display_name(state: &AppState) -> String {
+pub(crate) async fn brand_display_name(state: &AppState) -> String {
     state
         .store
         .branding_configuration_snapshot()

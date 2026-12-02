@@ -567,9 +567,17 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
     </>;
   }
 
-  const invitationTitle = issuedInvitation ? uiT("Invitation created", "邀请已创建") : uiT("Invite member", "邀请成员");
+  const invitationTitle = issuedInvitation
+    ? issuedInvitation.delivery.state === 'sent'
+      ? uiT("Invitation sent", "邀请已发送")
+      : uiT("Invitation created", "邀请已创建")
+    : uiT("Invite member", "邀请成员");
   const invitationDescription = issuedInvitation
-    ? uiT("Copy the one-time link now. No email was sent.", "请立即复制一次性链接。系统未发送邮件。")
+    ? issuedInvitation.delivery.state === 'sent'
+      ? uiT("We emailed a one-time invitation link. You can also copy it below as a backup.", "已通过邮件发送一次性邀请链接，您也可以复制下方链接作为备用。")
+      : issuedInvitation.delivery.state === 'failed'
+        ? uiT("Email delivery failed. Copy the one-time link below and share it directly.", "自动发送邮件失败。请复制下方一次性链接直接分享给收件人。")
+        : uiT("Copy the one-time link now. No email was sent.", "请立即复制一次性链接。系统未发送邮件。")
     : null;
   const revokeTitle = `${uiT("Revoke access for")} ${revokeTarget?.name ?? ''}?`;
   const revokeDescription = revokeTarget?.project_id
@@ -674,6 +682,7 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
         invitations={pendingInvitations}
         loading={invitationsLoading}
         busy={busy}
+        emailDeliveryEnabled={emailResetEnabled}
         onRequestCancel={(invitation, trigger) => { returnTrigger.current = trigger; setCancelInvitation(invitation); }}
         onReplace={onReplaceInvitation}
       />

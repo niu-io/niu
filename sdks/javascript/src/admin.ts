@@ -267,6 +267,7 @@ export type OperatorAccessView = {
 };
 
 export type MemberInvitationStatus = 'pending' | 'expired' | 'canceled' | 'accepted';
+export type MemberInvitationDeliveryState = 'not_configured' | 'sent' | 'failed';
 /** Owner-visible invitation metadata. The one-time secret is not part of this view. */
 export type MemberInvitation = {
   id: string;
@@ -280,8 +281,8 @@ export type MemberInvitation = {
   recipient_email: string;
   recipient_name: string | null;
   status: MemberInvitationStatus;
-  /** No email provider is configured; only the copyable one-time link is delivered. */
-  delivery: 'not_configured';
+  /** Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`). */
+  delivery: MemberInvitationDeliveryState;
   created_at: string;
   expires_at: string;
   accepted_at: string | null;
@@ -300,7 +301,7 @@ export type CreatedMemberInvitation = {
   invitation: MemberInvitation;
   token: string;
   accept_path: string;
-  delivery: { state: 'not_configured'; email_sent: false };
+  delivery: { state: MemberInvitationDeliveryState; email_sent: boolean };
 };
 export type MemberInvitationPreview = MemberInvitation & {
   caller_email: string | null;
@@ -2414,7 +2415,7 @@ export class NiuAdminClient {
     registrationId: string,
     input: { expected_revision: string; organization_name?: string; workspace_name?: string; note?: string },
     options?: RequestOptions,
-  ): Promise<{ data: RegistrationRequestRecord }> {
+  ): Promise<{ data: RegistrationRequestRecord; notification_sent?: boolean }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration revision');
     return this.apiRequest(`/admin/registrations/${uuid(registrationId)}/approve`, input, options, 'POST');
   }
@@ -2424,7 +2425,7 @@ export class NiuAdminClient {
     registrationId: string,
     input: { expected_revision: string; note?: string },
     options?: RequestOptions,
-  ): Promise<{ data: RegistrationRequestRecord }> {
+  ): Promise<{ data: RegistrationRequestRecord; notification_sent?: boolean }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration revision');
     return this.apiRequest(`/admin/registrations/${uuid(registrationId)}/reject`, input, options, 'POST');
   }
