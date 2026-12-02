@@ -182,6 +182,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`POST /api/v1/admin/providers/connections/{id}/retire` — Retire a Provider API-key connection without deleting history](/docs/api/rest/retirevendorconnection/)
 - [`GET /api/v1/admin/providers/connections/{id}/supplier` — Read the Provider owning an API configuration](/docs/api/rest/getconfigurationprovider/)
 - [`PUT /api/v1/admin/providers/connections/{id}/supplier` — Associate an API configuration with a Provider](/docs/api/rest/associateconfigurationprovider/)
+- [`DELETE /api/v1/admin/providers/connections/{vendor}/cooldown` — Clear credential safe-failure cooldown](/docs/api/rest/clearvendorcooldown/)
 - [`GET /api/v1/admin/providers/connections/{vendor}/cooldown` — Read credential safe-failure cooldown](/docs/api/rest/getvendorcooldown/)
 - [`GET /api/v1/admin/providers/connections/{vendor}/incidents` — Read upstream connection incidents and recovery evidence](/docs/api/rest/listvendorincidents/)
 - [`GET /api/v1/admin/providers/connections/{vendor}/request-rate-limit` — Read upstream credential request limit](/docs/api/rest/getvendorrequestratelimit/)

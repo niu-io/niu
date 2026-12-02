@@ -5228,4 +5228,7 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "All configured API keys are disabled. Enable an API key first.": "已配置的 API 密钥处于停用状态，请先启用 API 密钥。",
   "Built-in preset": "内置预设",
   "Restore {0} default": "恢复为 {0} 默认集成",
+  "TTFT": "首字延迟",
+  "Speed": "生成速度",
+  "tok/s": "tok/s",
 };

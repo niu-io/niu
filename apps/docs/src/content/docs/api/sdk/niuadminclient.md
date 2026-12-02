@@ -22,6 +22,15 @@ constructor(options: NiuAdminOptions);
 listWorkspaceReviewPools(workspace: string, after?: string, options?: RequestOptions): Promise<import('./index.js').EvaluationPage<import('./index.js').WorkspaceModelPool>>;
 ```
 
+### previewWorkspaceReviewPool
+
+```typescript
+/** Read-only member preview of a workspace routing policy without saving or dispatching inference. */
+previewWorkspaceReviewPool(workspace: string, configuration: import('./index.js').WorkspaceModelPool, context?: import('./index.js').WorkspacePoolPreviewContext, options?: RequestOptions): Promise<{
+    data: import('./index.js').WorkspacePoolPreview;
+}>;
+```
+
 ### getWorkspaceReviewPool
 
 ```typescript
@@ -2751,6 +2760,23 @@ getProviderCooldown(providerId: string, options?: RequestOptions): Promise<{
 
 ```typescript
 getVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
+    data: VendorCooldown;
+}>;
+```
+
+### clearProviderCooldown
+
+```typescript
+/** Platform-only immediate circuit-breaker reset; makes the credential eligible again immediately. */
+clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{
+    data: ProviderCooldown;
+}>;
+```
+
+### clearVendorCooldown
+
+```typescript
+clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
     data: VendorCooldown;
 }>;
 ```

@@ -978,9 +978,7 @@ async fn execute(
     let (forward_betas, interleaved_thinking) = parse_anthropic_betas(headers)?;
     let traits = crate::routing_traits::extract(Protocol::Messages, &body);
     crate::routing_traits::require_supported(Protocol::Messages, &traits)?;
-    let mut validated = validate(&body, interleaved_thinking)?;
-    let bound = validated.bound;
-    let streaming = traits.streaming;
+    let _validated = validate(&body, interleaved_thinking)?;
     let mut public_model = body["model"]
         .as_str()
         .ok_or_else(|| ApiError::invalid_request("A model is required"))?
@@ -1001,228 +999,255 @@ async fn execute(
         headers,
     )
     .await?;
-    let result = async {
-        let resolved = crate::vendors::resolve_scoped_model(
-            state,
-            principal.scope().organization_id,
-            &public_model,
-            Protocol::Messages,
-            Some(&requirements),
-        )
-        .await?;
-        let model = &resolved.model;
-        if !model.supports_messages
-            || !matches!(model.provider.as_str(), "openrouter" | "anthropic")
-        {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare native Messages support",
-            ));
-        }
-        if validated.tools_requested && !model.supports_messages_tools {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare native Messages tools support",
-            ));
-        }
-        if streaming && validated.tools_requested && !model.supports_messages_streaming_tools {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare streaming Messages tools support",
-            ));
-        }
-        if streaming && !model.supports_messages_streaming {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare streaming Messages support",
-            ));
-        }
-        if validated.has_image
-            && !model.catalog.input_modalities.is_empty()
-            && !model
-                .catalog
-                .input_modalities
-                .iter()
-                .any(|mode| mode == "image")
-        {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare image input support",
-            ));
-        }
-        if validated.has_reasoning
-            && !model.catalog.supported_parameters.is_empty()
-            && !model
-                .catalog
-                .supported_parameters
-                .iter()
-                .any(|parameter| parameter == "reasoning" || parameter == "include_reasoning")
-        {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare reasoning support",
-            ));
-        }
-        let snapshot = inspect_request_input(
-            state,
-            &principal,
-            &public_model,
-            model,
-            Protocol::Messages,
-            &mut body,
-        )
-        .await?;
-        if snapshot.input_outcome.as_deref() == Some("redacted") {
-            validated = validate(&body, interleaved_thinking)?;
-        }
-        if let Some(price) = &model.pricing {
-            if validated.has_media {
-                return Err(ApiError::invalid_request(
-                    "Image and document inputs are not supported on priced Messages routes; choose an unpriced route or send text only",
-                ));
-            }
-            if bound > price.max_output_tokens
-                || validated.serialized_len > price.max_input_tokens as usize
-            {
-                return Err(ApiError::invalid_request(
-                    "Messages request exceeds the priced route's conservative input or output bound",
-                ));
-            }
-        }
-        let timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
-        let endpoint = format!(
-            "{}/messages",
-            model
-                .endpoint_base()
-                .ok_or_else(ApiError::unavailable)?
-                .trim_end_matches('/')
-        );
-        let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, timeout)
-            .await
-            .map_err(ApiError::from_endpoint)?;
-        let task_id = request_task_id(headers)?;
-        state.requests.fetch_add(1, Ordering::Relaxed);
-        let dispatch = begin_attempt(
-            state,
-            &principal,
-            AttemptRequest {
-                headers,
-                route_generation: resolved.route_generation,
-                managed_route: resolved.managed_route.as_ref(),
-                personal_route: resolved.personal_route.as_ref(),
-                public_model: &public_model,
-                model,
-                completion_bound: Some(bound),
-                task_id: task_id.as_deref(),
-                snapshot,
-                request_body: &body,
-                protocol: Protocol::Messages,
-            },
-        )
-        .await?;
-        body["model"] = json!(model.upstream_model);
-        let request = client
-            .post(endpoint)
-            .timeout(timeout)
-            .header("anthropic-version", "2023-06-01")
-            .header(
-                "accept",
-                if streaming {
-                    "text/event-stream"
-                } else {
-                    "application/json"
-                },
-            );
-        let request = if let Some(betas) = &forward_betas {
-            request.header("anthropic-beta", betas.as_str())
-        } else {
-            request
-        };
-        let request = if model.provider == "anthropic" {
-            request.header("x-api-key", &resolved.api_key)
-        } else {
-            request.bearer_auth(&resolved.api_key)
-        };
-        let tool_definitions = validated.tool_definitions;
-        let usage_attempt = state.usage.begin();
-        let result = async {
-            let response = request
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| ApiError::upstream_transport(&e))?;
-            retain_openrouter_reference(
-                state,
-                dispatch.scope,
-                dispatch.attempt,
-                model,
-                resolved.managed_route.is_some(),
-                response.headers(),
-            )
-            .await;
-            if !response.status().is_success() {
-                return Err(provider_rejection(response).await);
-            }
-            if streaming {
-                if response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.split(';').next())
-                    .is_none_or(|v| !v.trim().eq_ignore_ascii_case("text/event-stream"))
-                {
-                    return Err(ApiError::upstream_invalid_response());
-                }
-                let mut response = Response::new(crate::streaming::tracked_messages_body(
-                    response.bytes_stream(),
-                    crate::streaming::StreamAttempt {
-                        store: state.store.clone(),
-                        gateway_writes: state.gateway_writes.clone(),
-                        diagnostic_writes: state.diagnostic_writes.clone(),
-                        scope: dispatch.scope,
-                        id: dispatch.attempt,
-                        priced: dispatch.priced,
-                        usage: usage_attempt,
-                        failures: state.failures.clone(),
-                    },
-                    public_model.clone(),
-                    crate::native_messages_tools::StreamTools::from_definitions(
-                        tool_definitions,
-                        &body,
-                    ),
-                ));
-                response.headers_mut().insert(
-                    "content-type",
-                    HeaderValue::from_static("text/event-stream"),
-                );
-                response
-                    .headers_mut()
-                    .insert("cache-control", HeaderValue::from_static("no-store"));
-                return Ok(ProviderResponse {
-                    response,
-                    completed: false,
-                    usage: None,
-                    token_categories: None,
-                    provider_model: None,
-                    finish_reasons: None,
-                });
-            }
-            let value = provider_json(response)
-                .await
-                .map_err(|_| ApiError::upstream_invalid_response())?;
-            let response = normalize(value, &public_model, &body, tool_definitions.as_deref())?;
-            if let Some((prompt, completion)) = response.usage {
-                usage_attempt
-                    .report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));
-            }
-            Ok(response)
-        }
-        .await;
-        if result.is_err() {
-            state.failures.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(finalize_response(state, dispatch, result).await)
-    }
+    let result = super::retry::execute_with_extra(
+        state.clone(),
+        principal,
+        headers.clone(),
+        body,
+        public_model,
+        Protocol::Messages,
+        Some(requirements),
+        true,
+        super::retry::ProtocolExtra {
+            messages_betas: forward_betas,
+            messages_interleaved_thinking: interleaved_thinking,
+            ..Default::default()
+        },
+    )
     .await;
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(state, selection, result).await
     } else {
         result
     }
+}
+
+pub(super) async fn execute_messages_attempt(
+    state: &AppState,
+    principal: &niu_storage::Principal,
+    request: super::retry::ProtocolAttempt<'_>,
+) -> Result<(DispatchContext, Result<ProviderResponse, ApiError>), ApiError> {
+    let super::retry::ProtocolAttempt {
+        public_model,
+        headers,
+        mut body,
+        stream: streaming,
+        timeout,
+        deadline,
+        retry,
+        resolved,
+        extra,
+    } = request;
+    let interleaved_thinking = extra.messages_interleaved_thinking;
+    let forward_betas = extra.messages_betas.as_deref();
+    let mut validated = validate(&body, interleaved_thinking)?;
+    let model = &resolved.model;
+    if !model.supports_messages || !matches!(model.provider.as_str(), "openrouter" | "anthropic") {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare native Messages support",
+        ));
+    }
+    if validated.tools_requested && !model.supports_messages_tools {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare native Messages tools support",
+        ));
+    }
+    if streaming && validated.tools_requested && !model.supports_messages_streaming_tools {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare streaming Messages tools support",
+        ));
+    }
+    if streaming && !model.supports_messages_streaming {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare streaming Messages support",
+        ));
+    }
+    if validated.has_image
+        && !model.catalog.input_modalities.is_empty()
+        && !model
+            .catalog
+            .input_modalities
+            .iter()
+            .any(|mode| mode == "image")
+    {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare image input support",
+        ));
+    }
+    if validated.has_reasoning
+        && !model.catalog.supported_parameters.is_empty()
+        && !model
+            .catalog
+            .supported_parameters
+            .iter()
+            .any(|parameter| parameter == "reasoning" || parameter == "include_reasoning")
+    {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare reasoning support",
+        ));
+    }
+    let snapshot = inspect_request_input(
+        state,
+        principal,
+        public_model,
+        model,
+        Protocol::Messages,
+        &mut body,
+    )
+    .await?;
+    if snapshot.input_outcome.as_deref() == Some("redacted") {
+        validated = validate(&body, interleaved_thinking)?;
+    }
+    let bound = validated.bound;
+    if let Some(price) = &model.pricing {
+        if validated.has_media {
+            return Err(ApiError::invalid_request(
+                "Image and document inputs are not supported on priced Messages routes; choose an unpriced route or send text only",
+            ));
+        }
+        if bound > price.max_output_tokens
+            || validated.serialized_len > price.max_input_tokens as usize
+        {
+            return Err(ApiError::invalid_request(
+                "Messages request exceeds the priced route's conservative input or output bound",
+            ));
+        }
+    }
+    let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
+    let endpoint = format!(
+        "{}/messages",
+        model
+            .endpoint_base()
+            .ok_or_else(ApiError::unavailable)?
+            .trim_end_matches('/')
+    );
+    let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout)
+        .await
+        .map_err(ApiError::from_endpoint)?;
+    let task_id = request_task_id(headers)?;
+    let dispatch = begin_retry_attempt(
+        state,
+        principal,
+        AttemptRequest {
+            headers,
+            route_generation: resolved.route_generation,
+            managed_route: resolved.managed_route.as_ref(),
+            personal_route: resolved.personal_route.as_ref(),
+            public_model,
+            model,
+            completion_bound: Some(bound),
+            task_id: task_id.as_deref(),
+            snapshot,
+            request_body: &body,
+            protocol: Protocol::Messages,
+        },
+        retry,
+    )
+    .await?;
+    let timeout = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .min(timeout);
+    body["model"] = json!(model.upstream_model);
+    let request = client
+        .post(endpoint)
+        .timeout(timeout)
+        .header("anthropic-version", "2023-06-01")
+        .header(
+            "accept",
+            if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        );
+    let request = if let Some(betas) = forward_betas {
+        request.header("anthropic-beta", betas)
+    } else {
+        request
+    };
+    let request = if model.provider == "anthropic" {
+        request.header("x-api-key", &resolved.api_key)
+    } else {
+        request.bearer_auth(&resolved.api_key)
+    };
+    let tool_definitions = validated.tool_definitions;
+    let usage_attempt = state.usage.begin();
+    let result = async {
+        let response = request
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ApiError::upstream_transport(&e))?;
+        retain_openrouter_reference(
+            state,
+            dispatch.scope,
+            dispatch.attempt,
+            model,
+            resolved.managed_route.is_some(),
+            response.headers(),
+        )
+        .await;
+        if !response.status().is_success() {
+            return Err(provider_rejection(response).await);
+        }
+        if streaming {
+            if response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_none_or(|v| !v.trim().eq_ignore_ascii_case("text/event-stream"))
+            {
+                return Err(ApiError::upstream_invalid_response());
+            }
+            let mut response = Response::new(crate::streaming::tracked_messages_body(
+                response.bytes_stream(),
+                crate::streaming::StreamAttempt {
+                    store: state.store.clone(),
+                    gateway_writes: state.gateway_writes.clone(),
+                    diagnostic_writes: state.diagnostic_writes.clone(),
+                    scope: dispatch.scope,
+                    id: dispatch.attempt,
+                    priced: dispatch.priced,
+                    usage: usage_attempt,
+                    failures: state.failures.clone(),
+                },
+                public_model.to_owned(),
+                crate::native_messages_tools::StreamTools::from_definitions(
+                    tool_definitions,
+                    &body,
+                ),
+            ));
+            response.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static("text/event-stream"),
+            );
+            response
+                .headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            return Ok(ProviderResponse {
+                response,
+                completed: false,
+                usage: None,
+                token_categories: None,
+                provider_model: None,
+                finish_reasons: None,
+            });
+        }
+        let value = provider_json(response)
+            .await
+            .map_err(|_| ApiError::upstream_invalid_response())?;
+        let response = normalize(value, public_model, &body, tool_definitions.as_deref())?;
+        if let Some((prompt, completion)) = response.usage {
+            usage_attempt.report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));
+        }
+        Ok(response)
+    }
+    .await;
+    if result.is_err() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok((dispatch, result))
 }
 
 struct ValidatedMessagesRequest {

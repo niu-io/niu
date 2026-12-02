@@ -153,6 +153,43 @@ export async function getGeneration(client: GatewayClient, id: string): Promise<
   return data;
 }
 
+export async function listGenerations(
+  client: GatewayClient,
+  query: {
+    limit?: number;
+    after?: string;
+    model?: string;
+    status?: string;
+    operation_id?: string;
+  } = {},
+): Promise<unknown> {
+  const params = new URLSearchParams();
+  if (query.limit !== undefined) {
+    if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > 50) {
+      throw new Error("limit must be an integer between 1 and 50");
+    }
+    params.set("limit", String(query.limit));
+  }
+  if (query.after !== undefined) {
+    params.set("after", assertUuid(query.after, "generation cursor UUID"));
+  }
+  if (query.model !== undefined) {
+    params.set("model", assertModelName(query.model, "model"));
+  }
+  if (query.status !== undefined) {
+    if (!["confirmed_completed", "confirmed_not_executed", "may_have_executed"].includes(query.status)) {
+      throw new Error("status must be confirmed_completed, confirmed_not_executed, or may_have_executed");
+    }
+    params.set("status", query.status);
+  }
+  if (query.operation_id !== undefined) {
+    params.set("operation_id", assertUuid(query.operation_id, "operation UUID"));
+  }
+  const suffix = params.size > 0 ? `?${params.toString()}` : "";
+  const { data } = await requestJson(client, "GET", `/generations${suffix}`);
+  return data;
+}
+
 export async function createChatCompletion(
   client: GatewayClient,
   body: Record<string, unknown>,

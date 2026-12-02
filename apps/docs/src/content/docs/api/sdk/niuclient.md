@@ -286,6 +286,23 @@ getGeneration(id: string, options?: RequestOptions): Promise<{
 }>;
 ```
 
+### listGenerations
+
+```typescript
+/** List recent workspace generations with bounded pagination and optional filters. */
+listGenerations(query?: {
+    limit?: number;
+    after?: string;
+    model?: string;
+    status?: 'confirmed_completed' | 'confirmed_not_executed' | 'may_have_executed';
+    operation_id?: string;
+}, options?: RequestOptions): Promise<{
+    data: GenerationView[];
+    has_more: boolean;
+    next_after: string | null;
+}>;
+```
+
 ### imageSources
 
 ```typescript

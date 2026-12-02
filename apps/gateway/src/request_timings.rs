@@ -36,7 +36,9 @@ pub fn dispatched(store: &niu_storage::Store, attempt: Uuid) {
         let elapsed = millis(m.start);
         if let Some(previous) = m.attempt.filter(|previous| *previous != attempt) {
             // The previous rejection was not delivered to the client. Preserve
-            // observed elapsed time without inventing headers/output or status.
+            // observed elapsed time without inventing headers/output or status,
+            // then reset the monotonic clock so retry successor timings reflect
+            // the new attempt rather than absorbing the failed predecessor.
             let record = niu_storage::RequestTimingRecord {
                 attempt: previous,
                 dispatch_ms: m.dispatch,
@@ -53,8 +55,11 @@ pub fn dispatched(store: &niu_storage::Store, attempt: Uuid) {
                     tracing::warn!("Superseded attempt timing persistence failed");
                 }
             });
+            m.start = Instant::now();
+            m.dispatch = Some(0);
+        } else {
+            m.dispatch = Some(elapsed);
         }
-        m.dispatch = Some(elapsed);
         m.attempt = Some(attempt);
         m.first_output = None;
     }
@@ -195,4 +200,38 @@ pub async fn collect(
         }
     });
     Response::from_parts(parts, Body::from_stream(stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_handoff_resets_monotonic_start_and_dispatch_ms() {
+        let old_start = Instant::now() - std::time::Duration::from_millis(250);
+        let timing = Timing {
+            measurements: Arc::new(Mutex::new(Measurements {
+                start: old_start,
+                dispatch: Some(12),
+                attempt: Some(Uuid::new_v4()),
+                first_output: Some(120),
+            })),
+            writes: tokio_util::task::TaskTracker::new(),
+        };
+        let next_attempt = Uuid::new_v4();
+        {
+            let mut m = timing.measurements.lock().unwrap();
+            let elapsed = millis(m.start);
+            assert!(elapsed >= 200);
+            m.start = Instant::now();
+            m.dispatch = Some(0);
+            m.attempt = Some(next_attempt);
+            m.first_output = None;
+        }
+        let m = timing.measurements.lock().unwrap();
+        assert_eq!(m.attempt, Some(next_attempt));
+        assert_eq!(m.dispatch, Some(0));
+        assert_eq!(m.first_output, None);
+        assert!(millis(m.start) < 100);
+    }
 }

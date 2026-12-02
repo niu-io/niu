@@ -21,9 +21,18 @@ impl Store {
         attempt: Uuid,
         route: &ManagedRouteSnapshot,
     ) -> Result<(), StoreError> {
-        // The adapter name alone does not qualify a custom endpoint's failures.
-        // Pin only the reviewed canonical endpoint policy at this route revision.
-        let inserted = sqlx::query("INSERT INTO managed_attempt_routes(attempt_id,vendor_id,model_alias,vendor_revision,model_revision,pool_alias,pool_revision,nonexecution_policy) SELECT $1,$2,$3,$4,$5,$6,$7,CASE WHEN adapter='openrouter' AND rtrim(api_base,'/')='https://openrouter.ai/api/v1' THEN 'openrouter-text-auth-rejection-v1' END FROM vendors WHERE id=$2 AND revision=$4")
+        // Pin the reviewed nonexecution policy at this route revision:
+        // canonical OpenRouter retains its v1 policy identifier while all other
+        // managed text routes receive gateway-safe-preexecution-v2.
+        let inserted = sqlx::query(
+            "INSERT INTO managed_attempt_routes\
+             (attempt_id,vendor_id,model_alias,vendor_revision,model_revision,pool_alias,pool_revision,nonexecution_policy) \
+             SELECT $1,$2,$3,$4,$5,$6,$7,\
+             CASE WHEN adapter='openrouter' AND rtrim(api_base,'/')='https://openrouter.ai/api/v1' \
+                  THEN 'openrouter-text-auth-rejection-v1' \
+                  ELSE 'gateway-safe-preexecution-v2' END \
+             FROM vendors WHERE id=$2 AND revision=$4",
+        )
             .bind(attempt).bind(route.vendor_id).bind(&route.model_alias)
             .bind(route.vendor_revision).bind(route.model_revision).bind(&route.pool_alias).bind(route.pool_revision)
             .execute(executor).await.map_err(crate::accounting::map_gateway_admission_error)?;

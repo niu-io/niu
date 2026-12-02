@@ -435,6 +435,7 @@ export type SupplierProfileUpdate = ProviderProfileUpdate;
 export type ProviderCredential = {
   id: string; name: string; adapter: string; api_base: string;
   enabled: boolean; revision: number; has_credential: boolean;
+  cooling_down?: boolean; cooldown_until?: string | null;
   owner_funded: boolean; access_scope: 'commercial' | 'personal' | 'internal'; supplier: { id: string; name: string } | null;
 };
 export type SupplierCredential = ProviderCredential;
@@ -502,7 +503,7 @@ export type ProviderDiscovery = {
   };
 };
 export type SupplierCatalogModel = ProviderCatalogModel;
-export type ProviderCooldown = { policy_revision: 'openrouter-auth-cooldown-v1'; failure_threshold: 3; window_seconds: 60; cooldown_seconds: 60; active: boolean; cooldown_until: string | null; qualifying_failures: number };
+export type ProviderCooldown = { policy_revision: 'openrouter-auth-cooldown-v1' | 'gateway-safe-cooldown-v2'; failure_threshold: 3; window_seconds: 60; cooldown_seconds: 60; active: boolean; cooldown_until: string | null; qualifying_failures: number };
 export type VendorCooldown = ProviderCooldown;
 export type ProviderConnectionIncident = {
   reference: string;
@@ -1779,6 +1780,20 @@ export class NiuAdminClient {
   /** Read-only member review; no workspace API key or agent delegation required. */
   listWorkspaceReviewPools(workspace: string, after?: string, options?: RequestOptions): Promise<import('./index.js').EvaluationPage<import('./index.js').WorkspaceModelPool>> {
     return this.apiRequest(`/workspaces/${uuid(workspace)}/routing${after === undefined ? '' : `?after=${reviewSlug(after)}`}`, undefined, options);
+  }
+  /** Read-only member preview of a workspace routing policy without saving or dispatching inference. */
+  previewWorkspaceReviewPool(
+    workspace: string,
+    configuration: import('./index.js').WorkspaceModelPool,
+    context?: import('./index.js').WorkspacePoolPreviewContext,
+    options?: RequestOptions,
+  ): Promise<{ data: import('./index.js').WorkspacePoolPreview }> {
+    return this.apiRequest(
+      `/workspaces/${uuid(workspace)}/routing/preview`,
+      { configuration, ...(context === undefined ? {} : { context }) },
+      options,
+      'POST',
+    );
   }
   getWorkspaceReviewPool(workspace: string, slug: string, options?: RequestOptions): Promise<{data: import('./index.js').WorkspaceModelPool}> {
     return this.apiRequest(`/workspaces/${uuid(workspace)}/routing/${reviewSlug(slug)}`, undefined, options);
@@ -3560,6 +3575,13 @@ export class NiuAdminClient {
   }
   getVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{ data: VendorCooldown }> {
     return this.getProviderCooldown(vendorId, options);
+  }
+  /** Platform-only immediate circuit-breaker reset; makes the credential eligible again immediately. */
+  clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{ data: ProviderCooldown }> {
+    return this.request(`/admin/providers/connections/${uuid(providerId)}/cooldown`, undefined, options, 'DELETE');
+  }
+  clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{ data: VendorCooldown }> {
+    return this.clearProviderCooldown(vendorId, options);
   }
 
   /** Platform-only operational evidence. Follow next_before for older incidents. */

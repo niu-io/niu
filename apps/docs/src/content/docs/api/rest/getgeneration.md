@@ -7,7 +7,7 @@ description: "GET /v1/generations/{id}"
 
 `GET /v1/generations/{id}`
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or internal correlation UUIDs.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 Operation: `getGeneration`.
 
@@ -80,6 +80,7 @@ Content type: `application/json`.
       "type": "object",
       "required": [
         "id",
+        "operation_id",
         "model",
         "request_kind",
         "created_at",
@@ -92,6 +93,16 @@ Content type: `application/json`.
         "id": {
           "type": "string",
           "format": "uuid"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "type": "string"
@@ -252,6 +263,6 @@ Generation not found in workspace.
 
 ## Behavior and supported scope
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or internal correlation UUIDs.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 **Supported scope:** implemented

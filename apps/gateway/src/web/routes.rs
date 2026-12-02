@@ -1064,6 +1064,7 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     .route("/v1/models", get(public_models))
     .route("/v1/key", get(inspect_key))
     .route("/v1/credits", get(key_credits))
+    .route("/v1/generations", get(list_generations))
     .route("/v1/generations/{id}", get(get_generation))
     .route(
         "/api/v1/workspaces/{workspace}/media/asset-operation-models",
@@ -1239,7 +1240,7 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
     app.route("/api/v1/models", get(admin_models))
         .route(
             "/api/v1/admin/providers/connections/{vendor}/cooldown",
-            get(crate::admin::vendor_cooldown::read),
+            get(crate::admin::vendor_cooldown::read).delete(crate::admin::vendor_cooldown::clear),
         )
         .route(
             "/api/v1/admin/providers/connections/{vendor}/incidents",
@@ -1556,6 +1557,10 @@ pub(crate) fn router(state: AppState) -> Router {
             .route(
                 "/api/v1/workspaces/{workspace}/routing",
                 get(super::workspace_review::pools),
+            )
+            .route(
+                "/api/v1/workspaces/{workspace}/routing/preview",
+                post(super::workspace_review::preview_pool),
             )
             .route(
                 "/api/v1/workspaces/{workspace}/routing/{slug}",
@@ -2818,12 +2823,198 @@ async fn admin_credits(
 
 /// ```openapi
 /// {
+///   "path": "/v1/generations",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listGenerations",
+///     "summary": "List recent generation telemetry and customer charges in the workspace",
+///     "description": "Returns recent generation attempts in the authenticated API key's workspace with token usage, latency timings, execution status, failure diagnostics, and customer-facing charges. Supports bounded pagination and filtering by model, execution status, or operation_id (for retry chains). Never exposes Provider purchase costs, margins, or credentials.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       },
+///       {
+///         "niuApiKeyAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "limit",
+///         "in": "query",
+///         "required": false,
+///         "schema": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+///       },
+///       {
+///         "name": "after",
+///         "in": "query",
+///         "required": false,
+///         "description": "Attempt UUID cursor returned in next_after.",
+///         "schema": { "type": "string", "format": "uuid" }
+///       },
+///       {
+///         "name": "model",
+///         "in": "query",
+///         "required": false,
+///         "schema": { "type": "string", "minLength": 1, "maxLength": 200 }
+///       },
+///       {
+///         "name": "status",
+///         "in": "query",
+///         "required": false,
+///         "schema": {
+///           "type": "string",
+///           "enum": ["confirmed_completed", "confirmed_not_executed", "may_have_executed"]
+///         }
+///       },
+///       {
+///         "name": "operation_id",
+///         "in": "query",
+///         "required": false,
+///         "description": "Filter by Niu operation UUID to inspect all attempts in a retry chain.",
+///         "schema": { "type": "string", "format": "uuid" }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Recent workspace generations.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data", "has_more", "next_after"],
+///               "properties": {
+///                 "data": {
+///                   "type": "array",
+///                   "items": { "type": "object" }
+///                 },
+///                 "has_more": { "type": "boolean" },
+///                 "next_after": { "type": ["string", "null"], "format": "uuid" }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Invalid query parameter." },
+///       "401": { "description": "Missing, revoked, expired or invalid key." }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListGenerationsQuery {
+    limit: Option<i64>,
+    after: Option<uuid::Uuid>,
+    model: Option<String>,
+    status: Option<String>,
+    operation_id: Option<uuid::Uuid>,
+}
+
+fn generation_entry_json(entry: &niu_storage::GatewayActivityEntry) -> Result<Value, ApiError> {
+    let raw = serde_json::to_value(entry)
+        .map_err(|_| ApiError::invalid_request("Generation serialization failed"))?;
+    Ok(json!({
+        "id": entry.attempt_id,
+        "operation_id": entry.operation_id,
+        "task_id": entry.task_id,
+        "model": entry.model,
+        "provider_model": entry.provider_model,
+        "request_kind": raw.get("request_kind").cloned().unwrap_or(Value::Null),
+        "created_at": entry.created_at,
+        "dispatched_at": entry.dispatched_at,
+        "completed_at": entry.completed_at,
+        "duration_ms": entry.duration_ms,
+        "execution": raw.get("execution").cloned().unwrap_or(Value::Null),
+        "usage_confidence": raw.get("usage_confidence").cloned().unwrap_or(Value::Null),
+        "usage": {
+            "prompt_tokens": raw.get("prompt_tokens").cloned().unwrap_or(Value::Null),
+            "completion_tokens": raw.get("completion_tokens").cloned().unwrap_or(Value::Null),
+            "cached_input_tokens": raw.get("cached_input_tokens").cloned().unwrap_or(Value::Null),
+            "cache_write_input_tokens": raw.get("cache_write_input_tokens").cloned().unwrap_or(Value::Null),
+            "reasoning_output_tokens": raw.get("reasoning_output_tokens").cloned().unwrap_or(Value::Null),
+        },
+        "customer_charge": {
+            "status": raw.get("customer_charge_status").cloned().unwrap_or(Value::Null),
+            "currency": raw.get("customer_charge_currency").cloned().unwrap_or(Value::Null),
+            "amount_nanos": raw.get("customer_charge_nanos").cloned().unwrap_or(Value::Null),
+            "unit": raw.get("customer_unit_charge").cloned().unwrap_or(Value::Null),
+        },
+        "timing": raw.get("timing").cloned().unwrap_or(Value::Null),
+        "finish_reasons": raw.get("finish_reasons").cloned().unwrap_or(Value::Null),
+        "failure": raw.get("failure").cloned().unwrap_or(Value::Null),
+        "output_guardrail_outcome": raw.get("output_guardrail_outcome").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+async fn list_generations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<ListGenerationsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let principal = state
+        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    let Query(query) =
+        query.map_err(|_| ApiError::invalid_request("Invalid generation list query parameters"))?;
+    let limit = query.limit.unwrap_or(20);
+    if !(1..=50).contains(&limit) {
+        return Err(ApiError::invalid_request("limit must be between 1 and 50"));
+    }
+    if let Some(model) = &query.model
+        && (model.is_empty() || model.len() > 200)
+    {
+        return Err(ApiError::invalid_request(
+            "model must be between 1 and 200 characters",
+        ));
+    }
+    if let Some(status) = &query.status
+        && !matches!(
+            status.as_str(),
+            "confirmed_completed" | "confirmed_not_executed" | "may_have_executed"
+        )
+    {
+        return Err(ApiError::invalid_request(
+            "status must be confirmed_completed, confirmed_not_executed, or may_have_executed",
+        ));
+    }
+    let filter = niu_storage::GatewayActivityFilter {
+        operation_id: query.operation_id,
+        model_alias: query.model,
+        execution: query.status,
+        ..Default::default()
+    };
+    let mut rows = state
+        .store
+        .gateway_activity(principal.scope(), query.after, limit + 1, &filter)
+        .await
+        .map_err(ApiError::from_store)?;
+    let has_more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    let next_after = if has_more {
+        rows.last().map(|row| row.attempt_id)
+    } else {
+        None
+    };
+    let data = rows
+        .iter()
+        .map(generation_entry_json)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({
+        "data": data,
+        "has_more": has_more,
+        "next_after": next_after,
+    })))
+}
+
+/// ```openapi
+/// {
 ///   "path": "/v1/generations/{id}",
 ///   "method": "get",
 ///   "operation": {
 ///     "operationId": "getGeneration",
 ///     "summary": "Get generation usage, latency, and customer charge by ID",
-///     "description": "Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or internal correlation UUIDs.",
+///     "description": "Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -2856,6 +3047,7 @@ async fn admin_credits(
 ///                   "type": "object",
 ///                   "required": [
 ///                     "id",
+///                     "operation_id",
 ///                     "model",
 ///                     "request_kind",
 ///                     "created_at",
@@ -2866,6 +3058,8 @@ async fn admin_credits(
 ///                   ],
 ///                   "properties": {
 ///                     "id": { "type": "string", "format": "uuid" },
+///                     "operation_id": { "type": "string", "format": "uuid" },
+///                     "task_id": { "type": ["string", "null"] },
 ///                     "model": { "type": "string" },
 ///                     "provider_model": { "type": ["string", "null"] },
 ///                     "request_kind": { "type": "string", "enum": ["inference", "video"] },
@@ -2938,38 +3132,8 @@ async fn get_generation(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
-    let raw = serde_json::to_value(&entry)
-        .map_err(|_| ApiError::invalid_request("Generation serialization failed"))?;
     Ok(Json(json!({
-        "data": {
-            "id": entry.attempt_id,
-            "model": entry.model,
-            "provider_model": entry.provider_model,
-            "request_kind": raw.get("request_kind").cloned().unwrap_or(Value::Null),
-            "created_at": entry.created_at,
-            "dispatched_at": entry.dispatched_at,
-            "completed_at": entry.completed_at,
-            "duration_ms": entry.duration_ms,
-            "execution": raw.get("execution").cloned().unwrap_or(Value::Null),
-            "usage_confidence": raw.get("usage_confidence").cloned().unwrap_or(Value::Null),
-            "usage": {
-                "prompt_tokens": raw.get("prompt_tokens").cloned().unwrap_or(Value::Null),
-                "completion_tokens": raw.get("completion_tokens").cloned().unwrap_or(Value::Null),
-                "cached_input_tokens": raw.get("cached_input_tokens").cloned().unwrap_or(Value::Null),
-                "cache_write_input_tokens": raw.get("cache_write_input_tokens").cloned().unwrap_or(Value::Null),
-                "reasoning_output_tokens": raw.get("reasoning_output_tokens").cloned().unwrap_or(Value::Null),
-            },
-            "customer_charge": {
-                "status": raw.get("customer_charge_status").cloned().unwrap_or(Value::Null),
-                "currency": raw.get("customer_charge_currency").cloned().unwrap_or(Value::Null),
-                "amount_nanos": raw.get("customer_charge_nanos").cloned().unwrap_or(Value::Null),
-                "unit": raw.get("customer_unit_charge").cloned().unwrap_or(Value::Null),
-            },
-            "timing": raw.get("timing").cloned().unwrap_or(Value::Null),
-            "finish_reasons": raw.get("finish_reasons").cloned().unwrap_or(Value::Null),
-            "failure": raw.get("failure").cloned().unwrap_or(Value::Null),
-            "output_guardrail_outcome": raw.get("output_guardrail_outcome").cloned().unwrap_or(Value::Null),
-        }
+        "data": generation_entry_json(&entry)?
     })))
 }
 

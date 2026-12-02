@@ -92,7 +92,8 @@ pub(super) struct AutoPreview {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn preview(
     state: &AppState,
-    principal: &niu_storage::Principal,
+    scope: niu_storage::TenantScope,
+    principal: Option<&niu_storage::Principal>,
     strategy: &AutoStrategy,
     protocol: crate::guardrails::input::Protocol,
     requirements: &ModelRequirements,
@@ -203,11 +204,10 @@ pub(super) async fn preview(
     if input_tokens > u64::from(decider.max_input_tokens) {
         return Ok(unavailable(AutoDecisionFailure::InputBoundExceeded));
     }
-    if !principal.allows_model(&decider.model) {
+    if principal.is_some_and(|principal| !principal.allows_model(&decider.model)) {
         return Ok(unavailable(AutoDecisionFailure::ModelNotGranted));
     }
-    let prices =
-        super::routing_prices::load_workspace_customer_prices(state, principal.scope()).await?;
+    let prices = super::routing_prices::load_workspace_customer_prices(state, scope).await?;
     let Some(price) = prices.prices.get(&decider.model) else {
         return Ok(unavailable(AutoDecisionFailure::SpendUnknown));
     };

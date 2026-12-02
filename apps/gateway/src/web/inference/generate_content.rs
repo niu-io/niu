@@ -842,7 +842,7 @@ async fn execute(
     let mut traits = crate::routing_traits::extract(Protocol::GenerateContent, &body);
     traits.streaming = streaming;
     crate::routing_traits::require_supported(Protocol::GenerateContent, &traits)?;
-    let mut validated = validate(&body)?;
+    let _validated = validate(&body)?;
     if !selected_model.starts_with("pool/") && !principal.allows_model(&selected_model) {
         return Err(ApiError::not_found());
     }
@@ -860,260 +860,289 @@ async fn execute(
         headers,
     )
     .await?;
-    let public_model = selected_model.as_str();
-    let result = async {
-        let resolved = crate::vendors::resolve_scoped_model(
-            state,
-            principal.scope().organization_id,
-            public_model,
-            Protocol::GenerateContent,
-            Some(&requirements),
-        )
-        .await?;
-        let model = &resolved.model;
-        if model.provider != "gemini" || !model.supports_generate_content {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare native GenerateContent support",
-            ));
-        }
-        if streaming && !model.supports_generate_content_streaming {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare streaming GenerateContent support",
-            ));
-        }
-        if (validated.has_tools || validated.has_tool_history) && !model.supports_tool_calls {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare function tool support",
-            ));
-        }
-        if streaming && validated.has_tools && !model.supports_streaming_tool_calls {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare streaming tool support",
-            ));
-        }
-        if validated.has_structured_output && !model.supports_structured_output {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare structured JSON output support",
-            ));
-        }
-        if validated.has_image
-            && !model.catalog.input_modalities.is_empty()
-            && !model
-                .catalog
-                .input_modalities
-                .iter()
-                .any(|mode| mode == "image")
-        {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare image input support",
-            ));
-        }
-        if validated.has_reasoning
-            && !model.catalog.supported_parameters.is_empty()
-            && !model
-                .catalog
-                .supported_parameters
-                .iter()
-                .any(|parameter| parameter == "reasoning" || parameter == "include_reasoning")
-        {
-            return Err(ApiError::unsupported_message(
-                "This route does not declare reasoning support",
-            ));
-        }
-        // A native model ID is one path segment, never an endpoint supplied by a client.
-        if model.upstream_model.is_empty()
-            || !model
-                .upstream_model
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        {
-            return Err(ApiError::unsupported_message(
-                "This route has an unsupported native Gemini model ID",
-            ));
-        }
-        let snapshot = inspect_request_input(
-            state,
-            &principal,
-            public_model,
-            model,
-            Protocol::GenerateContent,
-            &mut body,
-        )
-        .await?;
-        if snapshot.input_outcome.as_deref() == Some("redacted") {
-            validated = validate(&body)?;
-        }
-        if let Some(price) = &model.pricing {
-            if validated.has_media {
-                return Err(ApiError::invalid_request(
-                    "Image and document inlineData inputs are not supported on priced GenerateContent routes; choose an unpriced route or send text only",
-                ));
-            }
-            if validated.bound.is_none() {
-                if let Some(object) = body.as_object_mut() {
-                    let config = object
-                        .entry("generationConfig")
-                        .or_insert_with(|| json!({}));
-                    if let Some(cfg_obj) = config.as_object_mut() {
-                        cfg_obj.insert("maxOutputTokens".into(), json!(price.max_output_tokens));
-                    }
-                }
-                validated.bound = Some(price.max_output_tokens);
-            }
-            let bound = validated.bound.unwrap_or(price.max_output_tokens);
-            if bound > price.max_output_tokens
-                || price.max_input_tokens <= 0
-                || crate::inference_schema::json_serialized_len_within(
-                    &body,
-                    price.max_input_tokens as usize,
-                )
-                .is_err()
-            {
-                return Err(ApiError::invalid_request(
-                    "GenerateContent exceeds the priced route's conservative input or output bound",
-                ));
-            }
-        }
-        let timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
-        let base = model
-            .endpoint_base()
-            .ok_or_else(ApiError::unavailable)?
-            .trim_end_matches('/');
-        let endpoint = if !streaming {
-            format!("{base}/models/{}:generateContent", model.upstream_model)
-        } else {
-            format!("{base}/models/{}:streamGenerateContent", model.upstream_model)
-        };
-        let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, timeout)
-            .await
-            .map_err(ApiError::from_endpoint)?;
-        let task_id = request_task_id(headers)?;
-        state.requests.fetch_add(1, Ordering::Relaxed);
-        let dispatch = begin_attempt(
-            state,
-            &principal,
-            AttemptRequest {
-                headers,
-                route_generation: resolved.route_generation,
-                managed_route: resolved.managed_route.as_ref(),
-                personal_route: resolved.personal_route.as_ref(),
-                public_model,
-                model,
-                completion_bound: validated.bound,
-                task_id: task_id.as_deref(),
-                snapshot,
-                request_body: &body,
-                protocol: Protocol::GenerateContent,
-            },
-        )
-        .await?;
-        let validator = validated.validator;
-        let usage_attempt = state.usage.begin();
-        let result = async {
-            let mut request = client
-                .post(endpoint)
-                .timeout(timeout)
-                .header("x-goog-api-key", &resolved.api_key)
-                .header(
-                    header::ACCEPT,
-                    if sse {
-                        "text/event-stream"
-                    } else {
-                        "application/json"
-                    },
-                );
-            if sse {
-                request = request.query(&[("alt", "sse")]);
-            }
-            let response = request
-                .json(&body)
-                .send()
-                .await
-                .map_err(|error| ApiError::upstream_transport(&error))?;
-            if !response.status().is_success() {
-                return Err(provider_rejection(response).await);
-            }
-            if streaming {
-                let ct_ok = response
-                    .headers()
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.split(';').next())
-                    .is_some_and(|v| {
-                        let mime = v.trim();
-                        if sse {
-                            mime.eq_ignore_ascii_case("text/event-stream")
-                        } else {
-                            mime.eq_ignore_ascii_case("application/json")
-                        }
-                    });
-                if !ct_ok {
-                    return Err(ApiError::upstream_invalid_response());
-                }
-                let mut stream_response =
-                    Response::new(crate::streaming::tracked_generate_content_body(
-                        response.bytes_stream(),
-                        crate::streaming::StreamAttempt {
-                            store: state.store.clone(),
-                            gateway_writes: state.gateway_writes.clone(),
-                            diagnostic_writes: state.diagnostic_writes.clone(),
-                            scope: dispatch.scope,
-                            id: dispatch.attempt,
-                            priced: dispatch.priced,
-                            usage: usage_attempt,
-                            failures: state.failures.clone(),
-                        },
-                        public_model.to_owned(),
-                        validator,
-                        sse,
-                    ));
-                stream_response.headers_mut().insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static(if sse {
-                        "text/event-stream"
-                    } else {
-                        "application/json; charset=utf-8"
-                    }),
-                );
-                stream_response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-                stream_response.headers_mut().insert(
-                    "x-niu-model",
-                    HeaderValue::from_str(public_model)
-                        .map_err(|_| ApiError::invalid_request("Invalid model alias"))?,
-                );
-                return Ok(ProviderResponse {
-                    response: stream_response,
-                    completed: false,
-                    usage: None,
-                    token_categories: None,
-                    provider_model: None,
-                    finish_reasons: None,
-                });
-            }
-            let value = provider_json(response)
-                .await
-                .map_err(|_| ApiError::upstream_invalid_response())?;
-            let response = normalize(value, public_model, &validator)?;
-            if let Some((prompt, completion)) = response.usage {
-                usage_attempt
-                    .report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));
-            }
-            Ok(response)
-        }
-        .await;
-        if result.is_err() {
-            state.failures.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(finalize_response(state, dispatch, result).await)
-    }
+    let result = super::retry::execute_with_extra(
+        state.clone(),
+        principal,
+        headers.clone(),
+        body,
+        selected_model,
+        Protocol::GenerateContent,
+        Some(requirements),
+        true,
+        super::retry::ProtocolExtra {
+            generate_content_streaming: streaming,
+            generate_content_sse: sse,
+            ..Default::default()
+        },
+    )
     .await;
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(state, selection, result).await
     } else {
         result
     }
+}
+
+pub(super) async fn execute_generate_content_attempt(
+    state: &AppState,
+    principal: &niu_storage::Principal,
+    request: super::retry::ProtocolAttempt<'_>,
+) -> Result<(DispatchContext, Result<ProviderResponse, ApiError>), ApiError> {
+    let super::retry::ProtocolAttempt {
+        public_model,
+        headers,
+        mut body,
+        stream: streaming,
+        timeout,
+        deadline,
+        retry,
+        resolved,
+        extra,
+    } = request;
+    let sse = extra.generate_content_sse;
+    let mut validated = validate(&body)?;
+    let model = &resolved.model;
+    if model.provider != "gemini" || !model.supports_generate_content {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare native GenerateContent support",
+        ));
+    }
+    if streaming && !model.supports_generate_content_streaming {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare streaming GenerateContent support",
+        ));
+    }
+    if (validated.has_tools || validated.has_tool_history) && !model.supports_tool_calls {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare function tool support",
+        ));
+    }
+    if streaming && validated.has_tools && !model.supports_streaming_tool_calls {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare streaming tool support",
+        ));
+    }
+    if validated.has_structured_output && !model.supports_structured_output {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare structured JSON output support",
+        ));
+    }
+    if validated.has_image
+        && !model.catalog.input_modalities.is_empty()
+        && !model
+            .catalog
+            .input_modalities
+            .iter()
+            .any(|mode| mode == "image")
+    {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare image input support",
+        ));
+    }
+    if validated.has_reasoning
+        && !model.catalog.supported_parameters.is_empty()
+        && !model
+            .catalog
+            .supported_parameters
+            .iter()
+            .any(|parameter| parameter == "reasoning" || parameter == "include_reasoning")
+    {
+        return Err(ApiError::unsupported_message(
+            "This route does not declare reasoning support",
+        ));
+    }
+    // A native model ID is one path segment, never an endpoint supplied by a client.
+    if model.upstream_model.is_empty()
+        || !model
+            .upstream_model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err(ApiError::unsupported_message(
+            "This route has an unsupported native Gemini model ID",
+        ));
+    }
+    let snapshot = inspect_request_input(
+        state,
+        principal,
+        public_model,
+        model,
+        Protocol::GenerateContent,
+        &mut body,
+    )
+    .await?;
+    if snapshot.input_outcome.as_deref() == Some("redacted") {
+        validated = validate(&body)?;
+    }
+    if let Some(price) = &model.pricing {
+        if validated.has_media {
+            return Err(ApiError::invalid_request(
+                "Image and document inlineData inputs are not supported on priced GenerateContent routes; choose an unpriced route or send text only",
+            ));
+        }
+        if validated.bound.is_none() {
+            if let Some(object) = body.as_object_mut() {
+                let config = object
+                    .entry("generationConfig")
+                    .or_insert_with(|| json!({}));
+                if let Some(cfg_obj) = config.as_object_mut() {
+                    cfg_obj.insert("maxOutputTokens".into(), json!(price.max_output_tokens));
+                }
+            }
+            validated.bound = Some(price.max_output_tokens);
+        }
+        let bound = validated.bound.unwrap_or(price.max_output_tokens);
+        if bound > price.max_output_tokens
+            || price.max_input_tokens <= 0
+            || crate::inference_schema::json_serialized_len_within(
+                &body,
+                price.max_input_tokens as usize,
+            )
+            .is_err()
+        {
+            return Err(ApiError::invalid_request(
+                "GenerateContent exceeds the priced route's conservative input or output bound",
+            ));
+        }
+    }
+    let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
+    let base = model
+        .endpoint_base()
+        .ok_or_else(ApiError::unavailable)?
+        .trim_end_matches('/');
+    let endpoint = if !streaming {
+        format!("{base}/models/{}:generateContent", model.upstream_model)
+    } else {
+        format!(
+            "{base}/models/{}:streamGenerateContent",
+            model.upstream_model
+        )
+    };
+    let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout)
+        .await
+        .map_err(ApiError::from_endpoint)?;
+    let task_id = request_task_id(headers)?;
+    let dispatch = begin_retry_attempt(
+        state,
+        principal,
+        AttemptRequest {
+            headers,
+            route_generation: resolved.route_generation,
+            managed_route: resolved.managed_route.as_ref(),
+            personal_route: resolved.personal_route.as_ref(),
+            public_model,
+            model,
+            completion_bound: validated.bound,
+            task_id: task_id.as_deref(),
+            snapshot,
+            request_body: &body,
+            protocol: Protocol::GenerateContent,
+        },
+        retry,
+    )
+    .await?;
+    let timeout = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .min(timeout);
+    let validator = validated.validator;
+    let usage_attempt = state.usage.begin();
+    let result = async {
+        let mut request = client
+            .post(endpoint)
+            .timeout(timeout)
+            .header("x-goog-api-key", &resolved.api_key)
+            .header(
+                header::ACCEPT,
+                if sse {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                },
+            );
+        if sse {
+            request = request.query(&[("alt", "sse")]);
+        }
+        let response = request
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| ApiError::upstream_transport(&error))?;
+        if !response.status().is_success() {
+            return Err(provider_rejection(response).await);
+        }
+        if streaming {
+            let ct_ok = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|v| {
+                    let mime = v.trim();
+                    if sse {
+                        mime.eq_ignore_ascii_case("text/event-stream")
+                    } else {
+                        mime.eq_ignore_ascii_case("application/json")
+                    }
+                });
+            if !ct_ok {
+                return Err(ApiError::upstream_invalid_response());
+            }
+            let mut stream_response =
+                Response::new(crate::streaming::tracked_generate_content_body(
+                    response.bytes_stream(),
+                    crate::streaming::StreamAttempt {
+                        store: state.store.clone(),
+                        gateway_writes: state.gateway_writes.clone(),
+                        diagnostic_writes: state.diagnostic_writes.clone(),
+                        scope: dispatch.scope,
+                        id: dispatch.attempt,
+                        priced: dispatch.priced,
+                        usage: usage_attempt,
+                        failures: state.failures.clone(),
+                    },
+                    public_model.to_owned(),
+                    validator,
+                    sse,
+                ));
+            stream_response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(if sse {
+                    "text/event-stream"
+                } else {
+                    "application/json; charset=utf-8"
+                }),
+            );
+            stream_response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            stream_response.headers_mut().insert(
+                "x-niu-model",
+                HeaderValue::from_str(public_model)
+                    .map_err(|_| ApiError::invalid_request("Invalid model alias"))?,
+            );
+            return Ok(ProviderResponse {
+                response: stream_response,
+                completed: false,
+                usage: None,
+                token_categories: None,
+                provider_model: None,
+                finish_reasons: None,
+            });
+        }
+        let value = provider_json(response)
+            .await
+            .map_err(|_| ApiError::upstream_invalid_response())?;
+        let response = normalize(value, public_model, &validator)?;
+        if let Some((prompt, completion)) = response.usage {
+            usage_attempt.report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));
+        }
+        Ok(response)
+    }
+    .await;
+    if result.is_err() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok((dispatch, result))
 }
 
 fn normalize_gemini_schema(value: &Value) -> Value {

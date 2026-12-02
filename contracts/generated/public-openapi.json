@@ -33256,7 +33256,7 @@
       "get": {
         "operationId": "getGeneration",
         "summary": "Get generation usage, latency, and customer charge by ID",
-        "description": "Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or internal correlation UUIDs.",
+        "description": "Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.",
         "security": [
           {
             "bearerAuth": []
@@ -33291,6 +33291,7 @@
                       "type": "object",
                       "required": [
                         "id",
+                        "operation_id",
                         "model",
                         "request_kind",
                         "created_at",
@@ -33303,6 +33304,16 @@
                         "id": {
                           "type": "string",
                           "format": "uuid"
+                        },
+                        "operation_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "task_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "model": {
                           "type": "string"

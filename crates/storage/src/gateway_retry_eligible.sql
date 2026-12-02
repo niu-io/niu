@@ -1,5 +1,5 @@
 -- Run only while holding the parent operation lock. No observation inferred
--- from a timeout, disconnect or uncertain commit can satisfy this predicate.
+-- from a timeout, mid-stream disconnect or uncertain commit can satisfy this predicate.
 SELECT EXISTS (
     SELECT 1
     FROM attempts a
@@ -10,8 +10,10 @@ SELECT EXISTS (
     WHERE a.id=$1 AND a.operation_id=$2 AND chain.ordinal=1
         AND a.execution='confirmed_not_executed'
         AND a.usage_confidence='unknown'
-        AND a.dispatch_provider='openrouter'
-        AND f.kind='upstream_http_error' AND f.upstream_http_status=401
+        AND (
+            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 429, 502, 503, 529))
+            OR f.kind='upstream_connection_error'
+        )
         AND m.vendor_id<>$3
         AND (
             (m.pool_alias IS NOT NULL AND m.pool_alias=$4)

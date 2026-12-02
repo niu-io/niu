@@ -1,5 +1,6 @@
-import type { MutableRefObject, ReactNode, RefObject } from 'react';
+import { useState, type MutableRefObject, type ReactNode, type RefObject } from 'react';
 import { Link } from 'react-router';
+import { IconCheck, IconCopy, IconTerminal2 } from '@tabler/icons-react';
 import type { GatewayAdmissionDenial } from '@niu-io/sdk/admin';
 import { Sheet, SheetContent, SheetHeader, SheetFooter, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
@@ -53,7 +54,7 @@ export type GatewayRequest = {
   duration_ms: number | null;
   timing?: RequestTimings | null;
   execution: string;
-  failure?: { kind: string; upstream_http_status: number | null } | null;
+  failure?: { kind: string; upstream_http_status: number | null; transport_phase?: string | null } | null;
   output_guardrail_outcome?: 'allowed' | 'redacted' | 'blocked' | 'indeterminate' | null;
   customer_charge_currency: string | null;
   customer_charge_nanos: string | null;
@@ -89,6 +90,41 @@ export const failureDescriptions: Record<string, string> = {
 
 export function unitLabel(item: { name?: string; unit_name?: string }): string {
   return item.name || item.unit_name || 'Credits';
+}
+
+function shellEscapeSingle(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildReplayCurl(requestPayload: unknown, modelAlias: string): string | null {
+  if (!requestPayload || typeof requestPayload !== 'object' || Array.isArray(requestPayload)) {
+    return null;
+  }
+  const body = requestPayload as Record<string, unknown>;
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'https://niu.io';
+  let path = '/v1/chat/completions';
+  const extraHeaders: string[] = [];
+  if (Array.isArray(body.contents)) {
+    const encodedModel = modelAlias.split('/').map(encodeURIComponent).join('/');
+    path = `/v1beta/models/${encodedModel}:generateContent`;
+  } else if (typeof body.max_tokens === 'number' && Array.isArray(body.messages) && ('system' in body || 'thinking' in body || !('stream_options' in body) && Array.isArray((body.messages[0] as Record<string, unknown> | undefined)?.content))) {
+    // Distinguish Anthropic Messages only when explicit Anthropic-only keys are present.
+    if ('system' in body || 'thinking' in body || 'anthropic_version' in body || 'top_k' in body || 'stop_sequences' in body) {
+      path = '/v1/messages';
+      extraHeaders.push('-H "anthropic-version: 2023-06-01"');
+    }
+  } else if ('input' in body && !('messages' in body)) {
+    path = 'encoding_format' in body || 'dimensions' in body ? '/v1/embeddings' : '/v1/responses';
+  }
+  const serialized = JSON.stringify(body, null, 2);
+  const lines = [
+    `curl ${shellEscapeSingle(`${origin}${path}`)} \\`,
+    `  -H "Authorization: Bearer $NIU_API_KEY" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    ...extraHeaders.map(header => `  ${header} \\`),
+    `  -d ${shellEscapeSingle(serialized)}`,
+  ];
+  return lines.join('\n');
 }
 
 /** Slide-over detail sheet showing timing, billing, guardrails, metadata, and captured request/response payloads. */
@@ -152,6 +188,19 @@ export default function GatewayRequestDetailSheet({
   onNext: () => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
+  const [copiedField, setCopiedField] = useState<string>('');
+  async function copyText(field: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(() => {
+        setCopiedField(current => (current === field ? '' : current));
+      }, 2000);
+    } catch {
+      // Clipboard write may be blocked in non-secure contexts.
+    }
+  }
+  const replayCurl = selectedRequest && payload ? buildReplayCurl(payload.request, selectedRequest.model) : null;
   return <Sheet open={Boolean(selectedRequest)} onOpenChange={open => { if (!open) onClose(); }}>
     <SheetContent className="w-full gap-0 overflow-hidden sm:max-w-xl" onOpenAutoFocus={event => {
       event.preventDefault();
@@ -179,8 +228,16 @@ export default function GatewayRequestDetailSheet({
           endpoint={`/api/v1/workspaces/${project}/requests/${selectedRequest.attempt_id}/guardrails`}
           historyPath={`${workspaceRoot}/guardrails?tab=history`}
         />
-        <div className="gateway-request-detail"><h3 className="mb-3 text-sm font-medium">{uiT("Overview")}</h3><dl>{admissionDenial && <div><dt>{uiT("Failure reason")}</dt><dd>{admissionDenial.kind === 'key_request_rate_exceeded' ? uiT("API key request rate limit reached") : uiT("API key request rate is zero")}<span className="block">{uiT("Gateway 429")}</span></dd></div>}{selectedRequest.failure && <div><dt>{uiT("Failure reason")}</dt><dd>{uiT(failureDescriptions[selectedRequest.failure.kind] ?? "Not reported")}{Number.isInteger(selectedRequest.failure.upstream_http_status) && selectedRequest.failure.upstream_http_status! >= 100 && selectedRequest.failure.upstream_http_status! <= 599 && <span className="block">{uiT("Provider")}{" "}{selectedRequest.failure.upstream_http_status}</span>}</dd></div>}<div><dt>{uiT("Provider model")}</dt><dd>{selectedRequest.provider_model ?? <>{uiT("Not reported")}<span className="block text-xs text-muted-foreground">{uiT("The Provider did not report a model identity for this request.", "Provider 未报告此请求的模型身份。")}</span></>}</dd></div><div><dt>{uiT("Provider status")}</dt><dd>{statusLabel(selectedRequest.execution)}</dd></div>{selectedRequest.request_kind !== 'video' && <div><dt>{uiT("Finish reason")}</dt><dd>{selectedRequest.finish_reasons?.length ? selectedRequest.finish_reasons.map(choice => <span className="block" key={choice.index}>{selectedRequest.finish_reasons!.length > 1 ? uiF("Choice {0}: ", [choice.index + 1]) : ''}{uiT({stop: 'Stopped', length: 'Token limit reached', tool_calls: 'Tool calls', content_filter: 'Content filter', function_call: 'Function call'}[choice.reason] ?? "Unknown")}</span>) : uiT("Not reported")}</dd></div>}{selectedRequest.timing?.http_status != null && <div><dt>{uiT("Delivery status")}</dt><dd>{selectedRequest.timing.http_status}</dd></div>}<div><dt>{uiT("Time")}</dt><dd>{timestamp(selectedRequest.created_at)}</dd></div><div><dt>{requestedKeyName ? uiT("Requested API key") : uiT("API key")}</dt><dd>{selectedRequest.key_name ?? requestedKeyName ?? uiT("Unknown")}</dd></div></dl>{selectedRequest.failure && <div className="mt-4 space-y-2"><h4 className="text-sm font-medium">{uiT("Next steps")}</h4><p className="text-sm text-muted-foreground">{failureNextStep(selectedRequest.failure)}</p><div className="flex flex-wrap gap-2"><Button asChild variant="outline" size="sm"><Link to={`${workspaceRoot}/executions?modelAlias=${encodeURIComponent(selectedRequest.model)}`}>{uiT("View requests for this model")}</Link></Button></div></div>}</div>
+        <div className="gateway-request-detail"><h3 className="mb-3 text-sm font-medium">{uiT("Overview")}</h3><dl>{admissionDenial && <div><dt>{uiT("Failure reason")}</dt><dd>{admissionDenial.kind === 'key_request_rate_exceeded' ? uiT("API key request rate limit reached") : uiT("API key request rate is zero")}<span className="block">{uiT("Gateway 429")}</span></dd></div>}{selectedRequest.failure && <div><dt>{uiT("Failure reason")}</dt><dd>{uiT(failureDescriptions[selectedRequest.failure.kind] ?? "Not reported")}{Number.isInteger(selectedRequest.failure.upstream_http_status) && selectedRequest.failure.upstream_http_status! >= 100 && selectedRequest.failure.upstream_http_status! <= 599 && <span className="block">{uiT("Provider")}{" "}{selectedRequest.failure.upstream_http_status}</span>}{selectedRequest.failure.transport_phase && <span className="block text-xs text-muted-foreground">{uiT("Phase:", "阶段：")}{" "}{selectedRequest.failure.transport_phase}</span>}</dd></div>}<div><dt>{uiT("Provider model")}</dt><dd>{selectedRequest.provider_model ?? <>{uiT("Not reported")}<span className="block text-xs text-muted-foreground">{uiT("The Provider did not report a model identity for this request.", "Provider 未报告此请求的模型身份。")}</span></>}</dd></div><div><dt>{uiT("Provider status")}</dt><dd>{statusLabel(selectedRequest.execution)}</dd></div>{selectedRequest.request_kind !== 'video' && <div><dt>{uiT("Finish reason")}</dt><dd>{selectedRequest.finish_reasons?.length ? selectedRequest.finish_reasons.map(choice => <span className="block" key={choice.index}>{selectedRequest.finish_reasons!.length > 1 ? uiF("Choice {0}: ", [choice.index + 1]) : ''}{uiT({stop: 'Stopped', length: 'Token limit reached', tool_calls: 'Tool calls', content_filter: 'Content filter', function_call: 'Function call'}[choice.reason] ?? "Unknown")}</span>) : uiT("Not reported")}</dd></div>}{selectedRequest.timing?.http_status != null && <div><dt>{uiT("Delivery status")}</dt><dd>{selectedRequest.timing.http_status}</dd></div>}<div><dt>{uiT("Time")}</dt><dd>{timestamp(selectedRequest.created_at)}</dd></div><div><dt>{requestedKeyName ? uiT("Requested API key") : uiT("API key")}</dt><dd>{selectedRequest.key_name ?? requestedKeyName ?? uiT("Unknown")}</dd></div>{selectedRequest.task_id && <div><dt>{uiT("Task ID", "任务 ID")}</dt><dd className="flex flex-wrap items-center gap-1.5"><code className="break-all font-mono text-xs">{selectedRequest.task_id}</code><Button type="button" variant="ghost" size="icon-xs" aria-label={uiT("Copy task ID", "复制任务 ID")} title={uiT("Copy task ID", "复制任务 ID")} onClick={() => void copyText('task', selectedRequest.task_id!)}>{copiedField === 'task' ? <IconCheck size={13} aria-hidden="true" /> : <IconCopy size={13} aria-hidden="true" />}</Button></dd></div>}</dl><div className="mt-4 flex flex-wrap items-center gap-2"><Button type="button" variant="outline" size="sm" onClick={() => void copyText('attempt', selectedRequest.attempt_id)}>{copiedField === 'attempt' ? <IconCheck size={14} aria-hidden="true" /> : <IconCopy size={14} aria-hidden="true" />}<span>{copiedField === 'attempt' ? uiT("Copied attempt ID", "已复制尝试 ID") : uiT("Copy attempt ID", "复制尝试 ID")}</span></Button><Button type="button" variant="outline" size="sm" onClick={() => void copyText('operation', selectedRequest.operation_id)}>{copiedField === 'operation' ? <IconCheck size={14} aria-hidden="true" /> : <IconCopy size={14} aria-hidden="true" />}<span>{copiedField === 'operation' ? uiT("Copied operation ID", "已复制操作 ID") : uiT("Copy operation ID", "复制操作 ID")}</span></Button><Button asChild variant="outline" size="sm"><Link to={`${workspaceRoot}/executions?operationId=${encodeURIComponent(selectedRequest.operation_id)}`} onClick={onClose}>{uiT("View retry chain", "查看重试链")}</Link></Button></div>{selectedRequest.failure && <div className="mt-4 space-y-2"><h4 className="text-sm font-medium">{uiT("Next steps")}</h4><p className="text-sm text-muted-foreground">{failureNextStep(selectedRequest.failure)}</p><div className="flex flex-wrap gap-2"><Button asChild variant="outline" size="sm"><Link to={`${workspaceRoot}/executions?modelAlias=${encodeURIComponent(selectedRequest.model)}`}>{uiT("View requests for this model")}</Link></Button></div></div>}</div>
         {payloadLoading || payloadOwner !== payloadIdentity ? <FormSectionSkeleton fields={3} label={uiT("Loading request content…")} /> : payloadError ? <div className="grid justify-items-start gap-3"><p role="alert">{uiT(payloadError)}</p><Button variant="outline" size="sm" onClick={onRetryPayload}>{uiT("Retry request content")}</Button></div> : payload ? <div className="space-y-4">
+          {replayCurl && (
+            <div className="flex items-center justify-end">
+              <Button type="button" variant="outline" size="sm" onClick={() => void copyText('curl', replayCurl)}>
+                {copiedField === 'curl' ? <IconCheck size={14} aria-hidden="true" /> : <IconTerminal2 size={14} aria-hidden="true" />}
+                <span>{copiedField === 'curl' ? uiT("Copied cURL", "已复制 cURL") : uiT("Copy as cURL", "复制为 cURL")}</span>
+              </Button>
+            </div>
+          )}
           <RequestContent key={selectedRequest.attempt_id} payload={payload} />
           <p className="text-sm text-muted-foreground">{[payload.truncated ? uiT("Response exceeds the capture limit; only the first 1 MB is shown.") : '', !payload.complete ? uiT("The response did not finish.") : '', `${uiT("Content expires")} ${timestamp(payload.expires_at)}.`].filter(Boolean).join(' ')}</p>
         </div> : <p className="text-sm text-muted-foreground">{uiT("Request and response bodies were not retained or have expired.")}</p>}
