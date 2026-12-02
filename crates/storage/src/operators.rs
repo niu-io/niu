@@ -45,7 +45,7 @@ pub struct OperatorPrincipal {
 }
 
 impl OperatorRole {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Owner => "owner",
             Self::Admin => "admin",

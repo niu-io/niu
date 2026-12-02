@@ -165,9 +165,11 @@ Content type: `application/json`.
             "delivery": {
               "type": "string",
               "enum": [
-                "not_configured"
+                "not_configured",
+                "sent",
+                "failed"
               ],
-              "description": "No email provider is configured; the one-time link is the supported delivery."
+              "description": "Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`)."
             },
             "created_at": {
               "type": "string",

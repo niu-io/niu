@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/registrations/{registration}/approve"
 
 `POST /api/v1/admin/registrations/{registration}/approve`
 
-Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.
+Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.
 
 Operation: `approvePlatformRegistration`.
 
@@ -109,7 +109,8 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
@@ -215,6 +216,9 @@ Content type: `application/json`.
           ]
         }
       }
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -238,6 +242,6 @@ Request already reviewed, stale revision, or email already bound to an active ac
 
 ## Behavior and supported scope
 
-Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.
+Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.
 
 **Supported scope:** implemented

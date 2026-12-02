@@ -631,3 +631,126 @@ async fn replacement_cancellation_scope_and_replay_are_enforced(pool: PgPool) {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn member_invitation_emails_via_resend_when_configured_and_records_delivery_state(
+    pool: PgPool,
+) {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone)]
+    struct MockResend {
+        sent: Arc<Mutex<Vec<Value>>>,
+        status: Arc<Mutex<StatusCode>>,
+    }
+    let mock = MockResend {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        status: Arc::new(Mutex::new(StatusCode::OK)),
+    };
+    let resend_app = Router::new()
+        .route(
+            "/emails",
+            axum::routing::post(
+                |axum::extract::State(m): axum::extract::State<MockResend>,
+                 axum::Json(body): axum::Json<Value>| async move {
+                    let status = *m.status.lock().unwrap();
+                    if status.is_success() {
+                        m.sent.lock().unwrap().push(body);
+                    }
+                    status
+                },
+            ),
+        )
+        .with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, resend_app).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    state.email = Some(Arc::new(crate::email::Mailer::for_test(
+        format!("http://{addr}/emails"),
+        "re_test_key".to_owned(),
+        "Niu <no-reply@niu.io>".to_owned(),
+    )));
+
+    let default_workspace = state.store.default_workspace().await.unwrap();
+    let owner = state
+        .store
+        .create_operator(
+            OperatorScope {
+                organization_id: default_workspace.organization_id,
+                project_id: None,
+            },
+            "Emailing Owner",
+            OperatorRole::Owner,
+            3_600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let app = router(state);
+    let invitations = format!(
+        "/api/v1/organizations/{}/invitations",
+        default_workspace.organization_id
+    );
+
+    let created = call(
+        &app,
+        "POST",
+        &invitations,
+        &owner.token,
+        json!({
+            "email": "invitee@example.test",
+            "name": "Invitee",
+            "role": "admin",
+            "project_id": default_workspace.project_id,
+            "expires_in_seconds": 604800
+        }),
+    )
+    .await;
+    assert_eq!(created.0, StatusCode::CREATED, "{}", created.1);
+    assert_eq!(created.1["delivery"]["state"], "sent");
+    assert_eq!(created.1["delivery"]["email_sent"], true);
+    assert_eq!(created.1["invitation"]["delivery"], "sent");
+    let token = created.1["token"].as_str().unwrap();
+    let sent = mock.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["to"], json!(["invitee@example.test"]));
+    assert!(
+        sent[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("https://niu.example.test/invite/{token}"))
+    );
+
+    // Persisted delivery state appears in directory listing.
+    let listed = call(&app, "GET", &invitations, &owner.token, Value::Null).await;
+    assert_eq!(listed.0, StatusCode::OK);
+    assert_eq!(listed.1["data"][0]["delivery"], "sent");
+
+    // Upstream delivery failure still returns the one-time link and marks delivery failed.
+    *mock.status.lock().unwrap() = StatusCode::BAD_GATEWAY;
+    let failed = call(
+        &app,
+        "POST",
+        &invitations,
+        &owner.token,
+        json!({
+            "email": "invitee@example.test",
+            "role": "viewer",
+            "expires_in_seconds": 604800
+        }),
+    )
+    .await;
+    assert_eq!(failed.0, StatusCode::CREATED, "{}", failed.1);
+    assert_eq!(failed.1["delivery"]["state"], "failed");
+    assert_eq!(failed.1["delivery"]["email_sent"], false);
+    assert_eq!(failed.1["invitation"]["delivery"], "failed");
+}

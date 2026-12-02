@@ -3585,3 +3585,206 @@ async fn self_service_and_admin_email_password_reset_uses_resend_and_never_enume
     .unwrap();
     assert_eq!(unredeemed, 0);
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_enumeration(
+    pool: PgPool,
+) {
+    #[derive(Clone)]
+    struct MockResend {
+        sent: Arc<Mutex<Vec<Value>>>,
+        status: Arc<Mutex<StatusCode>>,
+    }
+    let mock = MockResend {
+        sent: Arc::new(Mutex::new(Vec::new())),
+        status: Arc::new(Mutex::new(StatusCode::OK)),
+    };
+    let resend_app = Router::new()
+        .route(
+            "/emails",
+            axum::routing::post(
+                |axum::extract::State(m): axum::extract::State<MockResend>,
+                 axum::Json(body): axum::Json<Value>| async move {
+                    let status = *m.status.lock().unwrap();
+                    if status.is_success() {
+                        m.sent.lock().unwrap().push(body);
+                    }
+                    status
+                },
+            ),
+        )
+        .with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, resend_app).await;
+    });
+
+    let mut state = test_state(Some(ADMIN.to_owned()), pool.clone());
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    state.email = Some(Arc::new(crate::email::Mailer::for_test(
+        format!("http://{addr}/emails"),
+        "re_test_key".to_owned(),
+        "Niu <no-reply@niu.io>".to_owned(),
+    )));
+    let app = router(state);
+
+    // Enable approval_required registration policy.
+    let policy = request(
+        &app,
+        Method::GET,
+        "/api/v1/admin/registration",
+        Some(ADMIN),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(policy.0, StatusCode::OK);
+    let rev = policy.2["data"]["revision"].as_str().unwrap().to_string();
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            "/api/v1/admin/registration",
+            Some(ADMIN),
+            None,
+            json!({"mode": "approval_required", "expected_revision": rev}),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // First submission creates a request and sends one receipt email.
+    let submit1 = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/registrations",
+        None,
+        Some("https://niu.example.test"),
+        json!({
+            "name": "Ada Lovelace",
+            "email": "ada-reg@example.test",
+            "password": "synthetic registration passphrase",
+            "organization_name": "Analytical Engine"
+        }),
+    )
+    .await;
+    assert_eq!(submit1.0, StatusCode::ACCEPTED);
+    assert_eq!(mock.sent.lock().unwrap().len(), 1);
+    assert_eq!(
+        mock.sent.lock().unwrap()[0]["to"],
+        json!(["ada-reg@example.test"])
+    );
+
+    // Duplicate submission returns identical 202 and does NOT send another email (anti-enumeration).
+    let submit_dup = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/registrations",
+        None,
+        Some("https://niu.example.test"),
+        json!({
+            "name": "Ada Duplicate",
+            "email": "ada-reg@example.test",
+            "password": "synthetic registration passphrase"
+        }),
+    )
+    .await;
+    assert_eq!(submit_dup.0, StatusCode::ACCEPTED);
+    assert_eq!(submit_dup.2, submit1.2);
+    assert_eq!(mock.sent.lock().unwrap().len(), 1);
+
+    // Submit a second applicant to test rejection email.
+    let submit2 = request(
+        &app,
+        Method::POST,
+        "/api/v1/auth/registrations",
+        None,
+        Some("https://niu.example.test"),
+        json!({
+            "name": "Bob Applicant",
+            "email": "bob-reg@example.test",
+            "password": "synthetic registration passphrase 2"
+        }),
+    )
+    .await;
+    assert_eq!(submit2.0, StatusCode::ACCEPTED);
+    assert_eq!(mock.sent.lock().unwrap().len(), 2);
+
+    // List pending registrations and approve Ada, reject Bob.
+    let queue = request(
+        &app,
+        Method::GET,
+        "/api/v1/admin/registrations?status=pending",
+        Some(ADMIN),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(queue.0, StatusCode::OK);
+    let rows = queue.2["data"].as_array().unwrap();
+    let ada = rows
+        .iter()
+        .find(|r| r["email"] == "ada-reg@example.test")
+        .unwrap();
+    let bob = rows
+        .iter()
+        .find(|r| r["email"] == "bob-reg@example.test")
+        .unwrap();
+
+    let approved = request(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/admin/registrations/{}/approve",
+            ada["id"].as_str().unwrap()
+        ),
+        Some(ADMIN),
+        None,
+        json!({"expected_revision": ada["revision"].as_str().unwrap()}),
+    )
+    .await;
+    assert_eq!(approved.0, StatusCode::OK, "{}", approved.2);
+    assert_eq!(approved.2["notification_sent"], true);
+
+    let rejected = request(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/admin/registrations/{}/reject",
+            bob["id"].as_str().unwrap()
+        ),
+        Some(ADMIN),
+        None,
+        json!({
+            "expected_revision": bob["revision"].as_str().unwrap(),
+            "note": "Internal-only admin screening note"
+        }),
+    )
+    .await;
+    assert_eq!(rejected.0, StatusCode::OK, "{}", rejected.2);
+    assert_eq!(rejected.2["notification_sent"], true);
+
+    let emails = mock.sent.lock().unwrap().clone();
+    assert_eq!(emails.len(), 4);
+    assert_eq!(emails[2]["to"], json!(["ada-reg@example.test"]));
+    assert!(
+        emails[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://niu.example.test/login")
+    );
+    assert_eq!(emails[3]["to"], json!(["bob-reg@example.test"]));
+    assert!(
+        !emails[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Internal-only admin screening note")
+    );
+}

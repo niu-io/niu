@@ -47,7 +47,7 @@ pub struct CreateInvitationInput {
 ///   "operation": {
 ///     "operationId": "createMemberInvitation",
 ///     "summary": "Create a one-time member invitation",
-///     "description": "Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. This installation has no configured email provider: delivery is `not_configured`, no email is sent, and the owner receives a copyable one-time link. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.",
+///     "description": "Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. When transactional email delivery and a public origin are configured, Niu sends the invitation email and records delivery as `sent` (or `failed` if upstream delivery fails); otherwise delivery is `not_configured` and no email is sent. In all states, the owner also receives the copyable one-time link once. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.",
 ///     "tags": ["Administration"],
 ///     "security": [{"bearerAuth": []}],
 ///     "x-niu-implementation": "implemented",
@@ -91,7 +91,7 @@ pub struct CreateInvitationInput {
 ///         "recipient_email": {"type": "string"},
 ///         "recipient_name": {"type": ["string", "null"]},
 ///         "status": {"type": "string", "enum": ["pending", "expired", "canceled", "accepted"]},
-///         "delivery": {"type": "string", "enum": ["not_configured"], "description": "No email provider is configured; the one-time link is the supported delivery."},
+///         "delivery": {"type": "string", "enum": ["not_configured", "sent", "failed"], "description": "Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`)."},
 ///         "created_at": {"type": "string", "format": "date-time"},
 ///         "expires_at": {"type": "string", "format": "date-time"},
 ///         "accepted_at": {"type": ["string", "null"], "format": "date-time"},
@@ -106,14 +106,15 @@ pub struct CreateInvitationInput {
 ///         "invitation": {"$ref": "#/components/schemas/MemberInvitation"},
 ///         "token": {"type": "string", "description": "Returned once; only the digest is stored."},
 ///         "accept_path": {"type": "string", "description": "Relative dashboard path for the one-time link."},
-///         "delivery": {"type": "object", "required": ["state", "email_sent"], "properties": {"state": {"type": "string", "enum": ["not_configured"]}, "email_sent": {"type": "boolean", "const": false}}}
+///         "delivery": {"type": "object", "required": ["state", "email_sent"], "properties": {"state": {"type": "string", "enum": ["not_configured", "sent", "failed"]}, "email_sent": {"type": "boolean"}}}
 ///       }
 ///     }
 ///   }
 /// }
 /// ```
-/// Create a one-time member invitation. The owner receives the invitation
-/// secret exactly once; only its digest is stored and no email is sent.
+/// Create a one-time member invitation. Sends an email automatically when
+/// transactional email delivery and a public origin are configured, and always
+/// returns the one-time link exactly once so the owner can share it directly.
 pub async fn create_invitation(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -131,7 +132,7 @@ pub async fn create_invitation(
     if !authorization.permits_operator_scope(scope) {
         return Err(ApiError::not_found());
     }
-    let created = state
+    let mut created = state
         .store
         .create_member_invitation(
             scope,
@@ -146,13 +147,40 @@ pub async fn create_invitation(
         .await
         .map_err(ApiError::from_store)?;
     let accept_path = format!("/invite/{}", created.token);
+    let (delivery_state, email_sent) =
+        match (state.email.as_deref(), state.password_auth.as_deref()) {
+            (Some(mailer), Some(auth)) => {
+                let invite_url = format!("{}{}", auth.origin(), accept_path);
+                let brand = crate::admin::passwords::brand_display_name(&state).await;
+                let sent = mailer
+                    .send_member_invitation(
+                        &created.invitation.recipient_email,
+                        &invite_url,
+                        &created.invitation.organization_name,
+                        created.invitation.project_name.as_deref(),
+                        created.invitation.role.as_str(),
+                        created.invitation.invited_by.as_deref(),
+                        &brand,
+                    )
+                    .await
+                    .is_ok();
+                let delivery_state = if sent { "sent" } else { "failed" };
+                let _ = state
+                    .store
+                    .set_member_invitation_delivery(created.invitation.id, delivery_state)
+                    .await;
+                created.invitation.delivery = delivery_state.to_owned();
+                (delivery_state, sent)
+            }
+            _ => ("not_configured", false),
+        };
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "invitation": created.invitation,
             "token": created.token,
             "accept_path": accept_path,
-            "delivery": {"state": "not_configured", "email_sent": false},
+            "delivery": {"state": delivery_state, "email_sent": email_sent},
         })),
     ))
 }

@@ -1087,6 +1087,7 @@ approveRegistration(registrationId: string, input: {
     note?: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
+    notification_sent?: boolean;
 }>;
 ```
 
@@ -1099,6 +1100,7 @@ rejectRegistration(registrationId: string, input: {
     note?: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
+    notification_sent?: boolean;
 }>;
 ```
 

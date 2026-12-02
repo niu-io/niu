@@ -30,7 +30,7 @@ export function ApproveRegistrationDialog({
   record: RegistrationRequestRecord;
   opener: HTMLElement | null;
   onClose: () => void;
-  onApproved: (updated: RegistrationRequestRecord) => void;
+  onApproved: (updated: RegistrationRequestRecord, notificationSent?: boolean) => void;
 }) {
   const { t } = useLocale();
   const [organizationName, setOrganizationName] = useState(record.organization_name);
@@ -71,13 +71,13 @@ export function ApproveRegistrationDialog({
         workspace_name: trimmedWs,
       };
       if (trimmedNote) payload.note = trimmedNote;
-      const result = await request<{ data: RegistrationRequestRecord }>(
+      const result = await request<{ data: RegistrationRequestRecord; notification_sent?: boolean }>(
         token,
         `${REGISTRATION_QUEUE_PATH}/${encodeURIComponent(record.id)}/approve`,
         'POST',
         payload,
       );
-      onApproved(result.data);
+      onApproved(result.data, Boolean(result.notification_sent));
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 409) {
         setErrorMessage(
@@ -202,7 +202,7 @@ export function RejectRegistrationDialog({
   record: RegistrationRequestRecord;
   opener: HTMLElement | null;
   onClose: () => void;
-  onRejected: (updated: RegistrationRequestRecord) => void;
+  onRejected: (updated: RegistrationRequestRecord, notificationSent?: boolean) => void;
 }) {
   const { t } = useLocale();
   const [note, setNote] = useState('');
@@ -223,13 +223,13 @@ export function RejectRegistrationDialog({
     try {
       const payload: Record<string, string> = { expected_revision: record.revision };
       if (trimmedNote) payload.note = trimmedNote;
-      const result = await request<{ data: RegistrationRequestRecord }>(
+      const result = await request<{ data: RegistrationRequestRecord; notification_sent?: boolean }>(
         token,
         `${REGISTRATION_QUEUE_PATH}/${encodeURIComponent(record.id)}/reject`,
         'POST',
         payload,
       );
-      onRejected(result.data);
+      onRejected(result.data, Boolean(result.notification_sent));
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 409) {
         setErrorMessage(

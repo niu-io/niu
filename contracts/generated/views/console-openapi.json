@@ -3338,7 +3338,7 @@
       "post": {
         "operationId": "createMemberInvitation",
         "summary": "Create a one-time member invitation",
-        "description": "Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. This installation has no configured email provider: delivery is `not_configured`, no email is sent, and the owner receives a copyable one-time link. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.",
+        "description": "Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. When transactional email delivery and a public origin are configured, Niu sends the invitation email and records delivery as `sent` (or `failed` if upstream delivery fails); otherwise delivery is `not_configured` and no email is sent. In all states, the owner also receives the copyable one-time link once. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.",
         "tags": [
           "Member invitations"
         ],
@@ -5023,9 +5023,11 @@
           "delivery": {
             "type": "string",
             "enum": [
-              "not_configured"
+              "not_configured",
+              "sent",
+              "failed"
             ],
-            "description": "No email provider is configured; the one-time link is the supported delivery."
+            "description": "Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`)."
           },
           "created_at": {
             "type": "string",
@@ -5133,12 +5135,13 @@
               "state": {
                 "type": "string",
                 "enum": [
-                  "not_configured"
+                  "not_configured",
+                  "sent",
+                  "failed"
                 ]
               },
               "email_sent": {
-                "type": "boolean",
-                "const": false
+                "type": "boolean"
               }
             }
           }
