@@ -7,6 +7,7 @@ import {
   IconPlus,
   IconRefresh,
   IconShieldOff,
+  IconSparkles,
   IconTrash,
 } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -52,6 +53,7 @@ export default function ProviderModelPolicySection({
     offersComplete,
     resolvedRows,
     rowByAlias,
+    officialCatalog,
     counts,
     accessMode,
     defaultDiscountBps,
@@ -93,6 +95,7 @@ export default function ProviderModelPolicySection({
   } = state;
 
   const browserTriggerRef = useRef<HTMLButtonElement>(null);
+  const batchPricingTriggerRef = useRef<HTMLButtonElement>(null);
   const discountTriggerRef = useRef<HTMLButtonElement>(null);
   const pickerTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -118,6 +121,7 @@ export default function ProviderModelPolicySection({
   const singleDiscountRow = singleDiscountAlias ? rowByAlias.get(singleDiscountAlias) ?? null : null;
 
   const hasModelsToActivate = commercialEnabled && counts.unactivatedPricedCount > 0;
+  const hasUnpricedModels = commercialEnabled && hasEnabledKey && counts.unpricedCount > 0;
   return (
     <section
       className="space-y-4"
@@ -289,7 +293,7 @@ export default function ProviderModelPolicySection({
               )}
             </div>
 
-            {accessMode === 'all' && (!hasEnabledKey || counts.total === 0 || hasModelsToActivate) && (
+            {accessMode === 'all' && (!hasEnabledKey || counts.total === 0 || hasModelsToActivate || hasUnpricedModels) && (
               <div className="border-t border-border/60 pt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
                 {!hasEnabledKey && <span>
                   {connections.some(connection => connection.has_credential)
@@ -297,20 +301,42 @@ export default function ProviderModelPolicySection({
                     : uiT('API key not configured', 'API 密钥未配置')}
                 </span>}
                 {hasEnabledKey && counts.total === 0 && <span>{uiT('No models synced yet.', '尚未同步模型。')}</span>}
-                {hasEnabledKey && hasModelsToActivate && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={!canManage || busy}
-                    onClick={() => void applyPolicySync('all', defaultDiscountBps, allowlistedModels, blocklistedModels, false)}
-                  >
-                    {busy
-                      ? uiT('Activating…', '正在启用…')
-                      : counts.unactivatedPricedCount === 1
-                        ? uiT('Activate 1 priced model', '一键启用 1 个已定价模型')
-                        : uiF('Activate {0} priced models', [counts.unactivatedPricedCount])}
-                  </Button>
+                {hasEnabledKey && hasUnpricedModels && (
+                  <span>
+                    {officialCatalog
+                      ? uiF('{0} imported models need operator-confirmed prices before customers can call them.', [counts.unpricedCount])
+                      : uiF('{0} imported models do not have configured prices yet.', [counts.unpricedCount])}
+                  </span>
                 )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasUnpricedModels && (
+                    <Button
+                      ref={batchPricingTriggerRef}
+                      type="button"
+                      size="sm"
+                      disabled={!canManage || busy}
+                      onClick={() => setActiveModal('batch-pricing')}
+                    >
+                      <IconSparkles size={15} aria-hidden="true" />
+                      <span>{uiF('Review & publish prices ({0})', [counts.unpricedCount])}</span>
+                    </Button>
+                  )}
+                  {hasEnabledKey && hasModelsToActivate && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={hasUnpricedModels ? 'outline' : 'default'}
+                      disabled={!canManage || busy}
+                      onClick={() => void applyPolicySync('all', defaultDiscountBps, allowlistedModels, blocklistedModels, false)}
+                    >
+                      {busy
+                        ? uiT('Activating…', '正在启用…')
+                        : counts.unactivatedPricedCount === 1
+                          ? uiT('Activate 1 priced model', '一键启用 1 个已定价模型')
+                          : uiF('Activate {0} priced models', [counts.unactivatedPricedCount])}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -466,8 +492,12 @@ export default function ProviderModelPolicySection({
         offersComplete={offersComplete}
         browserInitialFilter={browserInitialFilter}
         browserTriggerRef={browserTriggerRef}
+        batchPricingTriggerRef={batchPricingTriggerRef}
         discountTriggerRef={discountTriggerRef}
         pickerTriggerRef={pickerTriggerRef}
+        connections={connections}
+        resolvedRows={resolvedRows}
+        officialCatalog={officialCatalog}
         accessMode={accessMode}
         defaultDiscountPercent={defaultDiscountPercent}
         discountInput={discountInput}
@@ -488,6 +518,13 @@ export default function ProviderModelPolicySection({
         setMediaRateModel={setMediaRateModel}
         revision={revision}
         onRefreshAll={refreshAll}
+        onBatchPublishedNotice={({ published, creditsPublished }) =>
+          setNotice(
+            creditsPublished > 0
+              ? uiF('Published and activated {0} models ({1} Credits tariffs).', [published, creditsPublished])
+              : uiF('Published and activated {0} models.', [published]),
+          )
+        }
         onMediaSavedNotice={() => setNotice(uiT('Media rate saved.'))}
       />
     </section>

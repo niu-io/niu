@@ -33,6 +33,7 @@ import {
 } from './provider-model-actions';
 import type { ModelRowEntry, ResolvedModelRow } from './ProviderModelsTable';
 import type { SingleModelPricingSubmit } from './ModelDiscountDialog';
+import { resolveOfficialProviderCatalog } from './official-reference-prices';
 import type { PolicyModalKind } from './ProviderPolicyDialogs';
 
 export type ProfilePolicy = {
@@ -95,6 +96,7 @@ export function useProviderModelPolicy(providerId: string) {
   const [singleDiscountAlias, setSingleDiscountAlias] = useState<string | null>(null);
   const [mediaRateModel, setMediaRateModel] = useState<string | null>(null);
   const autoSyncedRef = useRef(false);
+  const autoOpenedPricingRef = useRef(false);
 
   useEffect(() => {
     const bump = () => setRevision(v => v + 1);
@@ -260,6 +262,15 @@ export function useProviderModelPolicy(providerId: string) {
     return map;
   }, [resolvedRows]);
 
+  const officialCatalog = useMemo(
+    () =>
+      resolveOfficialProviderCatalog({
+        providerSlug: profile?.slug,
+        apiBases: connections.map(c => c.api_base),
+      }),
+    [profile?.slug, connections],
+  );
+
   const counts = useMemo(() => {
     const activeCount = resolvedRows.filter(r => r.isActive).length;
     const unactivatedPricedCount = commercialEnabled
@@ -280,13 +291,24 @@ export function useProviderModelPolicy(providerId: string) {
           );
         }).length
       : 0;
+    const unpricedCount = commercialEnabled
+      ? resolvedRows.filter(r => {
+          const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
+          if (r.isActive || isMedia) return false;
+          const hasPositiveStd =
+            r.stdInputNanos !== null &&
+            r.stdOutputNanos !== null &&
+            (BigInt(r.stdInputNanos) > 0n || BigInt(r.stdOutputNanos) > 0n);
+          return !hasPositiveStd && r.routes.some(x => hasEnabledPoolKey(x.connection, connections));
+        }).length
+      : 0;
     const customOverrideCount = commercialEnabled
       ? resolvedRows.filter(
           r => r.isActive && r.discountPercent !== null && Math.abs(r.discountPercent - defaultDiscountPercent) >= 0.05,
         ).length
       : 0;
-    return { total: resolvedRows.length, active: activeCount, unactivatedPricedCount, customOverrideCount };
-  }, [resolvedRows, commercialEnabled, accessMode, blocklistedModels, allowlistedModels, defaultDiscountPercent]);
+    return { total: resolvedRows.length, active: activeCount, unactivatedPricedCount, unpricedCount, customOverrideCount };
+  }, [resolvedRows, commercialEnabled, accessMode, blocklistedModels, allowlistedModels, defaultDiscountPercent, connections]);
 
   function refreshAll() {
     invalidateQueries('/api/v1/admin/providers');
@@ -348,6 +370,19 @@ export function useProviderModelPolicy(providerId: string) {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (search.get('openPricing') !== '1' || loading || !profile || !hasEnabledKey || autoOpenedPricingRef.current) return;
+    autoOpenedPricingRef.current = true;
+    setSearch(prev => {
+      const next = new URLSearchParams(prev);
+      next.delete('openPricing');
+      return next;
+    }, { replace: true });
+    if (counts.unpricedCount > 0 || counts.total > 0) {
+      setActiveModal('batch-pricing');
+    }
+  }, [search, loading, profile, hasEnabledKey, counts.unpricedCount, counts.total, setSearch]);
 
   useEffect(() => {
     if (search.get('autosync') !== '1' || loading || !profile || !hasEnabledKey || autoSyncedRef.current) return;
@@ -674,6 +709,7 @@ export function useProviderModelPolicy(providerId: string) {
     offersComplete,
     resolvedRows,
     rowByAlias,
+    officialCatalog,
     counts,
     accessMode,
     defaultDiscountBps,
