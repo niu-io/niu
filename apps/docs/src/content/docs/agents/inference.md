@@ -19,21 +19,24 @@ Do not send paid requests on a user's behalf without explicit authorization and 
 
 ## Authentication & Base URLs
 
-- **Headers**: `Authorization: Bearer <NIU_API_KEY>` or `x-niu-api-key: <NIU_API_KEY>`
+- **Headers**: `Authorization: Bearer <NIU_API_KEY>` or `x-niu-api-key: <NIU_API_KEY>`. Native protocol headers are also accepted on their matching routes: `x-api-key: <NIU_API_KEY>` on `/v1/messages` (Anthropic SDK / Claude Code) and `x-goog-api-key: <NIU_API_KEY>` on `/v1beta/models/...` (Google GenAI SDK).
 - **Content-Type**: `application/json`
 - **Primary base URL**: `{ORIGIN}/v1` (hosted Niu: `https://niu.io/v1`)
-- **Native Gemini-compatible paths**: `{ORIGIN}/v1beta/models/{encoded_model}:generateContent` and `{ORIGIN}/v1beta/models/{encoded_model}:streamGenerateContent` (JSON array chunks by default, or `?alt=sse` for SSE)
+- **Native Gemini-compatible paths**: `{ORIGIN}/v1beta/models/{model}:generateContent` and `{ORIGIN}/v1beta/models/{model}:streamGenerateContent` (both unencoded slash aliases like `google/gemini-2.5-pro:generateContent` and URL-encoded slashes are supported; JSON array chunks by default, or `?alt=sse` for SSE)
 
 ### Standard application SDK environment variables
 
 ```sh
-# OpenAI SDK (JavaScript / Python / Go)
+# OpenAI SDK / Codex (JavaScript / Python / Go)
 OPENAI_BASE_URL="{ORIGIN}/v1"
 OPENAI_API_KEY="<NIU_API_KEY>"
 
-# Anthropic SDK (appends /v1/messages automatically; sends Authorization: Bearer <NIU_API_KEY>)
+# Anthropic SDK / Claude Code (appends /v1/messages automatically; sends x-api-key or Authorization: Bearer)
 ANTHROPIC_BASE_URL="{ORIGIN}"
-ANTHROPIC_AUTH_TOKEN="<NIU_API_KEY>"
+ANTHROPIC_API_KEY="<NIU_API_KEY>"
+
+# Google GenAI SDK (appends /v1beta/models/... automatically; sends x-goog-api-key)
+GEMINI_API_KEY="<NIU_API_KEY>"
 
 # Direct Niu SDK / @niu-io/mcp
 NIU_BASE_URL="{ORIGIN}/v1"
