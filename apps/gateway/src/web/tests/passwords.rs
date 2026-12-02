@@ -3666,7 +3666,7 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
         Method::POST,
         "/api/v1/auth/registrations",
         None,
-        None,
+        Some("https://niu.example.test"),
         json!({
             "name": "Ada Lovelace",
             "email": "ada-reg@example.test",
@@ -3688,7 +3688,7 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
         Method::POST,
         "/api/v1/auth/registrations",
         None,
-        None,
+        Some("https://niu.example.test"),
         json!({
             "name": "Ada Duplicate",
             "email": "ada-reg@example.test",
@@ -3706,7 +3706,7 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
         Method::POST,
         "/api/v1/auth/registrations",
         None,
-        None,
+        Some("https://niu.example.test"),
         json!({
             "name": "Bob Applicant",
             "email": "bob-reg@example.test",
