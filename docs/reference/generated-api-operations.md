@@ -32366,7 +32366,7 @@ HTTP 503: Durable storage or configured route unavailable.
 
 `POST /v1beta/models/{model_action}`
 
-Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (URL-encode slashes inside aliases). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer or x-niu-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.
+Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.
 
 Implementation: `implemented`. Operation: `generateContent`.
 
@@ -35760,7 +35760,7 @@ HTTP 503: Saved diagnostics unavailable
 
 **Route and version**
 
-Requires `supports_messages` on an OpenRouter or Anthropic route. The supported version is `2023-06-01`, which is also the default when the version is omitted.
+Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
 
 **Accepted anthropic-beta tokens**
 

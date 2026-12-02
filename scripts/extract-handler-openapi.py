@@ -52,7 +52,8 @@ def registered_methods(source):
             for target in expanded:
                 result.setdefault(target, set()).update(methods)
         else:
-            result.setdefault(path, set()).update(methods)
+            normalized = re.sub(r'\{\*([^{}]+)\}', r'{\1}', path)
+            result.setdefault(normalized, set()).update(methods)
     return result
 
 

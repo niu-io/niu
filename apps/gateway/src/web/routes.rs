@@ -1217,7 +1217,7 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     )
     .route("/v1/video/jobs/{id}", get(super::inference::video::status))
     .route(
-        "/v1beta/models/{model_action}",
+        "/v1beta/models/{*model_action}",
         post(generate_content).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
     )
     .route(

@@ -15,9 +15,15 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import type { ProviderModelAccessMode, ProviderOffer } from '@niu-io/sdk/admin';
+import type { ProviderConnection } from '@/features/providers/api';
 import { formatDiscountBadge, parseDiscountPercent } from './upstream-pricing';
+import {
+  matchOfficialReferencePrice,
+  type OfficialReferenceCatalog,
+} from './official-reference-prices';
 import type { ResolvedModelRow } from './ProviderModelsTable';
 import ProviderModels from './ProviderModels';
+import { BatchOfficialPricingDialog } from './BatchOfficialPricingDialog';
 import { ModelDiscountDialog, type SingleModelPricingSubmit } from './ModelDiscountDialog';
 import MediaRatePublisher from './MediaRatePublisher';
 import MediaRateHistory from './MediaRateHistory';
@@ -26,6 +32,7 @@ const DISCOUNT_PRESETS = [100, 90, 80, 70, 50] as const;
 
 export type PolicyModalKind =
   | 'browser'
+  | 'batch-pricing'
   | 'picker'
   | 'default-discount'
   | 'single-discount'
@@ -47,8 +54,12 @@ export function ProviderPolicyDialogs({
   offersComplete,
   browserInitialFilter,
   browserTriggerRef,
+  batchPricingTriggerRef,
   discountTriggerRef,
   pickerTriggerRef,
+  connections,
+  resolvedRows,
+  officialCatalog,
   accessMode,
   defaultDiscountPercent,
   discountInput,
@@ -69,6 +80,7 @@ export function ProviderPolicyDialogs({
   setMediaRateModel,
   revision,
   onRefreshAll,
+  onBatchPublishedNotice,
   onMediaSavedNotice,
 }: {
   activeModal: PolicyModalKind;
@@ -84,8 +96,12 @@ export function ProviderPolicyDialogs({
   offersComplete: boolean;
   browserInitialFilter: 'all' | 'active' | 'inactive';
   browserTriggerRef: React.RefObject<HTMLButtonElement | null>;
+  batchPricingTriggerRef: React.RefObject<HTMLButtonElement | null>;
   discountTriggerRef: React.RefObject<HTMLButtonElement | null>;
   pickerTriggerRef: React.RefObject<HTMLButtonElement | null>;
+  connections: ProviderConnection[];
+  resolvedRows: ResolvedModelRow[];
+  officialCatalog: OfficialReferenceCatalog | null;
   accessMode: ProviderModelAccessMode;
   defaultDiscountPercent: number;
   discountInput: string;
@@ -106,6 +122,7 @@ export function ProviderPolicyDialogs({
   setMediaRateModel: (value: string | null) => void;
   revision: number;
   onRefreshAll: () => void;
+  onBatchPublishedNotice: (summary: { published: number; creditsPublished: number }) => void;
   onMediaSavedNotice: () => void;
 }) {
   const { t: uiT, format: uiF, locale } = useUILocale();
@@ -326,6 +343,26 @@ export function ProviderPolicyDialogs({
         </DialogContent>
       </Dialog>
 
+      {activeModal === 'batch-pricing' && (
+        <BatchOfficialPricingDialog
+          open
+          token={token}
+          providerId={providerId}
+          currency={platformCurrency}
+          defaultDiscountPercent={defaultDiscountPercent}
+          catalog={officialCatalog}
+          rows={resolvedRows}
+          connections={connections}
+          openerRef={batchPricingTriggerRef}
+          onClose={() => setActiveModal(null)}
+          onPublished={summary => {
+            setActiveModal(null);
+            onBatchPublishedNotice(summary);
+            onRefreshAll();
+          }}
+        />
+      )}
+
       {activeModal === 'single-discount' && singleDiscountRow && (
         <ModelDiscountDialog
           open
@@ -333,9 +370,17 @@ export function ProviderPolicyDialogs({
           upstreamModel={singleDiscountRow.primary?.model.upstream_model}
           currency={platformCurrency}
           upstreamHint={singleDiscountRow.upstream}
+          officialReference={matchOfficialReferencePrice({
+            catalog: officialCatalog,
+            alias: singleDiscountRow.alias,
+            upstreamModel: singleDiscountRow.primary?.model.upstream_model,
+            platformCurrency,
+          })}
           initialStandardInputNanos={singleDiscountRow.stdInputNanos}
           initialStandardOutputNanos={singleDiscountRow.stdOutputNanos}
           initialStandardCachedNanos={singleDiscountRow.stdCachedNanos}
+          initialStandardCacheWriteNanos={singleDiscountRow.stdCacheWriteNanos}
+          initialStandardReasoningNanos={singleDiscountRow.stdReasoningOutputNanos}
           initialDiscountPercent={singleDiscountRow.discountPercent ?? defaultDiscountPercent}
           hasExistingCustomerPrice={Boolean(singleDiscountRow.retail)}
           enabling={!singleDiscountRow.isActive}

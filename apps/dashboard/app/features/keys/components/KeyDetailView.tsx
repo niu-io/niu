@@ -6,7 +6,7 @@ import { IconCheck as Check } from "@tabler/icons-react";
 import { IconEye as Eye, IconEyeOff as EyeOff } from "@tabler/icons-react";
 import { IconKey as KeyRound } from "@tabler/icons-react";
 import { IconRefresh as RotateCw } from "@tabler/icons-react";
-import { IconCopy as Copy } from "@tabler/icons-react";
+import { IconCopy as Copy, IconTerminal2 } from "@tabler/icons-react";
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -23,6 +23,7 @@ import GatewayActivity from '@/features/executions/components/GatewayActivity';
 import KeyHistoryDialog from './KeyHistoryDialog';
 import KeyLimits from './KeyLimits';
 import KeySettingsEditor from './KeySettingsEditor';
+import ConnectQuickStart from './ConnectQuickStart';
 
 type Scope = { organizationId: string; projectId: string };
 
@@ -71,10 +72,12 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
   const [revoking, setRevoking] = useState(false);
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const [revealedSecret, setRevealedSecret] = useState('');
   const [secretVisible, setSecretVisible] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedRotatedSecret, setCopiedRotatedSecret] = useState(false);
+  const connectButtonRef = useRef<HTMLButtonElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const rotateButtonRef = useRef<HTMLButtonElement>(null);
   const revokeButtonRef = useRef<HTMLButtonElement>(null);
@@ -90,6 +93,7 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
   useEffect(() => {
     setConfirmRevoke(false);setConfirmRotate(false);setNotice('');setRevoking(false);setRotating(false);setRotateError('');setRevokeError('');
     setEditing(false);
+    setConnectOpen(false);
     setRevealedSecret('');setSecretVisible(false);setCopiedSecret(false);
     return () => { revokeController.current?.abort(); };
   }, [token, collectionPath, keyId]);
@@ -281,6 +285,12 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
           <div><dt>{uiT("Last used")}</dt><dd>{keyLastUsed(key)}</dd></div>
         </dl>
         <div className="key-revoke-actions">
+          {!key.revoked && !key.expired && key.invocation_allowed !== false && (
+            <Button ref={connectButtonRef} type="button" variant="outline" onClick={() => setConnectOpen(true)}>
+              <IconTerminal2 size={15} />
+              {uiT("Quickstart", "快速接入")}
+            </Button>
+          )}
           {initialScope && canWrite && !key.revoked && !key.expired && key.revision && <Button ref={editButtonRef} type="button" variant="outline" onClick={startEdit}>{uiT("Edit key")}</Button>}
           {initialScope && keyPath && <KeyHistoryDialog token={token} projectKey={key} keyPath={keyPath} />}
           {canWrite && !key.revoked && <>
@@ -301,6 +311,36 @@ export default function KeyDetailView({ token, models, canWrite, canConfigureSpe
         externalRequest={capacityRequest}
         onExternalRequestClose={()=>setCapacityRequest(null)}
       />}
+      <Dialog open={connectOpen && !key.revoked && !key.expired} onOpenChange={setConnectOpen}>
+        <DialogContent
+          className="sm:max-w-2xl"
+          onCloseAutoFocus={event => {
+            if (connectButtonRef.current?.isConnected) {
+              event.preventDefault();
+              connectButtonRef.current.focus();
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{uiT("Connect with this API key", "使用此 API 密钥接入")}</DialogTitle>
+            <DialogDescription>
+              {revealedSecret || key.token
+                ? uiT("Snippets below are pre-filled with this key and the current workspace endpoint.", "下方示例已自动填入此密钥与当前端点地址。")
+                : uiT("Reveal the key above to pre-fill it, or set NIU_API_KEY in your environment.", "可先在密钥详情中显示密钥以自动填入，或在环境变量中设置 NIU_API_KEY。")}
+            </DialogDescription>
+          </DialogHeader>
+          <ConnectQuickStart
+            apiKey={revealedSecret || key.token || undefined}
+            baseUrl={`${window.location.origin}${import.meta.env.BASE_URL.replace(/\/$/, '')}/v1`}
+            model={key.allowed_models.find(item => item !== '*') ?? models[0] ?? ''}
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setConnectOpen(false)}>
+              {uiT("Done", "完成")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={editing && Boolean(initialScope) && Boolean(keyPath)} onOpenChange={open => { if (!open) { restoreEditFocus.current = true; setEditing(false); setError(''); } }}>
         <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-2rem)] flex-col overflow-hidden sm:max-w-2xl" onCloseAutoFocus={event => { if (editButtonRef.current?.isConnected) { event.preventDefault(); editButtonRef.current.focus(); } }}>
           <DialogHeader className="shrink-0">

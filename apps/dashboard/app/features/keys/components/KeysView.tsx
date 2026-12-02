@@ -34,6 +34,7 @@ import PageHeader from '@/components/PageHeader';
 import { useDashboardContext, type Model } from '@/shell/dashboard-context';
 import { amountToNanos, formatUnitAtoms, money } from '@/lib/money';
 import { cachedKeyGet, formatMaskedKey, keyRequest, keyStatus, keyLastUsed, peekCachedKeyGet, workspaceKeyPagePath, workspaceKeyPath, workspacePath, type KeyStatusFilter, type ProjectKey, type IssuedProjectKey } from '../api';
+import ConnectQuickStart from './ConnectQuickStart';
 
 type KeyDialog = { kind: 'create' } | { kind: 'secret'; key?: ProjectKey } | { kind: 'rotate'; key: ProjectKey } | { kind: 'revoke'; key: ProjectKey } | null;
 // A request whose outcome is unknown stays visible as a non-blocking notice.
@@ -489,8 +490,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   const emptyResult = Boolean(workspace && !workspaceLoading && !isPending && !error && !visibleKeys.length);
   const emptyCollection = emptyResult && keyStatusFilter === "all";
   const showCreateInEmptyState = emptyResult && keyStatusFilter !== "inactive";
-  const usageExample = issued ? `curl "${baseUrl()}/models" ${String.fromCharCode(92)}
-  -H "Authorization: Bearer ${issued.token}"` : '';
+  const firstCallableModel = issued?.key?.allowed_models?.find(item => item !== '*') ?? models[0]?.id ?? '';
   const invocationAllowed = issued?.key?.invocation_allowed !== false;
 
   return <div className="keys-page">
@@ -669,7 +669,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
         <div className="key-once-notice"><Check size={17} /><span>{uiT("API key ready. You can also reveal and copy it anytime from the keys list.")}</span></div>
         <div className="key-copy-row"><Label htmlFor="issued-api-key">{uiT("API key")}</Label><div><Input id="issued-api-key" value={issued.token} readOnly type="text" /><Button type="button" variant="outline" onClick={() => void copy('key', issued.token)}><Clipboard size={15} />{copied === 'key' ? uiT("Copied") : uiT("Copy key")}</Button></div></div>
         <div className="key-copy-row"><Label htmlFor="issued-base-url">{uiT("Base URL")}</Label><div><Input id="issued-base-url" value={baseUrl()} readOnly /><Button type="button" variant="outline" onClick={() => void copy('url', baseUrl())}><Clipboard size={15} />{copied === 'url' ? uiT("Copied") : uiT("Copy URL")}</Button></div></div>
-        {invocationAllowed ? videoExample ? <div className="key-example key-example-prerequisite" role="status"><div><strong>{uiT("Request example unavailable")}</strong></div><p>{uiT("Video requests require the model’s current generation schema. Open Video to choose supported inputs and settings.")}</p></div> : <div className="key-example"><div className="model-route-example-heading"><strong>{uiT("Check access with your API key")}</strong><Button type="button" variant="ghost" size="sm" onClick={() => void copy('example', usageExample)}><Clipboard size={14} />{copied === 'example' ? <><Check size={14} />{uiT("Copied")}</> : uiT("Copy")}</Button></div><pre className="model-route-example"><code>{usageExample}</code></pre></div> : <p role="status">{!invocationAllowed ? uiT("This key is for management only and cannot invoke models.") : uiT("Model invocation permission is unavailable for this key.")}</p>}
+        {invocationAllowed ? videoExample ? <div className="key-example key-example-prerequisite" role="status"><div><strong>{uiT("Request example unavailable")}</strong></div><p>{uiT("Video requests require the model’s current generation schema. Open Video to choose supported inputs and settings.")}</p></div> : <ConnectQuickStart apiKey={issued.token} baseUrl={baseUrl()} model={firstCallableModel} /> : <p role="status">{!invocationAllowed ? uiT("This key is for management only and cannot invoke models.") : uiT("Model invocation permission is unavailable for this key.")}</p>}
         {dialogError && <p role="alert" className="error-text">{uiT(dialogError)}</p>}
         <footer className="niu-modal-actions">{invocationAllowed && <Button asChild><Link to={(() => {if (!generationReturn.current) return `/generations?${new URLSearchParams({new: videoExample?'video':'1', workspace: decodeURIComponent(root.split('/').pop() ?? 'default'), key: issued.key?.slug || issued.id})}`; const target = new URL(generationReturn.current, window.location.origin); target.searchParams.set('key', issued.key?.slug || issued.id); return target.pathname + target.search + target.hash;})()} onClick={() => setDialog(null)}>{generationReturn.current ? uiT("Return to chat") : videoExample?uiT("Use in Video"):uiT("Open Generations", "试用")}</Link></Button>}<Button variant={invocationAllowed ? "outline" : "default"} onClick={() => setDialog(null)}>{uiT("Done")}</Button></footer>
       </div>}

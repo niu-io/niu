@@ -255,6 +255,62 @@ paths:
           - installation_admin
         required_capability: read
         scope: workspace
+  /api/v1/workspaces/{workspace}/routing/preview:
+    post:
+      x-niu-implementation: implemented
+      operationId: previewWorkspaceReviewPool
+      summary: "Review: Preview a workspace routing policy without dispatch"
+      description: Read-only workspace review under a current member session with Read
+        permission (including Viewer); an installation administrator can also
+        preview explicitly scoped policies. Simulates rule matching,
+        declared-protocol/capability filters, strategy selection, and candidate
+        eligibility without saving or dispatching inference.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/WorkspacePoolPreviewRequest"
+                - $ref: "#/components/schemas/WorkspaceModelPool"
+      responses:
+        "200":
+          description: Preview simulation result; no-store.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+        "400":
+          description: Invalid policy or context
+        "401":
+          description: Missing, expired or revoked credential
+        "403":
+          description: Insufficient workspace permission
+        "404":
+          description: Scoped workspace not found
+      tags:
+        - Agent management review
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
+        scope: workspace
   /api/v1/workspaces/{workspace}/routing/{slug}:
     get:
       x-niu-implementation: implemented
@@ -20621,16 +20677,18 @@ paths:
       description: "Requires provider gemini with supports_generate_content enabled;
         streaming additionally requires supports_generate_content_streaming.
         model_action accepts {model}:generateContent or
-        {model}:streamGenerateContent (URL-encode slashes inside aliases).
-        Streaming returns JSON array chunks by default or SSE when ?alt=sse is
-        supplied; query ?key= is rejected (use Authorization: Bearer or
-        x-niu-api-key). Supports client functionDeclarations (normalized offline
-        schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE),
-        thought and thoughtSignature pass-through,
-        generationConfig.thinkingConfig, responseMimeType (application/json)
-        with responseSchema/responseJsonSchema, and unpriced user inlineData
-        (image/* or application/pdf within 8 MiB; rejected with 400 on priced
-        routes). Total input accounting combines promptTokenCount and
+        {model}:streamGenerateContent (both unencoded slash aliases such as
+        google/gemini-2.5-pro:generateContent and URL-encoded slashes are
+        supported). Streaming returns JSON array chunks by default or SSE when
+        ?alt=sse is supplied; query ?key= is rejected (use Authorization:
+        Bearer, x-niu-api-key, or x-goog-api-key). Supports client
+        functionDeclarations (normalized offline schema checks) and
+        toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and
+        thoughtSignature pass-through, generationConfig.thinkingConfig,
+        responseMimeType (application/json) with
+        responseSchema/responseJsonSchema, and unpriced user inlineData (image/*
+        or application/pdf within 8 MiB; rejected with 400 on priced routes).
+        Total input accounting combines promptTokenCount and
         toolUsePromptTokenCount; total output equals totalTokenCount minus total
         input. Missing terminal evidence or mid-stream interruptions retain
         holds and uncertainty."
@@ -21154,9 +21212,11 @@ paths:
         **Route and version**
 
 
-        Requires `supports_messages` on an OpenRouter or Anthropic route. The
-        supported version is `2023-06-01`, which is also the default when the
-        version is omitted.
+        Requires `supports_messages` on an OpenRouter or Anthropic route.
+        Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native
+        `x-api-key` header (for drop-in Anthropic SDK and Claude Code
+        `ANTHROPIC_API_KEY` compatibility). The supported version is
+        `2023-06-01`, which is also the default when the version is omitted.
 
 
         **Accepted anthropic-beta tokens**
@@ -25542,6 +25602,95 @@ paths:
           - console_key_selection
         required_capability: read
         scope: workspace
+  /v1/generations:
+    get:
+      operationId: listGenerations
+      summary: List recent generation telemetry and customer charges in the workspace
+      description: Returns recent generation attempts in the authenticated API key's
+        workspace with token usage, latency timings, execution status, failure
+        diagnostics, and customer-facing charges. Supports bounded pagination
+        and filtering by model, execution status, or operation_id (for retry
+        chains). Never exposes Provider purchase costs, margins, or credentials.
+      security:
+        - bearerAuth: []
+        - niuApiKeyAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: after
+          in: query
+          required: false
+          description: Attempt UUID cursor returned in next_after.
+          schema:
+            type: string
+            format: uuid
+        - name: model
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - confirmed_completed
+              - confirmed_not_executed
+              - may_have_executed
+        - name: operation_id
+          in: query
+          required: false
+          description: Filter by Niu operation UUID to inspect all attempts in a retry
+            chain.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Recent workspace generations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - has_more
+                  - next_after
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                  has_more:
+                    type: boolean
+                  next_after:
+                    type:
+                      - string
+                      - "null"
+                    format: uuid
+        "400":
+          description: Invalid query parameter.
+        "401":
+          description: Missing, revoked, expired or invalid key.
+      x-niu-implementation: implemented
+      tags:
+        - Request logs and usage
+      x-niu-authority:
+        audience: model
+        principals:
+          - workspace_api_key
+          - console_key_selection
+        required_capability: read
+        scope: workspace
   /v1/generations/{id}:
     get:
       operationId: getGeneration
@@ -28512,6 +28661,62 @@ components:
                       enum:
                         - fallback
                         - reject
+    WorkspacePoolPreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        configuration:
+          $ref: "#/components/schemas/WorkspaceModelPool"
+        context:
+          type: object
+          additionalProperties: false
+          required:
+            - protocol
+          properties:
+            protocol:
+              type: string
+              enum:
+                - chat
+                - responses
+                - messages
+                - embeddings
+                - generate_content
+            streaming:
+              type: boolean
+            vision:
+              type: boolean
+            tools:
+              type: boolean
+            structured_output:
+              type: boolean
+            reasoning:
+              type: boolean
+            embedding_dimensions:
+              type: boolean
+            embedding_base64:
+              type: boolean
+            estimated_input_tokens:
+              type: integer
+              minimum: 0
+              maximum: 10000000
+            requested_output_tokens:
+              type: integer
+              minimum: 1
+              maximum: 10000000
+            task:
+              type: string
+              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
+              maxLength: 64
+              description: Optional caller task context for Auto preview. It uses the same
+                bounded normalization as x-niu-routing-context. Preview never
+                invokes the decider.
+            stage:
+              type: string
+              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
+              maxLength: 64
+              description: Optional caller workflow-stage context for Auto preview.
+      required:
+        - configuration
     EventSubscription:
       type: object
       properties:
@@ -31800,62 +32005,6 @@ components:
               type: string
               description: Immutable run slug, present for evaluation.recorded. Retrieve under
                 evaluations:read.
-    WorkspacePoolPreviewRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        configuration:
-          $ref: "#/components/schemas/WorkspaceModelPool"
-        context:
-          type: object
-          additionalProperties: false
-          required:
-            - protocol
-          properties:
-            protocol:
-              type: string
-              enum:
-                - chat
-                - responses
-                - messages
-                - embeddings
-                - generate_content
-            streaming:
-              type: boolean
-            vision:
-              type: boolean
-            tools:
-              type: boolean
-            structured_output:
-              type: boolean
-            reasoning:
-              type: boolean
-            embedding_dimensions:
-              type: boolean
-            embedding_base64:
-              type: boolean
-            estimated_input_tokens:
-              type: integer
-              minimum: 0
-              maximum: 10000000
-            requested_output_tokens:
-              type: integer
-              minimum: 1
-              maximum: 10000000
-            task:
-              type: string
-              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
-              maxLength: 64
-              description: Optional caller task context for Auto preview. It uses the same
-                bounded normalization as x-niu-routing-context. Preview never
-                invokes the decider.
-            stage:
-              type: string
-              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
-              maxLength: 64
-              description: Optional caller workflow-stage context for Auto preview.
-      required:
-        - configuration
     NativeProviderCapabilities:
       type: object
       required:

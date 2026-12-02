@@ -200,6 +200,91 @@
         }
       }
     },
+    "/api/v1/workspaces/{workspace}/routing/preview": {
+      "post": {
+        "x-niu-implementation": "implemented",
+        "operationId": "previewWorkspaceReviewPool",
+        "summary": "Review: Preview a workspace routing policy without dispatch",
+        "description": "Read-only workspace review under a current member session with Read permission (including Viewer); an installation administrator can also preview explicitly scoped policies. Simulates rule matching, declared-protocol/capability filters, strategy selection, and candidate eligibility without saving or dispatching inference.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkspacePoolPreviewRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/WorkspaceModelPool"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Preview simulation result; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid policy or context"
+          },
+          "401": {
+            "description": "Missing, expired or revoked credential"
+          },
+          "403": {
+            "description": "Insufficient workspace permission"
+          },
+          "404": {
+            "description": "Scoped workspace not found"
+          }
+        },
+        "tags": [
+          "Agent management review"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
+      }
+    },
     "/api/v1/workspaces/{workspace}/routing/{slug}": {
       "get": {
         "x-niu-implementation": "implemented",
@@ -20020,6 +20105,80 @@
             }
           }
         }
+      },
+      "WorkspacePoolPreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "configuration": {
+            "$ref": "#/components/schemas/WorkspaceModelPool"
+          },
+          "context": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "chat",
+                  "responses",
+                  "messages",
+                  "embeddings",
+                  "generate_content"
+                ]
+              },
+              "streaming": {
+                "type": "boolean"
+              },
+              "vision": {
+                "type": "boolean"
+              },
+              "tools": {
+                "type": "boolean"
+              },
+              "structured_output": {
+                "type": "boolean"
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "embedding_dimensions": {
+                "type": "boolean"
+              },
+              "embedding_base64": {
+                "type": "boolean"
+              },
+              "estimated_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000000
+              },
+              "requested_output_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000000
+              },
+              "task": {
+                "type": "string",
+                "pattern": "^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$",
+                "maxLength": 64,
+                "description": "Optional caller task context for Auto preview. It uses the same bounded normalization as x-niu-routing-context. Preview never invokes the decider."
+              },
+              "stage": {
+                "type": "string",
+                "pattern": "^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$",
+                "maxLength": 64,
+                "description": "Optional caller workflow-stage context for Auto preview."
+              }
+            }
+          }
+        },
+        "required": [
+          "configuration"
+        ]
       },
       "EventSubscription": {
         "type": "object",

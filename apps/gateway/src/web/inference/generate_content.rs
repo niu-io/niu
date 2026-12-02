@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 ///     "summary": "Generate native Gemini content or streamGenerateContent",
 ///     "x-niu-implementation": "implemented",
 ///     "x-niu-status": "Static or managed gemini routes supporting buffered :generateContent and streaming :streamGenerateContent (?alt=sse SSE or JSON array stream), client functionDeclarations/toolConfig, thinkingConfig, responseMimeType/responseSchema, and unpriced inlineData.",
-///     "description": "Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (URL-encode slashes inside aliases). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer or x-niu-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.",
+///     "description": "Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -811,6 +811,7 @@ async fn execute(
     let principal = state
         .authorize_invocation_headers(headers, "content")
         .await?;
+    let action = action.strip_prefix('/').unwrap_or(action);
     let (selected_raw, streaming) = if let Some(model) = action.strip_suffix(":generateContent") {
         (model, false)
     } else if let Some(model) = action.strip_suffix(":streamGenerateContent") {
@@ -822,6 +823,10 @@ async fn execute(
     };
     if selected_raw.is_empty()
         || selected_raw.len() > 200
+        || selected_raw.starts_with('/')
+        || selected_raw.ends_with('/')
+        || selected_raw.contains("//")
+        || selected_raw.split('/').any(|seg| seg == "." || seg == "..")
         || selected_raw.contains(':')
         || selected_raw.chars().any(char::is_control)
     {

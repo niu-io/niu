@@ -142,6 +142,8 @@ fn remove_credentials_bounded(value: &mut Value, depth: usize) {
                     && !key.eq_ignore_ascii_case("api_key")
                     && !key.eq_ignore_ascii_case("api-key")
                     && !key.eq_ignore_ascii_case("x-api-key")
+                    && !key.eq_ignore_ascii_case("x-goog-api-key")
+                    && !key.eq_ignore_ascii_case("x-niu-api-key")
                     && !key.eq_ignore_ascii_case("password")
                     && !key.eq_ignore_ascii_case("access_token")
                     && !key.eq_ignore_ascii_case("refresh_token")
