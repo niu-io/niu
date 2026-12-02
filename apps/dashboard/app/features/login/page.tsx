@@ -258,7 +258,7 @@ export default function LoginRoute() {
           </p>
         )}
         {!signInNotConfigured && !configurationFailed && oauthProviders.length > 0 && (
-          <div className="space-y-3">
+          <div className="dashboard-login-oauth">
             <div className="grid gap-2">
               {oauthProviders.includes('github') && (
                 <Button asChild variant="outline" className="w-full justify-center gap-2">
@@ -277,10 +277,10 @@ export default function LoginRoute() {
                 </Button>
               )}
             </div>
-            <div className="relative flex items-center justify-center text-xs text-muted-foreground">
-              <span className="w-full border-t border-border" aria-hidden="true" />
-              <span className="shrink-0 bg-background px-2">{t('or continue with email', '或使用邮箱登录')}</span>
-              <span className="w-full border-t border-border" aria-hidden="true" />
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" aria-hidden="true" />
+              <span className="shrink-0">{t('or continue with email', '或使用邮箱登录')}</span>
+              <span className="h-px flex-1 bg-border" aria-hidden="true" />
             </div>
           </div>
         )}
