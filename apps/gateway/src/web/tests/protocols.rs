@@ -888,7 +888,11 @@ async fn generate_content_streaming_tools_schema_thinking_and_uncertainty(pool: 
                 .header("x-goog-api-key", &key.token)
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from(
-                    json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).to_string(),
+                    json!({
+                        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                        "tools": [{"functionDeclarations": [{"name": "lookup", "parameters": {"type": "OBJECT", "properties": {"q": {"type": "STRING"}}}}]}]
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )
