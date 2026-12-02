@@ -528,8 +528,25 @@ impl Store {
         supplier: Option<Uuid>,
     ) -> Result<Vec<Value>, StoreError> {
         Ok(sqlx::query_scalar(
-            "SELECT jsonb_build_object('id',v.id,'name',v.name,'adapter',v.adapter,             'api_base',v.api_base,'enabled',v.enabled,'revision',v.revision,             'has_credential',octet_length(v.credential_ciphertext) > 0, 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),             'access_scope',COALESCE((SELECT po.access_scope FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),'commercial'),             'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END)              FROM vendors v LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id              LEFT JOIN provider_businesses p ON p.id=o.provider_id              WHERE ($1::uuid IS NULL OR p.id=$1) ORDER BY p.name NULLS LAST,v.name,v.id"
-        ).bind(supplier).fetch_all(&self.pool).await?)
+            "SELECT jsonb_build_object(\
+                'id',v.id,'name',v.name,'adapter',v.adapter,\
+                'api_base',v.api_base,'enabled',v.enabled,'revision',v.revision,\
+                'has_credential',octet_length(v.credential_ciphertext) > 0,\
+                'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),\
+                'access_scope',COALESCE((SELECT po.access_scope FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),'commercial'),\
+                'cooling_down',EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'cooldown_until',(SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
+             ) \
+             FROM vendors v \
+             LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id \
+             LEFT JOIN provider_businesses p ON p.id=o.provider_id \
+             WHERE ($1::uuid IS NULL OR p.id=$1) \
+             ORDER BY p.name NULLS LAST,v.name,v.id",
+        )
+        .bind(supplier)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn supplier_vendors(&self, supplier: Uuid) -> Result<Vec<VendorView>, StoreError> {

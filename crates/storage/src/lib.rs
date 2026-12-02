@@ -1331,7 +1331,8 @@ impl Store {
                  SELECT r.attempt_id,r.vendor_id,r.model_alias,r.vendor_revision,r.model_revision,\
                         r.pool_alias,r.pool_revision,\
                         CASE WHEN v.adapter='openrouter' AND rtrim(v.api_base,'/')='https://openrouter.ai/api/v1' \
-                             THEN 'openrouter-text-auth-rejection-v1' END \
+                             THEN 'openrouter-text-auth-rejection-v1' \
+                             ELSE 'gateway-safe-preexecution-v2' END \
                  FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::bigint[],$5::bigint[],$6::text[],$7::bigint[]) \
                       AS r(attempt_id,vendor_id,model_alias,vendor_revision,model_revision,pool_alias,pool_revision) \
                  JOIN vendors v ON v.id=r.vendor_id AND v.revision=r.vendor_revision",

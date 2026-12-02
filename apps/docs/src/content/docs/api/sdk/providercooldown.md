@@ -9,7 +9,7 @@ description: "Generated TypeScript declaration for ProviderCooldown"
 
 ```typescript
 export type ProviderCooldown = {
-    policy_revision: 'openrouter-auth-cooldown-v1';
+    policy_revision: 'openrouter-auth-cooldown-v1' | 'gateway-safe-cooldown-v2';
     failure_threshold: 3;
     window_seconds: 60;
     cooldown_seconds: 60;

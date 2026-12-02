@@ -49,6 +49,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1import'
   /api/v1/workspaces/{workspace}/routing:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1routing'
+  /api/v1/workspaces/{workspace}/routing/preview:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1routing~1preview'
   /api/v1/workspaces/{workspace}/routing/{slug}:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1routing~1{slug}'
   /api/v1/workspaces/{workspace}/routing/{slug}/history:
@@ -2500,6 +2502,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1routing~1{slug}~1selections'
   /v1/key:
     $ref: './generated/handler-operations.json#/paths/~1v1~1key'
+  /v1/generations:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1generations'
   /v1/generations/{id}:
     $ref: './generated/handler-operations.json#/paths/~1v1~1generations~1{id}'
   /v1/media/capabilities:

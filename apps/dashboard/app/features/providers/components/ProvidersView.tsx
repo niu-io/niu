@@ -429,6 +429,11 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <Badge variant={isReady ? 'secondary' : 'outline'}>
                         {needsKey ? uiT("API key not configured", "API 密钥未配置") : connection.enabled ? uiT("Enabled") : uiT("Disabled")}
                       </Badge>
+                      {isReady && connection.cooling_down && (
+                        <Badge variant="destructive">
+                          {uiT("Cooling down", "冷却中")}
+                        </Badge>
+                      )}
                       {isReady && activePoolCount > 1 && (
                         <Badge variant="outline">
                           {uiF("Pooled · {0} active keys", [activePoolCount])}
@@ -560,7 +565,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         {rateLimitTarget && (
           <div className="space-y-3">
             <CredentialRequestLimit withinDialog key={`${token}:${rateLimitTarget.id}`} token={token} vendorId={rateLimitTarget.id} />
-            <CredentialCooldown key={`${token}:${rateLimitTarget.id}:cooldown`} token={token} vendorId={rateLimitTarget.id} />
+            <CredentialCooldown
+              key={`${token}:${rateLimitTarget.id}:cooldown`}
+              token={token}
+              vendorId={rateLimitTarget.id}
+              onChanged={() => void reloadConnections(undefined, true)}
+            />
           </div>
         )}
         <DialogFooter>

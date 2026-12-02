@@ -16,16 +16,25 @@ async fn validate_models(
     principal: &Principal,
     pool: &WorkspaceModelPool,
 ) -> Result<(), ApiError> {
+    validate_models_for_scope(state, principal.scope(), Some(principal), pool).await
+}
+
+async fn validate_models_for_scope(
+    state: &AppState,
+    scope: niu_storage::TenantScope,
+    principal: Option<&Principal>,
+    pool: &WorkspaceModelPool,
+) -> Result<(), ApiError> {
     if pool.strategy.validate().is_err() {
         return Err(ApiError::invalid_request(
             "Use strategy version 1 priority/weight or customer-price, or version 2 Auto with declared paths, a comparable decider currency and bounded decision limits",
         ));
     }
     let aliases = pool.validate().map_err(ApiError::from_store)?;
-    let models = crate::vendors::scoped_models(state, principal.scope().organization_id).await?;
+    let models = crate::vendors::scoped_models(state, scope.organization_id).await?;
     if models.contains_key(&format!("pool/{}", pool.slug))
         || aliases.iter().any(|alias| {
-            !principal.allows_model(alias)
+            principal.is_some_and(|p| !p.allows_model(alias))
                 || !models.contains_key(alias)
                 || alias.starts_with("codex/")
         })
@@ -38,7 +47,7 @@ async fn validate_models(
         let decider_model = models.get(&decider.model).ok_or_else(|| {
             ApiError::invalid_request("The Auto decider model must be a visible workspace model")
         })?;
-        if !principal.allows_model(&decider.model)
+        if principal.is_some_and(|p| !p.allows_model(&decider.model))
             || !crate::vendors::supports_protocol(
                 decider_model,
                 &crate::guardrails::input::Protocol::Chat,
@@ -201,14 +210,14 @@ fn policy_candidates<'a>(
 fn candidate_rejection(
     candidate: &niu_storage::RoutePoolCandidate,
     model: Option<&crate::config::ModelConfig>,
-    principal: &Principal,
+    principal: Option<&Principal>,
     protocol: &crate::guardrails::input::Protocol,
     requirements: &crate::config::ModelRequirements,
 ) -> Option<&'static str> {
     if !candidate.enabled {
         return Some("candidate_disabled");
     }
-    if !principal.allows_model(&candidate.alias) {
+    if principal.is_some_and(|p| !p.allows_model(&candidate.alias)) {
         return Some("model_not_granted");
     }
     let Some(model) = model else {
@@ -1322,18 +1331,27 @@ pub async fn preview(
     let principal = authorize(&state, &headers, "pools:read").await?;
     let Json(input) =
         input.map_err(|_| ApiError::invalid_request("Provide a pool configuration to preview"))?;
+    let data = evaluate_preview(&state, principal.scope(), Some(&principal), input).await?;
+    Ok(Json(json!({"data": data})))
+}
+
+pub(super) async fn evaluate_preview(
+    state: &AppState,
+    scope: niu_storage::TenantScope,
+    principal: Option<&Principal>,
+    input: PreviewInput,
+) -> Result<Value, ApiError> {
     let (configuration, context) = match input {
         PreviewInput::Contextual(input) => (input.configuration, input.context),
         PreviewInput::Configuration(configuration) => (configuration, None),
     };
-    validate_models(&state, &principal, &configuration).await?;
+    validate_models_for_scope(state, scope, principal, &configuration).await?;
     let mut data = json!({"configuration_valid":true,"persisted":false,"live_model_verification":"not_performed","candidate_count":configuration.candidates.len(),"rule_count":configuration.rules.len(),"strategy":configuration.strategy});
     if let Some(context) = context {
-        let requirements = context.requirements(Some(principal.scope().project_id))?;
+        let requirements = context.requirements(Some(scope.project_id))?;
         let (rule, candidates, rejected) =
             policy_candidates(&configuration, &context.protocol, &requirements);
-        let models =
-            crate::vendors::scoped_models(&state, principal.scope().organization_id).await?;
+        let models = crate::vendors::scoped_models(state, scope.organization_id).await?;
         let reasons: Vec<_> = candidates
             .iter()
             .map(|candidate| {
@@ -1343,7 +1361,7 @@ pub async fn preview(
                     candidate_rejection(
                         candidate,
                         models.get(&candidate.alias),
-                        &principal,
+                        principal,
                         &context.protocol,
                         &requirements,
                     )
@@ -1404,11 +1422,8 @@ pub async fn preview(
                         .map(|(candidate, _)| (*candidate).clone())
                         .collect();
                     if !eligible_candidates.is_empty() {
-                        let prices = routing_prices::load_workspace_customer_prices(
-                            &state,
-                            principal.scope(),
-                        )
-                        .await?;
+                        let prices =
+                            routing_prices::load_workspace_customer_prices(state, scope).await?;
                         let evaluation =
                             routing_prices::evaluate(price_strategy, &prices, &eligible_candidates);
                         if let Some(alias) = &evaluation.selected_alias {
@@ -1456,8 +1471,9 @@ pub async fn preview(
                         .map(|(candidate, _)| candidate.alias.clone())
                         .collect();
                     let preview = Box::pin(crate::web::routing_auto::preview(
-                        &state,
-                        &principal,
+                        state,
+                        scope,
+                        principal,
                         auto,
                         context.protocol,
                         &requirements,
@@ -1545,7 +1561,7 @@ pub async fn preview(
         };
         data["simulation"] = json!({"protocol":context.protocol,"matched_rule":rule.map(|rule| &rule.id),"outcome":outcome,"strategy":configuration.strategy,"selection_basis":selection_basis,"selected_path":selected_path,"selected_candidate":selected_candidate,"fallback_reason":fallback_reason,"price_evaluation":price_evaluation,"decision":decision_evidence,"candidates":rows,"live_dispatch":false});
     }
-    Ok(Json(json!({"data":data})))
+    Ok(data)
 }
 
 pub(super) struct Selection {
@@ -1595,7 +1611,7 @@ pub(super) async fn select_for_request(
             candidate_rejection(
                 candidate,
                 models.get(&candidate.alias),
-                principal,
+                Some(principal),
                 &protocol,
                 requirements,
             )

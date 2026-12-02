@@ -1,4 +1,4 @@
-//! One bounded retry driver shared by supported text protocols.
+//! One bounded retry driver shared by all supported text protocols.
 use super::common::finalize_response;
 use crate::{error::ApiError, state::AppState};
 use axum::{
@@ -8,6 +8,14 @@ use axum::{
 use serde_json::Value;
 use std::{sync::atomic::Ordering, time::Duration};
 use uuid::Uuid;
+
+#[derive(Clone, Default)]
+pub(crate) struct ProtocolExtra {
+    pub(crate) messages_betas: Option<String>,
+    pub(crate) messages_interleaved_thinking: bool,
+    pub(crate) generate_content_streaming: bool,
+    pub(crate) generate_content_sse: bool,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute(
@@ -20,10 +28,40 @@ pub(crate) async fn execute(
     requirements: Option<crate::config::ModelRequirements>,
     allow_transport_retry: bool,
 ) -> Result<Response, ApiError> {
+    execute_with_extra(
+        state,
+        principal,
+        headers,
+        body,
+        public_model,
+        protocol,
+        requirements,
+        allow_transport_retry,
+        ProtocolExtra::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_with_extra(
+    state: AppState,
+    principal: niu_storage::Principal,
+    headers: HeaderMap,
+    body: Value,
+    public_model: String,
+    protocol: crate::guardrails::input::Protocol,
+    requirements: Option<crate::config::ModelRequirements>,
+    allow_transport_retry: bool,
+    extra: ProtocolExtra,
+) -> Result<Response, ApiError> {
     let retry_protocol = match protocol {
         crate::guardrails::input::Protocol::Chat => niu_storage::GatewayRetryProtocol::Chat,
         crate::guardrails::input::Protocol::Responses => {
             niu_storage::GatewayRetryProtocol::Responses
+        }
+        crate::guardrails::input::Protocol::Messages => niu_storage::GatewayRetryProtocol::Messages,
+        crate::guardrails::input::Protocol::GenerateContent => {
+            niu_storage::GatewayRetryProtocol::GenerateContent
         }
         _ => return Err(ApiError::unavailable()),
     };
@@ -51,11 +89,6 @@ pub(crate) async fn execute(
         };
         let pooled_key_count = resolved.pooled_key_count;
         let qualified = allow_transport_retry
-            && resolved.model.provider == "openrouter"
-            && resolved
-                .model
-                .endpoint_base()
-                .is_some_and(|base| base.trim_end_matches('/') == "https://openrouter.ai/api/v1")
             && resolved
                 .managed_route
                 .as_ref()
@@ -76,15 +109,20 @@ pub(crate) async fn execute(
                 )
             })
         });
+        let stream = match protocol {
+            crate::guardrails::input::Protocol::GenerateContent => extra.generate_content_streaming,
+            _ => body["stream"] == true,
+        };
         let request = ProtocolAttempt {
             public_model: &public_model,
             headers: &headers,
             body: body.clone(),
-            stream: body["stream"] == true,
+            stream,
             timeout,
             deadline,
             retry,
             resolved,
+            extra: &extra,
         };
         let outcome = match protocol {
             crate::guardrails::input::Protocol::Chat => {
@@ -92,6 +130,15 @@ pub(crate) async fn execute(
             }
             crate::guardrails::input::Protocol::Responses => {
                 super::responses::execute_responses_attempt(&state, &principal, request).await
+            }
+            crate::guardrails::input::Protocol::Messages => {
+                super::messages::execute_messages_attempt(&state, &principal, request).await
+            }
+            crate::guardrails::input::Protocol::GenerateContent => {
+                super::generate_content::execute_generate_content_attempt(
+                    &state, &principal, request,
+                )
+                .await
             }
             _ => return Err(ApiError::unavailable()),
         };
@@ -125,15 +172,36 @@ pub(crate) async fn execute(
         let operation = dispatch.operation;
         let attempt = dispatch.attempt;
         let response = finalize_response(&state, dispatch, result).await;
-        // Only an immediate qualified rejection is eligible. A returned stream
-        // (including any later SSE/transport failure) never reaches this branch.
-        let rejected = response
+        // Only an immediate confirmed pre-execution rejection is eligible. A
+        // returned stream (including any later SSE/transport failure) never
+        // reaches this branch.
+        let failure = response
             .extensions()
             .get::<niu_storage::RequestFailure>()
-            .is_some_and(|failure| {
-                failure.kind == niu_storage::RequestFailureKind::UpstreamHttpError
-                    && failure.upstream_http_status == Some(401)
-            });
+            .copied();
+        if let (Some(vendor_id), Some(retry_after)) = (
+            vendor,
+            response
+                .extensions()
+                .get::<crate::error::UpstreamRetryAfterSeconds>()
+                .copied(),
+        ) && failure.is_some_and(|f| {
+            f.kind == niu_storage::RequestFailureKind::UpstreamHttpError
+                && matches!(f.upstream_http_status, Some(429 | 503 | 529))
+        }) {
+            let _ = state
+                .store
+                .record_vendor_retry_after_cooldown(vendor_id, i64::from(retry_after.0))
+                .await;
+        }
+        let rejected = failure.is_some_and(|failure| {
+            (failure.kind == niu_storage::RequestFailureKind::UpstreamHttpError
+                && matches!(
+                    failure.upstream_http_status,
+                    Some(401 | 429 | 502 | 503 | 529)
+                ))
+                || failure.kind == niu_storage::RequestFailureKind::UpstreamConnectionError
+        });
         if !qualified || continuation.is_some() || !rejected {
             return Ok(response);
         }
@@ -158,4 +226,5 @@ pub(super) struct ProtocolAttempt<'a> {
     pub(super) deadline: std::time::Instant,
     pub(super) retry: Option<(Uuid, niu_storage::GatewayRetryAdmission)>,
     pub(super) resolved: crate::vendors::ResolvedModel,
+    pub(super) extra: &'a ProtocolExtra,
 }

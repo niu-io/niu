@@ -7223,7 +7223,7 @@ HTTP 409: The operator membership is already linked to a different account ident
 
 `GET /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Fixed policy: three new canonical OpenRouter text authentication rejections with pinned nonexecution qualification within 60 seconds pause new selection for 60 seconds. Further qualifying in-flight failures may extend the deadline; unknown execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish. Does not cancel pinned requests or saved video recovery. No historical failures are backfilled. This read performs no upstream request.
+Platform administration only. Generalized passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/429/502/503/529 or connection error) across managed text routes within 60 seconds pause new selection for 60 seconds; upstream HTTP 429/503/529 responses with an integer Retry-After header may immediately apply a bounded 5-300 second cooldown. Uncertain execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish, or platform administrators can clear an active cooldown immediately via DELETE.
 
 Implementation: `implemented`. Operation: `getVendorCooldown`.
 
@@ -7278,7 +7278,10 @@ Content type: `application/json`.
       "properties": {
         "policy_revision": {
           "type": "string",
-          "const": "openrouter-auth-cooldown-v1"
+          "enum": [
+            "openrouter-auth-cooldown-v1",
+            "gateway-safe-cooldown-v2"
+          ]
         },
         "failure_threshold": {
           "type": "integer",
@@ -7306,6 +7309,110 @@ Content type: `application/json`.
           "type": "integer",
           "minimum": 0,
           "description": "New qualifying failures recorded in the current rolling window, not total upstream failures."
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Invalid administrative credential.
+
+HTTP 403: Platform permission required.
+
+HTTP 404: Credential not found.
+
+HTTP 503: Storage unavailable.
+
+## Clear credential safe-failure cooldown
+
+`DELETE /api/v1/admin/providers/connections/{vendor}/cooldown`
+
+Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.
+
+Implementation: `implemented`. Operation: `clearVendorCooldown`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`vendor` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Updated cooldown state after clearing.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_revision",
+        "failure_threshold",
+        "window_seconds",
+        "cooldown_seconds",
+        "active",
+        "cooldown_until",
+        "qualifying_failures"
+      ],
+      "properties": {
+        "policy_revision": {
+          "type": "string",
+          "enum": [
+            "openrouter-auth-cooldown-v1",
+            "gateway-safe-cooldown-v2"
+          ]
+        },
+        "failure_threshold": {
+          "type": "integer",
+          "const": 3
+        },
+        "window_seconds": {
+          "type": "integer",
+          "const": 60
+        },
+        "cooldown_seconds": {
+          "type": "integer",
+          "const": 60
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "cooldown_until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "qualifying_failures": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
@@ -42844,11 +42951,131 @@ HTTP 401: Authentication required.
 
 HTTP 404: Organization missing or outside authorized scope.
 
+## List recent generation telemetry and customer charges in the workspace
+
+`GET /v1/generations`
+
+Returns recent generation attempts in the authenticated API key's workspace with token usage, latency timings, execution status, failure diagnostics, and customer-facing charges. Supports bounded pagination and filtering by model, execution status, or operation_id (for retry chains). Never exposes Provider purchase costs, margins, or credentials.
+
+Implementation: `implemented`. Operation: `listGenerations`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 50,
+  "default": 20
+}
+```
+
+`after` (query, optional)
+
+Attempt UUID cursor returned in next_after.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`model` (query, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 200
+}
+```
+
+`status` (query, optional)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "confirmed_completed",
+    "confirmed_not_executed",
+    "may_have_executed"
+  ]
+}
+```
+
+`operation_id` (query, optional)
+
+Filter by Niu operation UUID to inspect all attempts in a retry chain.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Recent workspace generations.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data",
+    "has_more",
+    "next_after"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "next_after": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid query parameter.
+
+HTTP 401: Missing, revoked, expired or invalid key.
+
 ## Get generation usage, latency, and customer charge by ID
 
 `GET /v1/generations/{id}`
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or internal correlation UUIDs.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 Implementation: `implemented`. Operation: `getGeneration`.
 
@@ -42895,6 +43122,7 @@ Content type: `application/json`.
       "type": "object",
       "required": [
         "id",
+        "operation_id",
         "model",
         "request_kind",
         "created_at",
@@ -42907,6 +43135,16 @@ Content type: `application/json`.
         "id": {
           "type": "string",
           "format": "uuid"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "type": "string"
@@ -46783,6 +47021,84 @@ HTTP 403: Required delegated capability is absent
 HTTP 404: Scoped pool not found
 
 HTTP 409: Expected revision conflict
+
+## Review: Preview a workspace routing policy without dispatch
+
+`POST /api/v1/workspaces/{workspace}/routing/preview`
+
+Read-only workspace review under a current member session with Read permission (including Viewer); an installation administrator can also preview explicitly scoped policies. Simulates rule matching, declared-protocol/capability filters, strategy selection, and candidate eligibility without saving or dispatching inference.
+
+Implementation: `implemented`. Operation: `previewWorkspaceReviewPool`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "oneOf": [
+    {
+      "$ref": "#/components/schemas/WorkspacePoolPreviewRequest"
+    },
+    {
+      "$ref": "#/components/schemas/WorkspaceModelPool"
+    }
+  ]
+}
+```
+
+### Responses
+
+HTTP 200: Preview simulation result; no-store.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid policy or context
+
+HTTP 401: Missing, expired or revoked credential
+
+HTTP 403: Insufficient workspace permission
+
+HTTP 404: Scoped workspace not found
 
 ## Review: List workspace event subscriptions
 
@@ -54565,6 +54881,20 @@ Local `#/components/schemas/…` references resolve to these definitions.
     },
     "has_credential": {
       "type": "boolean"
+    },
+    "cooling_down": {
+      "type": "boolean",
+      "readOnly": true,
+      "description": "Whether this credential is currently paused by the passive safe-failure circuit breaker."
+    },
+    "cooldown_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true,
+      "description": "Timestamp when the active credential cooldown expires, or null when not cooling down."
     },
     "owner_funded": {
       "type": "boolean",

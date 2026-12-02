@@ -92,9 +92,10 @@ const requestSorts = [
 const tokenMetrics = [['total', 'Token usage'], ['input', 'Input tokens'], ['output', 'Output tokens'], ['cached', 'Cached input'], ['reasoning', 'Reasoning']] as const;
 const latencyMetrics = [['average', 'Average latency'], ['p50', 'P50 latency'], ['p95', 'P95 latency'], ['p99', 'P99 latency']] as const;
 const requestColumns = [
-  ['time', 'Time'], ['status', 'Status'], ['latency', 'Duration'],
+  ['time', 'Time'], ['status', 'Status'], ['latency', 'Duration'], ['ttft', 'TTFT'], ['speed', 'Speed'],
   ['input', 'Input tokens'], ['output', 'Output tokens'], ['charge', 'Customer charge'], ['key', 'API key'],
 ] as const;
+const defaultDesktopColumns: RequestColumn[] = ['time', 'status', 'latency', 'input', 'output', 'charge', 'key'];
 type RequestColumn = typeof requestColumns[number][0];
 
 async function get<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
@@ -110,6 +111,26 @@ function formatActivityDuration(duration: number | null) {
 function requestLatency(request: GatewayRequest) {
   const duration = request.timing ? (request.timing.complete ? request.timing.total_ms : null) : request.duration_ms;
   return formatActivityDuration(duration);
+}
+
+function requestTtft(request: GatewayRequest) {
+  const firstOutput = request.timing?.first_output_ms;
+  if (firstOutput == null || !Number.isFinite(firstOutput)) return '—';
+  return formatActivityDuration(firstOutput);
+}
+
+function requestSpeed(request: GatewayRequest) {
+  if (!request.timing?.complete || request.completion_tokens == null) return '—';
+  const tokens = Number(request.completion_tokens);
+  if (!Number.isFinite(tokens) || tokens <= 0) return '—';
+  const generationMs =
+    request.timing.first_output_ms != null && request.timing.total_ms > request.timing.first_output_ms
+      ? request.timing.total_ms - request.timing.first_output_ms
+      : request.timing.total_ms;
+  if (!Number.isFinite(generationMs) || generationMs <= 0) return '—';
+  const tps = tokens / (generationMs / 1000);
+  if (!Number.isFinite(tps) || tps <= 0) return '—';
+  return `${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} ${translateUI('tok/s')}`;
 }
 
 function requestDurationLabel(request: GatewayRequest) {
@@ -409,7 +430,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     if (query.toString() !== searchParams.toString()) setSearchParams(query, { replace: true });
   }
   const columnParameter = searchParams.get('columns');
-  const defaultColumns: RequestColumn[] = isMobile ? ['status'] : narrowRequestTable ? ['time', 'status', 'charge'] : requestColumns.map(([column]) => column);
+  const defaultColumns: RequestColumn[] = isMobile ? ['status'] : narrowRequestTable ? ['time', 'status', 'charge'] : defaultDesktopColumns;
   const shownColumns = new Set<RequestColumn>(compact ? (isMobile ? ['status'] : ['time', 'status', 'latency']) : columnParameter === null ? defaultColumns : requestColumns.filter(([column]) => columnParameter.split(',').includes(column)).map(([column]) => column));
   function toggleColumn(column: RequestColumn, checked: boolean) {
     const next = new Set(shownColumns);
@@ -738,7 +759,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
 
   function failureNextStep(failure: { kind: string; upstream_http_status?: number | null }): string {
     if (failure.kind === 'upstream_http_error' && failure.upstream_http_status === 429) {
-      return uiT("The Provider returned HTTP 429. Review the Provider response and current routing before retrying; Niu does not retry automatically.");
+      return uiT("The Provider returned HTTP 429. When multiple keys or fallback routes are configured, Niu fails over automatically; otherwise wait for the Provider rate limit to clear before retrying.", "Provider 返回 HTTP 429。配置了多密钥或备用路由时，Niu 会自动故障切换；否则请等待 Provider 限流解除后重试。");
     }
     if (failure.kind === 'upstream_account_restricted' || failure.kind === 'upstream_region_unavailable') {
       return uiT("The Provider account or region does not allow this service. Contact the Provider before retrying.");
@@ -887,7 +908,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
         {loading && requests.length === 0 && <TableSkeleton columns={compact ? 4 : 7} rows={compact ? 4 : 6} label={uiT("Loading requests…")} />}
         {!loading && !error && visibleRequests.length === 0 && (requests.length === 0 && showFirstUse ? emptyState : <Empty className="gateway-task-empty"><EmptyHeader><EmptyMedia variant="icon"><Activity aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={3}>{needle ? uiT("No matching requests") : inactiveKey ? uiT("No requests recorded for this key") : hasActivityFilters ? uiT("No matching requests") : uiT("No requests yet")}</EmptyTitle><EmptyDescription>{needle ? uiT("Adjust or clear the search to see more requests.") : inactiveKey ? uiT("This key is revoked or expired, so it cannot start new requests. Requests appear here only if it was used while active.") : hasActivityFilters ? uiT("Adjust or clear the filters to see more activity.") : firstRequestDescription}</EmptyDescription></EmptyHeader>{(Boolean(needle) || hasActivityFilters || !compact) && <EmptyContent className="flex-row flex-wrap justify-center gap-2">{needle ? <Button type="button" variant="outline" onClick={() => {setQuickFilter(''); setRequestSearch(''); requestSearchInput.current?.focus();}}>{uiT("Clear search")}</Button> : hasActivityFilters ? <Button type="button" variant="outline" onClick={() => setFilters({ from: '', to: '', model: '', keyId: preferredKeyId ?? '', status: '' })}>{uiT("Clear filters")}</Button> : firstRequestAction}</EmptyContent>}</Empty>)}
         {visibleRequests.length > 0 && <div ref={setRequestTableNode} className="gateway-request-table-wrap"><ShadcnTable className={`gateway-request-table${compact ? ` is-compact${isMobile ? ' is-mobile-summary' : ''}` : ` has-column-controls${columnParameter === null ? ' has-default-columns' : ''}${isMobile && shownColumns.has('status') && [...shownColumns].every(column => column === 'status' || column === 'charge') ? ' is-mobile-diagnosis' : ''}`}`}><TableHeader><TableRow>{shownColumns.has('time') && <TableHead>{uiT("Time")}</TableHead>}<TableHead>{uiT("Model")}</TableHead>{requestColumns.filter(([name]) => name !== 'time' && shownColumns.has(name)).map(([name, label]) => <TableHead key={name} className={`request-column-${name}`}>{uiT(label)}</TableHead>)}{!compact && <TableHead className="request-column-controls"><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={uiT("Table settings")} title={uiT("Table settings")}><Settings2 size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-52"><DropdownMenuLabel>{uiT("Columns")}</DropdownMenuLabel><DropdownMenuCheckboxItem checked disabled>{uiT("Model")}</DropdownMenuCheckboxItem>{requestColumns.map(([name, label]) => <DropdownMenuCheckboxItem key={name} checked={shownColumns.has(name)} onCheckedChange={checked => toggleColumn(name, checked)} onSelect={event => event.preventDefault()}>{uiT(label)}</DropdownMenuCheckboxItem>)}<DropdownMenuSeparator /><DropdownMenuItem disabled={columnParameter === null} onSelect={resetColumns}>{uiT("Reset columns")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableHead>}</TableRow></TableHeader><TableBody>{visibleRequests.map(item => <TableRow id={`gateway-attempt-${item.attempt_id}`} aria-label={`${item.model.split('/').slice(-1)[0]} · ${timestamp(item.created_at)} · ${requestStatus(item)}`} tabIndex={0} onClick={event => openRequest(item.attempt_id, event.currentTarget)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openRequest(item.attempt_id, event.currentTarget); } }} key={item.attempt_id}>
-          {shownColumns.has('time') && <TableCell className="request-column-time">{timestamp(item.created_at)}</TableCell>}<TableHead scope="row"><Button variant="link" className="h-auto p-0 text-left font-medium gap-2 max-w-full whitespace-nowrap" onClick={event => { event.stopPropagation(); openRequest(item.attempt_id, event.currentTarget); }}><ProviderLogo provider={modelIdentity({ id: item.model })} size="small" />{catalogTitle(item.model)}{catalogTitle(item.model) !== item.model.split('/').slice(-1)[0] && <span className="sr-only"> {item.model.split('/').slice(-1)[0]}</span>}</Button>{isMobile && !shownColumns.has('time') && <small className="request-summary-time">{timestamp(item.created_at)}</small>}</TableHead>{shownColumns.has('status') && <TableCell className="request-column-status"><span className={`gateway-table-status ${(['blocked', 'indeterminate'].includes(item.output_guardrail_outcome ?? '') || (item.timing?.http_status ?? 0) >= 400) ? 'is-failed' : item.execution === 'confirmed_completed' ? 'is-complete' : item.execution === 'confirmed_not_executed' ? 'is-failed' : 'is-pending'}`}>{requestStatus(item)}</span></TableCell>}{shownColumns.has('latency') && <TableCell className="request-column-latency">{requestLatency(item)}<span className="sr-only">{requestDurationLabel(item)}</span></TableCell>}{shownColumns.has('input') && <TableCell className="request-column-input">{item.prompt_tokens == null ? uiT("Unknown") : BigInt(item.prompt_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('output') && <TableCell className="request-column-output">{item.completion_tokens == null ? uiT("Unknown") : BigInt(item.completion_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('charge') && <TableCell className="request-column-charge">{requestCharge(item)}</TableCell>}{shownColumns.has('key') && <TableCell className="request-column-key">{item.key_name ?? uiT("Unknown")}</TableCell>}{!compact && <TableCell />}
+          {shownColumns.has('time') && <TableCell className="request-column-time">{timestamp(item.created_at)}</TableCell>}<TableHead scope="row"><Button variant="link" className="h-auto p-0 text-left font-medium gap-2 max-w-full whitespace-nowrap" onClick={event => { event.stopPropagation(); openRequest(item.attempt_id, event.currentTarget); }}><ProviderLogo provider={modelIdentity({ id: item.model })} size="small" />{catalogTitle(item.model)}{catalogTitle(item.model) !== item.model.split('/').slice(-1)[0] && <span className="sr-only"> {item.model.split('/').slice(-1)[0]}</span>}</Button>{isMobile && !shownColumns.has('time') && <small className="request-summary-time">{timestamp(item.created_at)}</small>}</TableHead>{shownColumns.has('status') && <TableCell className="request-column-status"><span className={`gateway-table-status ${(['blocked', 'indeterminate'].includes(item.output_guardrail_outcome ?? '') || (item.timing?.http_status ?? 0) >= 400) ? 'is-failed' : item.execution === 'confirmed_completed' ? 'is-complete' : item.execution === 'confirmed_not_executed' ? 'is-failed' : 'is-pending'}`}>{requestStatus(item)}</span></TableCell>}{shownColumns.has('latency') && <TableCell className="request-column-latency">{requestLatency(item)}<span className="sr-only">{requestDurationLabel(item)}</span></TableCell>}{shownColumns.has('ttft') && <TableCell className="request-column-ttft tabular-nums">{requestTtft(item)}</TableCell>}{shownColumns.has('speed') && <TableCell className="request-column-speed tabular-nums">{requestSpeed(item)}</TableCell>}{shownColumns.has('input') && <TableCell className="request-column-input">{item.prompt_tokens == null ? uiT("Unknown") : BigInt(item.prompt_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('output') && <TableCell className="request-column-output">{item.completion_tokens == null ? uiT("Unknown") : BigInt(item.completion_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('charge') && <TableCell className="request-column-charge">{requestCharge(item)}</TableCell>}{shownColumns.has('key') && <TableCell className="request-column-key">{item.key_name ?? uiT("Unknown")}</TableCell>}{!compact && <TableCell />}
         </TableRow>)}</TableBody></ShadcnTable></div>}
         {!compact && !loading && nextCursor && <div className="gateway-task-history"><Button type="button" variant="outline" disabled={loadingOlder || loading || quickFilter.trim() !== requestSearch} onClick={() => void loadOlder()}>{loadingOlder ? uiT("Loading older requests…") : uiT("Load older requests")}</Button></div>}
 

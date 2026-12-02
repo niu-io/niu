@@ -7,6 +7,7 @@ import {
   IconDots,
   IconEdit,
   IconHistory,
+  IconPlayerPlay,
   IconPlus,
   IconRoute,
   IconTrash,
@@ -62,6 +63,7 @@ import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoade
 import ModelPicker from '../agent-review/ModelPicker';
 import { CopyAgentPrompt, agentHandoffPrompt, formatModelAlias, formatModelName, ReviewEmptyState, ReviewPageShell, safeText, stamp } from '../agent-review/shared';
 import { buildPoolStrategy, PoolStrategyFields, poolStrategyErrorMessage, PoolStrategySummary, strategyDraftFrom, type PoolStrategyDraft } from './strategy';
+import RoutingPreviewDialog from './RoutingPreviewDialog';
 
 function poolSlugFromName(name: string) {
   if (!name.trim()) return '';
@@ -332,6 +334,8 @@ function RoutingView({
     () => (slug ? null : initialListCached?.next_after) ?? null,
   );
   const historyOpener = useRef<HTMLButtonElement | null>(null);
+  const previewTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [inspectedRevision, setInspectedRevision] =
     useState<WorkspaceModelPool | null>(null);
   const [historyBefore, setHistoryBefore] = useState<number | null>(
@@ -954,6 +958,17 @@ function RoutingView({
         <>
           {!slug && rows.length > 0 && <CopyAgentPrompt size="sm" prompt={agentHandoffPrompt(routeWorkspace, 'configure model routing for my task; inspect existing grants, costs, and evaluation evidence, explain tradeoffs, then verify the saved strategy')} onError={setError} />}
           {!slug && rows.length > 0 && renderManualSetup('sm')}
+          {slug && detail.pool && (
+            <Button
+              ref={previewTriggerRef}
+              variant="outline"
+              size="sm"
+              onClick={() => setPreviewOpen(true)}
+            >
+              <IconPlayerPlay size={15} aria-hidden="true" />
+              {t('Test routing', '测试路由')}
+            </Button>
+          )}
           {slug && detail.pool && canWrite && (
             <>
               <Button
@@ -1907,6 +1922,16 @@ function RoutingView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {slug && detail.pool && (
+        <RoutingPreviewDialog
+          open={previewOpen}
+          onOpenChange={setPreviewOpen}
+          triggerRef={previewTriggerRef}
+          client={client}
+          workspace={workspace}
+          pool={detail.pool}
+        />
+      )}
     </ReviewPageShell>
   );
 }

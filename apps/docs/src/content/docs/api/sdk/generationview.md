@@ -10,6 +10,8 @@ description: "Generated TypeScript declaration for GenerationView"
 ```typescript
 export type GenerationView = {
     id: string;
+    operation_id?: string;
+    task_id?: string | null;
     model: string;
     provider_model: string | null;
     request_kind: 'video' | 'inference';
