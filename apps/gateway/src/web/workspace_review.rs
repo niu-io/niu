@@ -633,6 +633,94 @@ pub async fn pool_selections(
         json!({"data":state.store.workspace_pool_selections(scope,&name).await.map_err(ApiError::from_store)?}),
     ))
 }
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/routing/preview",
+///   "method": "post",
+///   "operation": {
+///     "x-niu-implementation": "implemented",
+///     "operationId": "previewWorkspaceReviewPool",
+///     "summary": "Review: Preview a workspace routing policy without dispatch",
+///     "description": "Read-only workspace review under a current member session with Read permission (including Viewer); an installation administrator can also preview explicitly scoped policies. Simulates rule matching, declared-protocol/capability filters, strategy selection, and candidate eligibility without saving or dispatching inference.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "oneOf": [
+///               {
+///                 "$ref": "#/components/schemas/WorkspacePoolPreviewRequest"
+///               },
+///               {
+///                 "$ref": "#/components/schemas/WorkspaceModelPool"
+///               }
+///             ]
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Preview simulation result; no-store.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object"
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid policy or context"
+///       },
+///       "401": {
+///         "description": "Missing, expired or revoked credential"
+///       },
+///       "403": {
+///         "description": "Insufficient workspace permission"
+///       },
+///       "404": {
+///         "description": "Scoped workspace not found"
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn preview_pool(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(workspace): Path<Uuid>,
+    input: Result<Json<super::workspace_pools::PreviewInput>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = scope(&state, &headers, workspace).await?;
+    let Json(input) =
+        input.map_err(|_| ApiError::invalid_request("Provide a pool configuration to preview"))?;
+    let data = super::workspace_pools::evaluate_preview(&state, scope, None, input).await?;
+    Ok(Json(json!({"data": data})))
+}
 /// ```openapi
 /// {
 ///   "path": "/api/v1/workspaces/{workspace}/events",
@@ -1455,6 +1543,46 @@ pub async fn run(
 ///                 "shared_operations": {
 ///                   "type": "integer"
 ///                 },
+///                 "changed_verdicts": {
+///                   "type": "array",
+///                   "items": {
+///                     "type": "object",
+///                     "properties": {
+///                       "sample": {
+///                         "type": "string"
+///                       },
+///                       "baseline": {
+///                         "type": "string",
+///                         "enum": [
+///                           "accepted",
+///                           "rejected",
+///                           "unknown"
+///                         ]
+///                       },
+///                       "current": {
+///                         "type": "string",
+///                         "enum": [
+///                           "accepted",
+///                           "rejected",
+///                           "unknown"
+///                         ]
+///                       },
+///                       "baseline_attempt": {
+///                         "type": "string"
+///                       },
+///                       "current_attempt": {
+///                         "type": "string"
+///                       }
+///                     },
+///                     "required": [
+///                       "sample",
+///                       "baseline",
+///                       "current",
+///                       "baseline_attempt",
+///                       "current_attempt"
+///                     ]
+///                   }
+///                 },
 ///                 "left_unmatched_samples": {
 ///                   "type": "integer"
 ///                 },
@@ -1476,6 +1604,7 @@ pub async fn run(
 ///                 "quality_comparable",
 ///                 "matched_verified_samples",
 ///                 "shared_operations",
+///                 "changed_verdicts",
 ///                 "left_unmatched_samples",
 ///                 "right_unmatched_samples",
 ///                 "left_summary",

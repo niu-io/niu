@@ -250,10 +250,15 @@ it('does not require commercial authorization for administrator-managed internal
 it('uses backend connection instructions rather than a bundled endpoint list', async () => {
   vi.mocked(request).mockImplementation(async (_token,path) => ({data:path.endsWith('/presets') ? [{id:'deepseek',name:'DeepSeek',protocol:'openai',api_base:'https://api.deepseek.com/v1',website:'https://platform.deepseek.com/api_keys',price_support:'official_catalog_unqualified',price_source:'https://api-docs.deepseek.com/quick_start/pricing/'}] : []}));
   render(<MemoryRouter><ProviderList/></MemoryRouter>);
-  const user=userEvent.setup();await user.click(await screen.findByRole('button',{name:'Connect DeepSeek'}));
+  const user = userEvent.setup();
+  const connect = await screen.findByRole('button', { name: 'Connect DeepSeek' });
+  connect.focus();
+  await user.keyboard('{Enter}');
   await user.click(screen.getByText('Connection settings'));
   expect((screen.getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com/v1');
   expect(screen.queryByRole('button',{name:'Connect OpenRouter'})).toBeNull();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(document.activeElement).toBe(connect));
 });
 
 it('presents Provider identity and actions without exposing preset endpoints in the directory', async () => {
@@ -269,13 +274,22 @@ it('presents Provider identity and actions without exposing preset endpoints in 
 });
 
 it('shows configured Providers once and excludes them from available presets', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) => ({ data: path.endsWith('/presets')
-    ? [
+  let releaseDirectory!: () => void;
+  const directory = new Promise<void>(resolve => { releaseDirectory = resolve; });
+  vi.mocked(request).mockImplementation(async (_token, path) => {
+    if (!path.endsWith('/presets')) {
+      await directory;
+      return { data: [{ id: 'prov-or', slug: 'openrouter', name: 'OpenRouter', members: 0, api_keys: 1, internal_api_keys: 1, internal_model_routes: 12 }] };
+    }
+    return { data: [
         { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', api_base: 'https://openrouter.ai/api/v1', website: 'https://openrouter.ai/keys' },
         { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', api_base: 'https://api.deepseek.com/v1', website: 'https://platform.deepseek.com/api_keys' },
-      ]
-    : [{ id: 'prov-or', slug: 'openrouter', name: 'OpenRouter', members: 0, api_keys: 1, internal_api_keys: 1, internal_model_routes: 12 }] }));
+      ] };
+  });
   render(<MemoryRouter><ProviderList /></MemoryRouter>);
+  await waitFor(() => expect(request).toHaveBeenCalledWith(expect.anything(), '/api/v1/admin/providers/presets', 'GET', undefined, expect.anything()));
+  expect(screen.queryByRole('button', { name: 'Connect OpenRouter' })).toBeNull();
+  releaseDirectory();
   const availableList = await screen.findByRole('list', { name: 'Available Providers' });
   expect(within(availableList).queryByText('OpenRouter')).toBeNull();
   const openLink = screen.getByRole('link', { name: 'OpenRouter', exact: true });

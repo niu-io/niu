@@ -7,12 +7,16 @@ use uuid::Uuid;
 pub enum GatewayRetryProtocol {
     Chat,
     Responses,
+    Messages,
+    GenerateContent,
 }
 impl GatewayRetryProtocol {
     fn revision(self) -> &'static str {
         match self {
-            Self::Chat => "openrouter-chat-auth-rejection-v1",
-            Self::Responses => "openrouter-responses-auth-rejection-v1",
+            Self::Chat => "gateway-chat-failover-v2",
+            Self::Responses => "gateway-responses-failover-v2",
+            Self::Messages => "gateway-messages-failover-v2",
+            Self::GenerateContent => "gateway-content-failover-v2",
         }
     }
 }
@@ -105,12 +109,7 @@ impl Store {
                     }
                     None => false,
                 };
-                if admission.dispatch_provider != "openrouter"
-                    || admission.api_base.as_deref().is_none_or(|base| {
-                        base.trim_end_matches('/') != "https://openrouter.ai/api/v1"
-                    })
-                    || !has_retry_alternative
-                {
+                if !has_retry_alternative {
                     return Err(StoreError::Conflict);
                 }
                 sqlx::query("INSERT INTO gateway_retry_policies(operation_id,key_id,policy_revision,maximum_attempts,deadline) VALUES($1,$2,$4,2,clock_timestamp()+$3::bigint*interval '1 millisecond')")

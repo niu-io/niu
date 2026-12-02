@@ -1574,6 +1574,17 @@ it('uses the server reference in a newly saved Chat history link without reloadi
   expect(link.getAttribute('href')).toBe('/generations/chat-2048');
 });
 
+it('keeps a reloaded model trial on its matching empty draft when chat history exists', async () => {
+  const base = '/api/v1/workspaces/workspace-a/chats';
+  serverChats.set(`${base}/latest`, { id: 'latest', reference: 'chat-1002', prompt: 'Earlier conversation', createdAt: 200, results: [{ model: 'fast', content: 'Earlier answer', phase: 'complete', elapsedMs: 10, error: null }] });
+  serverDrafts.set(`${base}/draft`, { revision: 1, payload: { sessionId: null, prompt: '', models: ['strong'], attachments: [], settings: { systemPrompt: '', maxTokens: 512, temperature: 0.7, logPayloads: true } } });
+  stubFetch(vi.fn(async () => jsonResponse({ data: [] })));
+  render(<SidebarProvider><MemoryRouter initialEntries={['/generations?model=strong']}><PlaygroundView token="admin-session" models={['fast', 'strong']} initialScope={scope} /></MemoryRouter></SidebarProvider>);
+  await screen.findByRole('link', { name: 'Earlier conversation' });
+  expect(screen.queryByRole('heading', { name: 'Earlier conversation' })).toBeNull();
+  expect(screen.queryByText('Earlier answer')).toBeNull();
+});
+
 it('restores the latest or selected conversation without flickering the sidebar highlight when returning to Generations', async () => {
   const base='/api/v1/workspaces/workspace-a';
   serverChats.set(`${base}/chats/latest`,{id:'latest',reference:'chat-1002',prompt:'Latest conversation',createdAt:200,results:[{model:'fast',content:'Latest answer',phase:'complete',elapsedMs:10,error:null}]});

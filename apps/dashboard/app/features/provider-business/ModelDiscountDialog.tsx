@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
+import { IconExternalLink, IconSparkles } from '@tabler/icons-react';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -7,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { amountFromNanos } from '@/lib/money';
+import type { MatchedOfficialReferencePrice } from './official-reference-prices';
 import {
   applyDiscountNanos,
   formatDiscountBadge,
@@ -22,10 +24,14 @@ export type SingleModelPricingSubmit = {
   standardInputNanos: string;
   standardOutputNanos: string;
   standardCachedInputNanos: string | null;
+  standardCacheWriteNanos?: string | null;
+  standardReasoningOutputNanos?: string | null;
   discountPercent: number;
   purchaseInputNanos: string;
   purchaseOutputNanos: string;
   purchaseCachedInputNanos: string | null;
+  purchaseCacheWriteNanos?: string | null;
+  purchaseReasoningOutputNanos?: string | null;
   updateCustomerPrice: boolean;
 };
 
@@ -36,9 +42,12 @@ export function ModelDiscountDialog({
   upstreamModel,
   currency,
   upstreamHint,
+  officialReference,
   initialStandardInputNanos,
   initialStandardOutputNanos,
   initialStandardCachedNanos,
+  initialStandardCacheWriteNanos,
+  initialStandardReasoningNanos,
   initialDiscountPercent,
   hasExistingCustomerPrice,
   enabling,
@@ -53,9 +62,12 @@ export function ModelDiscountDialog({
   upstreamModel?: string;
   currency: string;
   upstreamHint?: UpstreamStandardPrice | null;
+  officialReference?: MatchedOfficialReferencePrice | null;
   initialStandardInputNanos?: string | null;
   initialStandardOutputNanos?: string | null;
   initialStandardCachedNanos?: string | null;
+  initialStandardCacheWriteNanos?: string | null;
+  initialStandardReasoningNanos?: string | null;
   initialDiscountPercent?: number | null;
   hasExistingCustomerPrice: boolean;
   enabling: boolean;
@@ -64,7 +76,7 @@ export function ModelDiscountDialog({
   onClose: () => void;
   onSubmit: (payload: SingleModelPricingSubmit) => Promise<void>;
 }) {
-  const { t: uiT, locale } = useUILocale();
+  const { t: uiT, format: uiF, locale } = useUILocale();
   const isZh = locale === 'zh-CN';
   const openerRef = useRef<HTMLElement | null>(document.activeElement instanceof HTMLElement ? document.activeElement : null);
 
@@ -77,6 +89,12 @@ export function ModelDiscountDialog({
   const [standardCached, setStandardCached] = useState(() =>
     initialStandardCachedNanos ? amountFromNanos(initialStandardCachedNanos) : '',
   );
+  const [standardCacheWrite, setStandardCacheWrite] = useState(() =>
+    initialStandardCacheWriteNanos ? amountFromNanos(initialStandardCacheWriteNanos) : '',
+  );
+  const [standardReasoning, setStandardReasoning] = useState(() =>
+    initialStandardReasoningNanos ? amountFromNanos(initialStandardReasoningNanos) : '',
+  );
   const [discountInput, setDiscountInput] = useState(() =>
     initialDiscountPercent != null && Math.abs(initialDiscountPercent - 100) >= 0.05
       ? String(initialDiscountPercent)
@@ -88,12 +106,32 @@ export function ModelDiscountDialog({
   const inputNanos = parsePer1MAmountToNanos(standardInput);
   const outputNanos = parsePer1MAmountToNanos(standardOutput);
   const cachedNanos = standardCached.trim() ? parsePer1MAmountToNanos(standardCached) : null;
+  const cacheWriteNanos = standardCacheWrite.trim() ? parsePer1MAmountToNanos(standardCacheWrite) : null;
+  const reasoningNanos = standardReasoning.trim() ? parsePer1MAmountToNanos(standardReasoning) : null;
   const discountPercent = parseDiscountPercent(discountInput);
 
-  const previewValid = inputNanos !== null && outputNanos !== null && discountPercent !== null && (standardCached.trim() === '' || cachedNanos !== null);
+  const previewValid =
+    inputNanos !== null &&
+    outputNanos !== null &&
+    discountPercent !== null &&
+    (standardCached.trim() === '' || cachedNanos !== null) &&
+    (standardCacheWrite.trim() === '' || cacheWriteNanos !== null) &&
+    (standardReasoning.trim() === '' || reasoningNanos !== null);
   const purchaseInput = inputNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(inputNanos, discountPercent) : null;
   const purchaseOutput = outputNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(outputNanos, discountPercent) : null;
   const purchaseCached = cachedNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(cachedNanos, discountPercent) : null;
+  const purchaseCacheWrite = cacheWriteNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(cacheWriteNanos, discountPercent) : null;
+  const purchaseReasoning = reasoningNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(reasoningNanos, discountPercent) : null;
+
+  function applyOfficialReference() {
+    if (!officialReference) return;
+    setStandardInput(officialReference.input);
+    setStandardOutput(officialReference.output);
+    setStandardCached(officialReference.cachedInput ?? '');
+    setStandardCacheWrite(officialReference.cacheWriteInput ?? '');
+    setStandardReasoning(officialReference.reasoningOutput ?? '');
+    setValidationError('');
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -111,6 +149,14 @@ export function ModelDiscountDialog({
       setValidationError(uiT('Enter a valid cached input price or leave it blank.', '请填写有效的缓存读取价格，或留空。'));
       return;
     }
+    if (standardCacheWrite.trim() !== '' && cacheWriteNanos === null) {
+      setValidationError(uiT('Enter a valid cache write price or leave it blank.', '请填写有效的缓存写入价格，或留空。'));
+      return;
+    }
+    if (standardReasoning.trim() !== '' && reasoningNanos === null) {
+      setValidationError(uiT('Enter a valid reasoning output price or leave it blank.', '请填写有效的推理输出价格，或留空。'));
+      return;
+    }
     if (discountPercent === null || !purchaseInput || !purchaseOutput) {
       setValidationError(uiT('Enter a discount percentage between 0.1 and 1000 (100 = no discount).', '请填写有效折扣百分比（例如 70 表示 7 折，100 或留空表示无折扣）。'));
       return;
@@ -119,10 +165,14 @@ export function ModelDiscountDialog({
       standardInputNanos: inputNanos,
       standardOutputNanos: outputNanos,
       standardCachedInputNanos: cachedNanos,
+      standardCacheWriteNanos: cacheWriteNanos,
+      standardReasoningOutputNanos: reasoningNanos,
       discountPercent,
       purchaseInputNanos: purchaseInput,
       purchaseOutputNanos: purchaseOutput,
       purchaseCachedInputNanos: purchaseCached,
+      purchaseCacheWriteNanos: purchaseCacheWrite,
+      purchaseReasoningOutputNanos: purchaseReasoning,
       updateCustomerPrice,
     });
   }
@@ -141,6 +191,37 @@ export function ModelDiscountDialog({
 
   const formContent = (
     <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
+          {officialReference && (
+            <Alert>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="min-w-0 flex-1">
+                  {uiF('Reference template ({0}, {1} · snapshot {2}): {3} / {4} per 1M.', [
+                    officialReference.matchedModel,
+                    officialReference.currency,
+                    officialReference.snapshotDate,
+                    formatPer1MShort(officialReference.inputPer1MNanos, officialReference.currency),
+                    formatPer1MShort(officialReference.outputPer1MNanos, officialReference.currency),
+                  ])}{' '}
+                  <a
+                    href={officialReference.sourceUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 underline underline-offset-2"
+                  >
+                    <span>{uiT('Verify on official pricing page', '核对官方定价页')}</span>
+                    <IconExternalLink size={12} aria-hidden="true" />
+                  </a>
+                </span>
+                {officialReference.currency === currency && (
+                  <Button type="button" size="xs" variant="outline" disabled={busy} onClick={applyOfficialReference}>
+                    <IconSparkles size={13} aria-hidden="true" />
+                    <span>{uiT('Fill reference rates', '填入参考价')}</span>
+                  </Button>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+
           {upstreamHint && upstreamHint.currency !== currency && (
             <Alert>
               <AlertDescription className="text-xs">
@@ -188,20 +269,44 @@ export function ModelDiscountDialog({
                 />
               </div>
             </div>
-            <details className="pt-1">
+            <details className="pt-1" open={Boolean(standardCached || standardCacheWrite || standardReasoning)}>
               <summary className="cursor-pointer text-xs text-muted-foreground">
-                {uiT('Optional: cached input price', '可选：缓存读取单价')}
+                {uiT('Optional: cache & reasoning rates', '可选：缓存与推理单价')}
               </summary>
-              <div className="mt-2 space-y-1.5">
-                <Label htmlFor="discount-std-cached">{uiT('Cache read price / 1M tokens', '缓存读取单价 / 百万 tokens')}</Label>
-                <Input
-                  id="discount-std-cached"
-                  inputMode="decimal"
-                  disabled={busy}
-                  placeholder={uiT('Leave blank to match input price', '留空则按输入单价计算')}
-                  value={standardCached}
-                  onChange={e => { setStandardCached(e.target.value); setValidationError(''); }}
-                />
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="discount-std-cached">{uiT('Cache read price / 1M tokens', '缓存读取单价 / 百万 tokens')}</Label>
+                  <Input
+                    id="discount-std-cached"
+                    inputMode="decimal"
+                    disabled={busy}
+                    placeholder={uiT('Leave blank to match input price', '留空则按输入单价计算')}
+                    value={standardCached}
+                    onChange={e => { setStandardCached(e.target.value); setValidationError(''); }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="discount-std-cache-write">{uiT('Cache write price / 1M tokens', '缓存写入单价 / 百万 tokens')}</Label>
+                  <Input
+                    id="discount-std-cache-write"
+                    inputMode="decimal"
+                    disabled={busy}
+                    placeholder={uiT('Leave blank to match input price', '留空则按输入单价计算')}
+                    value={standardCacheWrite}
+                    onChange={e => { setStandardCacheWrite(e.target.value); setValidationError(''); }}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="discount-std-reasoning">{uiT('Reasoning output price / 1M tokens', '推理输出单价 / 百万 tokens')}</Label>
+                  <Input
+                    id="discount-std-reasoning"
+                    inputMode="decimal"
+                    disabled={busy}
+                    placeholder={uiT('Leave blank to match output price', '留空则按输出单价计算')}
+                    value={standardReasoning}
+                    onChange={e => { setStandardReasoning(e.target.value); setValidationError(''); }}
+                  />
+                </div>
               </div>
             </details>
           </div>

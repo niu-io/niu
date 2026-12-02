@@ -5296,6 +5296,109 @@ HTTP 404: Workspace not found
 
 HTTP 503: Authorization or storage unavailable
 
+## Start GitHub or Google OAuth2 sign-in with PKCE
+
+`GET /api/v1/auth/oauth/{provider}/start`
+
+Public browser redirect entrypoint for GitHub or Google OAuth2 sign-in. Requires NIU_AUTH_PUBLIC_ORIGIN and the provider's client credentials to be configured. Persists a short-lived SHA-256 hashed PKCE state record, sets an HttpOnly SameSite=Lax state-binding cookie, and redirects to the external provider authorization screen. Responses carry Cache-Control: no-store.
+
+Implementation: `implemented`. Operation: `startOAuthSignIn`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "github",
+    "google"
+  ]
+}
+```
+
+`return_to` (query, optional)
+
+Optional relative path to redirect to after successful sign-in.
+
+```json
+{
+  "type": "string",
+  "maxLength": 512
+}
+```
+
+### Responses
+
+HTTP 302: Redirect to the configured OAuth provider authorization endpoint.
+
+HTTP 404: Unsupported OAuth provider.
+
+HTTP 501: Authentication origin or OAuth provider credentials are not configured.
+
+## Complete GitHub or Google OAuth2 callback
+
+`GET /api/v1/auth/oauth/{provider}/callback`
+
+Validates the OAuth2 state query parameter against the HttpOnly state cookie, atomically consumes the server-side PKCE verifier, exchanges the authorization code with the provider, requires a provider-verified email address, signs in an existing account or provisions a new self-serve account when registration policy is open, sets the HttpOnly browser session cookie, and redirects to the safe return path (or /login?oauth_error=... on denial or policy refusal).
+
+Implementation: `implemented`. Operation: `completeOAuthSignIn`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "github",
+    "google"
+  ]
+}
+```
+
+`code` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`state` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`error` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 302: Redirects to the target workspace path on success or /login?oauth_error=... on denial, verification failure, or closed registration.
+
+HTTP 404: Unsupported OAuth provider.
+
+HTTP 501: Authentication origin or OAuth provider credentials are not configured.
+
 ## Sign in to the configured shared demo account
 
 `POST /api/v1/auth/browser/demo`
@@ -5373,9 +5476,21 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "Public registration capability: disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "Public registration capability: disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
+    },
+    "oauth_providers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "github",
+          "google"
+        ]
+      },
+      "description": "Configured OAuth2 sign-in providers available on this deployment."
     }
   }
 }
@@ -5440,8 +5555,19 @@ Content type: `application/json`.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
+        },
+        "oauth_providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "github",
+              "google"
+            ]
+          }
         },
         "branding": {
           "type": "object",
@@ -6435,6 +6561,70 @@ Content type: `application/json`.
 
 ### Responses
 
+HTTP 201: Account created immediately and browser session established (when registration policy is open).
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "data"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "active"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "session"
+      ],
+      "properties": {
+        "session": {
+          "type": "object",
+          "required": [
+            "id",
+            "operator_id",
+            "expires_at_unix",
+            "revoked"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "operator_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expires_at_unix": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "revoked": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
 HTTP 202: Registration accepted for Limited Preview administrator review.
 
 Response header: `Cache-Control`.
@@ -6467,6 +6657,8 @@ Content type: `application/json`.
 HTTP 400: Invalid registration fields or password policy failure.
 
 HTTP 403: Registration is disabled on this deployment or Origin rejected.
+
+HTTP 409: An active account already uses this email address (open registration mode).
 
 HTTP 429: Registration submission rate limit or worker capacity reached.
 
@@ -6541,7 +6733,7 @@ HTTP 403: Platform administration required.
 
 `PUT /api/v1/admin/registration`
 
-Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.
+Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.
 
 Implementation: `implemented`. Operation: `savePlatformRegistrationPolicy`.
 
@@ -6576,7 +6768,8 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ]
     },
     "expected_revision": {
@@ -6711,7 +6904,7 @@ HTTP 403: Platform administration required.
 
 `POST /api/v1/admin/registrations/{registration}/approve`
 
-Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.
+Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.
 
 Implementation: `implemented`. Operation: `approvePlatformRegistration`.
 
@@ -6792,11 +6985,15 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
       "$ref": "#/components/schemas/RegistrationRequestRecord"
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -6814,7 +7011,7 @@ HTTP 409: Request already reviewed, stale revision, or email already bound to an
 
 `POST /api/v1/admin/registrations/{registration}/reject`
 
-Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.
+Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.
 
 Implementation: `implemented`. Operation: `rejectPlatformRegistration`.
 
@@ -6887,11 +7084,15 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
       "$ref": "#/components/schemas/RegistrationRequestRecord"
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -7022,7 +7223,7 @@ HTTP 409: The operator membership is already linked to a different account ident
 
 `GET /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Fixed policy: three new canonical OpenRouter text authentication rejections with pinned nonexecution qualification within 60 seconds pause new selection for 60 seconds. Further qualifying in-flight failures may extend the deadline; unknown execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish. Does not cancel pinned requests or saved video recovery. No historical failures are backfilled. This read performs no upstream request.
+Platform administration only. Generalized passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/429/502/503/529 or connection error) across managed text routes within 60 seconds pause new selection for 60 seconds; upstream HTTP 429/503/529 responses with an integer Retry-After header may immediately apply a bounded 5-300 second cooldown. Uncertain execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish, or platform administrators can clear an active cooldown immediately via DELETE.
 
 Implementation: `implemented`. Operation: `getVendorCooldown`.
 
@@ -7077,7 +7278,10 @@ Content type: `application/json`.
       "properties": {
         "policy_revision": {
           "type": "string",
-          "const": "openrouter-auth-cooldown-v1"
+          "enum": [
+            "openrouter-auth-cooldown-v1",
+            "gateway-safe-cooldown-v2"
+          ]
         },
         "failure_threshold": {
           "type": "integer",
@@ -7105,6 +7309,110 @@ Content type: `application/json`.
           "type": "integer",
           "minimum": 0,
           "description": "New qualifying failures recorded in the current rolling window, not total upstream failures."
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Invalid administrative credential.
+
+HTTP 403: Platform permission required.
+
+HTTP 404: Credential not found.
+
+HTTP 503: Storage unavailable.
+
+## Clear credential safe-failure cooldown
+
+`DELETE /api/v1/admin/providers/connections/{vendor}/cooldown`
+
+Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.
+
+Implementation: `implemented`. Operation: `clearVendorCooldown`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`vendor` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Updated cooldown state after clearing.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_revision",
+        "failure_threshold",
+        "window_seconds",
+        "cooldown_seconds",
+        "active",
+        "cooldown_until",
+        "qualifying_failures"
+      ],
+      "properties": {
+        "policy_revision": {
+          "type": "string",
+          "enum": [
+            "openrouter-auth-cooldown-v1",
+            "gateway-safe-cooldown-v2"
+          ]
+        },
+        "failure_threshold": {
+          "type": "integer",
+          "const": 3
+        },
+        "window_seconds": {
+          "type": "integer",
+          "const": 60
+        },
+        "cooldown_seconds": {
+          "type": "integer",
+          "const": 60
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "cooldown_until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "qualifying_failures": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
@@ -10650,7 +10958,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 `pending_limit` (query, optional)
 
-Maximum unresolved attempts per report row.
+Maximum request references per category per report row.
 
 ```json
 {
@@ -10663,7 +10971,7 @@ Maximum unresolved attempts per report row.
 
 `supplier` (query, optional)
 
-Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -10674,7 +10982,7 @@ Provide supplier, model and pending_before together to page unresolved attempts 
 
 `model` (query, optional)
 
-Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -10684,7 +10992,7 @@ Provide supplier, model and pending_before together to page unresolved attempts 
 
 `pending_before` (query, optional)
 
-Provide supplier, model and pending_before together to page unresolved attempts for one report row.
+Provide supplier, model and pending_before together to page request references for one report row.
 
 ```json
 {
@@ -10888,6 +11196,34 @@ Content type: `application/json`.
               "string",
               "null"
             ]
+          },
+          "matched_request_examples": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "attempt": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "workspace_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "reference": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "attempt",
+                "workspace_id",
+                "reference"
+              ]
+            }
           },
           "pending_attempts": {
             "type": "array",
@@ -32231,7 +32567,7 @@ HTTP 503: Durable storage or configured route unavailable.
 
 `POST /v1beta/models/{model_action}`
 
-Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (URL-encode slashes inside aliases). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer or x-niu-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.
+Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.
 
 Implementation: `implemented`. Operation: `generateContent`.
 
@@ -35625,7 +35961,7 @@ HTTP 503: Saved diagnostics unavailable
 
 **Route and version**
 
-Requires `supports_messages` on an OpenRouter or Anthropic route. The supported version is `2023-06-01`, which is also the default when the version is omitted.
+Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
 
 **Accepted anthropic-beta tokens**
 
@@ -38828,7 +39164,7 @@ HTTP 504: Upstream query or delivery timed out
 
 `POST /api/v1/organizations/{organization}/invitations`
 
-Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. This installation has no configured email provider: delivery is `not_configured`, no email is sent, and the owner receives a copyable one-time link. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.
+Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. When transactional email delivery and a public origin are configured, Niu sends the invitation email and records delivery as `sent` (or `failed` if upstream delivery fails); otherwise delivery is `not_configured` and no email is sent. In all states, the owner also receives the copyable one-time link once. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.
 
 Implementation: `implemented`. Operation: `createMemberInvitation`.
 
@@ -42615,11 +42951,131 @@ HTTP 401: Authentication required.
 
 HTTP 404: Organization missing or outside authorized scope.
 
+## List recent generation telemetry and customer charges in the workspace
+
+`GET /v1/generations`
+
+Returns recent generation attempts in the authenticated API key's workspace with token usage, latency timings, execution status, failure diagnostics, and customer-facing charges. Supports bounded pagination and filtering by model, execution status, or operation_id (for retry chains). Never exposes Provider purchase costs, margins, or credentials.
+
+Implementation: `implemented`. Operation: `listGenerations`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 50,
+  "default": 20
+}
+```
+
+`after` (query, optional)
+
+Attempt UUID cursor returned in next_after.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`model` (query, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 200
+}
+```
+
+`status` (query, optional)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "confirmed_completed",
+    "confirmed_not_executed",
+    "may_have_executed"
+  ]
+}
+```
+
+`operation_id` (query, optional)
+
+Filter by Niu operation UUID to inspect all attempts in a retry chain.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Recent workspace generations.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data",
+    "has_more",
+    "next_after"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "next_after": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid query parameter.
+
+HTTP 401: Missing, revoked, expired or invalid key.
+
 ## Get generation usage, latency, and customer charge by ID
 
 `GET /v1/generations/{id}`
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or internal correlation UUIDs.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 Implementation: `implemented`. Operation: `getGeneration`.
 
@@ -42666,6 +43122,7 @@ Content type: `application/json`.
       "type": "object",
       "required": [
         "id",
+        "operation_id",
         "model",
         "request_kind",
         "created_at",
@@ -42678,6 +43135,16 @@ Content type: `application/json`.
         "id": {
           "type": "string",
           "format": "uuid"
+        },
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "type": "string"
@@ -44697,6 +45164,46 @@ Content type: `application/json`.
     "shared_operations": {
       "type": "integer"
     },
+    "changed_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sample": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "current": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "baseline_attempt": {
+            "type": "string"
+          },
+          "current_attempt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample",
+          "baseline",
+          "current",
+          "baseline_attempt",
+          "current_attempt"
+        ]
+      }
+    },
     "left_unmatched_samples": {
       "type": "integer"
     },
@@ -44718,6 +45225,7 @@ Content type: `application/json`.
     "quality_comparable",
     "matched_verified_samples",
     "shared_operations",
+    "changed_verdicts",
     "left_unmatched_samples",
     "right_unmatched_samples",
     "left_summary",
@@ -46514,6 +47022,84 @@ HTTP 404: Scoped pool not found
 
 HTTP 409: Expected revision conflict
 
+## Review: Preview a workspace routing policy without dispatch
+
+`POST /api/v1/workspaces/{workspace}/routing/preview`
+
+Read-only workspace review under a current member session with Read permission (including Viewer); an installation administrator can also preview explicitly scoped policies. Simulates rule matching, declared-protocol/capability filters, strategy selection, and candidate eligibility without saving or dispatching inference.
+
+Implementation: `implemented`. Operation: `previewWorkspaceReviewPool`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "oneOf": [
+    {
+      "$ref": "#/components/schemas/WorkspacePoolPreviewRequest"
+    },
+    {
+      "$ref": "#/components/schemas/WorkspaceModelPool"
+    }
+  ]
+}
+```
+
+### Responses
+
+HTTP 200: Preview simulation result; no-store.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid policy or context
+
+HTTP 401: Missing, expired or revoked credential
+
+HTTP 403: Insufficient workspace permission
+
+HTTP 404: Scoped workspace not found
+
 ## Review: List workspace event subscriptions
 
 `GET /api/v1/workspaces/{workspace}/events`
@@ -47174,6 +47760,46 @@ Content type: `application/json`.
     "shared_operations": {
       "type": "integer"
     },
+    "changed_verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sample": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "current": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected",
+              "unknown"
+            ]
+          },
+          "baseline_attempt": {
+            "type": "string"
+          },
+          "current_attempt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sample",
+          "baseline",
+          "current",
+          "baseline_attempt",
+          "current_attempt"
+        ]
+      }
+    },
     "left_unmatched_samples": {
       "type": "integer"
     },
@@ -47195,6 +47821,7 @@ Content type: `application/json`.
     "quality_comparable",
     "matched_verified_samples",
     "shared_operations",
+    "changed_verdicts",
     "left_unmatched_samples",
     "right_unmatched_samples",
     "left_summary",
@@ -48111,12 +48738,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "state": {
           "type": "string",
           "enum": [
-            "not_configured"
+            "not_configured",
+            "sent",
+            "failed"
           ]
         },
         "email_sent": {
-          "type": "boolean",
-          "const": false
+          "type": "boolean"
         }
       }
     }
@@ -52032,9 +52660,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "delivery": {
       "type": "string",
       "enum": [
-        "not_configured"
+        "not_configured",
+        "sent",
+        "failed"
       ],
-      "description": "No email provider is configured; the one-time link is the supported delivery."
+      "description": "Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`)."
     },
     "created_at": {
       "type": "string",
@@ -53334,9 +53964,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
     },
     "revision": {
       "type": "string",
@@ -53394,7 +54025,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
         },
         "revision": {
@@ -54249,6 +54881,20 @@ Local `#/components/schemas/…` references resolve to these definitions.
     },
     "has_credential": {
       "type": "boolean"
+    },
+    "cooling_down": {
+      "type": "boolean",
+      "readOnly": true,
+      "description": "Whether this credential is currently paused by the passive safe-failure circuit breaker."
+    },
+    "cooldown_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true,
+      "description": "Timestamp when the active credential cooldown expires, or null when not cooling down."
     },
     "owner_funded": {
       "type": "boolean",

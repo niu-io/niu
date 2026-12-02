@@ -237,6 +237,8 @@ export type KeyIntrospection = {
 
 export type GenerationView = {
   id: string;
+  operation_id?: string;
+  task_id?: string | null;
   model: string;
   provider_model: string | null;
   request_kind: 'video' | 'inference';
@@ -918,6 +920,11 @@ export type EvaluationReceipt = {
 export type EvaluationComparison = {
   left: string; right: string; same_task_protocol_and_rubric: boolean; same_evaluator: boolean;
   quality_comparable: boolean; matched_verified_samples: number; shared_operations: number;
+  changed_verdicts?: Array<{
+    sample: string; baseline: EvaluationReceipt['results'][number]['judgment']['verdict'];
+    current: EvaluationReceipt['results'][number]['judgment']['verdict'];
+    baseline_attempt: string; current_attempt: string;
+  }>;
   left_unmatched_samples: number; right_unmatched_samples: number;
   left_summary: EvaluationSummary; right_summary: EvaluationSummary;
 };
@@ -1075,6 +1082,52 @@ export class NiuClient {
       throw new TypeError('A canonical generation attempt UUID is required');
     }
     return this.request(`/generations/${encodeURIComponent(id)}`, undefined, options);
+  }
+
+  /** List recent workspace generations with bounded pagination and optional filters. */
+  listGenerations(
+    query: {
+      limit?: number;
+      after?: string;
+      model?: string;
+      status?: 'confirmed_completed' | 'confirmed_not_executed' | 'may_have_executed';
+      operation_id?: string;
+    } = {},
+    options?: RequestOptions,
+  ): Promise<{ data: GenerationView[]; has_more: boolean; next_after: string | null }> {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined) {
+      if (!Number.isSafeInteger(query.limit) || query.limit < 1 || query.limit > 50) {
+        throw new TypeError('limit must be an integer between 1 and 50');
+      }
+      params.set('limit', String(query.limit));
+    }
+    if (query.after !== undefined) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.after)) {
+        throw new TypeError('after must be a canonical generation attempt UUID');
+      }
+      params.set('after', query.after);
+    }
+    if (query.model !== undefined) {
+      if (typeof query.model !== 'string' || !query.model || query.model.length > 200) {
+        throw new TypeError('model must be a non-empty string up to 200 characters');
+      }
+      params.set('model', query.model);
+    }
+    if (query.status !== undefined) {
+      if (!['confirmed_completed', 'confirmed_not_executed', 'may_have_executed'].includes(query.status)) {
+        throw new TypeError('status must be confirmed_completed, confirmed_not_executed, or may_have_executed');
+      }
+      params.set('status', query.status);
+    }
+    if (query.operation_id !== undefined) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.operation_id)) {
+        throw new TypeError('operation_id must be a canonical UUID');
+      }
+      params.set('operation_id', query.operation_id);
+    }
+    const suffix = params.size > 0 ? `?${params.toString()}` : '';
+    return this.request(`/generations${suffix}`, undefined, options);
   }
 
   readonly imageSources: {
@@ -1679,6 +1732,7 @@ export type {
   MemberSession,
   MemberSignIn,
   NiuAuthOptions,
+  OAuthProvider,
   RegistrationMode,
   RegistrationSubmissionInput,
   RegistrationSubmissionResult,

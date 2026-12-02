@@ -9,11 +9,13 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { request, writeMayHaveCommitted, type ProviderConnection, type ProviderIntegration } from '../api';
 import type { ProviderPreset } from '../provider-presets';
+import { isOfficialManualPricingProvider } from '@/features/provider-business/official-reference-prices';
 
 /** Administrator-managed Provider setup, with saved-key recovery independent of catalog availability. */
-export default function ProviderConnectDialog({ preset, onClose, onSaved }: { preset: ProviderPreset; onClose: () => void; onSaved: () => void }) {
+export default function ProviderConnectDialog({ preset, onClose, onCloseAutoFocus, onSaved }: { preset: ProviderPreset; onClose: () => void; onCloseAutoFocus?: (event: Event) => void; onSaved: () => void }) {
   const { t, format } = useLocale();
   const { token, organization, refreshWorkspace } = useDashboardContext();
+  const isOfficialManual = isOfficialManualPricingProvider(preset.id);
   const [name, setName] = useState(preset.name);
   const [base, setBase] = useState(preset.apiBase);
   const [key, setKey] = useState('');
@@ -58,9 +60,13 @@ export default function ProviderConnectDialog({ preset, onClose, onSaved }: { pr
       setError(reason instanceof Error ? reason.message : t('Could not connect Provider.'));
     } finally { setBusy(false); }
   }
-  const nextHref = providerPath ? `/admin/providers/${encodeURIComponent(providerPath)}?autosync=1` : '/admin/providers';
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
-    <DialogHeader><DialogTitle className="flex items-center gap-3"><ProviderMark preset={preset} />{format('Connect {0}', [preset.name])}</DialogTitle><DialogDescription>{t('Enter your API key to import models. Available models are enabled by default with no discount.', '输入 API 密钥并导入模型。可用模型将默认按无折扣启用。')}</DialogDescription></DialogHeader>
+  const nextHref = providerPath
+    ? `/admin/providers/${encodeURIComponent(providerPath)}${isOfficialManual ? '?openPricing=1' : '?autosync=1'}`
+    : '/admin/providers';
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
+    <DialogHeader><DialogTitle className="flex items-center gap-3"><ProviderMark preset={preset} />{format('Connect {0}', [preset.name])}</DialogTitle><DialogDescription>{isOfficialManual
+      ? t('Enter your API key to discover models. Official Providers do not publish machine-readable prices, so you will review and confirm model prices in the next step.', '输入 API 密钥并发现模型。官方供应商不提供机读价格接口，导入后可在下一步快速核对并批量发布价格。')
+      : t('Enter your API key to import models. Available models are enabled by default with no discount.', '输入 API 密钥并导入模型。可用模型将默认按无折扣启用。')}</DialogDescription></DialogHeader>
     <form onSubmit={event => void connect(event)} className="space-y-4">
       {imported === null ? <>
         {!connection && !uncertain && <>
@@ -72,10 +78,12 @@ export default function ProviderConnectDialog({ preset, onClose, onSaved }: { pr
           </div></details>
         </>}
         {connection && <p role="status" className="text-sm">{t('API key saved. Retry model import without entering or saving the key again.')}</p>}
-      </> : <p role="status">{format('{0} models discovered. Available models are enabled by default with no discount.', [imported])}</p>}
+      </> : <p role="status">{isOfficialManual
+        ? format('{0} models discovered. Review and publish model prices on the next screen to make them callable.', [imported])
+        : format('{0} models discovered. Available models are enabled by default with no discount.', [imported])}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
       <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>{imported === null ? t('Cancel') : t('Done')}</Button>
-        {imported === null ? <Button type="submit" disabled={busy || uncertain || !organization || (!connection && (!key.trim() || !name.trim() || !base.trim()))}>{busy ? t('Connecting…') : connection ? t('Retry model import') : t('Connect and import models')}</Button> : <Button asChild><Link to={nextHref} onClick={onClose}>{t('Configure Provider', '配置供应商')}</Link></Button>}
+        {imported === null ? <Button type="submit" disabled={busy || uncertain || !organization || (!connection && (!key.trim() || !name.trim() || !base.trim()))}>{busy ? t('Connecting…') : connection ? t('Retry model import') : t('Connect and import models')}</Button> : <Button asChild><Link to={nextHref} onClick={onClose}>{isOfficialManual ? t('Review & publish prices', '核对并发布价格') : t('Configure Provider', '配置供应商')}</Link></Button>}
       </DialogFooter>
     </form>
   </DialogContent></Dialog>;

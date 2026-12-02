@@ -172,6 +172,65 @@ export function isRetailBelowPurchaseSchedule(
   return false;
 }
 
+export type UnitBillingPlatformInfo = {
+  revision: string;
+  billingMode: 'currency' | 'credits';
+  definition: {
+    revision: string;
+    name: string;
+    displayPrecision: number;
+    atomsPerUnit: string;
+  } | null;
+};
+
+export async function fetchUnitBillingPlatformInfo(
+  token: string,
+  signal?: AbortSignal,
+): Promise<UnitBillingPlatformInfo | null> {
+  try {
+    const res = await request<{
+      data?: {
+        revision?: string;
+        billing_mode?: 'currency' | 'credits';
+        definition?: {
+          revision?: string;
+          name?: string;
+          display_precision?: number;
+          atoms_per_unit?: string;
+        } | null;
+      };
+    }>(token, '/api/v1/admin/units', 'GET', undefined, signal);
+    const data = res?.data;
+    if (!data?.revision || !data.billing_mode) return null;
+    const def = data.definition;
+    return {
+      revision: data.revision,
+      billingMode: data.billing_mode,
+      definition:
+        def?.revision && def.name && def.atoms_per_unit
+          ? {
+              revision: def.revision,
+              name: def.name,
+              displayPrecision: def.display_precision ?? 2,
+              atomsPerUnit: def.atoms_per_unit,
+            }
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export type UnitTextTariffActivationInput = {
+  definitionRevision: string;
+  expectedRevision: string;
+  promptRateAtoms: string;
+  completionRateAtoms: string;
+  cachedPromptRateAtoms?: string | null;
+  cacheWritePromptRateAtoms?: string | null;
+  reasoningCompletionRateAtoms?: string | null;
+};
+
 export function buildStandardAndPurchaseSchedules(
   info: Pick<ResolvedModelRow, 'stdCacheWriteNanos' | 'stdReasoningOutputNanos' | 'stdContextTiers' | 'offer' | 'retail'>,
   pricing: Pick<
@@ -179,14 +238,24 @@ export function buildStandardAndPurchaseSchedules(
     | 'standardInputNanos'
     | 'standardOutputNanos'
     | 'standardCachedInputNanos'
+    | 'standardCacheWriteNanos'
+    | 'standardReasoningOutputNanos'
     | 'discountPercent'
     | 'purchaseInputNanos'
     | 'purchaseOutputNanos'
     | 'purchaseCachedInputNanos'
+    | 'purchaseCacheWriteNanos'
+    | 'purchaseReasoningOutputNanos'
   >,
 ): { standard: ComparableTextSchedule; purchase: ComparableTextSchedule } {
-  const stdCacheWrite = info.stdCacheWriteNanos ?? null;
-  const stdReasoning = info.stdReasoningOutputNanos ?? null;
+  const stdCacheWrite =
+    pricing.standardCacheWriteNanos !== undefined
+      ? pricing.standardCacheWriteNanos
+      : info.stdCacheWriteNanos ?? null;
+  const stdReasoning =
+    pricing.standardReasoningOutputNanos !== undefined
+      ? pricing.standardReasoningOutputNanos
+      : info.stdReasoningOutputNanos ?? null;
   const stdTiers = info.stdContextTiers ?? [];
   const standard: ComparableTextSchedule = {
     prompt_rate: pricing.standardInputNanos,
@@ -201,9 +270,17 @@ export function buildStandardAndPurchaseSchedules(
     completion_rate: pricing.purchaseOutputNanos,
     cached_prompt_rate: pricing.purchaseCachedInputNanos,
     cache_write_prompt_rate:
-      stdCacheWrite != null ? applyDiscountNanos(stdCacheWrite, pricing.discountPercent) : null,
+      pricing.purchaseCacheWriteNanos !== undefined
+        ? pricing.purchaseCacheWriteNanos
+        : stdCacheWrite != null
+          ? applyDiscountNanos(stdCacheWrite, pricing.discountPercent)
+          : null,
     reasoning_completion_rate:
-      stdReasoning != null ? applyDiscountNanos(stdReasoning, pricing.discountPercent) : null,
+      pricing.purchaseReasoningOutputNanos !== undefined
+        ? pricing.purchaseReasoningOutputNanos
+        : stdReasoning != null
+          ? applyDiscountNanos(stdReasoning, pricing.discountPercent)
+          : null,
     context_tiers: stdTiers.length > 0 ? scaleContextTiers(stdTiers, pricing.discountPercent) : [],
   };
   return { standard, purchase };
@@ -340,6 +417,8 @@ export async function activateProviderModel({
   info,
   pricing,
   connections = [],
+  unitTariff,
+  publicationReason,
 }: {
   token: string;
   providerId: string;
@@ -348,7 +427,9 @@ export async function activateProviderModel({
   info: ResolvedModelRow;
   pricing: SingleModelPricingSubmit;
   connections?: ProviderConnection[];
-}) {
+  unitTariff?: UnitTextTariffActivationInput | null;
+  publicationReason?: string;
+}): Promise<{ nextUnitRevision?: string }> {
   const targetRoute =
     info.routes.find(r => hasEnabledPoolKey(r.connection, connections)) ?? info.primary;
   if (!targetRoute) throw new Error('Add a model route first.');
@@ -372,7 +453,7 @@ export async function activateProviderModel({
     );
   }
 
-  if (!commercialEnabled) return;
+  if (!commercialEnabled) return {};
   if (!platformCurrency) throw new Error('Configure the platform currency in Settings first.');
 
   const currentOffer = info.offer;
@@ -411,9 +492,38 @@ export async function activateProviderModel({
       },
       expected_version: existingRetail?.version ?? '0',
       idempotency_key: crypto.randomUUID(),
-      reason: existingRetail ? 'Updated from Provider standard price' : 'Initialized from Provider standard price',
+      reason:
+        publicationReason ??
+        (existingRetail ? 'Updated from Provider standard price' : 'Initialized from Provider standard price'),
     });
   }
+
+  if (unitTariff) {
+    const published = await request<{ data?: { revision?: string } }>(
+      token,
+      '/api/v1/admin/units/tariffs',
+      'POST',
+      {
+        model_alias: info.alias,
+        definition_revision: unitTariff.definitionRevision,
+        expected_revision: unitTariff.expectedRevision,
+        idempotency_key: crypto.randomUUID(),
+        price: {
+          prompt_rate: unitTariff.promptRateAtoms,
+          completion_rate: unitTariff.completionRateAtoms,
+          cached_prompt_rate: unitTariff.cachedPromptRateAtoms ?? null,
+          cache_write_prompt_rate: unitTariff.cacheWritePromptRateAtoms ?? null,
+          reasoning_completion_rate: unitTariff.reasoningCompletionRateAtoms ?? null,
+          request_fee_atoms: '0',
+          minimum_charge_atoms: '0',
+          context_tiers: [],
+        },
+      },
+    );
+    return { nextUnitRevision: published?.data?.revision };
+  }
+
+  return {};
 }
 
 export async function disableProviderModel({

@@ -75,7 +75,10 @@ def generated_method_visible(file, path, method, generated_file, seen=None):
 
 
 def registered_routes(source):
-    routes = set(re.findall(r'\.route\(\s*"([^"\n]+)"', source))
+    routes = {
+        re.sub(r'\{\*([^{}]+)\}', r'{\1}', path)
+        for path in re.findall(r'\.route\(\s*"([^"\n]+)"', source)
+    }
     for suffix in re.findall(r'\.dual_route\(\s*"([^"\n]*)"', source):
         routes.add(f'/admin/v1{suffix}' if suffix else '/admin/v1')
         routes.add(f'/api/v1{suffix}' if suffix else '/api/v1')

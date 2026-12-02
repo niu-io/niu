@@ -33,7 +33,7 @@ export default function ProviderList() {
   const navigate = useNavigate();
   const scope = token || 'public';
   const initialProviders = token ? peekQuery<{ data: ProviderSummary[] }>(scope, PROVIDERS_PATH)?.data ?? null : null;
-  const [providers, setProviders] = useState<ProviderSummary[]>(() => initialProviders ?? []);
+  const [providers, setProviders] = useState<ProviderSummary[] | null>(initialProviders);
   const [loading, setLoading] = useState(() => Boolean(token && !initialProviders));
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
@@ -49,6 +49,7 @@ export default function ProviderList() {
   const [website, setWebsite] = useState('');
   const [logo, setLogo] = useState('');
   const [busy, setBusy] = useState(false);
+  const addTrigger = useRef<HTMLButtonElement | null>(null);
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
   const actionTriggers = useRef(new Map<string, HTMLButtonElement>());
   useEffect(() => {
@@ -118,10 +119,13 @@ export default function ProviderList() {
     }
     finally { setBusy(false); }
   }
-  const visible = providers;
+  const visible = providers ?? [];
   return <>
-    {preset && <ProviderConnectDialog key={preset.id} preset={preset} onClose={() => setPreset(null)} onSaved={() => { invalidateForMutation(token, PROVIDERS_PATH, 'POST'); setRevision(value => value + 1); window.dispatchEvent(new Event('niu:provider-profile-updated')); }} />}
-    <PageHeader title={uiT("Providers")} action={<Button className="header-icon-action" aria-label={uiT("Add Provider")} title={uiT("Add Provider")} onClick={event => { dialogTrigger.current = event.currentTarget; open('add'); }}><Plus className="size-4" /><span>{uiT("Add Provider")}</span></Button>} />
+    {preset && <ProviderConnectDialog key={preset.id} preset={preset} onCloseAutoFocus={event => {
+      const target = dialogTrigger.current?.isConnected ? dialogTrigger.current : addTrigger.current;
+      if (target?.isConnected) { event.preventDefault(); target.focus(); }
+    }} onClose={() => setPreset(null)} onSaved={() => { invalidateForMutation(token, PROVIDERS_PATH, 'POST'); setRevision(value => value + 1); window.dispatchEvent(new Event('niu:provider-profile-updated')); }} />}
+    <PageHeader title={uiT("Providers")} action={<Button ref={addTrigger} className="header-icon-action" aria-label={uiT("Add Provider")} title={uiT("Add Provider")} onClick={event => { dialogTrigger.current = event.currentTarget; open('add'); }}><Plus className="size-4" /><span>{uiT("Add Provider")}</span></Button>} />
     <div className="empty-region space-y-5 pb-5 pt-0">
       <p className="text-sm text-muted-foreground">{uiT("Connect a Provider with an API key. Available models are enabled by default with no discount unless you configure a discount, allowlist, or blocklist.", "连接供应商 API 密钥即可自动启用全部可用模型；可按需配置默认采购折扣或黑白名单。")}</p>
 
@@ -138,8 +142,8 @@ export default function ProviderList() {
         <h2 id="provider-presets-title" className="text-[15px] font-semibold">{uiT("Available Providers")}</h2>
         <p className="text-sm text-muted-foreground">{uiT("Choose a Provider and enter its API key to import models.", "选择一个供应商并输入 API 密钥，即可导入模型。")}</p>
         {presetError && <p role="alert">{uiT(presetError)}<Button variant="ghost" onClick={() => setRevision(value => value + 1)}>{uiT("Retry")}</Button></p>}
-        {presetsLoading ? <TableSkeleton columns={2} rows={5} label={uiT("Loading Providers…")} /> : <ul className="space-y-2" aria-label={uiT("Available Providers")}>
-          {providerPresets.filter(item => !visible.some(p => p.name.toLowerCase() === item.name.toLowerCase() || identifyProvider(p.name)?.id === item.id)).map(item => <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 rounded-[var(--radius-panel)] bg-card px-4 py-3"><span className="flex min-w-0 items-center gap-3 font-medium"><ProviderMark preset={item} /><span>{item.name}</span></span><Button variant="outline" size="sm" onClick={() => setPreset(item)} aria-label={uiF("Connect {0}", [item.name])}>{uiT("Connect")}</Button></li>)}
+        {loading || presetsLoading ? <TableSkeleton columns={2} rows={5} label={uiT("Loading Providers…")} /> : providers && <ul className="space-y-2" aria-label={uiT("Available Providers")}>
+          {providerPresets.filter(item => !visible.some(p => p.name.toLowerCase() === item.name.toLowerCase() || identifyProvider(p.name)?.id === item.id)).map(item => <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 rounded-[var(--radius-panel)] bg-card px-4 py-3"><span className="flex min-w-0 items-center gap-3 font-medium"><ProviderMark preset={item} /><span>{item.name}</span></span><Button variant="outline" size="sm" onClick={event => { dialogTrigger.current = event.currentTarget; setPreset(item); }} aria-label={uiF("Connect {0}", [item.name])}>{uiT("Connect")}</Button></li>)}
         </ul>}
       </section>
     </div>

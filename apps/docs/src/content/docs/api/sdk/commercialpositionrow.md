@@ -10,6 +10,11 @@ description: "Generated TypeScript declaration for CommercialPositionRow"
 ```typescript
 /** Confidential platform comparison. Customer charge is not an external cash receipt. */
 export type CommercialPositionRow = {
+    matched_request_examples?: Array<{
+        attempt: string;
+        workspace_id: string;
+        reference: string | null;
+    }>;
     pending_attempts?: Array<{
         attempt: string;
         workspace_id?: string;

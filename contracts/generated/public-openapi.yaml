@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.3
+  version: 0.4.4
   description: >
     Model inference and management APIs for Niu. Browse the resource groups in
     the sidebar,
@@ -254,6 +254,62 @@ paths:
           - operator_session
           - installation_admin
         required_capability: read
+        scope: workspace
+  /api/v1/workspaces/{workspace}/routing/preview:
+    post:
+      x-niu-implementation: implemented
+      operationId: previewWorkspaceReviewPool
+      summary: "Review: Preview a workspace routing policy without dispatch"
+      description: Read-only workspace review under a current member session with Read
+        permission (including Viewer); an installation administrator can also
+        preview explicitly scoped policies. Simulates rule matching,
+        declared-protocol/capability filters, strategy selection, and candidate
+        eligibility without saving or dispatching inference.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: workspace
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/WorkspacePoolPreviewRequest"
+                - $ref: "#/components/schemas/WorkspaceModelPool"
+      responses:
+        "200":
+          description: Preview simulation result; no-store.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+        "400":
+          description: Invalid policy or context
+        "401":
+          description: Missing, expired or revoked credential
+        "403":
+          description: Insufficient workspace permission
+        "404":
+          description: Scoped workspace not found
+      tags:
+        - Agent management review
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
         scope: workspace
   /api/v1/workspaces/{workspace}/routing/{slug}:
     get:
@@ -1066,6 +1122,35 @@ paths:
                     type: integer
                   shared_operations:
                     type: integer
+                  changed_verdicts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sample:
+                          type: string
+                        baseline:
+                          type: string
+                          enum:
+                            - accepted
+                            - rejected
+                            - unknown
+                        current:
+                          type: string
+                          enum:
+                            - accepted
+                            - rejected
+                            - unknown
+                        baseline_attempt:
+                          type: string
+                        current_attempt:
+                          type: string
+                      required:
+                        - sample
+                        - baseline
+                        - current
+                        - baseline_attempt
+                        - current_attempt
                   left_unmatched_samples:
                     type: integer
                   right_unmatched_samples:
@@ -1082,6 +1167,7 @@ paths:
                   - quality_comparable
                   - matched_verified_samples
                   - shared_operations
+                  - changed_verdicts
                   - left_unmatched_samples
                   - right_unmatched_samples
                   - left_summary
@@ -1692,6 +1778,35 @@ paths:
                     type: integer
                   shared_operations:
                     type: integer
+                  changed_verdicts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sample:
+                          type: string
+                        baseline:
+                          type: string
+                          enum:
+                            - accepted
+                            - rejected
+                            - unknown
+                        current:
+                          type: string
+                          enum:
+                            - accepted
+                            - rejected
+                            - unknown
+                        baseline_attempt:
+                          type: string
+                        current_attempt:
+                          type: string
+                      required:
+                        - sample
+                        - baseline
+                        - current
+                        - baseline_attempt
+                        - current_attempt
                   left_unmatched_samples:
                     type: integer
                   right_unmatched_samples:
@@ -1708,6 +1823,7 @@ paths:
                   - quality_comparable
                   - matched_verified_samples
                   - shared_operations
+                  - changed_verdicts
                   - left_unmatched_samples
                   - right_unmatched_samples
                   - left_summary
@@ -13951,6 +14067,14 @@ paths:
                         enum:
                           - disabled
                           - approval_required
+                          - open
+                      oauth_providers:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - github
+                            - google
                       branding:
                         type: object
                         required:
@@ -14028,8 +14152,117 @@ paths:
                     enum:
                       - disabled
                       - approval_required
-                    description: "Public registration capability: disabled (invite/admin setup only)
-                      or approval_required (Limited Preview)."
+                      - open
+                    description: "Public registration capability: disabled (invite/admin setup
+                      only), approval_required (Limited Preview), or open
+                      (instant self-serve account creation)."
+                  oauth_providers:
+                    type: array
+                    items:
+                      type: string
+                      enum:
+                        - github
+                        - google
+                    description: Configured OAuth2 sign-in providers available on this deployment.
+      tags:
+        - Authentication
+      x-niu-authority:
+        audience: public
+        principals:
+          - anonymous
+        required_capability: public
+        scope: installation
+  /api/v1/auth/oauth/{provider}/start:
+    get:
+      operationId: startOAuthSignIn
+      summary: Start GitHub or Google OAuth2 sign-in with PKCE
+      description: "Public browser redirect entrypoint for GitHub or Google OAuth2
+        sign-in. Requires NIU_AUTH_PUBLIC_ORIGIN and the provider's client
+        credentials to be configured. Persists a short-lived SHA-256 hashed PKCE
+        state record, sets an HttpOnly SameSite=Lax state-binding cookie, and
+        redirects to the external provider authorization screen. Responses carry
+        Cache-Control: no-store."
+      security: []
+      x-niu-implementation: implemented
+      parameters:
+        - in: path
+          name: provider
+          required: true
+          schema:
+            type: string
+            enum:
+              - github
+              - google
+        - in: query
+          name: return_to
+          required: false
+          schema:
+            type: string
+            maxLength: 512
+          description: Optional relative path to redirect to after successful sign-in.
+      responses:
+        "302":
+          description: Redirect to the configured OAuth provider authorization endpoint.
+        "404":
+          description: Unsupported OAuth provider.
+        "501":
+          description: Authentication origin or OAuth provider credentials are not
+            configured.
+      tags:
+        - Authentication
+      x-niu-authority:
+        audience: public
+        principals:
+          - anonymous
+        required_capability: public
+        scope: installation
+  /api/v1/auth/oauth/{provider}/callback:
+    get:
+      operationId: completeOAuthSignIn
+      summary: Complete GitHub or Google OAuth2 callback
+      description: Validates the OAuth2 state query parameter against the HttpOnly
+        state cookie, atomically consumes the server-side PKCE verifier,
+        exchanges the authorization code with the provider, requires a
+        provider-verified email address, signs in an existing account or
+        provisions a new self-serve account when registration policy is open,
+        sets the HttpOnly browser session cookie, and redirects to the safe
+        return path (or /login?oauth_error=... on denial or policy refusal).
+      security: []
+      x-niu-implementation: implemented
+      parameters:
+        - in: path
+          name: provider
+          required: true
+          schema:
+            type: string
+            enum:
+              - github
+              - google
+        - in: query
+          name: code
+          required: false
+          schema:
+            type: string
+        - in: query
+          name: state
+          required: false
+          schema:
+            type: string
+        - in: query
+          name: error
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirects to the target workspace path on success or
+            /login?oauth_error=... on denial, verification failure, or closed
+            registration.
+        "404":
+          description: Unsupported OAuth provider.
+        "501":
+          description: Authentication origin or OAuth provider credentials are not
+            configured.
       tags:
         - Authentication
       x-niu-authority:
@@ -14429,6 +14662,50 @@ paths:
                   type: string
                   maxLength: 500
       responses:
+        "201":
+          description: Account created immediately and browser session established (when
+            registration policy is open).
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - status
+                  - data
+                properties:
+                  status:
+                    type: string
+                    const: active
+                  data:
+                    type: object
+                    required:
+                      - session
+                    properties:
+                      session:
+                        type: object
+                        required:
+                          - id
+                          - operator_id
+                          - expires_at_unix
+                          - revoked
+                        properties:
+                          id:
+                            type: string
+                            format: uuid
+                          operator_id:
+                            type: string
+                            format: uuid
+                          expires_at_unix:
+                            type: integer
+                            format: int64
+                          revoked:
+                            type: boolean
         "202":
           description: Registration accepted for Limited Preview administrator review.
           headers:
@@ -14451,6 +14728,9 @@ paths:
           description: Invalid registration fields or password policy failure.
         "403":
           description: Registration is disabled on this deployment or Origin rejected.
+        "409":
+          description: An active account already uses this email address (open
+            registration mode).
         "429":
           description: Registration submission rate limit or worker capacity reached.
           headers:
@@ -20561,16 +20841,18 @@ paths:
       description: "Requires provider gemini with supports_generate_content enabled;
         streaming additionally requires supports_generate_content_streaming.
         model_action accepts {model}:generateContent or
-        {model}:streamGenerateContent (URL-encode slashes inside aliases).
-        Streaming returns JSON array chunks by default or SSE when ?alt=sse is
-        supplied; query ?key= is rejected (use Authorization: Bearer or
-        x-niu-api-key). Supports client functionDeclarations (normalized offline
-        schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE),
-        thought and thoughtSignature pass-through,
-        generationConfig.thinkingConfig, responseMimeType (application/json)
-        with responseSchema/responseJsonSchema, and unpriced user inlineData
-        (image/* or application/pdf within 8 MiB; rejected with 400 on priced
-        routes). Total input accounting combines promptTokenCount and
+        {model}:streamGenerateContent (both unencoded slash aliases such as
+        google/gemini-2.5-pro:generateContent and URL-encoded slashes are
+        supported). Streaming returns JSON array chunks by default or SSE when
+        ?alt=sse is supplied; query ?key= is rejected (use Authorization:
+        Bearer, x-niu-api-key, or x-goog-api-key). Supports client
+        functionDeclarations (normalized offline schema checks) and
+        toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and
+        thoughtSignature pass-through, generationConfig.thinkingConfig,
+        responseMimeType (application/json) with
+        responseSchema/responseJsonSchema, and unpriced user inlineData (image/*
+        or application/pdf within 8 MiB; rejected with 400 on priced routes).
+        Total input accounting combines promptTokenCount and
         toolUsePromptTokenCount; total output equals totalTokenCount minus total
         input. Missing terminal evidence or mid-stream interruptions retain
         holds and uncertainty."
@@ -21094,9 +21376,11 @@ paths:
         **Route and version**
 
 
-        Requires `supports_messages` on an OpenRouter or Anthropic route. The
-        supported version is `2023-06-01`, which is also the default when the
-        version is omitted.
+        Requires `supports_messages` on an OpenRouter or Anthropic route.
+        Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native
+        `x-api-key` header (for drop-in Anthropic SDK and Claude Code
+        `ANTHROPIC_API_KEY` compatibility). The supported version is
+        `2023-06-01`, which is also the default when the version is omitted.
 
 
         **Accepted anthropic-beta tokens**
@@ -23251,17 +23535,20 @@ paths:
     post:
       operationId: createMemberInvitation
       summary: Create a one-time member invitation
-      description: "Current organization Owner or installation administrator only.
+      description: Current organization Owner or installation administrator only.
         Creates a short-lived, purpose-bound invitation for one email, role and
         workspace/organization scope. The response returns the redemption token
         exactly once and stores only its SHA-256 digest. A new invitation for
         the same organization, workspace and email replaces any earlier pending
-        invitation, invalidating its link. This installation has no configured
-        email provider: delivery is `not_configured`, no email is sent, and the
-        owner receives a copyable one-time link. The invitation cannot grant
-        broader rights than the caller may assign, and an email that already has
-        active access in the organization is rejected. No reusable access token
-        or session is created. Responses are not cached."
+        invitation, invalidating its link. When transactional email delivery and
+        a public origin are configured, Niu sends the invitation email and
+        records delivery as `sent` (or `failed` if upstream delivery fails);
+        otherwise delivery is `not_configured` and no email is sent. In all
+        states, the owner also receives the copyable one-time link once. The
+        invitation cannot grant broader rights than the caller may assign, and
+        an email that already has active access in the organization is rejected.
+        No reusable access token or session is created. Responses are not
+        cached.
       tags:
         - Member invitations
       security:
@@ -25482,6 +25769,95 @@ paths:
           - console_key_selection
         required_capability: read
         scope: workspace
+  /v1/generations:
+    get:
+      operationId: listGenerations
+      summary: List recent generation telemetry and customer charges in the workspace
+      description: Returns recent generation attempts in the authenticated API key's
+        workspace with token usage, latency timings, execution status, failure
+        diagnostics, and customer-facing charges. Supports bounded pagination
+        and filtering by model, execution status, or operation_id (for retry
+        chains). Never exposes Provider purchase costs, margins, or credentials.
+      security:
+        - bearerAuth: []
+        - niuApiKeyAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: after
+          in: query
+          required: false
+          description: Attempt UUID cursor returned in next_after.
+          schema:
+            type: string
+            format: uuid
+        - name: model
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - confirmed_completed
+              - confirmed_not_executed
+              - may_have_executed
+        - name: operation_id
+          in: query
+          required: false
+          description: Filter by Niu operation UUID to inspect all attempts in a retry
+            chain.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Recent workspace generations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - has_more
+                  - next_after
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                  has_more:
+                    type: boolean
+                  next_after:
+                    type:
+                      - string
+                      - "null"
+                    format: uuid
+        "400":
+          description: Invalid query parameter.
+        "401":
+          description: Missing, revoked, expired or invalid key.
+      x-niu-implementation: implemented
+      tags:
+        - Request logs and usage
+      x-niu-authority:
+        audience: model
+        principals:
+          - workspace_api_key
+          - console_key_selection
+        required_capability: read
+        scope: workspace
   /v1/generations/{id}:
     get:
       operationId: getGeneration
@@ -25489,7 +25865,7 @@ paths:
       description: Returns token breakdown, latency/timing observations, execution
         status, and customer-facing charge for a generation attempt in the
         authenticated key's workspace. Never exposes Provider purchase costs,
-        platform margins, or internal correlation UUIDs.
+        platform margins, or upstream credentials.
       security:
         - bearerAuth: []
         - niuApiKeyAuth: []
@@ -25514,6 +25890,7 @@ paths:
                     type: object
                     required:
                       - id
+                      - operation_id
                       - model
                       - request_kind
                       - created_at
@@ -25525,6 +25902,13 @@ paths:
                       id:
                         type: string
                         format: uuid
+                      operation_id:
+                        type: string
+                        format: uuid
+                      task_id:
+                        type:
+                          - string
+                          - "null"
                       model:
                         type: string
                       provider_model:
@@ -28444,6 +28828,62 @@ components:
                       enum:
                         - fallback
                         - reject
+    WorkspacePoolPreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        configuration:
+          $ref: "#/components/schemas/WorkspaceModelPool"
+        context:
+          type: object
+          additionalProperties: false
+          required:
+            - protocol
+          properties:
+            protocol:
+              type: string
+              enum:
+                - chat
+                - responses
+                - messages
+                - embeddings
+                - generate_content
+            streaming:
+              type: boolean
+            vision:
+              type: boolean
+            tools:
+              type: boolean
+            structured_output:
+              type: boolean
+            reasoning:
+              type: boolean
+            embedding_dimensions:
+              type: boolean
+            embedding_base64:
+              type: boolean
+            estimated_input_tokens:
+              type: integer
+              minimum: 0
+              maximum: 10000000
+            requested_output_tokens:
+              type: integer
+              minimum: 1
+              maximum: 10000000
+            task:
+              type: string
+              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
+              maxLength: 64
+              description: Optional caller task context for Auto preview. It uses the same
+                bounded normalization as x-niu-routing-context. Preview never
+                invokes the decider.
+            stage:
+              type: string
+              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
+              maxLength: 64
+              description: Optional caller workflow-stage context for Auto preview.
+      required:
+        - configuration
     EventSubscription:
       type: object
       properties:
@@ -31461,8 +31901,10 @@ components:
           type: string
           enum:
             - not_configured
-          description: No email provider is configured; the one-time link is the supported
-            delivery.
+            - sent
+            - failed
+          description: Transactional email delivery state for this invitation (`sent`,
+            `failed`, or `not_configured`).
         created_at:
           type: string
           format: date-time
@@ -31546,9 +31988,10 @@ components:
               type: string
               enum:
                 - not_configured
+                - sent
+                - failed
             email_sent:
               type: boolean
-              const: false
     MemberInvitationPreview:
       allOf:
         - $ref: "#/components/schemas/MemberInvitation"
@@ -31732,62 +32175,6 @@ components:
               type: string
               description: Immutable run slug, present for evaluation.recorded. Retrieve under
                 evaluations:read.
-    WorkspacePoolPreviewRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        configuration:
-          $ref: "#/components/schemas/WorkspaceModelPool"
-        context:
-          type: object
-          additionalProperties: false
-          required:
-            - protocol
-          properties:
-            protocol:
-              type: string
-              enum:
-                - chat
-                - responses
-                - messages
-                - embeddings
-                - generate_content
-            streaming:
-              type: boolean
-            vision:
-              type: boolean
-            tools:
-              type: boolean
-            structured_output:
-              type: boolean
-            reasoning:
-              type: boolean
-            embedding_dimensions:
-              type: boolean
-            embedding_base64:
-              type: boolean
-            estimated_input_tokens:
-              type: integer
-              minimum: 0
-              maximum: 10000000
-            requested_output_tokens:
-              type: integer
-              minimum: 1
-              maximum: 10000000
-            task:
-              type: string
-              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
-              maxLength: 64
-              description: Optional caller task context for Auto preview. It uses the same
-                bounded normalization as x-niu-routing-context. Preview never
-                invokes the decider.
-            stage:
-              type: string
-              pattern: ^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$
-              maxLength: 64
-              description: Optional caller workflow-stage context for Auto preview.
-      required:
-        - configuration
     NativeProviderCapabilities:
       type: object
       required:

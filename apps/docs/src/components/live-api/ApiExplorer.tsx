@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   IconChevronDown,
-  IconExternalLink,
   IconFileCode,
   IconSearch,
 } from '@tabler/icons-react';
@@ -21,7 +20,6 @@ import OperationTryIt from './OperationTryIt';
 import {
   indexPublicOperations,
   type OpenApiDocument,
-  type OperationDescriptor,
   type OperationGroup,
 } from './openapi';
 
@@ -35,18 +33,36 @@ const GROUP_ZH: Record<string, string> = {
   'Service and compatibility': '服务与兼容性',
 };
 
+function subscribeToLocation(notify: () => void) {
+  window.addEventListener('popstate', notify);
+  window.addEventListener('hashchange', notify);
+  window.addEventListener('niu:explorer-location', notify);
+  return () => {
+    window.removeEventListener('popstate', notify);
+    window.removeEventListener('hashchange', notify);
+    window.removeEventListener('niu:explorer-location', notify);
+  };
+}
+
+function updateExplorerLocation(field: 'q' | 'group' | 'operation', value: string) {
+  const url = new URL(window.location.href);
+  if (field === 'operation') url.hash = value;
+  else if (value) url.searchParams.set(field, value);
+  else url.searchParams.delete(field);
+  window.history.replaceState(window.history.state, '', url);
+  window.dispatchEvent(new Event('niu:explorer-location'));
+}
+
 export default function ApiExplorer() {
   const { isZh, t } = useLocale();
   const [groups, setGroups] = useState<OperationGroup[]>([]);
-  const [operations, setOperations] = useState<OperationDescriptor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [groupFilter, setGroupFilter] = useState('all');
-  const [selectedSlug, setSelectedSlug] = useState<string>(() => {
-    if (typeof window === 'undefined') return DEFAULT_OPERATION_SLUG;
-    return window.location.hash.replace(/^#/, '').trim().toLowerCase() || DEFAULT_OPERATION_SLUG;
-  });
+  const href = useSyncExternalStore(subscribeToLocation, () => window.location.href, () => 'https://niu.io/docs/api/explorer/');
+  const url = useMemo(() => new URL(href), [href]);
+  const query = url.searchParams.get('q') ?? '';
+  const groupFilter = url.searchParams.get('group') || 'all';
+  const selectedSlug = url.hash.slice(1).trim().toLowerCase() || DEFAULT_OPERATION_SLUG;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -64,12 +80,6 @@ export default function ApiExplorer() {
         if (controller.signal.aborted) return;
         const indexed = indexPublicOperations(doc);
         setGroups(indexed.groups);
-        setOperations(indexed.operations);
-        setSelectedSlug((current) => {
-          if (indexed.bySlug.has(current)) return current;
-          if (indexed.bySlug.has(DEFAULT_OPERATION_SLUG)) return DEFAULT_OPERATION_SLUG;
-          return indexed.operations[0]?.slug ?? '';
-        });
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -85,15 +95,6 @@ export default function ApiExplorer() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const onHashChange = () => {
-      const next = window.location.hash.replace(/^#/, '').trim().toLowerCase();
-      if (next) setSelectedSlug(next);
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const filteredGroups = useMemo(() => {
@@ -121,23 +122,14 @@ export default function ApiExplorer() {
     [filteredGroups],
   );
 
-  const selectedOperation = useMemo(
-    () =>
-      operations.find((op) => op.slug === selectedSlug) ??
-      filteredGroups[0]?.operations[0] ??
-      operations[0] ??
-      null,
-    [operations, selectedSlug, filteredGroups],
-  );
-
-  function selectOperation(op: OperationDescriptor) {
-    setSelectedSlug(op.slug);
-    try {
-      window.history.replaceState(null, '', `#${op.slug}`);
-    } catch {
-      // Ignore history errors.
+  const selectedOperation = useMemo(() => {
+    for (const group of filteredGroups) {
+      const selected = group.operations.find((operation) => operation.slug === selectedSlug);
+      if (selected) return selected;
     }
-  }
+    return filteredGroups.flatMap(group => group.operations).find(op => op.slug === DEFAULT_OPERATION_SLUG)
+      ?? filteredGroups[0]?.operations[0];
+  }, [filteredGroups, selectedSlug]);
 
   function groupLabel(name: string) {
     return isZh && Object.hasOwn(GROUP_ZH, name) ? GROUP_ZH[name]! : name;
@@ -179,7 +171,7 @@ export default function ApiExplorer() {
           <Input
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => updateExplorerLocation('q', event.target.value)}
             placeholder={t(
               'Filter operations by path, method, or summary…',
               '按路径、HTTP 方法或摘要筛选接口…',
@@ -201,7 +193,7 @@ export default function ApiExplorer() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-60">
-              <DropdownMenuRadioGroup value={groupFilter} onValueChange={setGroupFilter}>
+              <DropdownMenuRadioGroup value={groupFilter} onValueChange={value => updateExplorerLocation('group', value === 'all' ? '' : value)}>
                 <DropdownMenuRadioItem value="all">
                   {t('All groups', '全部分组')}
                 </DropdownMenuRadioItem>
@@ -248,7 +240,7 @@ export default function ApiExplorer() {
                         <button
                           key={op.slug}
                           type="button"
-                          onClick={() => selectOperation(op)}
+                          onClick={() => updateExplorerLocation('operation', op.slug)}
                           aria-current={active ? 'true' : undefined}
                           className="docs-explorer-op-btn"
                           data-active={active ? 'true' : undefined}
@@ -279,7 +271,7 @@ export default function ApiExplorer() {
 
         {/* Right selected operation detail & live runner */}
         <div className="docs-explorer-detail">
-          {selectedOperation ? (
+          {selectedOperation && (
             <>
               <div className="docs-explorer-detail-head">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -295,7 +287,6 @@ export default function ApiExplorer() {
                   <Button asChild variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
                     <a href={`/docs/api/rest/${selectedOperation.slug}/`}>
                       <span>{t('Open full spec', '查看完整文档')}</span>
-                      <IconExternalLink size={13} />
                     </a>
                   </Button>
                 </div>
@@ -362,10 +353,6 @@ export default function ApiExplorer() {
                 </div>
               )}
             </>
-          ) : (
-            <div className="rounded-[var(--radius-panel)] border border-border/80 bg-card p-6 text-sm text-muted-foreground">
-              {t('Select an operation from the list to inspect and test it.', '从左侧列表选择一个接口进行查看和在线调试。')}
-            </div>
           )}
         </div>
       </div>

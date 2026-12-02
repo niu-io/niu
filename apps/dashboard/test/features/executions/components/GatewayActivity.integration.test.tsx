@@ -701,10 +701,11 @@ describe('gateway activity', () => {
     });
     vi.stubGlobal('fetch', fetcher);
     const user = userEvent.setup();
-    render(<MemoryRouter><GatewayActivity token="search-pagination" models={[]} initialScope={{organizationId: 'org-1', projectId: 'project-1'}} /></MemoryRouter>);
+    render(<MemoryRouter><RouteQuery/><GatewayActivity token="search-pagination" models={[]} initialScope={{organizationId: 'org-1', projectId: 'project-1'}} /></MemoryRouter>);
     await screen.findByRole('button', {name: 'current'});
     await user.type(screen.getByRole('searchbox', {name: 'Search requests'}), 'archived');
     await screen.findByRole('row', {name: /^first ·/});
+    expect(screen.getByLabelText('Route query').textContent).toContain('q=archived');
     expect(screen.queryByRole('button', {name: 'current'})).toBeNull();
     await user.click(screen.getByRole('button', {name: 'Load older requests'}));
     await screen.findByRole('row', {name: /^older ·/});
@@ -978,18 +979,19 @@ describe('gateway activity', () => {
     expect(document.getElementById('gateway-attempt-recent-request')).toBeTruthy();
   });
 
-  it('returns keyboard focus to the opening row after closing request details', async () => {
+  it.each(['row', 'button'])('returns keyboard focus to the opening %s after closing request details', async target => {
     vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo | URL)=>Response.json(String(input).includes('/payloads')
       ? {data:null}
       : {data:[makeRequest('keyboard-request',null,'slow')],next_cursor:null,summary:{...summary,request_count:1}})));
     render(<MemoryRouter><GatewayActivity token="admin-session" models={['slow']} initialScope={{organizationId:'org-1',projectId:'project-1'}} /></MemoryRouter>);
     const user=userEvent.setup();
-    const row=(await screen.findByRole('button',{name:'slow',exact:true})).closest('tr')!;
-    row.focus();
+    const button = await screen.findByRole('button', {name: 'slow', exact: true});
+    const opener = target === 'row' ? button.closest('tr')! : button;
+    opener.focus();
     await user.keyboard('{Enter}');
     await screen.findByRole('dialog');
     await user.keyboard('{Escape}');
-    await waitFor(()=>expect(document.activeElement).toBe(row));
+    await waitFor(()=>expect(document.activeElement).toBe(opener));
   });
 
   it('highlights the linked request and moves focus into its details', async () => {

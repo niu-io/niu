@@ -267,6 +267,7 @@ export type OperatorAccessView = {
 };
 
 export type MemberInvitationStatus = 'pending' | 'expired' | 'canceled' | 'accepted';
+export type MemberInvitationDeliveryState = 'not_configured' | 'sent' | 'failed';
 /** Owner-visible invitation metadata. The one-time secret is not part of this view. */
 export type MemberInvitation = {
   id: string;
@@ -280,8 +281,8 @@ export type MemberInvitation = {
   recipient_email: string;
   recipient_name: string | null;
   status: MemberInvitationStatus;
-  /** No email provider is configured; only the copyable one-time link is delivered. */
-  delivery: 'not_configured';
+  /** Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`). */
+  delivery: MemberInvitationDeliveryState;
   created_at: string;
   expires_at: string;
   accepted_at: string | null;
@@ -300,7 +301,7 @@ export type CreatedMemberInvitation = {
   invitation: MemberInvitation;
   token: string;
   accept_path: string;
-  delivery: { state: 'not_configured'; email_sent: false };
+  delivery: { state: MemberInvitationDeliveryState; email_sent: boolean };
 };
 export type MemberInvitationPreview = MemberInvitation & {
   caller_email: string | null;
@@ -435,6 +436,7 @@ export type SupplierProfileUpdate = ProviderProfileUpdate;
 export type ProviderCredential = {
   id: string; name: string; adapter: string; api_base: string;
   enabled: boolean; revision: number; has_credential: boolean;
+  cooling_down?: boolean; cooldown_until?: string | null;
   owner_funded: boolean; access_scope: 'commercial' | 'personal' | 'internal'; supplier: { id: string; name: string } | null;
 };
 export type SupplierCredential = ProviderCredential;
@@ -502,7 +504,7 @@ export type ProviderDiscovery = {
   };
 };
 export type SupplierCatalogModel = ProviderCatalogModel;
-export type ProviderCooldown = { policy_revision: 'openrouter-auth-cooldown-v1'; failure_threshold: 3; window_seconds: 60; cooldown_seconds: 60; active: boolean; cooldown_until: string | null; qualifying_failures: number };
+export type ProviderCooldown = { policy_revision: 'openrouter-auth-cooldown-v1' | 'gateway-safe-cooldown-v2'; failure_threshold: 3; window_seconds: 60; cooldown_seconds: 60; active: boolean; cooldown_until: string | null; qualifying_failures: number };
 export type VendorCooldown = ProviderCooldown;
 export type ProviderConnectionIncident = {
   reference: string;
@@ -1605,6 +1607,7 @@ export interface RoutingRegistryStatus {
 
 /** Confidential platform comparison. Customer charge is not an external cash receipt. */
 export type CommercialPositionRow = {
+  matched_request_examples?: Array<{ attempt: string; workspace_id: string; reference: string | null }>;
   pending_attempts?: Array<{ attempt: string; workspace_id?: string; reference?: string | null; execution: string; usage_confidence: string; charge_missing: boolean; revenue_source_missing?: boolean; payable_missing: boolean }>;
   supplier_id: string; supplier_name: string; model_alias: string; currency: string;
   offers: Array<{
@@ -1778,6 +1781,20 @@ export class NiuAdminClient {
   /** Read-only member review; no workspace API key or agent delegation required. */
   listWorkspaceReviewPools(workspace: string, after?: string, options?: RequestOptions): Promise<import('./index.js').EvaluationPage<import('./index.js').WorkspaceModelPool>> {
     return this.apiRequest(`/workspaces/${uuid(workspace)}/routing${after === undefined ? '' : `?after=${reviewSlug(after)}`}`, undefined, options);
+  }
+  /** Read-only member preview of a workspace routing policy without saving or dispatching inference. */
+  previewWorkspaceReviewPool(
+    workspace: string,
+    configuration: import('./index.js').WorkspaceModelPool,
+    context?: import('./index.js').WorkspacePoolPreviewContext,
+    options?: RequestOptions,
+  ): Promise<{ data: import('./index.js').WorkspacePoolPreview }> {
+    return this.apiRequest(
+      `/workspaces/${uuid(workspace)}/routing/preview`,
+      { configuration, ...(context === undefined ? {} : { context }) },
+      options,
+      'POST',
+    );
   }
   getWorkspaceReviewPool(workspace: string, slug: string, options?: RequestOptions): Promise<{data: import('./index.js').WorkspaceModelPool}> {
     return this.apiRequest(`/workspaces/${uuid(workspace)}/routing/${reviewSlug(slug)}`, undefined, options);
@@ -2382,13 +2399,15 @@ export class NiuAdminClient {
     return this.apiRequest('/admin/registration', undefined, options);
   }
 
-  /** Switch registration policy between Limited Preview approval and closed (platform administration). */
+  /** Switch registration policy between disabled, Limited Preview approval, and open self-serve (platform administration). */
   saveRegistrationPolicy(
     input: { mode: import('./auth.js').RegistrationMode; expected_revision: string },
     options?: RequestOptions,
   ): Promise<{ data: PlatformRegistrationPolicy }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration policy revision');
-    if (input.mode !== 'disabled' && input.mode !== 'approval_required') throw new TypeError('Choose disabled or approval_required registration mode');
+    if (input.mode !== 'disabled' && input.mode !== 'approval_required' && input.mode !== 'open') {
+      throw new TypeError('Choose disabled, approval_required, or open registration mode');
+    }
     return this.apiRequest('/admin/registration', input, options, 'PUT');
   }
 
@@ -2413,7 +2432,7 @@ export class NiuAdminClient {
     registrationId: string,
     input: { expected_revision: string; organization_name?: string; workspace_name?: string; note?: string },
     options?: RequestOptions,
-  ): Promise<{ data: RegistrationRequestRecord }> {
+  ): Promise<{ data: RegistrationRequestRecord; notification_sent?: boolean }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration revision');
     return this.apiRequest(`/admin/registrations/${uuid(registrationId)}/approve`, input, options, 'POST');
   }
@@ -2423,7 +2442,7 @@ export class NiuAdminClient {
     registrationId: string,
     input: { expected_revision: string; note?: string },
     options?: RequestOptions,
-  ): Promise<{ data: RegistrationRequestRecord }> {
+  ): Promise<{ data: RegistrationRequestRecord; notification_sent?: boolean }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration revision');
     return this.apiRequest(`/admin/registrations/${uuid(registrationId)}/reject`, input, options, 'POST');
   }
@@ -3559,6 +3578,13 @@ export class NiuAdminClient {
   }
   getVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{ data: VendorCooldown }> {
     return this.getProviderCooldown(vendorId, options);
+  }
+  /** Platform-only immediate circuit-breaker reset; makes the credential eligible again immediately. */
+  clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{ data: ProviderCooldown }> {
+    return this.request(`/admin/providers/connections/${uuid(providerId)}/cooldown`, undefined, options, 'DELETE');
+  }
+  clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{ data: VendorCooldown }> {
+    return this.clearProviderCooldown(vendorId, options);
   }
 
   /** Platform-only operational evidence. Follow next_before for older incidents. */

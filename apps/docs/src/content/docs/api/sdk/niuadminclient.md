@@ -22,6 +22,15 @@ constructor(options: NiuAdminOptions);
 listWorkspaceReviewPools(workspace: string, after?: string, options?: RequestOptions): Promise<import('./index.js').EvaluationPage<import('./index.js').WorkspaceModelPool>>;
 ```
 
+### previewWorkspaceReviewPool
+
+```typescript
+/** Read-only member preview of a workspace routing policy without saving or dispatching inference. */
+previewWorkspaceReviewPool(workspace: string, configuration: import('./index.js').WorkspaceModelPool, context?: import('./index.js').WorkspacePoolPreviewContext, options?: RequestOptions): Promise<{
+    data: import('./index.js').WorkspacePoolPreview;
+}>;
+```
+
 ### getWorkspaceReviewPool
 
 ```typescript
@@ -1060,7 +1069,7 @@ getRegistrationPolicy(options?: RequestOptions): Promise<{
 ### saveRegistrationPolicy
 
 ```typescript
-/** Switch registration policy between Limited Preview approval and closed (platform administration). */
+/** Switch registration policy between disabled, Limited Preview approval, and open self-serve (platform administration). */
 saveRegistrationPolicy(input: {
     mode: import('./auth.js').RegistrationMode;
     expected_revision: string;
@@ -1087,6 +1096,7 @@ approveRegistration(registrationId: string, input: {
     note?: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
+    notification_sent?: boolean;
 }>;
 ```
 
@@ -1099,6 +1109,7 @@ rejectRegistration(registrationId: string, input: {
     note?: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
+    notification_sent?: boolean;
 }>;
 ```
 
@@ -2751,6 +2762,23 @@ getProviderCooldown(providerId: string, options?: RequestOptions): Promise<{
 
 ```typescript
 getVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
+    data: VendorCooldown;
+}>;
+```
+
+### clearProviderCooldown
+
+```typescript
+/** Platform-only immediate circuit-breaker reset; makes the credential eligible again immediately. */
+clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{
+    data: ProviderCooldown;
+}>;
+```
+
+### clearVendorCooldown
+
+```typescript
+clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
     data: VendorCooldown;
 }>;
 ```

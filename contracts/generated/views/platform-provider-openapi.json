@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Platform & Provider Administration API",
-    "version": "0.4.3",
+    "version": "0.4.4",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session,\nplatform authority, explicit delegated workspace capability or Provider membership stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` path segments refer to workspaces; legacy `provider` paths refer to Providers.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units; Provider purchase rates and customer charges are separate.\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -9985,7 +9985,7 @@
           {
             "name": "pending_limit",
             "in": "query",
-            "description": "Maximum unresolved attempts per report row.",
+            "description": "Maximum request references per category per report row.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -9996,7 +9996,7 @@
           {
             "name": "supplier",
             "in": "query",
-            "description": "Provide supplier, model and pending_before together to page unresolved attempts for one report row.",
+            "description": "Provide supplier, model and pending_before together to page request references for one report row.",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -10005,7 +10005,7 @@
           {
             "name": "model",
             "in": "query",
-            "description": "Provide supplier, model and pending_before together to page unresolved attempts for one report row.",
+            "description": "Provide supplier, model and pending_before together to page request references for one report row.",
             "schema": {
               "type": "string"
             }
@@ -10013,7 +10013,7 @@
           {
             "name": "pending_before",
             "in": "query",
-            "description": "Provide supplier, model and pending_before together to page unresolved attempts for one report row.",
+            "description": "Provide supplier, model and pending_before together to page request references for one report row.",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -10210,6 +10210,34 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "matched_request_examples": {
+                            "type": "array",
+                            "maxItems": 50,
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "attempt": {
+                                  "type": "string",
+                                  "format": "uuid"
+                                },
+                                "workspace_id": {
+                                  "type": "string",
+                                  "format": "uuid"
+                                },
+                                "reference": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "attempt",
+                                "workspace_id",
+                                "reference"
+                              ]
+                            }
                           },
                           "pending_attempts": {
                             "type": "array",
@@ -11586,7 +11614,7 @@
       "get": {
         "operationId": "getVendorCooldown",
         "summary": "Read credential safe-failure cooldown",
-        "description": "Platform administration only. Fixed policy: three new canonical OpenRouter text authentication rejections with pinned nonexecution qualification within 60 seconds pause new selection for 60 seconds. Further qualifying in-flight failures may extend the deadline; unknown execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish. Does not cancel pinned requests or saved video recovery. No historical failures are backfilled. This read performs no upstream request.",
+        "description": "Platform administration only. Generalized passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/429/502/503/529 or connection error) across managed text routes within 60 seconds pause new selection for 60 seconds; upstream HTTP 429/503/529 responses with an integer Retry-After header may immediately apply a bounded 5-300 second cooldown. Uncertain execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish, or platform administrators can clear an active cooldown immediately via DELETE.",
         "security": [
           {
             "bearerAuth": []
@@ -11629,7 +11657,10 @@
                       "properties": {
                         "policy_revision": {
                           "type": "string",
-                          "const": "openrouter-auth-cooldown-v1"
+                          "enum": [
+                            "openrouter-auth-cooldown-v1",
+                            "gateway-safe-cooldown-v2"
+                          ]
                         },
                         "failure_threshold": {
                           "type": "integer",
@@ -11689,6 +11720,117 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "platform"
+        }
+      },
+      "delete": {
+        "operationId": "clearVendorCooldown",
+        "summary": "Clear credential safe-failure cooldown",
+        "description": "Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vendor",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated cooldown state after clearing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "policy_revision",
+                        "failure_threshold",
+                        "window_seconds",
+                        "cooldown_seconds",
+                        "active",
+                        "cooldown_until",
+                        "qualifying_failures"
+                      ],
+                      "properties": {
+                        "policy_revision": {
+                          "type": "string",
+                          "enum": [
+                            "openrouter-auth-cooldown-v1",
+                            "gateway-safe-cooldown-v2"
+                          ]
+                        },
+                        "failure_threshold": {
+                          "type": "integer",
+                          "const": 3
+                        },
+                        "window_seconds": {
+                          "type": "integer",
+                          "const": 60
+                        },
+                        "cooldown_seconds": {
+                          "type": "integer",
+                          "const": 60
+                        },
+                        "active": {
+                          "type": "boolean"
+                        },
+                        "cooldown_until": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        },
+                        "qualifying_failures": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid administrative credential."
+          },
+          "403": {
+            "description": "Platform permission required."
+          },
+          "404": {
+            "description": "Credential not found."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
           "scope": "platform"
         }
       }
@@ -13328,7 +13470,7 @@
       "put": {
         "operationId": "savePlatformRegistrationPolicy",
         "summary": "Update Limited Preview registration policy",
-        "description": "Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.",
+        "description": "Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.",
         "security": [
           {
             "bearerAuth": []
@@ -13351,7 +13493,8 @@
                     "type": "string",
                     "enum": [
                       "disabled",
-                      "approval_required"
+                      "approval_required",
+                      "open"
                     ]
                   },
                   "expected_revision": {
@@ -13508,7 +13651,7 @@
       "post": {
         "operationId": "approvePlatformRegistration",
         "summary": "Approve a Limited Preview registration",
-        "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.",
+        "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.",
         "security": [
           {
             "bearerAuth": []
@@ -13575,11 +13718,15 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
-                    "data"
+                    "data",
+                    "notification_sent"
                   ],
                   "properties": {
                     "data": {
                       "$ref": "#/components/schemas/RegistrationRequestRecord"
+                    },
+                    "notification_sent": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -13617,7 +13764,7 @@
       "post": {
         "operationId": "rejectPlatformRegistration",
         "summary": "Reject a Limited Preview registration",
-        "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.",
+        "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.",
         "security": [
           {
             "bearerAuth": []
@@ -13676,11 +13823,15 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
-                    "data"
+                    "data",
+                    "notification_sent"
                   ],
                   "properties": {
                     "data": {
                       "$ref": "#/components/schemas/RegistrationRequestRecord"
+                    },
+                    "notification_sent": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -25257,6 +25408,20 @@
           "has_credential": {
             "type": "boolean"
           },
+          "cooling_down": {
+            "type": "boolean",
+            "readOnly": true,
+            "description": "Whether this credential is currently paused by the passive safe-failure circuit breaker."
+          },
+          "cooldown_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "readOnly": true,
+            "description": "Timestamp when the active credential cooldown expires, or null when not cooling down."
+          },
           "owner_funded": {
             "type": "boolean",
             "readOnly": true,
@@ -27634,9 +27799,10 @@
             "type": "string",
             "enum": [
               "disabled",
-              "approval_required"
+              "approval_required",
+              "open"
             ],
-            "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+            "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
           },
           "revision": {
             "type": "string",
@@ -27689,7 +27855,8 @@
                 "type": "string",
                 "enum": [
                   "disabled",
-                  "approval_required"
+                  "approval_required",
+                  "open"
                 ]
               },
               "revision": {

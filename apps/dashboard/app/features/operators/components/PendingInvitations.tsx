@@ -24,12 +24,14 @@ export default function PendingInvitations({
   invitations,
   loading,
   busy,
+  emailDeliveryEnabled = false,
   onRequestCancel,
   onReplace,
 }: {
   invitations: MemberInvitation[];
   loading: boolean;
   busy: boolean;
+  emailDeliveryEnabled?: boolean;
   onRequestCancel: (invitation: MemberInvitation, trigger: HTMLButtonElement | null) => void;
   onReplace: (invitation: MemberInvitation) => void;
 }) {
@@ -82,6 +84,12 @@ export default function PendingInvitations({
                     {invitation.recipient_name && (
                       <p className="text-xs text-muted-foreground">{invitation.recipient_email}</p>
                     )}
+                    {invitation.delivery === 'sent' && (
+                      <p className="text-xs text-muted-foreground">{uiT('Email sent', '邮件已发送')}</p>
+                    )}
+                    {invitation.delivery === 'failed' && (
+                      <p className="text-xs text-destructive">{uiT('Email delivery failed', '邮件发送失败')}</p>
+                    )}
                     <p className="text-xs text-muted-foreground sm:hidden">
                       {uiT('Expires', '过期时间')} {formatDateTime(invitation.expires_at)}
                     </p>
@@ -114,7 +122,9 @@ export default function PendingInvitations({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (openingMemberView.current) { event.preventDefault(); openingMemberView.current = false; requestAnimationFrame(() => document.getElementById('member-subview-title')?.focus()); } }}>
                         <DropdownMenuItem onSelect={() => onReplace(invitation)}>
-                          {uiT('Create new link', '创建新链接')}
+                          {emailDeliveryEnabled
+                            ? uiT('Resend email & create new link', '重发邮件并生成新链接')
+                            : uiT('Create new link', '创建新链接')}
                         </DropdownMenuItem>
                         <DropdownMenuItem variant="destructive" onSelect={() => { openingMemberView.current = true; onRequestCancel(invitation, triggers.current.get(invitation.id) ?? null); }}>
                           {uiT('Cancel invitation', '取消邀请')}

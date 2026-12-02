@@ -41,6 +41,22 @@ describe('account sign-in service availability', () => {
     expect(screen.queryByRole('link', { name: /reset password/i })).toBeNull();
   });
 
+  it('focuses an invalid credential field and keeps its error until that field changes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ password_login: true, setup_required: false })));
+    showLogin();
+    const user = userEvent.setup();
+    const email = screen.getByLabelText('Email');
+    const password = screen.getByLabelText('Password');
+    await user.type(email, 'invalid');
+    await user.click(await screen.findByRole('button', { name: 'Sign in' }));
+    expect(document.activeElement).toBe(email);
+    expect(email.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    await user.type(password, 'example');
+    expect(email.getAttribute('aria-invalid')).toBe('true');
+    await user.type(email, '@example.test');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('redirects /login to /setup for first-run setup when setup_required is true', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ password_login: true, browser_token_login: true, setup_required: true })));
     const { router } = showLogin(false, '/login');

@@ -19,6 +19,13 @@ afterEach(() => {
   cleanup();
 });
 const models = Array.from({ length: 25 }, (_, i) => ({ id: `openai/model-${i}`, provider: 'openrouter', provider_name: 'OpenRouter', public_catalog: true, catalog: {output_modalities:['text']} }));
+it('names the standalone model detail page with its primary heading', () => {
+  render(<MemoryRouter initialEntries={['/models/openai/model-24']}>
+    <Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={models} /></SidebarProvider>} /></Routes>
+  </MemoryRouter>);
+  expect(screen.getByRole('heading', { level: 1, name: 'Model 24' })).toBeTruthy();
+});
+
 it('searches and opens a model without losing the catalog filter on return', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter initialEntries={['/models']}><Routes><Route path="/models/*" element={<SidebarProvider><Link to="/models">Models breadcrumb</Link><ModelTable models={models} /></SidebarProvider>} /></Routes></MemoryRouter>);
@@ -28,8 +35,11 @@ it('searches and opens a model without losing the catalog filter on return', asy
   expect(screen.getByRole('complementary', { name: 'openai/model-24 route details' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Try' }).getAttribute('href')).toBe('/generations?new=1&model=openai%2Fmodel-24');
   expect(screen.getByRole('link', { name: 'Create an API key' }).getAttribute('href')).toBe('/workspaces/default/keys/new');
-  await user.click(screen.getByRole('link', { name: 'Models breadcrumb' }));
+  await user.click(screen.getByRole('link', { name: 'All models' }));
   expect((screen.getByRole('textbox', { name: 'Search models by name or ID' }) as HTMLInputElement).value).toBe('model-24');
+  await user.click(screen.getByRole('link', { name: 'Models breadcrumb' }));
+  expect((screen.getByRole('textbox', { name: 'Search models by name or ID' }) as HTMLInputElement).value).toBe('');
+  expect(screen.getByRole('link', { name: 'Model 0', exact: true })).toBeTruthy();
 });
 it('appends results instead of replacing pages and opens deep-linked details', async () => {
   const user = userEvent.setup();

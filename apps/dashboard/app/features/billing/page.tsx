@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent } from '@/components/ui/tabs';
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBalanceMoney, formatExactUnitAtoms, formatUnitAtoms, money } from '@/lib/money';
 import { cachedGet, markCachedStale, peekCachedGet, request } from '@/features/providers/api';
 import { TableSkeleton, WorkspaceShellSkeleton } from '@/components/PageSkeletons';
@@ -383,6 +383,7 @@ function BillingView({ token, organization, project }: { token: string; organiza
     </span>
   );
   const rateColumns = currencyTariffColumns(sortedTariffs);
+  const omittedRateCategories = !rateColumns.cacheRead || !rateColumns.cacheWrite || !rateColumns.reasoning;
 
   return <>
     <PageHeader title={uiT("Billing and rates", "账单与费率")} action={<Button variant="ghost" size="icon-sm" aria-label={uiT("Refresh billing")} title={uiT("Refresh billing")} disabled={loading || invoiceLoading} onClick={() => setRevision(value => value + 1)}><RefreshCw size={16} /></Button>} />
@@ -570,8 +571,7 @@ function BillingView({ token, organization, project }: { token: string; organiza
         {(data.billing_mode !== 'credits' || (data.tariffs ?? []).length > 0) && <section className="panel billing-rates">
           <div className="provider-panel-heading"><h2>{uiT("Model rates")}</h2>{(data.tariffs ?? []).length > 0 && <p className="provider-intro billing-description">{rateColumns.fixed || rateColumns.minimum ? uiT("Token rates per million · fees per request") : uiT("Token rates per million · no per-request fees")}</p>}</div>
           {(data.tariffs ?? []).length > 0 && rateColumns.tiers && <p className="mb-4 px-6 text-sm text-muted-foreground">{uiT("Context tiers price the whole request. The highest matching input-token threshold applies, including the threshold itself. Not configured means no separate category rate is saved.")}</p>}
-          {data.billing_mode !== 'credits' && (data.tariffs ?? []).length ? <div className="table-wrap"><Table className="provider-ledger billing-currency-rates" aria-label={uiT("Customer model rates")}>
-            {(!rateColumns.cacheRead || !rateColumns.cacheWrite || !rateColumns.reasoning) && <TableCaption>{uiT("Token categories without a configured rate are omitted.")}</TableCaption>}
+          {data.billing_mode !== 'credits' && (data.tariffs ?? []).length ? <><div className="table-wrap"><Table className="provider-ledger billing-currency-rates" aria-label={uiT("Customer model rates")} aria-describedby={omittedRateCategories ? 'billing-rate-note' : undefined}>
             <TableHeader><TableRow><TableHead>{uiT("Model")}</TableHead><TableHead className="text-right">{uiT("Input")}</TableHead>{rateColumns.cacheRead && <TableHead className="text-right">{uiT("Cache read")}</TableHead>}{rateColumns.cacheWrite && <TableHead className="text-right">{uiT("Cache write")}</TableHead>}<TableHead className="text-right">{uiT("Output")}</TableHead>{rateColumns.reasoning && <TableHead className="text-right">{uiT("Reasoning")}</TableHead>}{rateColumns.fixed && <TableHead className="text-right">{uiT("Fixed fee / request")}</TableHead>}{rateColumns.minimum && <TableHead className="text-right">{uiT("Minimum / request")}</TableHead>}</TableRow></TableHeader>
             <TableBody>{sortedTariffs.map(tariff => <Fragment key={tariff.model_alias}>
               <TableRow>
@@ -595,7 +595,7 @@ function BillingView({ token, organization, project }: { token: string; organiza
                 {rateColumns.minimum && <TableCell className="text-right tabular-nums">{tariff.minimum_charge_nanos != null ? money(tariff.minimum_charge_nanos, tariff.currency) : uiT("Unknown")}</TableCell>}
               </TableRow>)}
             </Fragment>)}</TableBody>
-          </Table></div> : <Empty className="billing-empty"><EmptyHeader><EmptyMedia variant="icon"><IconCurrencyDollar aria-hidden="true"/></EmptyMedia><EmptyTitle>{uiT("No rates published")}</EmptyTitle><EmptyDescription>{uiT("Published customer prices appear here.")}</EmptyDescription></EmptyHeader></Empty>}
+          </Table></div>{omittedRateCategories && <p id="billing-rate-note" className="px-4 py-3 text-sm text-muted-foreground">{uiT("Token categories without a configured rate are omitted.")}</p>}</> : <Empty className="billing-empty"><EmptyHeader><EmptyMedia variant="icon"><IconCurrencyDollar aria-hidden="true"/></EmptyMedia><EmptyTitle>{uiT("No rates published")}</EmptyTitle><EmptyDescription>{uiT("Published customer prices appear here.")}</EmptyDescription></EmptyHeader></Empty>}
         </section>}
       </TabsContent>
     </Tabs>}

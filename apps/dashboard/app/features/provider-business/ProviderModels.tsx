@@ -1,7 +1,7 @@
 import { fetchAllStandardTextPrices, type RetailLookup } from '@/features/retail-pricing/api';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { IconChevronDown, IconDownload, IconPercentage, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react';
+import { IconChevronDown, IconDownload, IconPercentage, IconPlus, IconRefresh, IconSearch, IconSparkles } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -32,6 +32,8 @@ import {
   type UpstreamStandardPrice,
 } from './upstream-pricing';
 import { BatchDiscountDialog, ModelDiscountDialog, type SingleModelPricingSubmit } from './ModelDiscountDialog';
+import { BatchOfficialPricingDialog } from './BatchOfficialPricingDialog';
+import { matchOfficialReferencePrice, resolveOfficialProviderCatalog } from './official-reference-prices';
 import {
   ProviderModelsTable,
   checkIdentity,
@@ -127,6 +129,7 @@ function ScopedModels({
 
   const [discountDialog, setDiscountDialog] = useState<{ alias: string; enabling: boolean } | null>(null);
   const [batchDiscountOpen, setBatchDiscountOpen] = useState(false);
+  const [batchPricingOpen, setBatchPricingOpen] = useState(false);
   const [dialogError, setDialogError] = useState('');
 
   const opener = useRef<HTMLElement | null>(null);
@@ -270,10 +273,30 @@ function ScopedModels({
     connections,
   ]);
 
+  const officialCatalog = useMemo(
+    () =>
+      resolveOfficialProviderCatalog({
+        providerSlug,
+        apiBases: connections.map(c => c.api_base),
+      }),
+    [providerSlug, connections],
+  );
+
   const counts = useMemo(() => {
     const activeCount = resolvedRows.filter(r => r.isActive).length;
-    return { total: resolvedRows.length, active: activeCount, inactive: resolvedRows.length - activeCount };
-  }, [resolvedRows]);
+    const unpricedCount = commercialEnabled
+      ? resolvedRows.filter(r => {
+          const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
+          if (r.isActive || isMedia) return false;
+          const hasPositiveStd =
+            r.stdInputNanos !== null &&
+            r.stdOutputNanos !== null &&
+            (BigInt(r.stdInputNanos) > 0n || BigInt(r.stdOutputNanos) > 0n);
+          return !hasPositiveStd && r.routes.some(x => hasEnabledPoolKey(x.connection, connections));
+        }).length
+      : 0;
+    return { total: resolvedRows.length, active: activeCount, inactive: resolvedRows.length - activeCount, unpricedCount };
+  }, [resolvedRows, commercialEnabled, connections]);
 
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -579,10 +602,19 @@ function ScopedModels({
   }
 
   const discountTarget = discountDialog ? resolveModelRow(discountDialog.alias) : null;
-  if (withinDialog && ((discountDialog && discountTarget) || batchDiscountOpen || editor)) {
+  const discountOfficialReference = discountTarget
+    ? matchOfficialReferencePrice({
+        catalog: officialCatalog,
+        alias: discountTarget.alias,
+        upstreamModel: discountTarget.primary?.model.upstream_model,
+        platformCurrency,
+      })
+    : null;
+  if (withinDialog && ((discountDialog && discountTarget) || batchDiscountOpen || batchPricingOpen || editor)) {
     return (
       <ProviderModelsInlineView
         token={token}
+        providerId={providerId}
         busy={busy}
         canManage={canManage}
         connections={connections}
@@ -590,16 +622,30 @@ function ScopedModels({
         dialogError={dialogError}
         discountDialog={discountDialog}
         discountTarget={discountTarget}
+        discountOfficialReference={discountOfficialReference}
         batchDiscountOpen={batchDiscountOpen}
+        batchPricingOpen={batchPricingOpen}
+        officialCatalog={officialCatalog}
+        resolvedRows={resolvedRows}
         eligibleCount={batchSummary.eligible.length}
         skippedCount={batchSummary.skipped.length}
         editor={editor}
         openerRef={opener}
-        onBack={() => { setDiscountDialog(null); setBatchDiscountOpen(false); setEditor(null); setDialogError(''); }}
+        onBack={() => { setDiscountDialog(null); setBatchDiscountOpen(false); setBatchPricingOpen(false); setEditor(null); setDialogError(''); }}
         onCloseDiscount={() => { if (!busy) setDiscountDialog(null); }}
         onSubmitSingleDiscount={handleSingleDiscountSubmit}
         onCloseBatch={() => { if (!busy) setBatchDiscountOpen(false); }}
         onSubmitBatchDiscount={handleBatchDiscountSubmit}
+        onCloseBatchPricing={() => { if (!busy) setBatchPricingOpen(false); }}
+        onPublishedBatchPricing={({ published, creditsPublished }) => {
+          setBatchPricingOpen(false);
+          setNotice(
+            creditsPublished > 0
+              ? uiF('Published and activated {0} models ({1} Credits tariffs).', [published, creditsPublished])
+              : uiF('Published and activated {0} models.', [published]),
+          );
+          refreshAll();
+        }}
         onChangeConnection={connectionId => setEditor(current => (current ? { ...current, connectionId, model: null } : current))}
         onCloseEditor={() => setEditor(null)}
         onSaveManualModel={input => saveManualModel(input)}
@@ -650,6 +696,12 @@ function ScopedModels({
         </fieldset>
       </div>}
       <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {commercialEnabled && counts.unpricedCount > 0 && (
+          <Button type="button" size="sm" disabled={!canManage || busy || !hasEnabledKey} onClick={() => setBatchPricingOpen(true)}>
+            <IconSparkles size={15} aria-hidden="true" />
+            <span>{uiF('Review & publish prices ({0})', [counts.unpricedCount])}</span>
+          </Button>
+        )}
         {commercialEnabled && selectedAliases.size > 0 && (
           <Button type="button" size="sm" disabled={!canManage || busy || !hasEnabledKey} onClick={() => { setDialogError(''); setBatchDiscountOpen(true); }}>
             <IconPercentage size={15} aria-hidden="true" />
@@ -767,9 +819,12 @@ function ScopedModels({
           upstreamModel={discountTarget.primary?.model.upstream_model}
           currency={platformCurrency}
           upstreamHint={discountTarget.upstream}
+          officialReference={discountOfficialReference}
           initialStandardInputNanos={discountTarget.stdInputNanos}
           initialStandardOutputNanos={discountTarget.stdOutputNanos}
           initialStandardCachedNanos={discountTarget.stdCachedNanos}
+          initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
+          initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           enabling={discountDialog.enabling}
@@ -777,6 +832,28 @@ function ScopedModels({
           error={dialogError}
           onClose={() => { if (!busy) setDiscountDialog(null); }}
           onSubmit={handleSingleDiscountSubmit}
+        />
+      )}
+      {batchPricingOpen && (
+        <BatchOfficialPricingDialog
+          open
+          token={token}
+          providerId={providerId}
+          currency={platformCurrency}
+          defaultDiscountPercent={100}
+          catalog={officialCatalog}
+          rows={resolvedRows}
+          connections={connections}
+          onClose={() => { if (!busy) setBatchPricingOpen(false); }}
+          onPublished={({ published, creditsPublished }) => {
+            setBatchPricingOpen(false);
+            setNotice(
+              creditsPublished > 0
+                ? uiF('Published and activated {0} models ({1} Credits tariffs).', [published, creditsPublished])
+                : uiF('Published and activated {0} models.', [published]),
+            );
+            refreshAll();
+          }}
         />
       )}
       <BatchDiscountDialog open={batchDiscountOpen} currency={platformCurrency} eligibleCount={batchSummary.eligible.length} skippedCount={batchSummary.skipped.length} busy={busy} error={dialogError} onClose={() => { if (!busy) setBatchDiscountOpen(false); }} onSubmit={handleBatchDiscountSubmit} />

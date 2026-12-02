@@ -5,7 +5,7 @@ description: "Generated endpoint reference from the complete Niu OpenAPI contrac
 
 <!-- Generated from the checked-in source. Do not edit this reference by hand. -->
 
-[Download the full OpenAPI JSON](/docs/openapi/public.json). Authentication, parameters, request bodies and response schemas below come from that same contract.
+[Download the public OpenAPI JSON](/docs/openapi/public.json) for model, console and customer workspace integrations. For platform and Provider administration, use `contracts/generated/views/platform-provider-openapi.json` from the matching Niu release.
 
 The contract includes endpoints with explicit limitations or stub status. Read the scope on each operation.
 
@@ -31,6 +31,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /v1/events/{slug}/history` — Read subscription configuration history](/docs/api/rest/geteventsubscriptionhistory/)
 - [`POST /v1/events/{slug}/test` — Queue a signed subscription test](/docs/api/rest/testeventsubscription/)
 - [`GET /v1/events/log` — Read workspace resource events](/docs/api/rest/listworkspaceevents/)
+- [`GET /v1/generations` — List recent generation telemetry and customer charges in the workspace](/docs/api/rest/listgenerations/)
 - [`GET /v1/generations/{id}` — Get generation usage, latency, and customer charge by ID](/docs/api/rest/getgeneration/)
 - [`GET /v1/incidents/{reference}` — Reconcile an incident event in the current workspace](/docs/api/rest/getworkspaceincidentevent/)
 - [`GET /v1/key` — Inspect the current workspace API key](/docs/api/rest/getcurrentkey/)
@@ -182,6 +183,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`POST /api/v1/admin/providers/connections/{id}/retire` — Retire a Provider API-key connection without deleting history](/docs/api/rest/retirevendorconnection/)
 - [`GET /api/v1/admin/providers/connections/{id}/supplier` — Read the Provider owning an API configuration](/docs/api/rest/getconfigurationprovider/)
 - [`PUT /api/v1/admin/providers/connections/{id}/supplier` — Associate an API configuration with a Provider](/docs/api/rest/associateconfigurationprovider/)
+- [`DELETE /api/v1/admin/providers/connections/{vendor}/cooldown` — Clear credential safe-failure cooldown](/docs/api/rest/clearvendorcooldown/)
 - [`GET /api/v1/admin/providers/connections/{vendor}/cooldown` — Read credential safe-failure cooldown](/docs/api/rest/getvendorcooldown/)
 - [`GET /api/v1/admin/providers/connections/{vendor}/incidents` — Read upstream connection incidents and recovery evidence](/docs/api/rest/listvendorincidents/)
 - [`GET /api/v1/admin/providers/connections/{vendor}/request-rate-limit` — Read upstream credential request limit](/docs/api/rest/getvendorrequestratelimit/)
@@ -212,6 +214,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/auth/config` — Discover member sign-in availability](/docs/api/rest/getmemberauthenticationconfiguration/)
 - [`POST /api/v1/auth/login` — Exchange member credentials for a scoped eight-hour session](/docs/api/rest/createpasswordsession/)
 - [`POST /api/v1/auth/logout` — Sign out the member session supplied in Authorization](/docs/api/rest/revokecurrentmembersession/)
+- [`GET /api/v1/auth/oauth/{provider}/callback` — Complete GitHub or Google OAuth2 callback](/docs/api/rest/completeoauthsignin/)
+- [`GET /api/v1/auth/oauth/{provider}/start` — Start GitHub or Google OAuth2 sign-in with PKCE](/docs/api/rest/startoauthsignin/)
 - [`PUT /api/v1/auth/password` — Change the signed-in member's password with current-password proof](/docs/api/rest/changeownmemberpassword/)
 - [`POST /api/v1/auth/password/forgot` — Request a one-time password reset email](/docs/api/rest/requestpasswordreset/)
 - [`POST /api/v1/auth/password/reset` — Set a new password with a one-time reset link](/docs/api/rest/resetpassword/)
@@ -444,6 +448,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`PUT /api/v1/workspaces/{workspace}/routing/{slug}` — Review: Create or replace a workspace model policy](/docs/api/rest/setworkspacereviewpool/)
 - [`GET /api/v1/workspaces/{workspace}/routing/{slug}/history` — Review: Read immutable workspace policy revisions](/docs/api/rest/getworkspacereviewpoolhistory/)
 - [`GET /api/v1/workspaces/{workspace}/routing/{slug}/selections` — Review: Read the latest 100 workspace pool selections](/docs/api/rest/getworkspacereviewpoolselections/)
+- [`POST /api/v1/workspaces/{workspace}/routing/preview` — Review: Preview a workspace routing policy without dispatch](/docs/api/rest/previewworkspacereviewpool/)
 - [`GET /api/v1/workspaces/{workspace}/sessions` — List private generations sessions](/docs/api/rest/generationssessionlist/)
 - [`GET /api/v1/workspaces/{workspace}/sessions/{session}` — Read a private saved generations timeline](/docs/api/rest/generationssessionget/)
 - [`PATCH /api/v1/workspaces/{workspace}/sessions/{session}` — Rename or archive a private video session](/docs/api/rest/generationssessionupdate/)

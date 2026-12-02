@@ -40,6 +40,7 @@ pub struct AppState {
     pub(crate) route_registry_reload: Arc<tokio::sync::Mutex<()>>,
     pub(crate) trusted_proxies: Arc<Vec<ipnet::IpNet>>,
     pub(crate) password_auth: Option<Arc<crate::admin::passwords::Runtime>>,
+    pub(crate) oauth: Arc<crate::admin::oauth::OAuthRuntime>,
     pub(crate) email: Option<Arc<crate::email::Mailer>>,
     pub(crate) payments: Option<Arc<crate::payments::Runtime>>,
     pub(crate) epay_payments: Option<Arc<crate::payments::EPayRuntime>>,
@@ -322,6 +323,7 @@ impl AppState {
         state.password_auth = crate::admin::passwords::Runtime::from_env()
             .await?
             .map(Arc::new);
+        state.oauth = Arc::new(crate::admin::oauth::OAuthRuntime::from_env()?);
         state.email = crate::email::Mailer::from_env()?.map(Arc::new);
         if let Some(ref runtime) = state.password_auth
             && env::var("NIU_DEMO_ACCOUNT_ENABLED").as_deref() == Ok("1")
@@ -422,6 +424,7 @@ impl AppState {
             image_detectors: Arc::new(image_detectors),
             media_detectors: Arc::new(media_detectors),
             password_auth: None,
+            oauth: Arc::new(crate::admin::oauth::OAuthRuntime::empty()),
             email: None,
             detectors: Arc::new(detectors),
             payments: None,
@@ -521,14 +524,45 @@ impl AppState {
             .await
     }
 
+    async fn authenticate_header_token(
+        &self,
+        headers: &HeaderMap,
+        header_name: &str,
+    ) -> Result<niu_storage::Principal, ApiError> {
+        let values = headers.get_all(header_name).iter().collect::<Vec<_>>();
+        if values.len() != 1 {
+            return Err(ApiError::unauthorized());
+        }
+        let token = values[0].to_str().map_err(|_| ApiError::unauthorized())?;
+        if token.is_empty() || token.trim() != token {
+            return Err(ApiError::unauthorized());
+        }
+        self.store
+            .authenticate_with_ip(token, crate::request_source::current_ip())
+            .await
+            .map_err(ApiError::from_store)
+    }
+
     pub async fn authorize_invocation_headers(
         &self,
         headers: &HeaderMap,
         protocol: &str,
     ) -> Result<niu_storage::Principal, ApiError> {
-        let principal = self
-            .authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
-            .await?;
+        let has_canonical_auth = headers.contains_key("x-niu-api-key")
+            || headers.contains_key("x-niu-key-id")
+            || headers.contains_key(axum::http::header::AUTHORIZATION);
+        let principal = if has_canonical_auth {
+            self.authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
+                .await?
+        } else if protocol == "messages" && headers.contains_key("x-api-key") {
+            self.authenticate_header_token(headers, "x-api-key").await?
+        } else if protocol == "content" && headers.contains_key("x-goog-api-key") {
+            self.authenticate_header_token(headers, "x-goog-api-key")
+                .await?
+        } else {
+            self.authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
+                .await?
+        };
         if !principal.invocation_allowed() {
             return Err(ApiError::from_store(
                 niu_storage::StoreError::InvocationDenied,

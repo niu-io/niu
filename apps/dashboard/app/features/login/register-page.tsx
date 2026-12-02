@@ -2,7 +2,7 @@ import ThemeMenu from '@/shell/ThemeMenu';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { IconCheck, IconChevronDown, IconClock, IconEye, IconEyeOff, IconLanguage } from '@tabler/icons-react';
+import { IconBrandGithub, IconBrandGoogle, IconCheck, IconChevronDown, IconClock, IconEye, IconEyeOff, IconLanguage } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -16,11 +16,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import NiuBrand from '@/components/NiuBrand';
-import { loadAuthConfig } from '@/lib/auth-config';
+import { loadAuthConfig, type OAuthProvider, type RegistrationModeConfig } from '@/lib/auth-config';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useBranding } from '@/shell/branding';
 import { useDashboardContext } from '@/shell/dashboard-context';
-import { safeLoginReturn } from '@/shell/login-return';
+import { authJourneyHref, safeLoginReturn } from '@/shell/login-return';
 import { useLocale, useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
 
 const UTF8 = new TextEncoder();
@@ -39,10 +39,14 @@ export default function RegisterRoute() {
     ?? '/workspaces/default/';
 
   const [checking, setChecking] = useState(true);
-  const [registrationEnabled, setRegistrationEnabled] = useState(false);
+  const [registrationMode, setRegistrationMode] = useState<RegistrationModeConfig>('disabled');
+  const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
+  const [emailNotificationsEnabled, setEmailNotificationsEnabled] = useState(false);
   const [configFailed, setConfigFailed] = useState(false);
   const [configAttempt, setConfigAttempt] = useState(0);
   const [hasPublicModels, setHasPublicModels] = useState(false);
+  const registrationEnabled = registrationMode === 'approval_required' || registrationMode === 'open';
+  const isOpenMode = registrationMode === 'open';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -77,14 +81,24 @@ export default function RegisterRoute() {
     void loadAuthConfig({ signal: controller.signal, force: configAttempt > 0 })
       .then(config => {
         if (controller.signal.aborted) return;
-        const enabled =
-          config.password_login === true && config.registration_mode === 'approval_required';
-        setRegistrationEnabled(enabled);
+        const mode: RegistrationModeConfig =
+          config.password_login === true &&
+          (config.registration_mode === 'approval_required' || config.registration_mode === 'open')
+            ? config.registration_mode
+            : 'disabled';
+        setRegistrationMode(mode);
+        setOauthProviders(
+          config.password_login === true && Array.isArray(config.oauth_providers)
+            ? config.oauth_providers.filter((provider): provider is OAuthProvider => provider === 'github' || provider === 'google')
+            : [],
+        );
+        setEmailNotificationsEnabled(Boolean(config.password_reset_email));
         setConfigFailed(false);
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setRegistrationEnabled(false);
+          setRegistrationMode('disabled');
+          setOauthProviders([]);
           setConfigFailed(true);
         }
       })
@@ -199,11 +213,21 @@ export default function RegisterRoute() {
         const body = await response.json().catch(() => null);
         const kind = body?.error?.type;
         if (response.status === 403 && kind === 'registration_disabled') {
-          setRegistrationEnabled(false);
+          setRegistrationMode('disabled');
           setErrorMessage(
             t(
-              'Limited Preview registration has been closed by an administrator.',
-              '管理员已关闭有限预览注册。',
+              'Self-service registration has been closed by an administrator.',
+              '管理员已关闭自助注册。',
+            ),
+          );
+          return;
+        }
+        if (response.status === 409 && kind === 'registration_email_exists') {
+          setInvalidField('register-email');
+          setErrorMessage(
+            t(
+              'An account with this email already exists. Sign in instead.',
+              '该邮箱已注册账号，请直接登录。',
             ),
           );
           return;
@@ -231,7 +255,12 @@ export default function RegisterRoute() {
         );
         return;
       }
+      const body = await response.json().catch(() => null);
       setPassword('');
+      if (response.status === 201 || body?.status === 'active') {
+        await context.connectWithToken('niu-browser-member-session');
+        return;
+      }
       setSubmittedEmail(normalizedEmail.toLowerCase());
     } catch {
       if (!controller.signal.aborted) {
@@ -246,10 +275,9 @@ export default function RegisterRoute() {
     }
   }
 
-  const loginParams = new URLSearchParams();
-  if (submittedEmail) loginParams.set('email', submittedEmail);
-  if (returnTo !== '/workspaces/default/') loginParams.set('returnTo', returnTo);
-  const loginHref = `/login${loginParams.size ? `?${loginParams.toString()}` : ''}`;
+  const loginHref = authJourneyHref('/login', returnTo, submittedEmail);
+  const oauthStartHref = (provider: OAuthProvider) =>
+    `/api/v1/auth/oauth/${provider}/start?return_to=${encodeURIComponent(returnTo)}`;
 
   return (
     <main className="dashboard-login">
@@ -277,8 +305,8 @@ export default function RegisterRoute() {
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="ghost" size="sm" aria-label={uiT('Language')}>
                 <IconLanguage size={16} aria-hidden="true" />
-                <span>{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
-                <IconChevronDown size={14} aria-hidden="true" />
+                <span className="max-[380px]:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+                <IconChevronDown size={14} className="max-[380px]:hidden" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -292,15 +320,23 @@ export default function RegisterRoute() {
       </nav>
       </header>
       <div className="dashboard-login-stage">
-        <section className="dashboard-login-card sm:w-[400px]" aria-label={uiT('Request Limited Preview access', '申请有限预览权限')}>
+        <section
+          className="dashboard-login-card sm:w-[400px]"
+          aria-label={isOpenMode ? t('Create an account', '创建账号') : t('Request Limited Preview access', '申请有限预览权限')}
+        >
           <div className="dashboard-login-header space-y-2">
-            <Badge variant="secondary">{t('Limited Preview', '有限预览')}</Badge>
-            <h1>{t('Request an account', '申请注册账号')}</h1>
+            {!isOpenMode && <Badge variant="secondary">{t('Limited Preview', '有限预览')}</Badge>}
+            <h1>{isOpenMode ? t('Create an account', '创建账号') : t('Request an account', '申请注册账号')}</h1>
             <p className="dashboard-login-intro">
-              {t(
-                'An administrator reviews each Limited Preview request before activating workspace access.',
-                '有限预览期间，所有注册申请均需经管理员审批后方可启用工作空间权限。',
-              )}
+              {isOpenMode
+                ? t(
+                    'Create your workspace and start connecting coding agents right away.',
+                    '立即创建您的工作空间，快速接入 Coding Agent。',
+                  )
+                : t(
+                    'An administrator reviews each Limited Preview request before activating workspace access.',
+                    '有限预览期间，所有注册申请均需经管理员审批后方可启用工作空间权限。',
+                  )}
             </p>
           </div>
 
@@ -334,10 +370,15 @@ export default function RegisterRoute() {
                 </p>
                 <p className="break-all font-medium text-foreground">{submittedEmail}</p>
                 <p>
-                  {t(
-                    'Once an administrator approves your request, sign in directly with this email address and the password you just set.',
-                    '管理员审批通过后，您可以直接使用此邮箱和刚才设置的密码登录，无需等待确认邮件。',
-                  )}
+                  {emailNotificationsEnabled
+                    ? t(
+                        'We emailed you a confirmation and will notify you as soon as an administrator approves your request. Once approved, sign in with this email address and the password you just set.',
+                        '我们已向此邮箱发送申请回执，管理员审批后会第一时间邮件通知您。审批通过后，请直接使用此邮箱和刚才设置的密码登录。',
+                      )
+                    : t(
+                        'Once an administrator approves your request, sign in directly with this email address and the password you just set.',
+                        '管理员审批通过后，您可以直接使用此邮箱和刚才设置的密码登录，无需等待确认邮件。',
+                      )}
                 </p>
               </div>
               <Button asChild className="dashboard-login-submit w-full">
@@ -360,7 +401,35 @@ export default function RegisterRoute() {
               </Button>
             </div>
           ) : (
-            <form className="dashboard-login-form" onSubmit={submit} noValidate>
+            <div className="space-y-4">
+              {isOpenMode && oauthProviders.length > 0 && (
+                <div className="space-y-3">
+                  <div className="grid gap-2">
+                    {oauthProviders.includes('github') && (
+                      <Button asChild variant="outline" className="w-full justify-center gap-2">
+                        <a href={oauthStartHref('github')}>
+                          <IconBrandGithub size={16} aria-hidden="true" />
+                          <span>{t('Continue with GitHub', '使用 GitHub 继续')}</span>
+                        </a>
+                      </Button>
+                    )}
+                    {oauthProviders.includes('google') && (
+                      <Button asChild variant="outline" className="w-full justify-center gap-2">
+                        <a href={oauthStartHref('google')}>
+                          <IconBrandGoogle size={16} aria-hidden="true" />
+                          <span>{t('Continue with Google', '使用 Google 继续')}</span>
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                    <span className="h-px flex-1 bg-border" aria-hidden="true" />
+                    <span className="shrink-0">{t('or continue with email', '或使用邮箱注册')}</span>
+                    <span className="h-px flex-1 bg-border" aria-hidden="true" />
+                  </div>
+                </div>
+              )}
+              <form className="dashboard-login-form" onSubmit={submit} noValidate>
               <div className="dashboard-login-field">
                 <Label htmlFor="register-name">{t('Full name', '姓名')}</Label>
                 <Input
@@ -455,36 +524,40 @@ export default function RegisterRoute() {
                   </Button>
                 </div>
                 {invalidField !== 'register-password' && <p className="dashboard-login-hint">
-                  {t(
-                    'At least 8 characters. You will use this exact password to sign in once approved.',
-                    '至少 8 个字符。审批通过后将直接使用此密码登录。',
-                  )}
+                  {isOpenMode
+                    ? t('At least 8 characters.', '至少 8 个字符。')
+                    : t(
+                        'At least 8 characters. You will use this exact password to sign in once approved.',
+                        '至少 8 个字符。审批通过后将直接使用此密码登录。',
+                      )}
                 </p>}
                 {fieldError('register-password')}
               </div>
 
-              <div className="dashboard-login-field">
-                <Label htmlFor="register-note">{t('Intended use (optional)', '用途说明（选填）')}</Label>
-                <Textarea
-                  id="register-note"
-                  aria-invalid={invalidField === 'register-note' || undefined}
-                  aria-describedby={invalidField === 'register-note' ? 'register-error' : undefined}
-                  rows={3}
-                  maxLength={500}
-                  disabled={submitting}
-                  className="min-h-[76px] resize-y rounded-[10px] bg-card px-3 py-2 text-sm shadow-none"
-                  placeholder={t(
-                    'Briefly describe your coding agent or team workload…',
-                    '简要说明您的 Coding Agent 或团队使用场景…',
-                  )}
-                  value={note}
-                  onChange={event => {
-                    setNote(event.target.value);
-                    clearFieldError(event.currentTarget.id);
-                  }}
-                />
-                {fieldError('register-note')}
-              </div>
+              {!isOpenMode && (
+                <div className="dashboard-login-field">
+                  <Label htmlFor="register-note">{t('Intended use (optional)', '用途说明（选填）')}</Label>
+                  <Textarea
+                    id="register-note"
+                    aria-invalid={invalidField === 'register-note' || undefined}
+                    aria-describedby={invalidField === 'register-note' ? 'register-error' : undefined}
+                    rows={3}
+                    maxLength={500}
+                    disabled={submitting}
+                    className="min-h-[76px] resize-y rounded-[10px] bg-card px-3 py-2 text-sm shadow-none"
+                    placeholder={t(
+                      'Briefly describe your coding agent or team workload…',
+                      '简要说明您的 Coding Agent 或团队使用场景…',
+                    )}
+                    value={note}
+                    onChange={event => {
+                      setNote(event.target.value);
+                      clearFieldError(event.currentTarget.id);
+                    }}
+                  />
+                  {fieldError('register-note')}
+                </div>
+              )}
 
               {!invalidField && errorMessage && (
                 <p className="dashboard-login-error" id="register-error" role="alert">
@@ -493,13 +566,22 @@ export default function RegisterRoute() {
               )}
 
               <Button type="submit" className="dashboard-login-submit" disabled={submitting}>
-                {submitting ? t('Submitting request…', '正在提交申请…') : t('Submit registration request', '提交注册申请')}
+                {isOpenMode
+                  ? submitting
+                    ? t('Creating account…', '正在创建账号…')
+                    : t('Create account', '创建账号')
+                  : submitting
+                    ? t('Submitting request…', '正在提交申请…')
+                    : t('Submit registration request', '提交注册申请')}
               </Button>
             </form>
+            </div>
           )}
 
           <p className="dashboard-login-hint dashboard-login-access-help">
-            {t('Already have an approved account?', '已有已批准的账号？')}{' '}
+            {isOpenMode
+              ? t('Already have an account?', '已有账号？')
+              : t('Already have an approved account?', '已有已批准的账号？')}{' '}
             <Link className="underline underline-offset-2" to={loginHref}>
               {t('Sign in', '立即登录')}
             </Link>

@@ -316,6 +316,20 @@ pub struct VendorFilter {
 ///         "has_credential": {
 ///           "type": "boolean"
 ///         },
+///         "cooling_down": {
+///           "type": "boolean",
+///           "readOnly": true,
+///           "description": "Whether this credential is currently paused by the passive safe-failure circuit breaker."
+///         },
+///         "cooldown_until": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time",
+///           "readOnly": true,
+///           "description": "Timestamp when the active credential cooldown expires, or null when not cooling down."
+///         },
 ///         "owner_funded": {
 ///           "type": "boolean",
 ///           "readOnly": true,

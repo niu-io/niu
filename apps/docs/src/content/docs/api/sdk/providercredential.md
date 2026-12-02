@@ -16,6 +16,8 @@ export type ProviderCredential = {
     enabled: boolean;
     revision: number;
     has_credential: boolean;
+    cooling_down?: boolean;
+    cooldown_until?: string | null;
     owner_funded: boolean;
     access_scope: 'commercial' | 'personal' | 'internal';
     supplier: {

@@ -114,12 +114,31 @@ impl Store {
         if result.rows_affected() != 1 {
             return Err(StoreError::Conflict);
         }
-        let confirmed = if failure.kind == UpstreamHttpError
-            && failure.upstream_http_status == Some(401)
-        {
-            sqlx::query("UPDATE attempts a SET execution='confirmed_not_executed',completed_at=COALESCE(completed_at,clock_timestamp()) WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.dispatch_provider='openrouter' AND a.execution='may_have_executed' AND a.usage_confidence='unknown' AND EXISTS(SELECT 1 FROM managed_attempt_routes r WHERE r.attempt_id=a.id AND r.nonexecution_policy='openrouter-text-auth-rejection-v1') AND NOT EXISTS(SELECT 1 FROM media_recovery_routes m WHERE m.attempt_id=a.id)")
-                .bind(attempt).bind(scope.organization_id).bind(scope.project_id)
-                .execute(&mut *tx).await?.rows_affected()==1
+        let safe_preexecution_failure = match failure.kind {
+            UpstreamHttpError => matches!(
+                failure.upstream_http_status,
+                Some(401 | 429 | 502 | 503 | 529)
+            ),
+            UpstreamConnectionError => true,
+            _ => false,
+        };
+        let confirmed = if safe_preexecution_failure {
+            sqlx::query(
+                "UPDATE attempts a \
+                 SET execution='confirmed_not_executed',completed_at=COALESCE(completed_at,clock_timestamp()) \
+                 WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 \
+                   AND a.execution='may_have_executed' AND a.usage_confidence='unknown' \
+                   AND EXISTS(SELECT 1 FROM managed_attempt_routes r WHERE r.attempt_id=a.id \
+                              AND r.nonexecution_policy IN ('openrouter-text-auth-rejection-v1','gateway-safe-preexecution-v2')) \
+                   AND NOT EXISTS(SELECT 1 FROM media_recovery_routes m WHERE m.attempt_id=a.id)",
+            )
+            .bind(attempt)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1
         } else {
             false
         };

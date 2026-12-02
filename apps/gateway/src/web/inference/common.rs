@@ -51,7 +51,133 @@ pub(super) async fn retain_openrouter_reference(
 
 const MAX_PROVIDER_JSON_BYTES: usize = crate::customer_response::MAX_STRUCTURED_RESPONSE_BYTES;
 
-/// Read only a bounded error envelope and classify a known regional refusal.
+/// Parse a bounded integer Retry-After delay (1..=300 seconds) from upstream headers.
+fn parse_retry_after_seconds(headers: &HeaderMap) -> Option<u32> {
+    let raw = headers
+        .get(axum::http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let secs = raw.parse::<u64>().ok()?;
+    if secs == 0 {
+        return None;
+    }
+    Some(secs.min(300) as u32)
+}
+
+/// Classify an upstream rejection into a small static allowlist of actionable Niu
+/// error categories without ever reflecting raw upstream error text.
+fn classify_upstream_rejection(
+    status: axum::http::StatusCode,
+    body: &[u8],
+) -> Option<(&'static str, &'static str)> {
+    let parsed = serde_json::from_slice::<Value>(body).ok();
+    let code = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.pointer("/error/code")
+                .or_else(|| v.pointer("/error/type"))
+                .or_else(|| v.pointer("/error/status"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let err_type = parsed
+        .as_ref()
+        .and_then(|v| v.pointer("/error/type").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let msg = parsed
+        .as_ref()
+        .and_then(|v| v.pointer("/error/message").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    match status.as_u16() {
+        400 => {
+            if code == "context_length_exceeded"
+                || err_type == "context_length_exceeded"
+                || msg.contains("maximum context length")
+                || msg.contains("context_length_exceeded")
+                || msg.contains("prompt is too long")
+                || msg.contains("token count exceeds")
+                || msg.contains("exceeds the maximum number of tokens")
+            {
+                return Some((
+                    "context_length_exceeded",
+                    "The request exceeds the upstream model's context length limit",
+                ));
+            }
+            if code == "content_filter"
+                || code == "content_policy_violation"
+                || err_type == "content_filter"
+                || msg.contains("content_policy_violation")
+                || msg.contains("content management policy")
+            {
+                return Some((
+                    "content_filter",
+                    "The upstream provider rejected this request under its content policy",
+                ));
+            }
+            None
+        }
+        404 => {
+            if code == "model_not_found"
+                || code == "not_found"
+                || err_type == "not_found_error"
+                || msg.contains("does not exist")
+                || msg.contains("model_not_found")
+            {
+                return Some((
+                    "model_not_found",
+                    "The upstream provider reported that this model is unavailable or not found",
+                ));
+            }
+            None
+        }
+        402 | 429 => {
+            if code == "insufficient_quota"
+                || code == "billing_hard_limit_reached"
+                || err_type == "insufficient_quota"
+                || msg.contains("insufficient_quota")
+                || msg.contains("exceeded your current quota")
+            {
+                return Some((
+                    "insufficient_quota",
+                    "The upstream provider credential has insufficient quota for this request",
+                ));
+            }
+            if status.as_u16() == 429 {
+                return Some((
+                    "rate_limit_exceeded",
+                    "The upstream provider rate-limited this request. Retry shortly.",
+                ));
+            }
+            None
+        }
+        503 => {
+            if code == "overloaded_error"
+                || code == "overloaded"
+                || code == "unavailable"
+                || err_type == "overloaded_error"
+                || msg.contains("overloaded")
+            {
+                return Some((
+                    "overloaded_error",
+                    "The upstream provider is temporarily overloaded. Retry shortly.",
+                ));
+            }
+            None
+        }
+        529 => Some((
+            "overloaded_error",
+            "The upstream provider is temporarily overloaded. Retry shortly.",
+        )),
+        _ => None,
+    }
+}
+
+/// Read only a bounded error envelope and classify a known regional or allowlisted refusal.
 /// Never expose the upstream message, metadata, URLs or credentials.
 pub(super) async fn provider_rejection(response: reqwest::Response) -> ApiError {
     provider_rejection_for_base(response, None).await
@@ -62,6 +188,7 @@ pub(super) async fn provider_rejection_for_base(
     base: Option<&str>,
 ) -> ApiError {
     let status = response.status();
+    let retry_after = parse_retry_after_seconds(response.headers());
     let body = crate::provider_rejections::bounded_body(response).await;
     if crate::provider_rejections::qiniu_chat_banned(base, status, &body) {
         return ApiError::upstream_account_restricted(
@@ -75,12 +202,30 @@ pub(super) async fn provider_rejection_for_base(
                 value.pointer("/error/message").and_then(Value::as_str)
                     == Some("This model is not available in your region.")
             });
+    if regional {
+        tracing::warn!(
+            upstream_status = status.as_u16(),
+            regional = true,
+            "Provider rejected inference request"
+        );
+        return ApiError::upstream_status(status, true);
+    }
+    if let Some((kind, message)) = classify_upstream_rejection(status, &body) {
+        tracing::warn!(
+            upstream_status = status.as_u16(),
+            classified_kind = kind,
+            retry_after_seconds = ?retry_after,
+            "Provider rejected inference request"
+        );
+        return ApiError::upstream_classified(status, kind, message, retry_after);
+    }
     tracing::warn!(
         upstream_status = status.as_u16(),
-        regional,
+        regional = false,
+        retry_after_seconds = ?retry_after,
         "Provider rejected inference request"
     );
-    ApiError::upstream_status(status, regional)
+    ApiError::upstream_status(status, false).with_retry_after(retry_after)
 }
 
 pub(super) async fn provider_json(mut response: reqwest::Response) -> Result<Value, ApiError> {
@@ -1559,4 +1704,76 @@ pub(super) struct ProviderResponse {
     pub(super) completed: bool,
     pub(super) usage: Option<(u64, u64)>,
     pub(super) provider_model: Option<String>,
+}
+
+#[cfg(test)]
+mod upstream_rejection_tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn parses_and_bounds_integer_retry_after_headers() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(parse_retry_after_seconds(&headers), None);
+
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("42"),
+        );
+        assert_eq!(parse_retry_after_seconds(&headers), Some(42));
+
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("999"),
+        );
+        assert_eq!(parse_retry_after_seconds(&headers), Some(300));
+
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("0"),
+        );
+        assert_eq!(parse_retry_after_seconds(&headers), None);
+
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
+        );
+        assert_eq!(parse_retry_after_seconds(&headers), None);
+    }
+
+    #[test]
+    fn classifies_allowlisted_upstream_errors_without_leaking_raw_text() {
+        let secret = "SECRET_UPSTREAM_INTERNAL_URL_123";
+        let ctx_body = format!(
+            r#"{{"error":{{"code":"context_length_exceeded","message":"maximum context length exceeded {secret}"}}}}"#
+        );
+        let (kind, msg) =
+            classify_upstream_rejection(StatusCode::BAD_REQUEST, ctx_body.as_bytes()).unwrap();
+        assert_eq!(kind, "context_length_exceeded");
+        assert!(!msg.contains(secret));
+
+        let rl_body = format!(r#"{{"error":{{"message":"too fast {secret}"}}}}"#);
+        let (kind, msg) =
+            classify_upstream_rejection(StatusCode::TOO_MANY_REQUESTS, rl_body.as_bytes()).unwrap();
+        assert_eq!(kind, "rate_limit_exceeded");
+        assert!(!msg.contains(secret));
+
+        let overloaded =
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+        let (kind, _) =
+            classify_upstream_rejection(StatusCode::SERVICE_UNAVAILABLE, overloaded.as_bytes())
+                .unwrap();
+        assert_eq!(kind, "overloaded_error");
+
+        let quota = r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#;
+        let (kind, _) =
+            classify_upstream_rejection(StatusCode::TOO_MANY_REQUESTS, quota.as_bytes()).unwrap();
+        assert_eq!(kind, "insufficient_quota");
+
+        // Generic 502 stays unclassified so callers preserve upstream_error semantics.
+        assert_eq!(
+            classify_upstream_rejection(StatusCode::BAD_GATEWAY, b"bad gateway"),
+            None
+        );
+    }
 }

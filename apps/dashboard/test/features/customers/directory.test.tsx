@@ -69,13 +69,20 @@ function stubApi(options: ApiOptions = {}) {
   return calls;
 }
 
-function show(canSetup = true) {
+function show(canSetup = true, entry = '/admin/customers') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <Customers token={'customers-directory-' + Math.random()} canSetup={canSetup} onWorkspaceCreated={() => {}} />
     </MemoryRouter>,
   );
 }
+
+it('restores the query and customer type when entering a filtered directory', async () => {
+  const calls = stubApi();
+  show(true, '/admin/customers?q=Acme&kind=organization');
+  expect(await screen.findByRole('button', { name: 'Search customers · Acme' })).toBeTruthy();
+  await waitFor(() => expect(calls.some(url => url.includes('q=Acme') && url.includes('kind=organization'))).toBe(true));
+});
 
 it('renders a clean directory with owner, balance, custom pricing, workspaces, Manage link, and overflow actions without cross-org fetches', async () => {
   const calls = stubApi();

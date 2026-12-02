@@ -649,7 +649,7 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
     },
   };
 
-  assert.equal(toolDefinitions.length, 51);
+  assert.equal(toolDefinitions.length, 52);
   assert.equal(resourceDefinitions.length, 6);
   assert.equal(resourceTemplates.length, 2);
   assert.equal(promptDefinitions.length, 4);
@@ -678,6 +678,44 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
     ),
   );
   assert.match(gotPrompt.result.messages[0].content.text, /\["fast","reasoner"\]/);
+});
+
+test('list_recent_requests queries GET /v1/generations with filters and rejects invalid arguments', async () => {
+  const seen = [];
+  const client = {
+    baseURL: 'https://niu.io/v1',
+    apiKey: 'workspace-key',
+    fetch: async (url, init) => {
+      seen.push({ url, method: init.method });
+      return json({
+        data: [{ id: SAMPLE_UUID, operation_id: SAMPLE_UUID, model: 'fast', execution: 'confirmed_completed' }],
+        has_more: false,
+        next_after: null,
+      });
+    },
+  };
+  const listed = JSON.parse(
+    await dispatch(
+      client,
+      rpc('tools/call', {
+        name: 'list_recent_requests',
+        arguments: { limit: 5, model: 'fast', status: 'confirmed_completed', operation_id: SAMPLE_UUID },
+      }),
+    ),
+  );
+  assert.equal(listed.result.isError, undefined);
+  assert.equal(JSON.parse(listed.result.content[0].text).data[0].id, SAMPLE_UUID);
+  assert.equal(
+    seen[0].url,
+    `https://niu.io/v1/generations?limit=5&model=fast&status=confirmed_completed&operation_id=${SAMPLE_UUID}`,
+  );
+  assert.equal(seen[0].method, 'GET');
+
+  const badLimit = JSON.parse(
+    await dispatch(client, rpc('tools/call', { name: 'list_recent_requests', arguments: { limit: 500 } })),
+  );
+  assert.equal(badLimit.result.isError, true);
+  assert.match(badLimit.result.content[0].text, /limit must be an integer between 1 and 50/);
 });
 
 test('a gateway error stays a tool error and does not include an unstructured body', async () => {

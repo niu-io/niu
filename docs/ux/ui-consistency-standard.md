@@ -1,5 +1,21 @@
 # Niu UI & Interaction Consistency Standard
 
+
+Directory search includes the status text displayed in the active language. Responsive tables that turn records into stacked lists keep separators between records and remove inherited cell borders within each record.
+
+A model-specific trial URL keeps its composer and matching unsent draft through a reload. Only an explicit saved-session destination can override that model intent with a conversation.
+
+Standalone catalog detail pages provide a level-one heading identifying the model or its unavailable state. Embedded details retain the heading hierarchy of their parent shell.
+
+Label downloadable API contracts by their audience when the adjacent reference covers a broader set of operations.
+
+Programmatic dialogs restore keyboard focus to the control that opened them. If saving removes the opener, restore focus to an available control in the same directory.
+
+Collapsed off-canvas sidebars exclude their controls from keyboard navigation. Opening a desktop drawer from its controlling button moves focus into it. Dismissing the drawer returns focus to the opener. Compact icon rails remain operable.
+
+Authentication detours preserve the approved sign-in destination. Field validation focuses and identifies the invalid input, and editing that field clears its validation notice. Authentication header resources and preference menus stay reachable at 320 CSS pixels in both languages.
+
+
 This document defines the mandatory, product-wide UI and interaction standards for the Niu dashboard. Every new or modified page, dialog, menu, composer, and status surface must conform to these rules so the product looks and behaves as one coherent system rather than a collection of ad-hoc overrides.
 
 In narrow headers, truncate the parent breadcrumb before clipping a short current page title. Keep the workspace picker and page actions reachable.
@@ -85,7 +101,7 @@ Closing an unchanged pricing editor restores focus to its opening control. Refre
 Returning from request details restores the inspected row, focus and loaded page depth for that log history entry. Restore only from workspaces that are still authorized.
 
 - **No raw unstyled loading paragraphs or visible skeleton captions**: Never render bare `<p role="status">Loading…</p>` in pages or dialogs, and never render visible `"Loading…"` / `"正在加载…"` captions above skeleton shimmer bars. Use `TableSkeleton`, `FormSectionSkeleton`, `ListRowsSkeleton`, `CardGridSkeleton`, or `WorkspaceShellSkeleton` (from [`PageSkeletons.tsx`](../../apps/dashboard/app/components/PageSkeletons.tsx)) with `<span className="sr-only">{label}</span>` so screen readers receive `role="status"` announcements while sighted users see clean shimmer geometry. Overview and checklist surfaces (`/admin`, `/workspaces/:workspace`) must gate zero-resource `"Action needed"` / `"Admin setup"` warnings until their snapshot or catalog load settles, and `<Navigate>` call sites must never pass inline object literals (`state={{ ... }}` or `to={{ ... }}`), which restart React Router transitions in an infinite loop.
-- **Quiet, card-free, vertically centered empty placeholders**: Never wrap empty list/table/sidebar placeholders in bulky rounded `bg-card` or `bg-muted` card slabs or decorative shadows. `<Empty>` stays transparent (`bg-transparent`, `border-0`, `w-full`) across full-width management pages, dialogs, embedded cards, and sidebars so it sits naturally on its host surface while spanning `100%` of the available width. Full-page empty states center vertically in the remaining canvas height through the shared `.empty-region` / route-level `[data-slot="empty"]` flex rules in `apps/dashboard/app/styles/surfaces.css` (never pinned to the upper half with a hardcoded `min-h` cap) and maintain relaxed proportions (`gap-5`, `text-base font-semibold leading-snug` title, `max-w-[36rem]` `text-balance` relaxed 14px description, `max-w-xl` action bar with uniform button heights and clear primary/secondary/tertiary hierarchy so desktop actions sit comfortably on a single row). Narrow sidebars and rails (such as Generations `Sessions`) override with compact padding and an unboxed muted icon (`EmptyMedia` default variant) rather than a boxed icon tile. Keep sibling configuration sections consistent with their surrounding `bg-card` peers.
+- **Quiet, card-free, vertically centered empty placeholders**: Never wrap empty list/table/sidebar placeholders in bulky rounded `bg-card` or `bg-muted` card slabs or decorative shadows. `<Empty>` stays transparent (`bg-transparent`, `border-0`, `w-full`) across full-width management pages, dialogs, embedded cards, and sidebars so it sits naturally on its host surface while spanning `100%` of the available width. Full-page empty states center vertically in the remaining canvas height through the shared `.empty-region` / route-level `[data-slot="empty"]` flex rules in `apps/dashboard/app/styles/surfaces.css` (never pinned to the upper half with a hardcoded `min-h` cap) and maintain relaxed proportions (`gap-5`, `text-base font-semibold leading-snug` title, `max-w-[36rem]` `text-balance` relaxed 14px description, `max-w-xl` action bar with uniform button heights and clear primary/secondary/tertiary hierarchy so desktop actions sit comfortably on a single row). Narrow sidebars and rails (such as Generations `Sessions`) override with compact padding and an unboxed muted icon (`EmptyMedia` default variant) rather than a boxed icon tile. Keep sibling configuration sections consistent with their surrounding `bg-card` peers. Standalone public catalog pages inherit the same available-height canvas for missing models and empty search results.
 - **Sibling first-run parity**: Sibling creation surfaces in Generations (`Chat` and `Video`) share the same centered mode switcher (`Chat` / `Video`), heading scale (`.playground-first-run-heading`), and `.playground-starters` / `.playground-starter` card grid (`<strong>` title, `<span>` summary, trailing arrow icon).
 - **Never leak internal IDs**: Never render UUIDs/GUIDs in UI labels, tooltips, badges, dialogs, or error notices.
 
@@ -237,3 +253,17 @@ Provider model directories size rows to their available container. Keep model id
 Promotion lists keep dates, scope, and actions visible when a quote is expanded. Give the comparison the full row width inside the dialog at desktop, tablet, and phone sizes.
 
 Show the customer charge state once per request-detail field. Reserve secondary text for distinct information such as a refund or unresolved settlement.
+
+Filtered operation directories must scope the active detail and request runner to a visible result. A zero-result filter removes the runner. Clearing the filter restores the prior explicit selection when available.
+
+Admin report request inspection stays inside the active report sheet. Preserve report filters, the loaded list and keyboard focus when inspecting matched or unresolved requests.
+
+Model economics distinguishes incomplete records from operator tasks. Keep net revenue, recorded supplier payables and net contribution together, and place request evidence inside the report.
+
+Provider preset connection actions require a loaded configured-Provider directory so existing integrations cannot briefly appear as new choices.
+
+Catalog controls, results and counts must follow the current URL on same-route navigation and browser history traversal. Model detail return links preserve catalog search, filters and sort in their destination URL. Opening the bare directory restores its defaults. API Explorer search and group filters also travel in its URL so reload, sign-in and return from an operation reference restore the visible request. Customer directory search and type filters must survive opening a customer, inspecting detail tabs and returning through browser history or the parent breadcrumb.
+
+Request log search must survive a reload. Opening a request from a log creates one browser history entry; inspecting its neighbors replaces that detail entry. Back and dismissal return to the same filtered log. Direct and unavailable detail links provide in-place recovery even without a prior list entry. A row's model button and the row itself are distinct keyboard openers: activate the detail once and return focus to the control actually used. Request status text, including the HTTP status, and the full timestamp under the model name must wrap within their cells on narrow screens.
+
+Workspace base rates with only model, input and output columns must fit a 320px phone. Keep the accessible pricing explanation outside the scrolling table so it remains readable even for wide multi-category tariffs.

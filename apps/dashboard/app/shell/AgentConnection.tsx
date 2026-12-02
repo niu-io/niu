@@ -1,26 +1,71 @@
 import { useState } from 'react';
 import { IconCheck, IconCopy } from '@tabler/icons-react';
 import McpIcon from '@/components/McpIcon';
+import { PageHeaderTabsTargetContext } from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { SidebarMenuButton } from '@/components/ui/sidebar';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useLocale } from './ui-locale';
 
-const mcpPackage = 'https://github.com/niu-io/niu/releases/download/v0.3.2/niu-io-mcp-0.3.2.tgz';
+const rawVersion = (import.meta.env.VITE_NIU_VERSION || '0.4.4').replace(/^v/, '');
+const mcpPackage = `https://github.com/niu-io/niu/releases/download/v${rawVersion}/niu-io-mcp-${rawVersion}.tgz`;
+
+type AgentTab = 'mcp' | 'claude' | 'codex' | 'cursor';
 
 export default function AgentConnection({ sidebar = false }: { sidebar?: boolean }) {
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<AgentTab>('mcp');
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState(false);
-  const installPrompt = () => {
-    const base = window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, '') + '/v1';
-    return t(
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://niu.io';
+  const basePath = import.meta.env.BASE_URL.replace(/\/$/, '');
+  const base = `${origin}${basePath}/v1`;
+  const rootOrigin = `${origin}${basePath}`;
+
+  const snippets: Record<AgentTab, string> = {
+    mcp: t(
       `Install ${mcpPackage} and register niu-mcp as a stdio MCP server in this client with NIU_BASE_URL=${base}.`,
       `请安装 ${mcpPackage}，在当前客户端添加 stdio MCP 服务，启动命令为 niu-mcp，环境变量为 NIU_BASE_URL=${base}。`,
-    );
+    ),
+    claude: [
+      '# 1. Install niu-mcp & register in Claude Code',
+      `npm install --global ${mcpPackage}`,
+      `claude mcp add niu --env NIU_BASE_URL=${base} -- niu-mcp`,
+      '',
+      '# 2. Route Claude Code inference directly through Niu',
+      `export ANTHROPIC_BASE_URL="${rootOrigin}"`,
+      'export ANTHROPIC_API_KEY="$NIU_API_KEY"',
+    ].join('\n'),
+    codex: [
+      '# 1. Install niu-mcp & register in Codex',
+      `npm install --global ${mcpPackage}`,
+      `codex mcp add niu --env NIU_BASE_URL=${base} -- niu-mcp`,
+      '',
+      '# 2. Route Codex inference directly through Niu',
+      `export OPENAI_BASE_URL="${base}"`,
+      'export OPENAI_API_KEY="$NIU_API_KEY"',
+    ].join('\n'),
+    cursor: JSON.stringify(
+      {
+        mcpServers: {
+          niu: {
+            command: 'niu-mcp',
+            env: {
+              NIU_BASE_URL: base,
+            },
+          },
+        },
+      },
+      null,
+      2,
+    ),
   };
+
+  const activeSnippet = snippets[tab];
   const entryLabel = t('Install MCP', '安装 MCP');
 
   return (
@@ -45,7 +90,7 @@ export default function AgentConnection({ sidebar = false }: { sidebar?: boolean
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader className="text-left">
           <DialogTitle className="flex items-center gap-2">
             <McpIcon className="size-4 shrink-0" />
@@ -58,9 +103,29 @@ export default function AgentConnection({ sidebar = false }: { sidebar?: boolean
             )}
           </DialogDescription>
         </DialogHeader>
+        <PageHeaderTabsTargetContext.Provider value="">
+          <Tabs
+            value={tab}
+            onValueChange={next => {
+              setTab(next as AgentTab);
+              setCopied(false);
+              setError(false);
+            }}
+          >
+            <TabsList className="h-auto w-full flex-wrap justify-start gap-1">
+              <TabsTrigger value="mcp" className="text-xs">{t('MCP prompt', 'MCP 指令')}</TabsTrigger>
+              <TabsTrigger value="claude" className="text-xs">{t('Claude Code', 'Claude Code')}</TabsTrigger>
+              <TabsTrigger value="codex" className="text-xs">{t('Codex', 'Codex')}</TabsTrigger>
+              <TabsTrigger value="cursor" className="text-xs">{t('Cursor', 'Cursor')}</TabsTrigger>
+            </TabsList>
+            <TabsContent value={tab} className="mt-2">
+              <pre className="model-route-example"><code>{activeSnippet}</code></pre>
+            </TabsContent>
+          </Tabs>
+        </PageHeaderTabsTargetContext.Provider>
         {error && <div className="grid gap-2">
           <p role="alert">{t('Select and copy the instructions below.', '请选择并复制下方安装说明。')}</p>
-          <Textarea readOnly aria-label={t('Installation instructions', '安装说明')} value={installPrompt()} />
+          <Textarea readOnly aria-label={t('Installation instructions', '安装说明')} value={activeSnippet} />
         </div>}
         <DialogFooter>
           <Button
@@ -68,7 +133,7 @@ export default function AgentConnection({ sidebar = false }: { sidebar?: boolean
               setCopied(false);
               setError(false);
               void Promise.resolve()
-                .then(() => navigator.clipboard.writeText(installPrompt()))
+                .then(() => navigator.clipboard.writeText(activeSnippet))
                 .then(() => setCopied(true))
                 .catch(() => setError(true));
             }}

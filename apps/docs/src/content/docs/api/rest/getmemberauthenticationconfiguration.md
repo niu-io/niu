@@ -82,9 +82,21 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "Public registration capability: disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "Public registration capability: disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
+    },
+    "oauth_providers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "github",
+          "google"
+        ]
+      },
+      "description": "Configured OAuth2 sign-in providers available on this deployment."
     }
   }
 }

@@ -2,7 +2,7 @@ import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { IconBuilding, IconChevronDown, IconDots, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import PageHeader from '@/components/PageHeader';
@@ -83,8 +83,21 @@ export function Customers({
   const [create, setCreate] = useState(false);
   const [selected, setSelected] = useState<CompanyMetadata | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
-  const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | 'personal' | 'organization'>('all');
+  const route = useLocation();
+  const [draft, setDraft] = useState<{ key: string; value: string } | null>(null);
+  const query = draft?.key === route.key ? draft.value : searchParams.get('q') ?? '';
+  useEffect(() => { setDraft(null); }, [route.key]);
+  const kind = searchParams.get('kind');
+  const kindFilter = kind === 'personal' || kind === 'organization' ? kind : 'all';
+  const directoryState = { customerDirectorySearch: route.search };
+
+  function updateFilters(text: string, type: string) {
+    setDraft({ key: route.key, value: text });
+    const next = new URLSearchParams(searchParams);
+    if (text) next.set('q', text); else next.delete('q');
+    if (type !== 'all') next.set('kind', type); else next.delete('kind');
+    setSearchParams(next, { replace: true, preventScrollReset: true });
+  }
   const [pendingRegistrations, setPendingRegistrations] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
   const active = useRef<AbortController | null>(null);
@@ -139,7 +152,7 @@ export function Customers({
   }
 
   useEffect(() => {
-    void load(undefined, false, '', 'all');
+    void load(undefined, false, query, kindFilter);
     return () => active.current?.abort();
   }, [token]);
 
@@ -308,7 +321,7 @@ export function Customers({
     return (
       <div className="inline-flex items-center justify-end gap-1">
         <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex">
-          <Link to={detailHref}>{uiT("Manage", "管理")}</Link>
+          <Link to={detailHref} state={directoryState}>{uiT("Manage", "管理")}</Link>
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -325,10 +338,10 @@ export function Customers({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem asChild className="sm:hidden">
-              <Link to={detailHref}>{uiT("Manage", "管理")}</Link>
+              <Link to={detailHref} state={directoryState}>{uiT("Manage", "管理")}</Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link to={`${detailHref}?tab=pricing`}>{uiT("Customer pricing", "专属价格")}</Link>
+              <Link to={`${detailHref}?tab=pricing`} state={directoryState}>{uiT("Customer pricing", "专属价格")}</Link>
             </DropdownMenuItem>
             {account && (
               <DropdownMenuItem onSelect={() => openEditor({ kind: 'history', company, account })}>
@@ -403,7 +416,7 @@ export function Customers({
                       <DropdownMenuContent align="end">
                         <DropdownMenuRadioGroup
                           value={kindFilter}
-                          onValueChange={value => setKindFilter(value as 'all' | 'personal' | 'organization')}
+                          onValueChange={value => updateFilters(query, value)}
                         >
                           <DropdownMenuRadioItem value="all">{uiT("All", "全部")}</DropdownMenuRadioItem>
                           <DropdownMenuRadioItem value="personal">{uiT("Personal", "个人")}</DropdownMenuRadioItem>
@@ -433,10 +446,10 @@ export function Customers({
                           aria-label={uiT("Search customers", "搜索客户")}
                           placeholder={uiT("Search by company, owner, or email…", "按名称、负责人或邮箱搜索…")}
                           value={query}
-                          onChange={event => setQuery(event.target.value)}
+                          onChange={event => updateFilters(event.target.value, kindFilter)}
                         />
                         {query && (
-                          <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => updateFilters('', kindFilter)}>
                             {uiT("Reset search")}
                           </Button>
                         )}
@@ -527,8 +540,7 @@ export function Customers({
                   type="button"
                   variant="outline"
                   onClick={() => {
-                    setQuery('');
-                    setKindFilter('all');
+                    updateFilters('', 'all');
                     searchTriggerRef.current?.focus();
                   }}
                 >
@@ -560,12 +572,12 @@ export function Customers({
                       className="cursor-pointer"
                       onClick={event => {
                         if (shouldIgnoreRowNavigation(event)) return;
-                        void navigate(detailHref);
+                        void navigate(detailHref, { state: directoryState });
                       }}
                     >
                       <TableCell className="whitespace-normal sm:min-w-44">
                         <div className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
-                          <Link className="font-medium text-foreground hover:underline underline-offset-4" to={detailHref}>
+                          <Link className="font-medium text-foreground hover:underline underline-offset-4" to={detailHref} state={directoryState}>
                             {companyLabel(company)}
                           </Link>
                           <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal text-muted-foreground">

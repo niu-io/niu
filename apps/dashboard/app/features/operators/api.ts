@@ -30,6 +30,7 @@ export type OperatorAuditEvent = {
 };
 export type IssuedSession = { session: OperatorSession; token: string };
 export type MemberInvitationStatus = 'pending' | 'expired' | 'canceled' | 'accepted';
+export type MemberInvitationDeliveryState = 'not_configured' | 'sent' | 'failed';
 export type MemberInvitation = {
   id: string;
   organization_id: string;
@@ -42,7 +43,7 @@ export type MemberInvitation = {
   recipient_email: string;
   recipient_name: string | null;
   status: MemberInvitationStatus;
-  delivery: 'not_configured';
+  delivery: MemberInvitationDeliveryState;
   created_at: string;
   expires_at: string;
   accepted_at: string | null;
@@ -53,7 +54,7 @@ export type CreatedMemberInvitation = {
   invitation: MemberInvitation;
   token: string;
   accept_path: string;
-  delivery: { state: 'not_configured'; email_sent: false };
+  delivery: { state: MemberInvitationDeliveryState; email_sent: boolean };
 };
 export type MemberInvitationPreview = MemberInvitation & {
   caller_email: string | null;

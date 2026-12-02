@@ -867,6 +867,7 @@ pub(super) async fn execute_chat_attempt(
         deadline,
         retry,
         resolved,
+        ..
     } = request;
     let model = &resolved.model;
 

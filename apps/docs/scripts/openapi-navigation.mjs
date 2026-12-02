@@ -37,7 +37,7 @@ const groups = [
     ['Image ingestion', 'Image sources, inspection, ingestion and readiness reads.', '^/v1/media/(?:image-|sources/)'],
   ]],
   ['Usage and billing', [
-    ['Request logs and usage', 'Generation lookups, request history, exports, diagnostics, timing and captured usage reconciliation.', '(?:^/v1/generations/|/(?:requests|metrics)(?:/|$))'],
+    ['Request logs and usage', 'Generation lookups, request history, exports, diagnostics, timing and captured usage reconciliation.', '(?:^/v1/generations(?:/|$)|/(?:requests|metrics)(?:/|$))'],
     ['Guardrails', 'Policy configuration, previews, history, key bindings and recorded denials.', '/guardrail'],
     ['Financial reports', 'Financial summaries and Provider commercial positions. These are privileged reports, not customer account lifecycle APIs.', '^/api/v1/admin/finance/(?:summary|position)$'],
     ['Customer balances', 'Company currency balances, limits, reservations, credit, adjustments and transaction history. Amounts are customer-facing, not Provider costs.', '(?:^/(?:api/)?v1/credits$|^/api/v1/admin/customers(?:/[^/]+)?$|/billing/(?:accounts|balance|transactions|entries|reservations|charge-reconciliation|funding)|/spending-limit)'],
@@ -78,7 +78,7 @@ export function deriveOperationAuthority(path, method, operation) {
     return {
       audience: 'model',
       principals: ['workspace_api_key', 'console_key_selection'],
-      required_capability: path === '/v1/key' || path.startsWith('/v1/generations/') || !isMutation ? 'read' : 'inference',
+      required_capability: path === '/v1/key' || path === '/v1/generations' || path.startsWith('/v1/generations/') || !isMutation ? 'read' : 'inference',
       scope: 'workspace',
     };
   }

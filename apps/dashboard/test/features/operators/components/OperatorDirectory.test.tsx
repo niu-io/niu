@@ -1,9 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { saveLocale } from '@/shell/locale';
 import OperatorDirectory from '../../../../app/features/operators/components/OperatorDirectory';
 
 describe('OperatorDirectory search', () => {
+  it('finds a member by the displayed Chinese status', () => {
+    saveLocale('zh-CN');
+    try {
+      render(<OperatorDirectory operators={[
+        { id: 'one', name: 'Former member', role: 'viewer', organization_id: 'org', project_id: null, revoked: true },
+      ]} organizations={[]} projects={[]} selectedId="" search="已撤销" onSearchChange={vi.fn()} loading={false} disabled={false} projectScope={false} onSelect={vi.fn()} onAdd={vi.fn()} />);
+      expect(screen.getByRole('button', { name: 'Former member' })).toBeTruthy();
+    } finally {
+      saveLocale('en');
+    }
+  });
+
   it('finds names and combined role/status terms, and recovers from no results without offering creation', async () => {
     const user = userEvent.setup();
     render(<OperatorDirectory operators={[

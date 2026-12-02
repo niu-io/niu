@@ -21,6 +21,7 @@ import {
   getVideoJobTimings,
   inspectKey,
   listCatalogModels,
+  listGenerations,
   listMediaCapabilities,
   listModels,
   listVideoJobs,
@@ -78,6 +79,24 @@ export async function callTool(
         const input = parseObjectArgs(raw, ["id"], "get_generation");
         const id = assertUuid(input.id, "generation attempt UUID");
         return text(JSON.stringify(await getGeneration(client, id)));
+      }
+      case "list_recent_requests": {
+        const input = parseObjectArgs(
+          raw,
+          ["limit", "after", "model", "status", "operation_id"],
+          "list_recent_requests",
+        );
+        return text(
+          JSON.stringify(
+            await listGenerations(client, {
+              limit: input.limit === undefined ? undefined : Number(input.limit),
+              after: optionalString(input.after, "after"),
+              model: optionalString(input.model, "model"),
+              status: optionalString(input.status, "status"),
+              operation_id: optionalString(input.operation_id, "operation_id"),
+            }),
+          ),
+        );
       }
       case "create_chat_completion": {
         const { body, options } = parseChatArgs(raw, "create_chat_completion");
@@ -1748,6 +1767,40 @@ export const toolDefinitions = [
         id: {
           type: "string",
           description: "Canonical generation attempt UUID (from x-niu-attempt-id / attempt_id).",
+        },
+      },
+    },
+  },
+  {
+    name: "list_recent_requests",
+    description:
+      "List recent generation attempts in the authenticated API key's workspace, with token usage, latency timings, execution status, failure diagnostics, and customer-facing charges. Filter by model, execution status, or operation_id to inspect retry chains.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          description: "Maximum number of recent requests to return (1-50, default 20).",
+        },
+        after: {
+          type: "string",
+          description: "Pagination cursor UUID returned in next_after.",
+        },
+        model: {
+          type: "string",
+          description: "Filter by exact public model alias.",
+        },
+        status: {
+          type: "string",
+          enum: ["confirmed_completed", "confirmed_not_executed", "may_have_executed"],
+          description: "Filter by execution status.",
+        },
+        operation_id: {
+          type: "string",
+          description: "Filter by Niu operation UUID to inspect all attempts in a retry chain.",
         },
       },
     },

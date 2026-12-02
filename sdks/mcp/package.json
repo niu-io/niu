@@ -1,6 +1,6 @@
 {
   "name": "@niu-io/mcp",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Stdio MCP server that calls a Niu gateway with a workspace API key",
   "license": "MIT",
   "type": "module",

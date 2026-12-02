@@ -330,6 +330,7 @@ mod hot_path_benchmark;
 mod inference;
 mod invitations;
 mod media_sources;
+mod oauth_and_open_registration;
 mod operator_audit;
 mod operators;
 mod passwords;
@@ -500,6 +501,7 @@ async fn three_plane_routes_enforce_boundaries_and_remove_cloned_dashboard_infer
 }
 
 mod branding;
+mod failover_and_diagnostics;
 mod release_031_fixes;
 // Completion evidence is queued after the provider response. Tests must observe
 // the committed result rather than assume the background writer has run already.

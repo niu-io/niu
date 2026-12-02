@@ -7,7 +7,12 @@ pub struct ApiError {
     kind: &'static str,
     message: &'static str,
     failure: Option<niu_storage::RequestFailure>,
+    retry_after_seconds: Option<u32>,
 }
+
+/// Sanitized integer Retry-After seconds from an upstream rejection (1..=300).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UpstreamRetryAfterSeconds(pub(crate) u32);
 
 impl ApiError {
     pub fn from_store(error: niu_storage::StoreError) -> Self {
@@ -60,6 +65,7 @@ impl ApiError {
                 status: StatusCode::CONFLICT,
                 kind: "no_settlement_earnings",
                 message: "No unpaid earnings match the selected currency and cutoff. Refresh the unpaid balance and try again.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::ProviderSettlementOverflow => Self::invalid_request(
                 "The selected earnings exceed the supported settlement amount. Narrow the currency or cutoff.",
@@ -72,108 +78,126 @@ impl ApiError {
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 kind: "unsupported_token_pricing",
                 message: "This route requires token usage categories unavailable through the selected protocol",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::BudgetExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYMENT_REQUIRED,
                 kind: "budget_exceeded",
                 message: "Insufficient available funds for this request",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::ProcurementUnavailable => Self {
                 failure: None,
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "service_not_ready",
                 message: "This service is not ready to process the request; contact the platform administrator",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::UnconfirmedGeneration => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "usage_reconciliation_incomplete",
                 message: "Provider metadata does not confirm a completed generation; usage and charges remain unresolved",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::UsageReconciliationIdentityMismatch => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "usage_reconciliation_identity_mismatch",
                 message: "Provider usage evidence does not match the captured request identity; usage and charges remain unresolved",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::GuardrailAdmissionConflict => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "guardrail_admission_conflict",
                 message: "Guardrail policy rejected dispatch after request inspection; submit a new request under the current policy",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyRequestRateDisabled => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_request_rate_disabled",
                 message: "This API key's request rate is configured as zero; an authorized administrator must change the policy before requests can proceed",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvocationDenied => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "invocation_not_authorized",
                 message: "This connection can discover or manage authorized resources but cannot invoke models. Request invocation approval from the workspace owner before running a model.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::VendorRequestRateDisabled => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "upstream_request_rate_disabled",
                 message: "The upstream credential's request rate is configured as zero; a platform administrator must change the policy before requests can proceed",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyTokenRateExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_token_rate_exceeded",
                 message: "This API key's token budget is exhausted; wait for known usage to expire or resolve unknown usage",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyTokenBoundRequired => Self {
                 failure: None,
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 kind: "key_token_bound_required",
                 message: "Token admission requires supported text input with an explicit output limit and bounded prior usage",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyConcurrencyExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_concurrency_exceeded",
                 message: "This API key has reached its concurrent request limit; wait for active work to finish or resolve uncertain requests",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::VendorRequestRateExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "upstream_request_rate_exceeded",
                 message: "The selected upstream route has reached its rolling 60-second request limit; retry after 60 seconds",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyRequestRateExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_request_rate_exceeded",
                 message: "This API key's rolling 60-second request limit is exhausted; retry after 60 seconds",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyIpDenied => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "key_ip_not_allowed",
                 message: "This API key does not allow the request source address",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeySpendingLimitExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYMENT_REQUIRED,
                 kind: "key_spending_limit_exceeded",
                 message: "This API key's customer spending limit is exhausted",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::WorkspaceSpendingLimitExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYMENT_REQUIRED,
                 kind: "workspace_spending_limit_exceeded",
                 message: "This request exceeds the workspace spending limit",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::Unresolved => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "reconciliation_required",
                 message: "Execution or usage evidence remains unresolved",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::AgentAuthorizationPollLimited => Self::sign_in_limited(),
             niu_storage::StoreError::Unauthorized => Self::unauthorized(),
@@ -185,18 +209,21 @@ impl ApiError {
                 status: StatusCode::CONFLICT,
                 kind: "asset_library_capacity_exceeded",
                 message: "Workspace material storage is full; delete retained materials before uploading",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::ImageSourceCapacityExceeded => Self {
                 failure: None,
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "image_source_capacity_exceeded",
                 message: "Image source storage is temporarily full. Try again after content expires or is erased",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::AccountUnavailable => Self {
                 failure: None,
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "account_unavailable",
                 message: "The selected account is unavailable",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvalidKey => {
                 Self::invalid_request("Invalid key name, model permissions, or lifetime")
@@ -223,30 +250,35 @@ impl ApiError {
                 status: StatusCode::NOT_FOUND,
                 kind: "invitation_unavailable",
                 message: "This invitation is invalid, expired, canceled, already used, or no longer authorized. Ask the organization owner for a new invitation.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationIdentityMismatch => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "invitation_identity_mismatch",
                 message: "Sign in with the email this invitation was issued to",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationRecipientAlreadyMember => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "invitation_recipient_already_member",
                 message: "This email already belongs to a member of this organization. Change the existing member's role instead of inviting them again.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationAuthorityLost => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "invitation_authority_lost",
                 message: "Invitation authority changed. Ask an organization owner to create a new invitation.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationAlreadyAccepted => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "invitation_already_accepted",
                 message: "This invitation has already been accepted. Manage the member in the member list.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::InvalidPlatformAuditQuery => {
                 Self::invalid_request("Invalid platform audit category, cursor, or page size")
@@ -265,48 +297,56 @@ impl ApiError {
                 status: StatusCode::CONFLICT,
                 kind: "workspace_not_empty",
                 message: "This workspace has saved records or is the installation default and cannot be deleted",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::ManagedRouteChanged => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "route_configuration_changed",
                 message: "The model route changed before dispatch; this request was not sent upstream",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::GatewayRequestDeadlineExceeded => Self {
                 failure: None,
                 status: StatusCode::GATEWAY_TIMEOUT,
                 kind: "request_deadline_exceeded",
                 message: "The request deadline expired before dispatch; this attempt was not sent upstream",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::ChatHistoryCapacityExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYLOAD_TOO_LARGE,
                 kind: "chat_history_capacity_exceeded",
                 message: "Saved Chat history is too large for one response. Use continuation paging or export one conversation",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::KeySpendingCurrencyUnavailable => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "spending_currency_unavailable",
                 message: "Configure a company balance account for the spending-limit currency, or choose a configured currency",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::WorkspaceSlugTaken => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "workspace_slug_taken",
                 message: "This slug is already in use. Choose a different slug.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::OrganizationSlugTaken => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "organization_slug_taken",
                 message: "This organization slug is already in use. Choose a different slug.",
+                retry_after_seconds: None,
             },
             niu_storage::StoreError::Conflict => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "conflict_error",
                 message: "This item was updated or is no longer available. Refresh and try again.",
+                retry_after_seconds: None,
             },
             error => {
                 if let Some(diagnostic) = error.database_diagnostic() {
@@ -323,6 +363,7 @@ impl ApiError {
                     status: StatusCode::SERVICE_UNAVAILABLE,
                     kind: "storage_error",
                     message: "Service is temporarily unavailable. Please try again in a moment.",
+                    retry_after_seconds: None,
                 }
             }
         }
@@ -334,6 +375,7 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             kind: "authentication_error",
             message: "A valid bearer token is required",
+            retry_after_seconds: None,
         }
     }
 
@@ -343,6 +385,7 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             kind: "authentication_error",
             message: "Email or password is incorrect",
+            retry_after_seconds: None,
         }
     }
 
@@ -352,6 +395,7 @@ impl ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
             kind: "authentication_rate_limit",
             message: "Sign-in is temporarily limited. Try again later.",
+            retry_after_seconds: None,
         }
     }
 
@@ -361,6 +405,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "registration_pending_approval",
             message: "Your Limited Preview registration is awaiting administrator approval. Sign in again once an administrator approves your account.",
+            retry_after_seconds: None,
         }
     }
 
@@ -370,6 +415,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "registration_disabled",
             message: "Limited Preview registration is closed on this deployment. Ask an administrator for an invitation or account setup.",
+            retry_after_seconds: None,
         }
     }
 
@@ -379,6 +425,7 @@ impl ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
             kind: "registration_rate_limit",
             message: "Registration requests are temporarily limited. Try again later.",
+            retry_after_seconds: None,
         }
     }
 
@@ -388,6 +435,7 @@ impl ApiError {
             status: StatusCode::CONFLICT,
             kind: "registration_email_exists",
             message: "This email address is already used by an existing account.",
+            retry_after_seconds: None,
         }
     }
 
@@ -397,6 +445,7 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             kind: "invalid_installation_token",
             message: "That administrator token is invalid. Verify NIU_ADMIN_TOKENS and try again.",
+            retry_after_seconds: None,
         }
     }
 
@@ -406,6 +455,7 @@ impl ApiError {
             status: StatusCode::CONFLICT,
             kind: "installation_already_initialized",
             message: "Initial administrator setup has already been completed. Sign in with your email and password.",
+            retry_after_seconds: None,
         }
     }
 
@@ -416,6 +466,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "guardrail_denied",
             message: "The request was rejected by configured guardrails before model dispatch",
+            retry_after_seconds: None,
         }
     }
 
@@ -426,6 +477,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "guardrail_output_withheld",
             message: "The response was withheld by output guardrails after model dispatch; generation charges may apply",
+            retry_after_seconds: None,
         }
     }
 
@@ -435,6 +487,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "image_inspection_required",
             message: "Image processing requires an authorized inspector and current workspace processing consent",
+            retry_after_seconds: None,
         }
     }
 
@@ -444,6 +497,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "permission_denied",
             message: "This administrator role cannot perform the requested action",
+            retry_after_seconds: None,
         }
     }
 
@@ -456,6 +510,7 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "invocation_not_authorized",
             message: "This connection is not authorized for this model interface. Request approval for this interface from the workspace owner, or use an interface already approved for this connection.",
+            retry_after_seconds: None,
         }
     }
 
@@ -465,6 +520,7 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             kind: "invalid_request_error",
             message,
+            retry_after_seconds: None,
         }
     }
 
@@ -479,6 +535,7 @@ impl ApiError {
             status: StatusCode::REQUEST_TIMEOUT,
             kind: "request_timeout",
             message: "Request body did not finish within the configured upload deadline",
+            retry_after_seconds: None,
         }
     }
 
@@ -488,6 +545,7 @@ impl ApiError {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             kind: "invalid_request_error",
             message: "Request exceeds the configured body limit",
+            retry_after_seconds: None,
         }
     }
 
@@ -497,6 +555,7 @@ impl ApiError {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             kind: "invalid_request_error",
             message: "Export exceeds 10000 requests. Narrow the date range or model/API key filters.",
+            retry_after_seconds: None,
         }
     }
 
@@ -506,6 +565,7 @@ impl ApiError {
             status: StatusCode::NOT_FOUND,
             kind: "not_found_error",
             message: "The requested resource is not available",
+            retry_after_seconds: None,
         }
     }
 
@@ -522,6 +582,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "upstream_credential_cooldown",
             message: "The model route is temporarily unavailable after confirmed upstream refusals",
+            retry_after_seconds: None,
         }
     }
 
@@ -531,6 +592,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "route_pool_unavailable",
             message: "No eligible route is available for this model and protocol",
+            retry_after_seconds: None,
         }
     }
 
@@ -540,6 +602,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "routing_decision_rejected",
             message: "Auto routing could not select a compatible execution path under the configured policy",
+            retry_after_seconds: None,
         }
     }
 
@@ -552,6 +615,7 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             kind: "decision_pool_not_supported",
             message: "Decision requests require a concrete qualified model; workspace pool and Auto routing cannot substitute a generated response",
+            retry_after_seconds: None,
         }
     }
 
@@ -561,6 +625,7 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             kind: "decision_invalid_request",
             message,
+            retry_after_seconds: None,
         }
     }
 
@@ -570,6 +635,7 @@ impl ApiError {
             status: StatusCode::NOT_IMPLEMENTED,
             kind: "decision_not_qualified",
             message: "The selected model is not qualified for structured decisions; choose a visible workspace Chat model with declared structured output support",
+            retry_after_seconds: None,
         }
     }
 
@@ -581,6 +647,7 @@ impl ApiError {
             status: StatusCode::BAD_GATEWAY,
             kind: "decision_invalid_output",
             message: "The decision model returned content that does not satisfy the requested decision schema; the call may have incurred customer charges",
+            retry_after_seconds: None,
         }
     }
 
@@ -590,6 +657,7 @@ impl ApiError {
             status: StatusCode::BAD_GATEWAY,
             kind: "decision_output_bound_exceeded",
             message: "The decision model exceeded the requested completion bound; the call may have incurred customer charges",
+            retry_after_seconds: None,
         }
     }
 
@@ -599,6 +667,7 @@ impl ApiError {
             status: StatusCode::GATEWAY_TIMEOUT,
             kind: "decision_timeout",
             message: "The decision model did not return within the requested timeout; the call may have incurred customer charges or remain unresolved",
+            retry_after_seconds: None,
         }
     }
 
@@ -608,6 +677,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "decision_cancelled",
             message: "The decision request was cancelled before a decision could be validated",
+            retry_after_seconds: None,
         }
     }
 
@@ -617,6 +687,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "upstream_error",
             message: "The configured provider credential is unavailable",
+            retry_after_seconds: None,
         }
     }
 
@@ -628,6 +699,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "workspace_asset_source_unavailable",
             message: "Workspace media fetch is not configured; use a public HTTPS URL instead",
+            retry_after_seconds: None,
         }
     }
 
@@ -637,6 +709,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "storage_error",
             message: "Service is temporarily unavailable. Please try again in a moment.",
+            retry_after_seconds: None,
         }
     }
 
@@ -660,6 +733,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "provider_connection_error",
             message,
+            retry_after_seconds: None,
         }
     }
 
@@ -669,6 +743,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "guardrail_output_busy",
             message: "Output inspection is busy. Try again later.",
+            retry_after_seconds: None,
         }
     }
 
@@ -678,6 +753,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "asset_management_busy",
             message: "Asset management is busy. Try again later.",
+            retry_after_seconds: None,
         }
     }
 
@@ -687,6 +763,7 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "media_result_busy",
             message: "Result downloads are busy. Try again later.",
+            retry_after_seconds: None,
         }
     }
 
@@ -739,6 +816,7 @@ impl ApiError {
             status,
             kind,
             message,
+            retry_after_seconds: None,
         }
     }
 
@@ -767,7 +845,34 @@ impl ApiError {
                 upstream_http_status: Some(status.as_u16()),
                 transport_phase: None,
             }),
+            retry_after_seconds: None,
         }
+    }
+
+    /// Safe allowlisted upstream error classification; never contains raw upstream text.
+    pub(crate) fn upstream_classified(
+        status: StatusCode,
+        kind: &'static str,
+        message: &'static str,
+        retry_after_seconds: Option<u32>,
+    ) -> Self {
+        use niu_storage::{RequestFailure, RequestFailureKind};
+        Self {
+            status,
+            kind,
+            message,
+            failure: Some(RequestFailure {
+                kind: RequestFailureKind::UpstreamHttpError,
+                upstream_http_status: Some(status.as_u16()),
+                transport_phase: None,
+            }),
+            retry_after_seconds: retry_after_seconds.filter(|s| (1..=300).contains(s)),
+        }
+    }
+
+    pub(crate) fn with_retry_after(mut self, seconds: Option<u32>) -> Self {
+        self.retry_after_seconds = seconds.filter(|s| (1..=300).contains(s));
+        self
     }
 
     pub(crate) fn upstream_account_restricted(message: &'static str) -> Self {
@@ -837,6 +942,7 @@ impl ApiError {
             status: StatusCode::BAD_GATEWAY,
             kind,
             message,
+            retry_after_seconds: None,
         }
     }
 
@@ -846,6 +952,7 @@ impl ApiError {
             status: StatusCode::BAD_GATEWAY,
             kind: "upstream_error",
             message,
+            retry_after_seconds: None,
         }
     }
 
@@ -861,6 +968,7 @@ impl ApiError {
             status: StatusCode::NOT_IMPLEMENTED,
             kind: "unsupported_operation_error",
             message,
+            retry_after_seconds: None,
         }
     }
 }
@@ -882,7 +990,16 @@ impl IntoResponse for ApiError {
             "x-niu-error-code",
             axum::http::HeaderValue::from_static(self.kind),
         );
-        if matches!(
+        if let Some(seconds) = self.retry_after_seconds.filter(|s| (1..=300).contains(s)) {
+            if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.to_string()) {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, value);
+            }
+            response
+                .extensions_mut()
+                .insert(UpstreamRetryAfterSeconds(seconds));
+        } else if matches!(
             self.kind,
             "key_request_rate_exceeded"
                 | "upstream_request_rate_exceeded"
@@ -997,5 +1114,42 @@ mod endpoint_tests {
             assert!(!err.message.contains("sqlx"));
             assert!(!err.message.contains("constraint"));
         }
+    }
+
+    #[tokio::test]
+    async fn upstream_classified_emits_bounded_retry_after_and_extension() {
+        use http_body_util::BodyExt;
+        let err = ApiError::upstream_classified(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_exceeded",
+            "The upstream provider rate-limited this request. Retry shortly.",
+            Some(45),
+        );
+        let response = err.into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get("x-niu-error-code")
+                .and_then(|v| v.to_str().ok()),
+            Some("rate_limit_exceeded")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("45")
+        );
+        assert_eq!(
+            response
+                .extensions()
+                .get::<UpstreamRetryAfterSeconds>()
+                .map(|v| v.0),
+            Some(45)
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json_body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json_body["error"]["type"], "rate_limit_exceeded");
     }
 }

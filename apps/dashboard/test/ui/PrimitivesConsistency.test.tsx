@@ -23,6 +23,11 @@ function collectTsxFiles(dir: string): string[] {
 }
 
 describe('Shared UI primitives layout safeguards', () => {
+  it('excludes a collapsed off-canvas sidebar from keyboard traversal', () => {
+    const sidebar = readFileSync(resolve(process.cwd(), 'app/components/ui/sidebar.tsx'), 'utf8');
+    expect(sidebar).toContain('inert={state === "collapsed" && collapsible === "offcanvas" || undefined}');
+  });
+
   it('adapts Provider model rows to their container and groups discount with secondary actions', () => {
     const table = readFileSync(resolve('app/features/provider-business/ProviderModelsTable.tsx'), 'utf8');
     const css = readFileSync(resolve('app/styles/operations.css'), 'utf8');
@@ -387,10 +392,20 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(page).not.toContain('{date(row.published_at)}</TableCell>');
   });
 
+  it('keeps the customer rate note outside scrollable pricing columns', () => {
+    const page = readFileSync(resolve(process.cwd(), 'app/features/billing/page.tsx'), 'utf8');
+    expect(page).toContain('aria-describedby={omittedRateCategories');
+    expect(page).toMatch(/<\/Table><\/div>\{omittedRateCategories && <p id="billing-rate-note"/);
+  });
+
   it('prevents fixed-layout table cells from bleeding text over adjacent columns and keeps bare table rules inside @layer base', () => {
     const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
     expect(foundation).toContain(':where(table.table-fixed, .billing-transactions, .billing-invoices, .gateway-request-table, .activity-charge-breakdown table, .operator-session-table table) :where(th, td)');
     expect(foundation).toContain('text-overflow: ellipsis');
+    const overview = readFileSync(resolve(process.cwd(), 'app/styles/overview.css'), 'utf8');
+    const operations = readFileSync(resolve(process.cwd(), 'app/styles/operations.css'), 'utf8');
+    expect(operations).toMatch(/\.request-summary-time \{[^}]*white-space: normal/);
+    expect(overview).toMatch(/\.gateway-table-status \{[^}]*max-inline-size: 100%[^}]*white-space: normal/);
     const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
     expect(shell).not.toMatch(/^\s*(?:th|td)\s*\{/m);
   });
@@ -560,6 +575,9 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(docsStylesCss).toContain('html.is-scrolled header.header');
     expect(docsStylesCss).toContain('backdrop-filter: saturate(180%) blur(20px)');
 
+    expect(modelsCss).toContain(':is(.page-content, .public-models-main):has(.models-empty)');
+    expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"]:has(.models-empty),');
+    expect(modelsCss).toContain('.public-models-main > [data-slot="sidebar-wrapper"] > .models-empty,');
     expect(modelsCss).toContain('.public-models-topbar { position: sticky;');
     expect(modelsCss).toContain('background: transparent; border-bottom: 1px solid transparent;');
     expect(modelsCss).toContain('.public-models-topbar[data-scrolled="true"]');
@@ -678,4 +696,35 @@ it('keeps routing ranges with advanced controls and starts with the rule name', 
   const editor = readFileSync(resolve('app/features/routing/page.tsx'), 'utf8');
   expect(editor.indexOf('id="pool-name"')).toBeLessThan(editor.indexOf('aria-expanded={advancedPool}'));
   expect(editor).toMatch(/\{advancedPool && <p[^>]*>\s*\{t\(\s*'Higher priority/);
+});
+
+it('keeps financial request inspection inside the admin report', () => {
+  const report = readFileSync(resolve('app/features/commercial-position/page.tsx'), 'utf8');
+  expect(report).not.toContain('/executions#gateway-attempt');
+  expect(report).toContain('aria-expanded={expanded === attempt.attempt}');
+});
+
+it('describes incomplete evidence as a record condition in financial reports', () => {
+  const report = readFileSync(resolve('app/features/commercial-position/page.tsx'), 'utf8');
+  expect(report).toContain('Incomplete records');
+  expect(report).not.toContain('待核对请求');
+});
+
+it('keeps wrapped TabsList height expandable, scopes .key-example headers off Tabs, and spaces login OAuth/error stacks cleanly', () => {
+  const tabs = readFileSync(resolve('app/components/ui/tabs.tsx'), 'utf8');
+  expect(tabs).toContain('group-data-[orientation=horizontal]/tabs:min-h-9');
+  expect(tabs).not.toContain('group-data-[orientation=horizontal]/tabs:h-9');
+
+  const foundation = readFileSync(resolve('app/styles/foundation.css'), 'utf8');
+  expect(foundation).toContain('.key-example > div:not([data-slot="tabs"])');
+  expect(foundation).not.toContain('.key-example > div {');
+
+  const shell = readFileSync(resolve('app/styles/shell.css'), 'utf8');
+  expect(shell).toContain('.dashboard-login-card > .dashboard-login-error { margin-bottom: 16px; }');
+  expect(shell).toContain('.dashboard-login-oauth { display: grid; gap: 12px; margin-bottom: 16px; }');
+
+  const loginPage = readFileSync(resolve('app/features/login/page.tsx'), 'utf8');
+  const registerPage = readFileSync(resolve('app/features/login/register-page.tsx'), 'utf8');
+  expect(loginPage).not.toContain('bg-background px-2');
+  expect(registerPage).not.toContain('bg-background px-2');
 });

@@ -15,6 +15,9 @@ test('source generation preserves exact declarations, resolves OpenAPI refs, and
  const run=(...args)=>execFileSync(process.execPath,[generator,'--output-dir',directory,...args],{encoding:'utf8',stdio:'pipe'});
  try {
    assert.match(run(),/REST operations and \d+ public SDK exports generated/);
+   const index = readFileSync(join(directory, 'apps/docs/src/content/docs/api/rest/index.md'), 'utf8');
+   assert.match(index, /Download the public OpenAPI JSON/);
+   assert.match(index, /contracts\/generated\/views\/platform-provider-openapi\.json/);
    const spec=JSON.parse(readFileSync(join(directory,'contracts/generated/public-openapi.json'),'utf8'));
    assert.ok(spec.paths['/v1/chat/completions'].post.requestBody);
    for (const route of ['/v1/chat/completions','/v1/responses','/v1/messages']) {
@@ -231,4 +234,13 @@ test('docs API explorer stays native inside the unified Starlight shell with zer
   assert.doesNotMatch(explorerMdx, /scalar|ApiReference/i, 'explorer.mdx must not mount Scalar ApiReference');
   const markdownContent = readFileSync(join(docsRoot, 'src/components/MarkdownContent.astro'), 'utf8');
   assert.match(markdownContent, /OperationTryIt/, 'REST operation pages must mount native OperationTryIt');
+});
+
+test('API Explorer navigation preserves filter context in the sign-in destination', () => {
+  const source = readFileSync(new URL('../src/components/live-api/ApiExplorer.tsx', import.meta.url), 'utf8');
+  for (const field of ['q', 'group']) {
+    assert.ok(source.includes(`url.searchParams.get('${field}')`));
+    assert.ok(source.includes(`updateExplorerLocation('${field}',`));
+  }
+  assert.match(source, /replaceState\(window.history.state,/);
 });
