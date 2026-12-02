@@ -518,6 +518,66 @@ async fn messages_protocol_betas_thinking_tool_result_array_and_media_bounds(poo
         .unwrap();
     let app = router(state);
 
+    // 0. Native Anthropic x-api-key header works on /v1/messages (drop-in SDK & Claude Code),
+    //    while staying rejected on non-Messages routes and on duplicate headers.
+    let res_x_api_key = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/messages")
+                .header("x-api-key", &key.token)
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": "claude",
+                        "max_tokens": 128,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_x_api_key.status(), StatusCode::OK);
+    let res_dup_x_api_key = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/messages")
+                .header("x-api-key", &key.token)
+                .header("x-api-key", &key.token)
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": "claude",
+                        "max_tokens": 128,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_dup_x_api_key.status(), StatusCode::UNAUTHORIZED);
+    let res_x_api_key_on_chat = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("x-api-key", &key.token)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({"model": "claude", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_x_api_key_on_chat.status(), StatusCode::UNAUTHORIZED);
+    calls.lock().unwrap().clear();
+
     // 1. claude-code-20250219 is stripped; safe capability beta is forwarded & enables interleaved budget.
     let res1 = app
         .clone()
@@ -787,7 +847,11 @@ async fn generate_content_streaming_tools_schema_thinking_and_uncertainty(pool: 
             max_input_tokens: 100_000,
             max_output_tokens: 1024,
         });
+        let slash_gemini = gemini.clone();
         config.models.insert("gemini".into(), gemini);
+        config
+            .models
+            .insert("google/gemini-2.5-pro".into(), slash_gemini);
         config.models.insert("gemini-priced".into(), priced);
     }
     let organization = state.store.create_organization("gemini").await.unwrap();
@@ -798,22 +862,29 @@ async fn generate_content_streaming_tools_schema_thinking_and_uncertainty(pool: 
         .unwrap();
     state.store.create_budget(scope, "USD", 100).await.unwrap();
     register_personal_route(&mut state, organization, "gemini").await;
+    register_personal_route(&mut state, organization, "google/gemini-2.5-pro").await;
     let key = state
         .store
         .issue_key(
             scope,
             "Gemini protocol key",
-            &["gemini".into(), "gemini-priced".into()],
+            &[
+                "gemini".into(),
+                "google/gemini-2.5-pro".into(),
+                "gemini-priced".into(),
+            ],
             3600,
         )
         .await
         .unwrap();
     let app = router(state);
 
-    let rejected_goog = app
+    // 0. Native x-goog-api-key header AND unencoded slash aliases (google/gemini-2.5-pro) work out of the box,
+    //    while x-goog-api-key remains rejected on non-Gemini routes and duplicate headers fail closed.
+    let ok_goog_slash = app
         .clone()
         .oneshot(
-            Request::post("/v1beta/models/gemini:generateContent")
+            Request::post("/v1beta/models/google/gemini-2.5-pro:generateContent")
                 .header("x-goog-api-key", &key.token)
                 .header("content-type", "application/json")
                 .body(axum::body::Body::from(
@@ -823,7 +894,47 @@ async fn generate_content_streaming_tools_schema_thinking_and_uncertainty(pool: 
         )
         .await
         .unwrap();
-    assert_eq!(rejected_goog.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(ok_goog_slash.status(), StatusCode::OK);
+    let ok_goog_json: Value = serde_json::from_slice(
+        &ok_goog_slash
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(ok_goog_json["modelVersion"], "google/gemini-2.5-pro");
+
+    let rejected_goog_chat = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("x-goog-api-key", &key.token)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({"model": "gemini", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected_goog_chat.status(), StatusCode::UNAUTHORIZED);
+    let rejected_traversal = app
+        .clone()
+        .oneshot(
+            Request::post("/v1beta/models/google/../gemini:generateContent")
+                .header("x-goog-api-key", &key.token)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rejected_traversal.status(), StatusCode::BAD_REQUEST);
 
     // 1. Buffered :generateContent with tools, toolConfig, thoughtSignature, thinkingConfig, unpriced inlineData, toolUsePromptTokenCount.
     let buf = app

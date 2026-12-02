@@ -521,14 +521,45 @@ impl AppState {
             .await
     }
 
+    async fn authenticate_header_token(
+        &self,
+        headers: &HeaderMap,
+        header_name: &str,
+    ) -> Result<niu_storage::Principal, ApiError> {
+        let values = headers.get_all(header_name).iter().collect::<Vec<_>>();
+        if values.len() != 1 {
+            return Err(ApiError::unauthorized());
+        }
+        let token = values[0].to_str().map_err(|_| ApiError::unauthorized())?;
+        if token.is_empty() || token.trim() != token {
+            return Err(ApiError::unauthorized());
+        }
+        self.store
+            .authenticate_with_ip(token, crate::request_source::current_ip())
+            .await
+            .map_err(ApiError::from_store)
+    }
+
     pub async fn authorize_invocation_headers(
         &self,
         headers: &HeaderMap,
         protocol: &str,
     ) -> Result<niu_storage::Principal, ApiError> {
-        let principal = self
-            .authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
-            .await?;
+        let has_canonical_auth = headers.contains_key("x-niu-api-key")
+            || headers.contains_key("x-niu-key-id")
+            || headers.contains_key(axum::http::header::AUTHORIZATION);
+        let principal = if has_canonical_auth {
+            self.authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
+                .await?
+        } else if protocol == "messages" && headers.contains_key("x-api-key") {
+            self.authenticate_header_token(headers, "x-api-key").await?
+        } else if protocol == "content" && headers.contains_key("x-goog-api-key") {
+            self.authenticate_header_token(headers, "x-goog-api-key")
+                .await?
+        } else {
+            self.authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
+                .await?
+        };
         if !principal.invocation_allowed() {
             return Err(ApiError::from_store(
                 niu_storage::StoreError::InvocationDenied,
