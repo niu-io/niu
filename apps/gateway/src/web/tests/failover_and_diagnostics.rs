@@ -36,14 +36,17 @@ async fn json_call(
 async fn generalized_failover_cooldown_clear_generations_list_and_member_routing_preview(
     pool: PgPool,
 ) {
-    // 1. Mock OpenAI-compatible upstream: key1 returns HTTP 429 with Retry-After: 30,
-    //    key2 returns HTTP 200 OK.
+    // 1. Mock OpenAI-compatible upstream: deterministically fails whichever key is tried first
+    //    with HTTP 429 + Retry-After: 30, and succeeds with HTTP 200 OK on the failover key.
     let chat_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let chat_failing_key = Arc::new(Mutex::new(Option::<String>::None));
     let chat_seen_clone = chat_seen.clone();
+    let chat_failing_clone = chat_failing_key.clone();
     let chat_upstream = Router::new().route(
         "/v1/chat/completions",
         post(move |headers: HeaderMap| {
             let log = chat_seen_clone.clone();
+            let failing = chat_failing_clone.clone();
             async move {
                 let auth = headers
                     .get(axum::http::header::AUTHORIZATION)
@@ -52,7 +55,12 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
                     .trim_start_matches("Bearer ")
                     .to_owned();
                 log.lock().unwrap().push(auth.clone());
-                if auth == "sk-chat-rate-limited" {
+                let should_fail = {
+                    let mut guard = failing.lock().unwrap();
+                    let chosen = guard.get_or_insert_with(|| auth.clone());
+                    *chosen == auth
+                };
+                if should_fail {
                     return (
                         StatusCode::TOO_MANY_REQUESTS,
                         [(axum::http::header::RETRY_AFTER, "30")],
@@ -87,14 +95,17 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         let _ = axum::serve(chat_listener, chat_upstream).await;
     });
 
-    // 2. Mock Anthropic native Messages upstream: keyA returns HTTP 503 overloaded_error,
-    //    keyB returns HTTP 200 OK.
+    // 2. Mock Anthropic native Messages upstream: deterministically fails whichever key is tried
+    //    first with HTTP 503 overloaded_error, and succeeds with HTTP 200 OK on the failover key.
     let msg_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let msg_failing_key = Arc::new(Mutex::new(Option::<String>::None));
     let msg_seen_clone = msg_seen.clone();
+    let msg_failing_clone = msg_failing_key.clone();
     let msg_upstream = Router::new().route(
         "/v1/messages",
         post(move |headers: HeaderMap| {
             let log = msg_seen_clone.clone();
+            let failing = msg_failing_clone.clone();
             async move {
                 let api_key = headers
                     .get("x-api-key")
@@ -102,7 +113,12 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
                     .unwrap_or("")
                     .to_owned();
                 log.lock().unwrap().push(api_key.clone());
-                if api_key == "sk-ant-overloaded" {
+                let should_fail = {
+                    let mut guard = failing.lock().unwrap();
+                    let chosen = guard.get_or_insert_with(|| api_key.clone());
+                    *chosen == api_key
+                };
+                if should_fail {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(json!({
@@ -190,7 +206,7 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
     .await;
     let k1_id = k1["data"]["id"].as_str().unwrap().to_owned();
 
-    let (_, _, _k2) = json_call(
+    let (_, _, k2) = json_call(
         &app,
         Method::POST,
         "/api/v1/admin/providers/connections",
@@ -206,6 +222,7 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         })),
     )
     .await;
+    let k2_id = k2["data"]["id"].as_str().unwrap().to_owned();
 
     let (status, _, model_res) = json_call(
         &app,
@@ -226,50 +243,54 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         "{status} {model_res}"
     );
 
-    // 4. Send Chat request: if round-robin picks key1 first, it receives 429 + Retry-After: 30
-    //    and fails over transparently to key2 in one HTTP request! Send 2 calls to guarantee
-    //    key1 is hit at least once and enters cooldown.
-    let mut failover_operation_id = None;
-    let mut last_attempt_id = None;
-    for _ in 0..2 {
-        let (status, headers, body) = json_call(
-            &app,
-            Method::POST,
-            "/v1/chat/completions",
-            Some(&workspace_key.token),
-            Some(json!({
-                "model": "failover/chat-model",
-                "messages": [{ "role": "user", "content": "hello failover" }]
-            })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "failover must succeed: {body}");
-        assert_eq!(
-            body["choices"][0]["message"]["content"],
-            "served-by:sk-chat-healthy"
-        );
-        let op = headers["x-niu-operation-id"].to_str().unwrap().to_owned();
-        let att = headers["x-niu-attempt-id"].to_str().unwrap().to_owned();
-        if chat_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|k| k == "sk-chat-rate-limited")
-            && failover_operation_id.is_none()
-        {
-            failover_operation_id = Some(op);
-        }
-        last_attempt_id = Some(att);
-    }
-    let failover_op = failover_operation_id.expect("rate-limited key must have been attempted");
-    let attempt_id = last_attempt_id.unwrap();
+    // 4. Send one Chat request: whichever pooled key is chosen first deterministically receives
+    //    HTTP 429 + Retry-After: 30, enters cooldown, and fails over to the sibling key in the
+    //    same HTTP request!
+    let (status, headers, body) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "failover/chat-model",
+            "messages": [{ "role": "user", "content": "hello failover" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "failover must succeed: {body}");
+    let failing_chat = chat_failing_key
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("first attempted chat key must be recorded");
+    let healthy_chat = if failing_chat == "sk-chat-rate-limited" {
+        "sk-chat-healthy"
+    } else {
+        "sk-chat-rate-limited"
+    };
+    let failing_chat_id = if failing_chat == "sk-chat-rate-limited" {
+        k1_id.clone()
+    } else {
+        k2_id.clone()
+    };
+    assert_eq!(
+        body["choices"][0]["message"]["content"],
+        format!("served-by:{healthy_chat}")
+    );
+    assert_eq!(
+        chat_seen.lock().unwrap().len(),
+        2,
+        "failover must attempt both keys within one request"
+    );
+    let failover_op = headers["x-niu-operation-id"].to_str().unwrap().to_owned();
+    let attempt_id = headers["x-niu-attempt-id"].to_str().unwrap().to_owned();
 
-    // 5. Verify key1 entered active cooldown (policy_revision = gateway-safe-cooldown-v2)
+    // 5. Verify the failing key entered active cooldown (policy_revision = gateway-safe-cooldown-v2)
     //    and shows cooling_down = true in the connections list.
     let (status, _, cooldown) = json_call(
         &app,
         Method::GET,
-        &format!("/api/v1/admin/providers/connections/{k1_id}/cooldown"),
+        &format!("/api/v1/admin/providers/connections/{failing_chat_id}/cooldown"),
         Some(ADMIN),
         None,
     )
@@ -291,19 +312,19 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{list_conns}");
-    let k1_row = list_conns["data"]
+    let failing_row = list_conns["data"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == k1_id)
+        .find(|row| row["id"] == failing_chat_id)
         .unwrap();
-    assert_eq!(k1_row["cooling_down"], true);
+    assert_eq!(failing_row["cooling_down"], true);
 
     // 6. Clear cooldown via DELETE and verify immediate recovery.
     let (status, _, cleared) = json_call(
         &app,
         Method::DELETE,
-        &format!("/api/v1/admin/providers/connections/{k1_id}/cooldown"),
+        &format!("/api/v1/admin/providers/connections/{failing_chat_id}/cooldown"),
         Some(ADMIN),
         None,
     )
@@ -374,33 +395,41 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
     .await;
     assert!(status == StatusCode::OK || status == StatusCode::CREATED);
 
-    for _ in 0..2 {
-        let (status, _, body) = json_call(
-            &app,
-            Method::POST,
-            "/v1/messages",
-            Some(&workspace_key.token),
-            Some(json!({
-                "model": "failover/claude-model",
-                "max_tokens": 64,
-                "messages": [{ "role": "user", "content": "hello messages failover" }]
-            })),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "messages failover must succeed: {body}"
-        );
-        assert_eq!(body["content"][0]["text"], "served-by:sk-ant-healthy");
-    }
-    assert!(
-        msg_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|k| k == "sk-ant-overloaded"),
-        "expected overloaded Anthropic key to be attempted and failed over"
+    let (status, _, body) = json_call(
+        &app,
+        Method::POST,
+        "/v1/messages",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "failover/claude-model",
+            "max_tokens": 64,
+            "messages": [{ "role": "user", "content": "hello messages failover" }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "messages failover must succeed: {body}"
+    );
+    let failing_msg = msg_failing_key
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("first attempted Anthropic key must be recorded");
+    let healthy_msg = if failing_msg == "sk-ant-overloaded" {
+        "sk-ant-healthy"
+    } else {
+        "sk-ant-overloaded"
+    };
+    assert_eq!(
+        body["content"][0]["text"],
+        format!("served-by:{healthy_msg}")
+    );
+    assert_eq!(
+        msg_seen.lock().unwrap().len(),
+        2,
+        "expected overloaded Anthropic key to be attempted and failed over in one request"
     );
 
     // 8. Verify GET /v1/generations/{id} exposes operation_id and GET /v1/generations
