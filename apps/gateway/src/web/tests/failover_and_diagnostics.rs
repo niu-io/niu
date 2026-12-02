@@ -2,7 +2,7 @@ use super::*;
 use axum::http::Method;
 use axum::response::IntoResponse;
 
-const ADMIN: &str = "admin-test-token";
+const ADMIN: &str = "niu-test-admin-token-that-is-long-1234";
 const MASTER_A: &str = "0123456789abcdef0123456789abcdef";
 
 async fn json_call(
