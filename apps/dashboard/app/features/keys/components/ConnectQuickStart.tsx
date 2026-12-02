@@ -159,17 +159,21 @@ export default function ConnectQuickStart({
             {copiedTab === tab ? t('Copied', '已复制') : t('Copy', '复制')}
           </Button>
         </div>
-        <Tabs value={tab} onValueChange={value => { setTab(value as TargetId); setCopyFailed(false); }}>
+        <Tabs
+          value={tab}
+          onValueChange={value => { setTab(value as TargetId); setCopyFailed(false); }}
+          className="w-full min-w-0 gap-2 px-3 pb-3"
+        >
           <TabsList className="h-auto w-full flex-wrap justify-start gap-1">
             {tabs.map(item => (
-              <TabsTrigger key={item.id} value={item.id} className="text-xs">
+              <TabsTrigger key={item.id} value={item.id} className="flex-none text-xs">
                 {item.label}
               </TabsTrigger>
             ))}
           </TabsList>
           {tabs.map(item => (
-            <TabsContent key={item.id} value={item.id} className="mt-2">
-              <pre className="model-route-example"><code>{snippets[item.id]}</code></pre>
+            <TabsContent key={item.id} value={item.id} className="mt-0 w-full min-w-0">
+              <pre className="model-route-example w-full min-w-0 overflow-x-auto text-left"><code>{snippets[item.id]}</code></pre>
             </TabsContent>
           ))}
         </Tabs>

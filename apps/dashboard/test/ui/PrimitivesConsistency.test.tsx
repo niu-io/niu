@@ -709,3 +709,22 @@ it('describes incomplete evidence as a record condition in financial reports', (
   expect(report).toContain('Incomplete records');
   expect(report).not.toContain('待核对请求');
 });
+
+it('keeps wrapped TabsList height expandable, scopes .key-example headers off Tabs, and spaces login OAuth/error stacks cleanly', () => {
+  const tabs = readFileSync(resolve('app/components/ui/tabs.tsx'), 'utf8');
+  expect(tabs).toContain('group-data-[orientation=horizontal]/tabs:min-h-9');
+  expect(tabs).not.toContain('group-data-[orientation=horizontal]/tabs:h-9');
+
+  const foundation = readFileSync(resolve('app/styles/foundation.css'), 'utf8');
+  expect(foundation).toContain('.key-example > div:not([data-slot="tabs"])');
+  expect(foundation).not.toContain('.key-example > div {');
+
+  const shell = readFileSync(resolve('app/styles/shell.css'), 'utf8');
+  expect(shell).toContain('.dashboard-login-card > .dashboard-login-error { margin-bottom: 16px; }');
+  expect(shell).toContain('.dashboard-login-oauth { display: grid; gap: 12px; margin-bottom: 16px; }');
+
+  const loginPage = readFileSync(resolve('app/features/login/page.tsx'), 'utf8');
+  const registerPage = readFileSync(resolve('app/features/login/register-page.tsx'), 'utf8');
+  expect(loginPage).not.toContain('bg-background px-2');
+  expect(registerPage).not.toContain('bg-background px-2');
+});

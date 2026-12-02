@@ -72,6 +72,8 @@
 .dashboard-login-access-help { margin-top: 12px; }
 .dashboard-login-status { padding: 10px 13px; border-radius: 10px; border: 0; background: color-mix(in srgb, var(--info) 9%, var(--card)); color: var(--foreground); font-size: 13px; line-height: 1.45; }
 .dashboard-login-error { padding: 10px 13px; border-radius: 10px; border: 0; background: color-mix(in srgb, var(--destructive) 10%, var(--card)); color: var(--destructive-ink); font-size: 13px; line-height: 1.45; }
+.dashboard-login-card > .dashboard-login-error { margin-bottom: 16px; }
+.dashboard-login-oauth { display: grid; gap: 12px; margin-bottom: 16px; }
 .dashboard-login-unavailable { display: grid; gap: 10px; }
 .dashboard-login-unavailable > [data-slot="button"] { width: 100%; height: 38px; border-radius: 10px; }
 .dashboard-login-submit[data-slot="button"] { width: 100%; height: 42px; min-height: 42px; margin-top: 4px; border-radius: 10px; font-size: 14px; font-weight: 600; }
