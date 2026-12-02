@@ -133,23 +133,27 @@ export function RegistrationPolicySection({
   }
 
   const currentModeLabel =
-    policy?.mode === 'approval_required'
-      ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
-      : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
+    policy?.mode === 'open'
+      ? t('Open · Instant self-serve sign-up', '开放注册 · 立即自助开通')
+      : policy?.mode === 'approval_required'
+        ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
+        : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
   const draftModeLabel =
-    draftMode === 'approval_required'
-      ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
-      : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
+    draftMode === 'open'
+      ? t('Open · Instant self-serve sign-up', '开放注册 · 立即自助开通')
+      : draftMode === 'approval_required'
+        ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
+        : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
 
   return (
     <section className="space-y-4" aria-label={t('Registration policy', '注册策略')}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">{t('Limited Preview & registration access', '有限预览与注册准入')}</h2>
+          <h2 className="text-lg font-semibold">{t('Registration access', '注册准入策略')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
-              'Control whether visitors can submit registration requests on /register for administrator approval, or restrict onboarding to invitations and manual setup.',
-              '控制访客是否可通过 /register 提交有限预览注册申请并由管理员审批，或仅限邀请与管理员手工创建。',
+              'Choose whether visitors can create accounts immediately on /register, submit Limited Preview requests for administrator approval, or restrict onboarding to invitations and manual setup.',
+              '控制访客可通过 /register 立即自助注册、提交有限预览申请等待管理员审批，或仅限邀请与管理员手工创建。',
             )}
           </p>
         </div>
@@ -263,6 +267,9 @@ export function RegistrationPolicySection({
                           setSavedNotice(false);
                         }}
                       >
+                        <DropdownMenuRadioItem value="open">
+                          {t('Open · Instant self-serve sign-up', '开放注册 · 立即自助开通')}
+                        </DropdownMenuRadioItem>
                         <DropdownMenuRadioItem value="approval_required">
                           {t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')}
                         </DropdownMenuRadioItem>

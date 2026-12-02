@@ -14,9 +14,10 @@ pub struct MemberProfile {
 impl Store {
     pub async fn member_profile(&self, member: Uuid) -> Result<MemberProfile, StoreError> {
         sqlx::query_as(
-            "SELECT o.name, c.email, p.avatar_data_url, COALESCE(p.revision, 0) AS revision \
+            "SELECT o.name, COALESCE(c.email, ai.email) AS email, p.avatar_data_url, COALESCE(p.revision, 0) AS revision \
              FROM admin_operators o \
              LEFT JOIN account_memberships m ON m.operator_id = o.id \
+             LEFT JOIN account_identities ai ON ai.id = COALESCE(m.identity_id, o.id) \
              LEFT JOIN member_password_credentials c ON c.operator_id = COALESCE(m.identity_id, o.id) \
              LEFT JOIN member_profiles p ON p.operator_id = COALESCE(m.identity_id, o.id) \
              WHERE o.id = $1 AND o.revoked_at IS NULL",
@@ -94,8 +95,9 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let profile = sqlx::query_as(
-            "SELECT o.name, c.email, p.avatar_data_url, p.revision \
+            "SELECT o.name, COALESCE(c.email, ai.email) AS email, p.avatar_data_url, p.revision \
              FROM admin_operators o \
+             LEFT JOIN account_identities ai ON ai.id = $2 \
              LEFT JOIN member_password_credentials c ON c.operator_id = $2 \
              JOIN member_profiles p ON p.operator_id = $2 \
              WHERE o.id = $1",

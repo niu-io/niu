@@ -1,12 +1,16 @@
 import { fetchQuery, invalidateQueries } from './query-cache';
 
+export type OAuthProvider = 'github' | 'google';
+export type RegistrationModeConfig = 'disabled' | 'approval_required' | 'open';
+
 export type AuthConfig = {
   password_login?: boolean;
   browser_token_login?: boolean;
   demo_login?: boolean;
   password_reset_email?: boolean;
   setup_required?: boolean;
-  registration_mode?: 'disabled' | 'approval_required';
+  registration_mode?: RegistrationModeConfig;
+  oauth_providers?: OAuthProvider[];
   [key: string]: unknown;
 };
 

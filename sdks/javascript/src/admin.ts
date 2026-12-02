@@ -2384,13 +2384,15 @@ export class NiuAdminClient {
     return this.apiRequest('/admin/registration', undefined, options);
   }
 
-  /** Switch registration policy between Limited Preview approval and closed (platform administration). */
+  /** Switch registration policy between disabled, Limited Preview approval, and open self-serve (platform administration). */
   saveRegistrationPolicy(
     input: { mode: import('./auth.js').RegistrationMode; expected_revision: string },
     options?: RequestOptions,
   ): Promise<{ data: PlatformRegistrationPolicy }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration policy revision');
-    if (input.mode !== 'disabled' && input.mode !== 'approval_required') throw new TypeError('Choose disabled or approval_required registration mode');
+    if (input.mode !== 'disabled' && input.mode !== 'approval_required' && input.mode !== 'open') {
+      throw new TypeError('Choose disabled, approval_required, or open registration mode');
+    }
     return this.apiRequest('/admin/registration', input, options, 'PUT');
   }
 

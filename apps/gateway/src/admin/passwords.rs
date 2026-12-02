@@ -624,9 +624,15 @@ pub async fn logout(
 ///                   "type": "string",
 ///                   "enum": [
 ///                     "disabled",
-///                     "approval_required"
+///                     "approval_required",
+///                     "open"
 ///                   ],
-///                   "description": "Public registration capability: disabled (invite/admin setup only) or approval_required (Limited Preview)."
+///                   "description": "Public registration capability: disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
+///                 },
+///                 "oauth_providers": {
+///                   "type": "array",
+///                   "items": { "type": "string", "enum": ["github", "google"] },
+///                   "description": "Configured OAuth2 sign-in providers available on this deployment."
 ///                 }
 ///               }
 ///             }
@@ -655,6 +661,11 @@ pub async fn configuration(State(state): State<AppState>) -> Result<Json<Value>,
     } else {
         (false, niu_storage::RegistrationMode::Disabled)
     };
+    let oauth_providers: Vec<&'static str> = if password_login {
+        state.oauth.enabled_providers()
+    } else {
+        Vec::new()
+    };
     Ok(Json(json!({
         "password_login": password_login,
         "browser_token_login": password_login,
@@ -662,6 +673,7 @@ pub async fn configuration(State(state): State<AppState>) -> Result<Json<Value>,
         "password_reset_email": password_login && state.email.is_some(),
         "setup_required": setup_required,
         "registration_mode": registration_mode.as_str(),
+        "oauth_providers": oauth_providers,
     })))
 }
 
@@ -704,7 +716,11 @@ pub async fn configuration(State(state): State<AppState>) -> Result<Json<Value>,
 ///                     "demo_login": { "type": "boolean" },
 ///                     "password_reset_email": { "type": "boolean" },
 ///                     "setup_required": { "type": "boolean" },
-///                     "registration_mode": { "type": "string", "enum": ["disabled", "approval_required"] },
+///                     "registration_mode": { "type": "string", "enum": ["disabled", "approval_required", "open"] },
+///                     "oauth_providers": {
+///                       "type": "array",
+///                       "items": { "type": "string", "enum": ["github", "google"] }
+///                     },
 ///                     "branding": {
 ///                       "type": "object",
 ///                       "required": ["revision", "settings"],
@@ -758,6 +774,11 @@ pub async fn public_config(State(state): State<AppState>) -> Result<Json<Value>,
         .platform_billing_summary()
         .await
         .map_err(ApiError::from_store)?;
+    let oauth_providers: Vec<&'static str> = if password_login {
+        state.oauth.enabled_providers()
+    } else {
+        Vec::new()
+    };
     Ok(Json(json!({
         "data": {
             "password_login": password_login,
@@ -766,6 +787,7 @@ pub async fn public_config(State(state): State<AppState>) -> Result<Json<Value>,
             "password_reset_email": password_login && state.email.is_some(),
             "setup_required": setup_required,
             "registration_mode": registration_mode.as_str(),
+            "oauth_providers": oauth_providers,
             "branding": {
                 "revision": branding_revision.to_string(),
                 "settings": branding_settings.as_ref(),

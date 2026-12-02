@@ -1,13 +1,16 @@
 import { NiuAPIError, type RequestOptions } from './index.js';
 import { notifyResponse } from './response-metadata.js';
 
-export type RegistrationMode = 'disabled' | 'approval_required';
+export type OAuthProvider = 'github' | 'google';
+export type RegistrationMode = 'disabled' | 'approval_required' | 'open';
 export type AuthConfiguration = {
   password_login: boolean;
   browser_token_login?: boolean;
   demo_login?: boolean;
+  password_reset_email?: boolean;
   setup_required?: boolean;
   registration_mode?: RegistrationMode;
+  oauth_providers?: OAuthProvider[];
 };
 export type RegistrationSubmissionInput = {
   name: string;
@@ -17,7 +20,9 @@ export type RegistrationSubmissionInput = {
   workspace_name?: string;
   note?: string;
 };
-export type RegistrationSubmissionResult = { status: 'pending_approval' };
+export type RegistrationSubmissionResult =
+  | { status: 'pending_approval' }
+  | { status: 'active'; data: { session: MemberSession } };
 export type MemberSession = {
   /** Routing references only; do not display internal identifiers. */
   id: string;

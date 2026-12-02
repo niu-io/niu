@@ -5100,6 +5100,108 @@
         "x-niu-implementation": "implemented"
       }
     },
+    "/api/v1/auth/oauth/{provider}/start": {
+      "get": {
+        "operationId": "startOAuthSignIn",
+        "summary": "Start GitHub or Google OAuth2 sign-in with PKCE",
+        "description": "Public browser redirect entrypoint for GitHub or Google OAuth2 sign-in. Requires NIU_AUTH_PUBLIC_ORIGIN and the provider's client credentials to be configured. Persists a short-lived SHA-256 hashed PKCE state record, sets an HttpOnly SameSite=Lax state-binding cookie, and redirects to the external provider authorization screen. Responses carry Cache-Control: no-store.",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "github",
+                "google"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "return_to",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "description": "Optional relative path to redirect to after successful sign-in."
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the configured OAuth provider authorization endpoint."
+          },
+          "404": {
+            "description": "Unsupported OAuth provider."
+          },
+          "501": {
+            "description": "Authentication origin or OAuth provider credentials are not configured."
+          }
+        }
+      }
+    },
+    "/api/v1/auth/oauth/{provider}/callback": {
+      "get": {
+        "operationId": "completeOAuthSignIn",
+        "summary": "Complete GitHub or Google OAuth2 callback",
+        "description": "Validates the OAuth2 state query parameter against the HttpOnly state cookie, atomically consumes the server-side PKCE verifier, exchanges the authorization code with the provider, requires a provider-verified email address, signs in an existing account or provisions a new self-serve account when registration policy is open, sets the HttpOnly browser session cookie, and redirects to the safe return path (or /login?oauth_error=... on denial or policy refusal).",
+        "security": [],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "github",
+                "google"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirects to the target workspace path on success or /login?oauth_error=... on denial, verification failure, or closed registration."
+          },
+          "404": {
+            "description": "Unsupported OAuth provider."
+          },
+          "501": {
+            "description": "Authentication origin or OAuth provider credentials are not configured."
+          }
+        }
+      }
+    },
     "/api/v1/auth/browser/demo": {
       "post": {
         "operationId": "createDemoBrowserSession",
@@ -5174,9 +5276,21 @@
                       "type": "string",
                       "enum": [
                         "disabled",
-                        "approval_required"
+                        "approval_required",
+                        "open"
                       ],
-                      "description": "Public registration capability: disabled (invite/admin setup only) or approval_required (Limited Preview)."
+                      "description": "Public registration capability: disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
+                    },
+                    "oauth_providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "github",
+                          "google"
+                        ]
+                      },
+                      "description": "Configured OAuth2 sign-in providers available on this deployment."
                     }
                   }
                 }
@@ -5238,8 +5352,19 @@
                           "type": "string",
                           "enum": [
                             "disabled",
-                            "approval_required"
+                            "approval_required",
+                            "open"
                           ]
+                        },
+                        "oauth_providers": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "github",
+                              "google"
+                            ]
+                          }
                         },
                         "branding": {
                           "type": "object",
@@ -6195,6 +6320,69 @@
           }
         },
         "responses": {
+          "201": {
+            "description": "Account created immediately and browser session established (when registration policy is open).",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "data"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "active"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "session"
+                      ],
+                      "properties": {
+                        "session": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "operator_id",
+                            "expires_at_unix",
+                            "revoked"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "operator_id": {
+                              "type": "string",
+                              "format": "uuid"
+                            },
+                            "expires_at_unix": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "revoked": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
           "202": {
             "description": "Registration accepted for Limited Preview administrator review.",
             "headers": {
@@ -6228,6 +6416,9 @@
           },
           "403": {
             "description": "Registration is disabled on this deployment or Origin rejected."
+          },
+          "409": {
+            "description": "An active account already uses this email address (open registration mode)."
           },
           "429": {
             "description": "Registration submission rate limit or worker capacity reached.",
@@ -6299,7 +6490,7 @@
       "put": {
         "operationId": "savePlatformRegistrationPolicy",
         "summary": "Update Limited Preview registration policy",
-        "description": "Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.",
+        "description": "Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.",
         "security": [
           {
             "bearerAuth": []
@@ -6322,7 +6513,8 @@
                     "type": "string",
                     "enum": [
                       "disabled",
-                      "approval_required"
+                      "approval_required",
+                      "open"
                     ]
                   },
                   "expected_revision": {
@@ -46005,9 +46197,10 @@
             "type": "string",
             "enum": [
               "disabled",
-              "approval_required"
+              "approval_required",
+              "open"
             ],
-            "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+            "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
           },
           "revision": {
             "type": "string",
@@ -46187,7 +46380,8 @@
                 "type": "string",
                 "enum": [
                   "disabled",
-                  "approval_required"
+                  "approval_required",
+                  "open"
                 ]
               },
               "revision": {

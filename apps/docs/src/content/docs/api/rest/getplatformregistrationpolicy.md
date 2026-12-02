@@ -83,9 +83,10 @@ Content type: `application/json`.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ],
-          "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+          "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
         },
         "revision": {
           "type": "string",

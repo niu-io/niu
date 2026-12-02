@@ -184,6 +184,8 @@ mod password_resets;
 pub use password_resets::{IssuedPasswordReset, PASSWORD_RESET_TTL_SECONDS};
 pub mod passwords;
 pub use password_logins::{PasswordLoginCredential, VerifiedPasswordLogin};
+mod oauth;
+pub use oauth::{OAuthLoginState, OAuthProvider, OAuthSignInOutcome};
 mod registrations;
 pub use registrations::{
     RegistrationCounts, RegistrationMode, RegistrationPolicySnapshot, RegistrationQueuePage,

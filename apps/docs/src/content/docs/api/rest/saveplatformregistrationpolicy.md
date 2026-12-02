@@ -7,7 +7,7 @@ description: "PUT /api/v1/admin/registration"
 
 `PUT /api/v1/admin/registration`
 
-Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.
+Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.
 
 Operation: `savePlatformRegistrationPolicy`.
 
@@ -59,7 +59,8 @@ No path, query, or header parameters are declared.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ]
     },
     "expected_revision": {
@@ -113,9 +114,10 @@ Content type: `application/json`.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ],
-          "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+          "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
         },
         "revision": {
           "type": "string",
@@ -151,6 +153,6 @@ Policy changed concurrently; refresh revision and retry.
 
 ## Behavior and supported scope
 
-Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.
+Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.
 
 **Supported scope:** implemented

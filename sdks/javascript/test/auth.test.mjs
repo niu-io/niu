@@ -144,15 +144,17 @@ test('admin client exposes registration policy and approval/rejection methods', 
   });
   await admin.getRegistrationPolicy();
   await admin.saveRegistrationPolicy({ mode: 'disabled', expected_revision: '1' });
+  await admin.saveRegistrationPolicy({ mode: 'open', expected_revision: '2' });
   await admin.listRegistrations({ status: 'pending', limit: 25 });
   await admin.approveRegistration(sampleRecord.id, { expected_revision: '1', organization_name: 'Analytical Engine' });
   await admin.rejectRegistration(sampleRecord.id, { expected_revision: '1', note: 'Need company email' });
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   assert.equal(calls[0].url, 'https://niu.example/api/v1/admin/registration');
   assert.equal(calls[1].init.method, 'PUT');
-  assert.equal(calls[2].url, 'https://niu.example/api/v1/admin/registrations?status=pending&limit=25');
-  assert.equal(calls[3].url, `https://niu.example/api/v1/admin/registrations/${sampleRecord.id}/approve`);
-  assert.equal(calls[4].url, `https://niu.example/api/v1/admin/registrations/${sampleRecord.id}/reject`);
+  assert.deepEqual(JSON.parse(calls[2].init.body), { mode: 'open', expected_revision: '2' });
+  assert.equal(calls[3].url, 'https://niu.example/api/v1/admin/registrations?status=pending&limit=25');
+  assert.equal(calls[4].url, `https://niu.example/api/v1/admin/registrations/${sampleRecord.id}/approve`);
+  assert.equal(calls[5].url, `https://niu.example/api/v1/admin/registrations/${sampleRecord.id}/reject`);
 });
 
 test('reset links are redeemed exactly once per call and validated before any request', async () => {
