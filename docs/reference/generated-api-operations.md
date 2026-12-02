@@ -5296,6 +5296,109 @@ HTTP 404: Workspace not found
 
 HTTP 503: Authorization or storage unavailable
 
+## Start GitHub or Google OAuth2 sign-in with PKCE
+
+`GET /api/v1/auth/oauth/{provider}/start`
+
+Public browser redirect entrypoint for GitHub or Google OAuth2 sign-in. Requires NIU_AUTH_PUBLIC_ORIGIN and the provider's client credentials to be configured. Persists a short-lived SHA-256 hashed PKCE state record, sets an HttpOnly SameSite=Lax state-binding cookie, and redirects to the external provider authorization screen. Responses carry Cache-Control: no-store.
+
+Implementation: `implemented`. Operation: `startOAuthSignIn`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "github",
+    "google"
+  ]
+}
+```
+
+`return_to` (query, optional)
+
+Optional relative path to redirect to after successful sign-in.
+
+```json
+{
+  "type": "string",
+  "maxLength": 512
+}
+```
+
+### Responses
+
+HTTP 302: Redirect to the configured OAuth provider authorization endpoint.
+
+HTTP 404: Unsupported OAuth provider.
+
+HTTP 501: Authentication origin or OAuth provider credentials are not configured.
+
+## Complete GitHub or Google OAuth2 callback
+
+`GET /api/v1/auth/oauth/{provider}/callback`
+
+Validates the OAuth2 state query parameter against the HttpOnly state cookie, atomically consumes the server-side PKCE verifier, exchanges the authorization code with the provider, requires a provider-verified email address, signs in an existing account or provisions a new self-serve account when registration policy is open, sets the HttpOnly browser session cookie, and redirects to the safe return path (or /login?oauth_error=... on denial or policy refusal).
+
+Implementation: `implemented`. Operation: `completeOAuthSignIn`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "github",
+    "google"
+  ]
+}
+```
+
+`code` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`state` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`error` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 302: Redirects to the target workspace path on success or /login?oauth_error=... on denial, verification failure, or closed registration.
+
+HTTP 404: Unsupported OAuth provider.
+
+HTTP 501: Authentication origin or OAuth provider credentials are not configured.
+
 ## Sign in to the configured shared demo account
 
 `POST /api/v1/auth/browser/demo`
@@ -5373,9 +5476,21 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "Public registration capability: disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "Public registration capability: disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
+    },
+    "oauth_providers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "github",
+          "google"
+        ]
+      },
+      "description": "Configured OAuth2 sign-in providers available on this deployment."
     }
   }
 }
@@ -5440,8 +5555,19 @@ Content type: `application/json`.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
+        },
+        "oauth_providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "github",
+              "google"
+            ]
+          }
         },
         "branding": {
           "type": "object",
@@ -6435,6 +6561,70 @@ Content type: `application/json`.
 
 ### Responses
 
+HTTP 201: Account created immediately and browser session established (when registration policy is open).
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "data"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "active"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "session"
+      ],
+      "properties": {
+        "session": {
+          "type": "object",
+          "required": [
+            "id",
+            "operator_id",
+            "expires_at_unix",
+            "revoked"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "operator_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expires_at_unix": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "revoked": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
 HTTP 202: Registration accepted for Limited Preview administrator review.
 
 Response header: `Cache-Control`.
@@ -6467,6 +6657,8 @@ Content type: `application/json`.
 HTTP 400: Invalid registration fields or password policy failure.
 
 HTTP 403: Registration is disabled on this deployment or Origin rejected.
+
+HTTP 409: An active account already uses this email address (open registration mode).
 
 HTTP 429: Registration submission rate limit or worker capacity reached.
 
@@ -6541,7 +6733,7 @@ HTTP 403: Platform administration required.
 
 `PUT /api/v1/admin/registration`
 
-Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.
+Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.
 
 Implementation: `implemented`. Operation: `savePlatformRegistrationPolicy`.
 
@@ -6576,7 +6768,8 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ]
     },
     "expected_revision": {
@@ -53444,9 +53637,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
     },
     "revision": {
       "type": "string",
@@ -53504,7 +53698,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
         },
         "revision": {

@@ -330,6 +330,7 @@ mod hot_path_benchmark;
 mod inference;
 mod invitations;
 mod media_sources;
+mod oauth_and_open_registration;
 mod operator_audit;
 mod operators;
 mod passwords;

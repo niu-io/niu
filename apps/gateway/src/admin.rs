@@ -12,6 +12,7 @@ pub(crate) mod key_request_rate;
 pub mod key_spending;
 pub(crate) mod key_token_rate;
 pub mod media_detectors;
+pub mod oauth;
 mod operator_audit;
 pub mod passwords;
 pub mod platform_audit;

@@ -93,6 +93,76 @@ Location: **header**. **Required.**
 
 ## Responses
 
+### HTTP 201
+
+Account created immediately and browser session established (when registration policy is open).
+
+Response headers:
+
+```json
+{
+  "Cache-Control": {
+    "schema": {
+      "type": "string",
+      "const": "no-store"
+    }
+  }
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "data"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "active"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "session"
+      ],
+      "properties": {
+        "session": {
+          "type": "object",
+          "required": [
+            "id",
+            "operator_id",
+            "expires_at_unix",
+            "revoked"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "operator_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expires_at_unix": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "revoked": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
 ### HTTP 202
 
 Registration accepted for Limited Preview administrator review.
@@ -135,6 +205,10 @@ Invalid registration fields or password policy failure.
 ### HTTP 403
 
 Registration is disabled on this deployment or Origin rejected.
+
+### HTTP 409
+
+An active account already uses this email address (open registration mode).
 
 ### HTTP 429
 

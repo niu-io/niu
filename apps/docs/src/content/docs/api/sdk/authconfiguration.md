@@ -12,7 +12,9 @@ export type AuthConfiguration = {
     password_login: boolean;
     browser_token_login?: boolean;
     demo_login?: boolean;
+    password_reset_email?: boolean;
     setup_required?: boolean;
     registration_mode?: RegistrationMode;
+    oauth_providers?: OAuthProvider[];
 };
 ```

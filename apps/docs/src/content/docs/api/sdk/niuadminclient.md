@@ -1060,7 +1060,7 @@ getRegistrationPolicy(options?: RequestOptions): Promise<{
 ### saveRegistrationPolicy
 
 ```typescript
-/** Switch registration policy between Limited Preview approval and closed (platform administration). */
+/** Switch registration policy between disabled, Limited Preview approval, and open self-serve (platform administration). */
 saveRegistrationPolicy(input: {
     mode: import('./auth.js').RegistrationMode;
     expected_revision: string;

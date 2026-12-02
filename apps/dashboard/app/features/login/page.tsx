@@ -3,12 +3,12 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { IconChevronDown, IconLanguage, IconSparkles, IconUserPlus } from '@tabler/icons-react';
+import { IconBrandGithub, IconBrandGoogle, IconChevronDown, IconLanguage, IconSparkles, IconUserPlus } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { loadAuthConfig } from '@/lib/auth-config';
+import { loadAuthConfig, type OAuthProvider, type RegistrationModeConfig } from '@/lib/auth-config';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { authJourneyHref, safeLoginReturn } from '@/shell/login-return';
@@ -32,7 +32,10 @@ export default function LoginRoute() {
     ?? '/workspaces/default/';
   const [memberLogin, setMemberLogin] = useState(false);
   const [demoLogin, setDemoLogin] = useState(false);
-  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [registrationMode, setRegistrationMode] = useState<RegistrationModeConfig>('disabled');
+  const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
+  const registrationOpen = registrationMode === 'approval_required' || registrationMode === 'open';
+  const oauthError = searchParams.get('oauth_error') ?? '';
   const demoAttempted = useRef(false);
   const directDemo = new URLSearchParams(location.search).get('demo') === '1';
   const request = useRef<AbortController|null>(null);
@@ -80,7 +83,16 @@ export default function LoginRoute() {
         }
         setMemberLogin(passwordEnabled);
         setDemoLogin(value.demo_login === true);
-        setRegistrationOpen(passwordEnabled && value.registration_mode === 'approval_required');
+        setRegistrationMode(
+          passwordEnabled && (value.registration_mode === 'approval_required' || value.registration_mode === 'open')
+            ? value.registration_mode
+            : 'disabled',
+        );
+        setOauthProviders(
+          passwordEnabled && Array.isArray(value.oauth_providers)
+            ? value.oauth_providers.filter((provider): provider is OAuthProvider => provider === 'github' || provider === 'google')
+            : [],
+        );
         setSignInNotConfigured(value.password_login === false);
         setConfigurationFailed(!passwordEnabled);
       })
@@ -185,6 +197,28 @@ export default function LoginRoute() {
 
   const registerHref = authJourneyHref('/register', returnTo);
   const recoveryHref = authJourneyHref('/reset-password', returnTo, username);
+  const oauthStartHref = (provider: OAuthProvider) =>
+    `/api/v1/auth/oauth/${provider}/start?return_to=${encodeURIComponent(returnTo)}`;
+  const oauthErrorMessage =
+    oauthError === ''
+      ? ''
+      : oauthError === 'access_denied'
+        ? t('Sign-in was canceled at the provider.', '您已在第三方登录页取消授权。')
+        : oauthError === 'registration_closed'
+          ? t(
+              'No existing account matches this email, and open self-registration is not enabled on this deployment.',
+              '未找到与该邮箱匹配的账号，且此部署未开放自助注册。',
+            )
+          : oauthError === 'email_unverified'
+            ? t(
+                'Your provider account must have a verified email address to sign in.',
+                '第三方账号必须包含已验证的邮箱地址才能登录。',
+              )
+            : oauthError === 'account_disabled'
+              ? t('This account has been disabled. Contact your administrator.', '该账号已停用，请联系管理员。')
+              : oauthError === 'invalid_state' || oauthError === 'expired_state'
+                ? t('Your sign-in session expired. Please try again.', '本次登录状态已过期，请重试。')
+                : t('Could not complete third-party sign-in. Please try again.', '无法完成第三方登录，请重试。');
 
   return <main className="dashboard-login">
     <header className="dashboard-login-topbar">
@@ -218,6 +252,38 @@ export default function LoginRoute() {
           <h1>{t('Sign in', '登录')}</h1>
           <p className="dashboard-login-intro">{t('Sign in to connect your agent and manage your workspaces.', '登录后即可连接 Agent 并管理工作空间。')}</p>
         </div>
+        {oauthErrorMessage && (
+          <p className="dashboard-login-error" role="alert">
+            {oauthErrorMessage}
+          </p>
+        )}
+        {!signInNotConfigured && !configurationFailed && oauthProviders.length > 0 && (
+          <div className="space-y-3">
+            <div className="grid gap-2">
+              {oauthProviders.includes('github') && (
+                <Button asChild variant="outline" className="w-full justify-center gap-2">
+                  <a href={oauthStartHref('github')}>
+                    <IconBrandGithub size={16} aria-hidden="true" />
+                    <span>{t('Continue with GitHub', '使用 GitHub 继续')}</span>
+                  </a>
+                </Button>
+              )}
+              {oauthProviders.includes('google') && (
+                <Button asChild variant="outline" className="w-full justify-center gap-2">
+                  <a href={oauthStartHref('google')}>
+                    <IconBrandGoogle size={16} aria-hidden="true" />
+                    <span>{t('Continue with Google', '使用 Google 继续')}</span>
+                  </a>
+                </Button>
+              )}
+            </div>
+            <div className="relative flex items-center justify-center text-xs text-muted-foreground">
+              <span className="w-full border-t border-border" aria-hidden="true" />
+              <span className="shrink-0 bg-background px-2">{t('or continue with email', '或使用邮箱登录')}</span>
+              <span className="w-full border-t border-border" aria-hidden="true" />
+            </div>
+          </div>
+        )}
         <form className="dashboard-login-form" onSubmit={submit} noValidate>
           {registrationIntent && !checking && !registrationOpen && (
             <p className="dashboard-login-status" role="status">
@@ -343,7 +409,11 @@ export default function LoginRoute() {
               >
                 <Link to={registerHref}>
                   <IconUserPlus size={15} aria-hidden="true" />
-                  <span>{t('Limited Preview · Request account', '有限预览 · 申请注册账号')}</span>
+                  <span>
+                    {registrationMode === 'open'
+                      ? t('Create account', '创建账号')
+                      : t('Limited Preview · Request account', '有限预览 · 申请注册账号')}
+                  </span>
                 </Link>
               </Button>
             )}

@@ -292,6 +292,16 @@ impl Store {
                 WHERE c.email = $1
                   AND target_membership.organization_id = $2
                   AND target.revoked_at IS NULL
+            ) OR EXISTS(
+                SELECT 1
+                FROM account_identities ai
+                JOIN account_memberships target_membership
+                  ON target_membership.identity_id = ai.id
+                JOIN admin_operators target
+                  ON target.id = target_membership.operator_id
+                WHERE ai.email = $1
+                  AND target_membership.organization_id = $2
+                  AND target.revoked_at IS NULL
             )",
         )
         .bind(&recipient_email)
@@ -464,15 +474,18 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         let caller_email: Option<String> = sqlx::query_scalar(
-            "SELECT c.email FROM member_password_credentials c \
-             WHERE c.operator_id = $1 \
-                OR c.operator_id IN (
-                    SELECT operator_id FROM account_memberships WHERE identity_id = $1
-                ) \
-             ORDER BY (c.operator_id = $1) DESC LIMIT 1",
+            "SELECT COALESCE(
+                (SELECT c.email FROM member_password_credentials c \
+                 WHERE c.operator_id = $1 \
+                    OR c.operator_id IN ( \
+                        SELECT operator_id FROM account_memberships WHERE identity_id = $1 \
+                    ) \
+                 ORDER BY (c.operator_id = $1) DESC LIMIT 1),
+                (SELECT email FROM account_identities WHERE id = $1)
+             )",
         )
         .bind(identity_id)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
         let row: InvitationRow =
             sqlx::query_as(&format!("{INVITATION_SELECT} WHERE i.token_sha256 = $1"))
@@ -543,15 +556,18 @@ impl Store {
             )
             .await?;
         let caller_email: Option<String> = sqlx::query_scalar(
-            "SELECT c.email FROM member_password_credentials c \
-             WHERE c.operator_id = $1 \
-                OR c.operator_id IN (
-                    SELECT operator_id FROM account_memberships WHERE identity_id = $1
-                ) \
-             ORDER BY (c.operator_id = $1) DESC LIMIT 1",
+            "SELECT COALESCE(
+                (SELECT c.email FROM member_password_credentials c \
+                 WHERE c.operator_id = $1 \
+                    OR c.operator_id IN ( \
+                        SELECT operator_id FROM account_memberships WHERE identity_id = $1 \
+                    ) \
+                 ORDER BY (c.operator_id = $1) DESC LIMIT 1),
+                (SELECT email FROM account_identities WHERE id = $1)
+             )",
         )
         .bind(caller_identity_id)
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
 
         let row: InvitationRow = sqlx::query_as(&format!(

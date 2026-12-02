@@ -10,5 +10,10 @@ description: "Generated TypeScript declaration for RegistrationSubmissionResult"
 ```typescript
 export type RegistrationSubmissionResult = {
     status: 'pending_approval';
+} | {
+    status: 'active';
+    data: {
+        session: MemberSession;
+    };
 };
 ```

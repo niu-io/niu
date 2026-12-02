@@ -13356,7 +13356,7 @@
       "put": {
         "operationId": "savePlatformRegistrationPolicy",
         "summary": "Update Limited Preview registration policy",
-        "description": "Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.",
+        "description": "Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.",
         "security": [
           {
             "bearerAuth": []
@@ -13379,7 +13379,8 @@
                     "type": "string",
                     "enum": [
                       "disabled",
-                      "approval_required"
+                      "approval_required",
+                      "open"
                     ]
                   },
                   "expected_revision": {
@@ -27662,9 +27663,10 @@
             "type": "string",
             "enum": [
               "disabled",
-              "approval_required"
+              "approval_required",
+              "open"
             ],
-            "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+            "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
           },
           "revision": {
             "type": "string",
@@ -27717,7 +27719,8 @@
                 "type": "string",
                 "enum": [
                   "disabled",
-                  "approval_required"
+                  "approval_required",
+                  "open"
                 ]
               },
               "revision": {

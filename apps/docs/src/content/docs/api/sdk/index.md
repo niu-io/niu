@@ -265,6 +265,7 @@ The reference is emitted from the TypeScript SDK source, including inferred retu
 - [NiuClientOptions](/docs/api/sdk/niuclientoptions/)
 - [NiuCredentialHeader](/docs/api/sdk/niucredentialheader/)
 - [NiuVideoGenerationInput](/docs/api/sdk/niuvideogenerationinput/)
+- [OAuthProvider](/docs/api/sdk/oauthprovider/)
 - [OnboardedPlatformCustomer](/docs/api/sdk/onboardedplatformcustomer/)
 - [OperatorAccessRole](/docs/api/sdk/operatoraccessrole/)
 - [OperatorAccessView](/docs/api/sdk/operatoraccessview/)
