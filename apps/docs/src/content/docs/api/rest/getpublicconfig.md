@@ -84,8 +84,19 @@ Content type: `application/json`.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
+        },
+        "oauth_providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "github",
+              "google"
+            ]
+          }
         },
         "branding": {
           "type": "object",

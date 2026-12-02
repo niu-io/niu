@@ -2,17 +2,18 @@
 //! approval workflow. No unauthenticated email enumeration is permitted.
 use super::{
     audit_actor,
-    passwords::{runtime, worker_error},
+    passwords::{brand_display_name, runtime, worker_error},
 };
 use crate::{error::ApiError, state::AppState};
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use niu_storage::{
     RegistrationMode, RegistrationStatus, RegistrationSubmissionInput,
-    validate_registration_submission_fields,
+    RegistrationSubmissionOutcome, validate_registration_submission_fields,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -88,8 +89,8 @@ fn parse_expected_revision(raw: &str) -> Result<i64, ApiError> {
 ///       "properties": {
 ///         "mode": {
 ///           "type": "string",
-///           "enum": ["disabled", "approval_required"],
-///           "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+///           "enum": ["disabled", "approval_required", "open"],
+///           "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
 ///         },
 ///         "revision": { "type": "string", "pattern": "^[1-9][0-9]*$" },
 ///         "updated_at": { "type": "string" },
@@ -160,7 +161,7 @@ fn parse_expected_revision(raw: &str) -> Result<i64, ApiError> {
 ///           "additionalProperties": false,
 ///           "required": ["mode", "revision", "updated_at"],
 ///           "properties": {
-///             "mode": { "type": "string", "enum": ["disabled", "approval_required"] },
+///             "mode": { "type": "string", "enum": ["disabled", "approval_required", "open"] },
 ///             "revision": { "type": "string", "pattern": "^[1-9][0-9]*$" },
 ///             "updated_at": { "type": "string" }
 ///           }
@@ -198,6 +199,38 @@ fn parse_expected_revision(raw: &str) -> Result<i64, ApiError> {
 ///       }
 ///     },
 ///     "responses": {
+///       "201": {
+///         "description": "Account created immediately and browser session established (when registration policy is open).",
+///         "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } },
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["status", "data"],
+///               "properties": {
+///                 "status": { "type": "string", "const": "active" },
+///                 "data": {
+///                   "type": "object",
+///                   "required": ["session"],
+///                   "properties": {
+///                     "session": {
+///                       "type": "object",
+///                       "required": ["id", "operator_id", "expires_at_unix", "revoked"],
+///                       "properties": {
+///                         "id": { "type": "string", "format": "uuid" },
+///                         "operator_id": { "type": "string", "format": "uuid" },
+///                         "expires_at_unix": { "type": "integer", "format": "int64" },
+///                         "revoked": { "type": "boolean" }
+///                       }
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
 ///       "202": {
 ///         "description": "Registration accepted for Limited Preview administrator review.",
 ///         "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } },
@@ -214,6 +247,7 @@ fn parse_expected_revision(raw: &str) -> Result<i64, ApiError> {
 ///       },
 ///       "400": { "description": "Invalid registration fields or password policy failure." },
 ///       "403": { "description": "Registration is disabled on this deployment or Origin rejected." },
+///       "409": { "description": "An active account already uses this email address (open registration mode)." },
 ///       "429": {
 ///         "description": "Registration submission rate limit or worker capacity reached.",
 ///         "headers": { "Retry-After": { "schema": { "type": "string", "const": "60" } } }
@@ -228,7 +262,7 @@ pub async fn submit(
     State(state): State<AppState>,
     headers: HeaderMap,
     input: Result<Json<SubmitRegistrationInput>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<Response, ApiError> {
     let auth_runtime = runtime(&state)?;
     auth_runtime.require_origin(&headers)?;
     let Json(input) =
@@ -238,7 +272,7 @@ pub async fn submit(
         .registration_policy()
         .await
         .map_err(ApiError::from_store)?;
-    if policy.mode != RegistrationMode::ApprovalRequired {
+    if policy.mode == RegistrationMode::Disabled {
         return Err(ApiError::registration_disabled());
     }
     if input.password.len() > 1024
@@ -268,23 +302,59 @@ pub async fn submit(
     }
 
     let password_hash = auth_runtime.hash_password_bounded(input.password).await?;
-    let _outcome = state
+    let submission = RegistrationSubmissionInput {
+        email: &fields.email,
+        applicant_name: &fields.applicant_name,
+        organization_name: Some(&fields.organization_name),
+        workspace_name: Some(&fields.workspace_name),
+        password_hash: &password_hash,
+        note: fields.note.as_deref(),
+    };
+
+    if policy.mode == RegistrationMode::Open {
+        let issued = state
+            .store
+            .complete_open_registration(submission)
+            .await
+            .map_err(ApiError::from_store)?;
+        let mut response = (
+            StatusCode::CREATED,
+            Json(json!({
+                "status": "active",
+                "data": { "session": issued.session },
+            })),
+        )
+            .into_response();
+        let cookie = auth_runtime.cookie_header(&issued.token, 28800)?;
+        response.headers_mut().insert("set-cookie", cookie);
+        return Ok(response);
+    }
+
+    let outcome = state
         .store
-        .submit_registration_request(RegistrationSubmissionInput {
-            email: &fields.email,
-            applicant_name: &fields.applicant_name,
-            organization_name: Some(&fields.organization_name),
-            workspace_name: Some(&fields.workspace_name),
-            password_hash: &password_hash,
-            note: fields.note.as_deref(),
-        })
+        .submit_registration_request(submission)
         .await
         .map_err(ApiError::from_store)?;
+
+    if matches!(outcome, RegistrationSubmissionOutcome::Created { .. })
+        && let Some(mailer) = state.email.as_deref()
+    {
+        let brand = brand_display_name(&state).await;
+        let _ = mailer
+            .send_registration_received(
+                &fields.email,
+                &fields.applicant_name,
+                &fields.organization_name,
+                &brand,
+            )
+            .await;
+    }
 
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({ "status": "pending_approval" })),
-    ))
+    )
+        .into_response())
 }
 
 /// Read installation registration policy.
@@ -349,7 +419,7 @@ pub async fn read_policy(
 ///   "operation": {
 ///     "operationId": "savePlatformRegistrationPolicy",
 ///     "summary": "Update Limited Preview registration policy",
-///     "description": "Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.",
+///     "description": "Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.",
 ///     "security": [{ "bearerAuth": [] }],
 ///     "x-niu-implementation": "implemented",
 ///     "requestBody": {
@@ -361,7 +431,7 @@ pub async fn read_policy(
 ///             "additionalProperties": false,
 ///             "required": ["mode", "expected_revision"],
 ///             "properties": {
-///               "mode": { "type": "string", "enum": ["disabled", "approval_required"] },
+///               "mode": { "type": "string", "enum": ["disabled", "approval_required", "open"] },
 ///               "expected_revision": { "type": "string", "pattern": "^[1-9][0-9]*$" }
 ///             }
 ///           }
@@ -401,7 +471,7 @@ pub async fn save_policy(
         input.map_err(|_| ApiError::invalid_request("Invalid registration policy"))?;
     let expected = parse_expected_revision(&input.expected_revision)?;
     let mode = RegistrationMode::parse(&input.mode)
-        .ok_or_else(|| ApiError::invalid_request("Choose disabled or approval_required"))?;
+        .ok_or_else(|| ApiError::invalid_request("Choose disabled, approval_required, or open"))?;
     let updated = state
         .store
         .save_registration_policy(expected, mode, audit_actor(auth))
@@ -487,7 +557,7 @@ pub async fn list(
 ///   "operation": {
 ///     "operationId": "approvePlatformRegistration",
 ///     "summary": "Approve a Limited Preview registration",
-///     "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.",
+///     "description": "Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.",
 ///     "security": [{ "bearerAuth": [] }],
 ///     "x-niu-implementation": "implemented",
 ///     "parameters": [
@@ -520,8 +590,11 @@ pub async fn list(
 ///             "schema": {
 ///               "type": "object",
 ///               "additionalProperties": false,
-///               "required": ["data"],
-///               "properties": { "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" } }
+///               "required": ["data", "notification_sent"],
+///               "properties": {
+///                 "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" },
+///                 "notification_sent": { "type": "boolean" }
+///               }
 ///             }
 ///           }
 ///         }
@@ -556,7 +629,28 @@ pub async fn approve(
         )
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": approved })))
+    let notification_sent = match (state.email.as_deref(), state.password_auth.as_deref()) {
+        (Some(mailer), Some(password_auth)) => {
+            let brand = brand_display_name(&state).await;
+            let login_url = format!("{}/login", password_auth.origin());
+            mailer
+                .send_registration_approved(
+                    &approved.email,
+                    &approved.applicant_name,
+                    &approved.organization_name,
+                    &approved.workspace_name,
+                    &login_url,
+                    &brand,
+                )
+                .await
+                .is_ok()
+        }
+        _ => false,
+    };
+    Ok(Json(json!({
+        "data": approved,
+        "notification_sent": notification_sent,
+    })))
 }
 
 /// Reject a pending Limited Preview registration.
@@ -568,7 +662,7 @@ pub async fn approve(
 ///   "operation": {
 ///     "operationId": "rejectPlatformRegistration",
 ///     "summary": "Reject a Limited Preview registration",
-///     "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.",
+///     "description": "Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.",
 ///     "security": [{ "bearerAuth": [] }],
 ///     "x-niu-implementation": "implemented",
 ///     "parameters": [
@@ -599,8 +693,11 @@ pub async fn approve(
 ///             "schema": {
 ///               "type": "object",
 ///               "additionalProperties": false,
-///               "required": ["data"],
-///               "properties": { "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" } }
+///               "required": ["data", "notification_sent"],
+///               "properties": {
+///                 "data": { "$ref": "#/components/schemas/RegistrationRequestRecord" },
+///                 "notification_sent": { "type": "boolean" }
+///               }
 ///             }
 ///           }
 ///         }
@@ -633,5 +730,18 @@ pub async fn reject(
         )
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": rejected })))
+    let notification_sent = match state.email.as_deref() {
+        Some(mailer) => {
+            let brand = brand_display_name(&state).await;
+            mailer
+                .send_registration_rejected(&rejected.email, &rejected.applicant_name, &brand)
+                .await
+                .is_ok()
+        }
+        None => false,
+    };
+    Ok(Json(json!({
+        "data": rejected,
+        "notification_sent": notification_sent,
+    })))
 }

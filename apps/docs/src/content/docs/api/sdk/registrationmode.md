@@ -8,5 +8,5 @@ description: "Generated TypeScript declaration for RegistrationMode"
 [SDK source](https://github.com/niu-io/niu/blob/release/0.4/sdks/javascript/src/auth.ts). [All SDK types](/docs/api/sdk/).
 
 ```typescript
-export type RegistrationMode = 'disabled' | 'approval_required';
+export type RegistrationMode = 'disabled' | 'approval_required' | 'open';
 ```

@@ -1069,7 +1069,7 @@ getRegistrationPolicy(options?: RequestOptions): Promise<{
 ### saveRegistrationPolicy
 
 ```typescript
-/** Switch registration policy between Limited Preview approval and closed (platform administration). */
+/** Switch registration policy between disabled, Limited Preview approval, and open self-serve (platform administration). */
 saveRegistrationPolicy(input: {
     mode: import('./auth.js').RegistrationMode;
     expected_revision: string;
@@ -1096,6 +1096,7 @@ approveRegistration(registrationId: string, input: {
     note?: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
+    notification_sent?: boolean;
 }>;
 ```
 
@@ -1108,6 +1109,7 @@ rejectRegistration(registrationId: string, input: {
     note?: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
+    notification_sent?: boolean;
 }>;
 ```
 

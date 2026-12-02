@@ -5301,6 +5301,109 @@ HTTP 404: Workspace not found
 
 HTTP 503: Authorization or storage unavailable
 
+## Start GitHub or Google OAuth2 sign-in with PKCE
+
+`GET /api/v1/auth/oauth/{provider}/start`
+
+Public browser redirect entrypoint for GitHub or Google OAuth2 sign-in. Requires NIU_AUTH_PUBLIC_ORIGIN and the provider's client credentials to be configured. Persists a short-lived SHA-256 hashed PKCE state record, sets an HttpOnly SameSite=Lax state-binding cookie, and redirects to the external provider authorization screen. Responses carry Cache-Control: no-store.
+
+Implementation: `implemented`. Operation: `startOAuthSignIn`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "github",
+    "google"
+  ]
+}
+```
+
+`return_to` (query, optional)
+
+Optional relative path to redirect to after successful sign-in.
+
+```json
+{
+  "type": "string",
+  "maxLength": 512
+}
+```
+
+### Responses
+
+HTTP 302: Redirect to the configured OAuth provider authorization endpoint.
+
+HTTP 404: Unsupported OAuth provider.
+
+HTTP 501: Authentication origin or OAuth provider credentials are not configured.
+
+## Complete GitHub or Google OAuth2 callback
+
+`GET /api/v1/auth/oauth/{provider}/callback`
+
+Validates the OAuth2 state query parameter against the HttpOnly state cookie, atomically consumes the server-side PKCE verifier, exchanges the authorization code with the provider, requires a provider-verified email address, signs in an existing account or provisions a new self-serve account when registration policy is open, sets the HttpOnly browser session cookie, and redirects to the safe return path (or /login?oauth_error=... on denial or policy refusal).
+
+Implementation: `implemented`. Operation: `completeOAuthSignIn`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "github",
+    "google"
+  ]
+}
+```
+
+`code` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`state` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`error` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 302: Redirects to the target workspace path on success or /login?oauth_error=... on denial, verification failure, or closed registration.
+
+HTTP 404: Unsupported OAuth provider.
+
+HTTP 501: Authentication origin or OAuth provider credentials are not configured.
+
 ## Sign in to the configured shared demo account
 
 `POST /api/v1/auth/browser/demo`
@@ -5378,9 +5481,21 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "Public registration capability: disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "Public registration capability: disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
+    },
+    "oauth_providers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "github",
+          "google"
+        ]
+      },
+      "description": "Configured OAuth2 sign-in providers available on this deployment."
     }
   }
 }
@@ -5445,8 +5560,19 @@ Content type: `application/json`.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
+        },
+        "oauth_providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "github",
+              "google"
+            ]
+          }
         },
         "branding": {
           "type": "object",
@@ -6440,6 +6566,70 @@ Content type: `application/json`.
 
 ### Responses
 
+HTTP 201: Account created immediately and browser session established (when registration policy is open).
+
+Response header: `Cache-Control`.
+
+```json
+{
+  "type": "string",
+  "const": "no-store"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "data"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "active"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "session"
+      ],
+      "properties": {
+        "session": {
+          "type": "object",
+          "required": [
+            "id",
+            "operator_id",
+            "expires_at_unix",
+            "revoked"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "operator_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expires_at_unix": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "revoked": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
 HTTP 202: Registration accepted for Limited Preview administrator review.
 
 Response header: `Cache-Control`.
@@ -6472,6 +6662,8 @@ Content type: `application/json`.
 HTTP 400: Invalid registration fields or password policy failure.
 
 HTTP 403: Registration is disabled on this deployment or Origin rejected.
+
+HTTP 409: An active account already uses this email address (open registration mode).
 
 HTTP 429: Registration submission rate limit or worker capacity reached.
 
@@ -6546,7 +6738,7 @@ HTTP 403: Platform administration required.
 
 `PUT /api/v1/admin/registration`
 
-Platform administration required. Switches public registration between approval_required (Limited Preview) and disabled using optimistic expected_revision.
+Platform administration required. Switches public registration between disabled, approval_required (Limited Preview), and open (instant self-serve) using optimistic expected_revision.
 
 Implementation: `implemented`. Operation: `savePlatformRegistrationPolicy`.
 
@@ -6581,7 +6773,8 @@ Content type: `application/json`.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ]
     },
     "expected_revision": {
@@ -6716,7 +6909,7 @@ HTTP 403: Platform administration required.
 
 `POST /api/v1/admin/registrations/{registration}/approve`
 
-Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.
+Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.
 
 Implementation: `implemented`. Operation: `approvePlatformRegistration`.
 
@@ -6797,11 +6990,15 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
       "$ref": "#/components/schemas/RegistrationRequestRecord"
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -6819,7 +7016,7 @@ HTTP 409: Request already reviewed, stale revision, or email already bound to an
 
 `POST /api/v1/admin/registrations/{registration}/reject`
 
-Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.
+Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.
 
 Implementation: `implemented`. Operation: `rejectPlatformRegistration`.
 
@@ -6892,11 +7089,15 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
       "$ref": "#/components/schemas/RegistrationRequestRecord"
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -38968,7 +39169,7 @@ HTTP 504: Upstream query or delivery timed out
 
 `POST /api/v1/organizations/{organization}/invitations`
 
-Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. This installation has no configured email provider: delivery is `not_configured`, no email is sent, and the owner receives a copyable one-time link. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.
+Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. When transactional email delivery and a public origin are configured, Niu sends the invitation email and records delivery as `sent` (or `failed` if upstream delivery fails); otherwise delivery is `not_configured` and no email is sent. In all states, the owner also receives the copyable one-time link once. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.
 
 Implementation: `implemented`. Operation: `createMemberInvitation`.
 
@@ -48542,12 +48743,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "state": {
           "type": "string",
           "enum": [
-            "not_configured"
+            "not_configured",
+            "sent",
+            "failed"
           ]
         },
         "email_sent": {
-          "type": "boolean",
-          "const": false
+          "type": "boolean"
         }
       }
     }
@@ -52463,9 +52665,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "delivery": {
       "type": "string",
       "enum": [
-        "not_configured"
+        "not_configured",
+        "sent",
+        "failed"
       ],
-      "description": "No email provider is configured; the one-time link is the supported delivery."
+      "description": "Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`)."
     },
     "created_at": {
       "type": "string",
@@ -53765,9 +53969,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": "string",
       "enum": [
         "disabled",
-        "approval_required"
+        "approval_required",
+        "open"
       ],
-      "description": "disabled (invite/admin setup only) or approval_required (Limited Preview)."
+      "description": "disabled (invite/admin setup only), approval_required (Limited Preview), or open (instant self-serve account creation)."
     },
     "revision": {
       "type": "string",
@@ -53825,7 +54030,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "type": "string",
           "enum": [
             "disabled",
-            "approval_required"
+            "approval_required",
+            "open"
           ]
         },
         "revision": {

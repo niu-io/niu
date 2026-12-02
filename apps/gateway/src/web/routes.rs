@@ -855,6 +855,14 @@ fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
             .layer(middleware::from_fn(password_response_headers)),
     )
     .route(
+        "/api/v1/auth/oauth/{provider}/start",
+        get(crate::admin::oauth::start).layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
+        "/api/v1/auth/oauth/{provider}/callback",
+        get(crate::admin::oauth::callback).layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
         "/api/v1/setup",
         axum::routing::post(crate::admin::passwords::complete_installation_setup)
             .layer(DefaultBodyLimit::max(4096))

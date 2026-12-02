@@ -1,8 +1,9 @@
 //! Limited Preview account registration policy, submission admission,
 //! pending request queue, and atomic approval provisioning.
 use crate::{
-    OperatorAuditActor, OperatorScope, Store, StoreError,
-    operator_audit::insert_operator_audit_event, password_logins::email_address,
+    IssuedOperatorSession, OperatorAuditActor, OperatorScope, Store, StoreError,
+    operator_audit::insert_operator_audit_event, operators::issue_session,
+    password_logins::email_address,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +15,7 @@ use uuid::Uuid;
 pub enum RegistrationMode {
     Disabled,
     ApprovalRequired,
+    Open,
 }
 
 impl RegistrationMode {
@@ -21,6 +23,7 @@ impl RegistrationMode {
         match self {
             Self::Disabled => "disabled",
             Self::ApprovalRequired => "approval_required",
+            Self::Open => "open",
         }
     }
 
@@ -28,6 +31,7 @@ impl RegistrationMode {
         match raw.trim() {
             "disabled" => Some(Self::Disabled),
             "approval_required" => Some(Self::ApprovalRequired),
+            "open" => Some(Self::Open),
             _ => None,
         }
     }
@@ -435,7 +439,8 @@ impl Store {
         .await?;
 
         let existing_credential: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE email = $1)",
+            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE email = $1) \
+                 OR EXISTS(SELECT 1 FROM account_identities WHERE email = $1)",
         )
         .bind(&email)
         .fetch_one(&mut *tx)
@@ -474,6 +479,175 @@ impl Store {
 
         crate::commit_tx(tx).await?;
         Ok(RegistrationSubmissionOutcome::Created { id })
+    }
+
+    /// Atomically provisions a new self-serve account, default workspace, owner
+    /// membership, password credential, and browser session when registration
+    /// policy is `open`.
+    pub async fn complete_open_registration(
+        &self,
+        input: RegistrationSubmissionInput<'_>,
+    ) -> Result<IssuedOperatorSession, StoreError> {
+        let ValidatedRegistrationFields {
+            email,
+            applicant_name,
+            organization_name,
+            workspace_name,
+            ..
+        } = validate_registration_submission_fields(
+            input.email,
+            input.applicant_name,
+            input.organization_name,
+            input.workspace_name,
+            input.note,
+        )?;
+        if !crate::passwords::supported_password_hash(input.password_hash) {
+            return Err(StoreError::InvalidRegistration);
+        }
+
+        let mut tx = self.begin_bounded_recording().await?;
+        let mode: String = sqlx::query_scalar(
+            "SELECT mode FROM platform_registration_policy WHERE singleton FOR SHARE",
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or_else(|| "approval_required".to_string());
+        if RegistrationMode::parse(&mode) != Some(RegistrationMode::Open) {
+            return Err(StoreError::RegistrationDisabled);
+        }
+
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('niu-registration-email:' || $1, 0))",
+        )
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?;
+
+        let email_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE email = $1) \
+                 OR EXISTS(SELECT 1 FROM account_identities WHERE email = $1)",
+        )
+        .bind(&email)
+        .fetch_one(&mut *tx)
+        .await?;
+        if email_exists {
+            return Err(StoreError::RegistrationEmailExists);
+        }
+
+        let platform_currency: Option<String> =
+            sqlx::query_scalar("SELECT currency FROM platform_currency WHERE singleton")
+                .fetch_optional(&mut *tx)
+                .await?;
+        let currency = platform_currency.as_deref().unwrap_or("USD");
+        let account_kind = if organization_name.eq_ignore_ascii_case(&applicant_name) {
+            "personal"
+        } else {
+            "organization"
+        };
+        let organization_id = Self::create_prepaid_organization_in_tx_with_kind(
+            &mut tx,
+            &organization_name,
+            currency,
+            account_kind,
+        )
+        .await?;
+
+        let project_id = Uuid::new_v4();
+        let base_ws_slug = crate::workspace_creation::workspace_slug_from_name(&workspace_name);
+        let ws_slug: String = sqlx::query_scalar("SELECT niu_available_workspace_slug($1)")
+            .bind(base_ws_slug)
+            .fetch_one(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO projects(id, organization_id, name, route_slug) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(project_id)
+        .bind(organization_id)
+        .bind(&workspace_name)
+        .bind(&ws_slug)
+        .execute(&mut *tx)
+        .await?;
+
+        let operator_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO admin_operators(id, name, role, organization_id, project_id) \
+             VALUES ($1, $2, 'owner', $3, NULL)",
+        )
+        .bind(operator_id)
+        .bind(&applicant_name)
+        .bind(organization_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let identity_id = crate::account_organization_creation::ensure_operator_identity_in_tx(
+            &mut tx,
+            operator_id,
+            organization_id,
+        )
+        .await?;
+        sqlx::query("UPDATE account_identities SET email = $2 WHERE id = $1 AND email IS NULL")
+            .bind(identity_id)
+            .bind(&email)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .is_some_and(|db| db.is_unique_violation())
+                {
+                    StoreError::RegistrationEmailExists
+                } else {
+                    error.into()
+                }
+            })?;
+
+        sqlx::query(
+            "INSERT INTO member_password_credentials(operator_id, email, password_hash, revision) \
+             VALUES ($1, $2, $3, 1)",
+        )
+        .bind(operator_id)
+        .bind(&email)
+        .bind(input.password_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|db| db.is_unique_violation())
+            {
+                StoreError::RegistrationEmailExists
+            } else {
+                error.into()
+            }
+        })?;
+
+        let issued = issue_session(&mut tx, operator_id, 28800).await?;
+        sqlx::query("UPDATE admin_sessions SET browser_session = true WHERE id = $1")
+            .bind(issued.session.id)
+            .execute(&mut *tx)
+            .await?;
+
+        let actor = OperatorAuditActor::Operator(operator_id);
+        let scope = OperatorScope {
+            organization_id,
+            project_id: None,
+        };
+        insert_operator_audit_event(&mut tx, actor, "operator_created", operator_id, None, scope)
+            .await?;
+        insert_operator_audit_event(&mut tx, actor, "password_changed", operator_id, None, scope)
+            .await?;
+        insert_operator_audit_event(
+            &mut tx,
+            actor,
+            "session_created",
+            operator_id,
+            Some(issued.session.id),
+            scope,
+        )
+        .await?;
+
+        crate::commit_tx(tx).await?;
+        Ok(issued)
     }
 
     /// Reads the pending request password hash for an email with no active login
@@ -659,7 +833,8 @@ impl Store {
         .await?;
 
         let email_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE email = $1)",
+            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE email = $1) \
+                 OR EXISTS(SELECT 1 FROM account_identities WHERE email = $1)",
         )
         .bind(&email)
         .fetch_one(&mut *tx)
@@ -716,12 +891,27 @@ impl Store {
         .execute(&mut *tx)
         .await?;
 
-        crate::account_organization_creation::ensure_operator_identity_in_tx(
+        let identity_id = crate::account_organization_creation::ensure_operator_identity_in_tx(
             &mut tx,
             operator_id,
             organization_id,
         )
         .await?;
+        sqlx::query("UPDATE account_identities SET email = $2 WHERE id = $1 AND email IS NULL")
+            .bind(identity_id)
+            .bind(&email)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .is_some_and(|db| db.is_unique_violation())
+                {
+                    StoreError::RegistrationEmailExists
+                } else {
+                    error.into()
+                }
+            })?;
 
         sqlx::query(
             "INSERT INTO member_password_credentials(operator_id, email, password_hash, revision) \

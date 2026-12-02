@@ -133,23 +133,27 @@ export function RegistrationPolicySection({
   }
 
   const currentModeLabel =
-    policy?.mode === 'approval_required'
-      ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
-      : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
+    policy?.mode === 'open'
+      ? t('Open · Instant self-serve sign-up', '开放注册 · 立即自助开通')
+      : policy?.mode === 'approval_required'
+        ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
+        : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
   const draftModeLabel =
-    draftMode === 'approval_required'
-      ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
-      : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
+    draftMode === 'open'
+      ? t('Open · Instant self-serve sign-up', '开放注册 · 立即自助开通')
+      : draftMode === 'approval_required'
+        ? t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')
+        : t('Closed · Invitation or administrator setup only', '关闭注册 · 仅限邀请或管理员开通');
 
   return (
     <section className="space-y-4" aria-label={t('Registration policy', '注册策略')}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">{t('Limited Preview & registration access', '有限预览与注册准入')}</h2>
+          <h2 className="text-lg font-semibold">{t('Registration access', '注册准入策略')}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
-              'Control whether visitors can submit registration requests on /register for administrator approval, or restrict onboarding to invitations and manual setup.',
-              '控制访客是否可通过 /register 提交有限预览注册申请并由管理员审批，或仅限邀请与管理员手工创建。',
+              'Choose whether visitors can create accounts immediately on /register, submit Limited Preview requests for administrator approval, or restrict onboarding to invitations and manual setup.',
+              '控制访客可通过 /register 立即自助注册、提交有限预览申请等待管理员审批，或仅限邀请与管理员手工创建。',
             )}
           </p>
         </div>
@@ -263,6 +267,9 @@ export function RegistrationPolicySection({
                           setSavedNotice(false);
                         }}
                       >
+                        <DropdownMenuRadioItem value="open">
+                          {t('Open · Instant self-serve sign-up', '开放注册 · 立即自助开通')}
+                        </DropdownMenuRadioItem>
                         <DropdownMenuRadioItem value="approval_required">
                           {t('Limited Preview · Administrator approval required', '有限预览 · 注册需管理员审批')}
                         </DropdownMenuRadioItem>
@@ -333,7 +340,9 @@ export function RegistrationRequestsQueue({
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadedFilter, setLoadedFilter] = useState<RegistrationStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [noticeKind, setNoticeKind] = useState<'approved' | 'rejected' | ''>('');
+  const [noticeKind, setNoticeKind] = useState<
+    'approved' | 'approved_emailed' | 'rejected' | 'rejected_emailed' | ''
+  >('');
   const [dialog, setDialog] = useState<ReviewDialogState>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const activeFetch = useRef<AbortController | null>(null);
@@ -391,16 +400,16 @@ export function RegistrationRequestsQueue({
     return () => activeFetch.current?.abort();
   }, [loadQueue, statusFilter]);
 
-  function handleReviewed(updated: RegistrationRequestRecord) {
+  function handleReviewed(updated: RegistrationRequestRecord, notificationSent = false) {
     setDialog(null);
     invalidateQueries('/api/v1/admin/customers');
     invalidateQueries('/api/v1/workspaces');
     invalidateQueries('/api/v1/members');
     if (updated.status === 'approved') {
-      setNoticeKind('approved');
+      setNoticeKind(notificationSent ? 'approved_emailed' : 'approved');
       onApproved?.();
     } else {
-      setNoticeKind('rejected');
+      setNoticeKind(notificationSent ? 'rejected_emailed' : 'rejected');
     }
     void loadQueue(statusFilter);
   }
@@ -460,12 +469,19 @@ export function RegistrationRequestsQueue({
         {noticeKind && (
           <Alert>
             <AlertDescription>
-              {noticeKind === 'approved'
+              {noticeKind === 'approved_emailed'
                 ? t(
-                    'Registration approved and account provisioned. The user can now sign in with their registered email and password.',
-                    '已批准注册申请并完成账号开通，用户现可使用注册邮箱与密码登录。',
+                    'Registration approved and account provisioned. We notified the applicant by email so they can sign in right away.',
+                    '已批准注册申请并完成账号开通，已向申请人发送邮件通知，其现可直接登录。',
                   )
-                : t('Registration request rejected.', '已拒绝该注册申请。')}
+                : noticeKind === 'approved'
+                  ? t(
+                      'Registration approved and account provisioned. The user can now sign in with their registered email and password.',
+                      '已批准注册申请并完成账号开通，用户现可使用注册邮箱与密码登录。',
+                    )
+                  : noticeKind === 'rejected_emailed'
+                    ? t('Registration request rejected and status update emailed.', '已拒绝该注册申请，并向申请人发送了状态通知邮件。')
+                    : t('Registration request rejected.', '已拒绝该注册申请。')}
             </AlertDescription>
           </Alert>
         )}

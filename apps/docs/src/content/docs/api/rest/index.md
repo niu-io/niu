@@ -214,6 +214,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/auth/config` — Discover member sign-in availability](/docs/api/rest/getmemberauthenticationconfiguration/)
 - [`POST /api/v1/auth/login` — Exchange member credentials for a scoped eight-hour session](/docs/api/rest/createpasswordsession/)
 - [`POST /api/v1/auth/logout` — Sign out the member session supplied in Authorization](/docs/api/rest/revokecurrentmembersession/)
+- [`GET /api/v1/auth/oauth/{provider}/callback` — Complete GitHub or Google OAuth2 callback](/docs/api/rest/completeoauthsignin/)
+- [`GET /api/v1/auth/oauth/{provider}/start` — Start GitHub or Google OAuth2 sign-in with PKCE](/docs/api/rest/startoauthsignin/)
 - [`PUT /api/v1/auth/password` — Change the signed-in member's password with current-password proof](/docs/api/rest/changeownmemberpassword/)
 - [`POST /api/v1/auth/password/forgot` — Request a one-time password reset email](/docs/api/rest/requestpasswordreset/)
 - [`POST /api/v1/auth/password/reset` — Set a new password with a one-time reset link](/docs/api/rest/resetpassword/)

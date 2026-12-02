@@ -1732,6 +1732,7 @@ export type {
   MemberSession,
   MemberSignIn,
   NiuAuthOptions,
+  OAuthProvider,
   RegistrationMode,
   RegistrationSubmissionInput,
   RegistrationSubmissionResult,

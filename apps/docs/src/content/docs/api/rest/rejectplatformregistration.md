@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/registrations/{registration}/reject"
 
 `POST /api/v1/admin/registrations/{registration}/reject`
 
-Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.
+Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.
 
 Operation: `rejectPlatformRegistration`.
 
@@ -101,7 +101,8 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
@@ -207,6 +208,9 @@ Content type: `application/json`.
           ]
         }
       }
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -230,6 +234,6 @@ Request already reviewed or stale revision.
 
 ## Behavior and supported scope
 
-Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.
+Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.
 
 **Supported scope:** implemented

@@ -37,9 +37,10 @@ pub struct MemberInvitationView {
     pub recipient_email: String,
     pub recipient_name: Option<String>,
     pub status: MemberInvitationStatus,
-    /// This installation has no configured email provider. The owner receives
-    /// a copyable one-time link instead; the API never claims delivery.
-    pub delivery: &'static str,
+    /// Transactional email delivery state (`not_configured`, `sent`, or `failed`).
+    /// The copyable one-time link is always returned once at creation as a
+    /// primary or fallback handoff.
+    pub delivery: String,
     pub created_at: String,
     pub expires_at: String,
     pub accepted_at: Option<String>,
@@ -82,6 +83,7 @@ struct InvitationRow {
     role: String,
     recipient_email: String,
     recipient_name: Option<String>,
+    delivery_status: String,
     created_at: String,
     expires_at: String,
     accepted_at: Option<String>,
@@ -117,7 +119,7 @@ impl InvitationRow {
             recipient_email: self.recipient_email,
             recipient_name: self.recipient_name,
             status,
-            delivery: "not_configured",
+            delivery: self.delivery_status,
             created_at: self.created_at,
             expires_at: self.expires_at,
             accepted_at: self.accepted_at,
@@ -129,7 +131,7 @@ impl InvitationRow {
 
 const INVITATION_SELECT: &str = "SELECT i.id, i.organization_id, o.name AS organization_name, \
     o.slug AS organization_slug, i.project_id, p.name AS project_name, p.route_slug AS project_slug, \
-    i.role, i.recipient_email, i.recipient_name, \
+    i.role, i.recipient_email, i.recipient_name, i.delivery_status, \
     to_jsonb(i.created_at)#>>'{}' AS created_at, to_jsonb(i.expires_at)#>>'{}' AS expires_at, \
     to_jsonb(i.accepted_at)#>>'{}' AS accepted_at, to_jsonb(i.revoked_at)#>>'{}' AS revoked_at, \
     (i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at <= clock_timestamp()) AS expired, \
@@ -292,6 +294,16 @@ impl Store {
                 WHERE c.email = $1
                   AND target_membership.organization_id = $2
                   AND target.revoked_at IS NULL
+            ) OR EXISTS(
+                SELECT 1
+                FROM account_identities ai
+                JOIN account_memberships target_membership
+                  ON target_membership.identity_id = ai.id
+                JOIN admin_operators target
+                  ON target.id = target_membership.operator_id
+                WHERE ai.email = $1
+                  AND target_membership.organization_id = $2
+                  AND target.revoked_at IS NULL
             )",
         )
         .bind(&recipient_email)
@@ -366,6 +378,24 @@ impl Store {
         let invitation = row.view()?;
         crate::commit_tx(tx).await?;
         Ok(CreatedMemberInvitation { invitation, token })
+    }
+
+    /// Persist the outcome of an outbound transactional email attempt for an
+    /// existing invitation. Only allowlisted states are accepted.
+    pub async fn set_member_invitation_delivery(
+        &self,
+        invitation_id: Uuid,
+        delivery_status: &str,
+    ) -> Result<(), StoreError> {
+        if !matches!(delivery_status, "not_configured" | "sent" | "failed") {
+            return Err(StoreError::InvalidInvitation);
+        }
+        sqlx::query("UPDATE member_invitations SET delivery_status = $2 WHERE id = $1")
+            .bind(invitation_id)
+            .bind(delivery_status)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Owner-only, scope-filtered invitation directory. Project-scoped owners
@@ -464,15 +494,18 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         let caller_email: Option<String> = sqlx::query_scalar(
-            "SELECT c.email FROM member_password_credentials c \
-             WHERE c.operator_id = $1 \
-                OR c.operator_id IN (
-                    SELECT operator_id FROM account_memberships WHERE identity_id = $1
-                ) \
-             ORDER BY (c.operator_id = $1) DESC LIMIT 1",
+            "SELECT COALESCE(
+                (SELECT c.email FROM member_password_credentials c \
+                 WHERE c.operator_id = $1 \
+                    OR c.operator_id IN ( \
+                        SELECT operator_id FROM account_memberships WHERE identity_id = $1 \
+                    ) \
+                 ORDER BY (c.operator_id = $1) DESC LIMIT 1),
+                (SELECT email FROM account_identities WHERE id = $1)
+             )",
         )
         .bind(identity_id)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
         let row: InvitationRow =
             sqlx::query_as(&format!("{INVITATION_SELECT} WHERE i.token_sha256 = $1"))
@@ -543,15 +576,18 @@ impl Store {
             )
             .await?;
         let caller_email: Option<String> = sqlx::query_scalar(
-            "SELECT c.email FROM member_password_credentials c \
-             WHERE c.operator_id = $1 \
-                OR c.operator_id IN (
-                    SELECT operator_id FROM account_memberships WHERE identity_id = $1
-                ) \
-             ORDER BY (c.operator_id = $1) DESC LIMIT 1",
+            "SELECT COALESCE(
+                (SELECT c.email FROM member_password_credentials c \
+                 WHERE c.operator_id = $1 \
+                    OR c.operator_id IN ( \
+                        SELECT operator_id FROM account_memberships WHERE identity_id = $1 \
+                    ) \
+                 ORDER BY (c.operator_id = $1) DESC LIMIT 1),
+                (SELECT email FROM account_identities WHERE id = $1)
+             )",
         )
         .bind(caller_identity_id)
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
 
         let row: InvitationRow = sqlx::query_as(&format!(
