@@ -6,11 +6,14 @@ import {
   ModelDiscountDialog,
   type SingleModelPricingSubmit,
 } from './ModelDiscountDialog';
+import { BatchOfficialPricingDialog } from './BatchOfficialPricingDialog';
+import type { MatchedOfficialReferencePrice, OfficialReferenceCatalog } from './official-reference-prices';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
 import type { ResolvedModelRow } from './ProviderModelsTable';
 
 export function ProviderModelsInlineView({
   token,
+  providerId,
   busy,
   canManage,
   connections,
@@ -18,7 +21,11 @@ export function ProviderModelsInlineView({
   dialogError,
   discountDialog,
   discountTarget,
+  discountOfficialReference,
   batchDiscountOpen,
+  batchPricingOpen,
+  officialCatalog,
+  resolvedRows,
   eligibleCount,
   skippedCount,
   editor,
@@ -28,11 +35,14 @@ export function ProviderModelsInlineView({
   onSubmitSingleDiscount,
   onCloseBatch,
   onSubmitBatchDiscount,
+  onCloseBatchPricing,
+  onPublishedBatchPricing,
   onChangeConnection,
   onCloseEditor,
   onSaveManualModel,
 }: {
   token: string;
+  providerId: string;
   busy: boolean;
   canManage: boolean;
   connections: ProviderConnection[];
@@ -40,7 +50,11 @@ export function ProviderModelsInlineView({
   dialogError: string;
   discountDialog: { alias: string; enabling: boolean } | null;
   discountTarget: ResolvedModelRow | null;
+  discountOfficialReference?: MatchedOfficialReferencePrice | null;
   batchDiscountOpen: boolean;
+  batchPricingOpen: boolean;
+  officialCatalog: OfficialReferenceCatalog | null;
+  resolvedRows: ResolvedModelRow[];
   eligibleCount: number;
   skippedCount: number;
   editor: ModelEditorTarget | null;
@@ -50,6 +64,8 @@ export function ProviderModelsInlineView({
   onSubmitSingleDiscount: (payload: SingleModelPricingSubmit) => Promise<void>;
   onCloseBatch: () => void;
   onSubmitBatchDiscount: (discountPercent: number) => Promise<void>;
+  onCloseBatchPricing: () => void;
+  onPublishedBatchPricing: (summary: { published: number; creditsPublished: number }) => void;
   onChangeConnection: (connectionId: string) => void;
   onCloseEditor: () => void;
   onSaveManualModel: (input: ModelWrite) => Promise<void>;
@@ -71,9 +87,12 @@ export function ProviderModelsInlineView({
           upstreamModel={discountTarget.primary?.model.upstream_model}
           currency={currency}
           upstreamHint={discountTarget.upstream}
+          officialReference={discountOfficialReference}
           initialStandardInputNanos={discountTarget.stdInputNanos}
           initialStandardOutputNanos={discountTarget.stdOutputNanos}
           initialStandardCachedNanos={discountTarget.stdCachedNanos}
+          initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
+          initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           enabling={discountDialog.enabling}
@@ -94,6 +113,21 @@ export function ProviderModelsInlineView({
           error={dialogError}
           onClose={onCloseBatch}
           onSubmit={onSubmitBatchDiscount}
+        />
+      )}
+      {batchPricingOpen && (
+        <BatchOfficialPricingDialog
+          inline
+          open={batchPricingOpen}
+          token={token}
+          providerId={providerId}
+          currency={currency}
+          defaultDiscountPercent={100}
+          catalog={officialCatalog}
+          rows={resolvedRows}
+          connections={connections}
+          onClose={onCloseBatchPricing}
+          onPublished={onPublishedBatchPricing}
         />
       )}
       {editor && (

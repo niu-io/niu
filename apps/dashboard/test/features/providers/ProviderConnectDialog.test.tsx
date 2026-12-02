@@ -120,3 +120,39 @@ it('keeps a saved connection recoverable when discovery has no catalog without s
   expect(creates[0][3]).not.toHaveProperty('personal_organization_id');
   expect(creates[0][3]).not.toHaveProperty('access_scope');
 });
+
+it('guides official manual-pricing providers to review and publish prices instead of claiming auto-enable', async () => {
+  vi.mocked(request).mockImplementation(async (_token, path) =>
+    path.endsWith('/supplier')
+      ? { data: { id: 'anthropic-provider', slug: 'anthropic' } }
+      : path.endsWith('/integration')
+        ? { data: { effective_type: 'anthropic', revision: 0 } }
+        : path.endsWith('/import')
+          ? { data: { imported: 5, discovered: 5 } }
+          : { data: { id: 'anthropic-key', revision: 1 } },
+  );
+  render(
+    <MemoryRouter>
+      <ProviderConnectDialog
+        preset={providerPreset({
+          id: 'anthropic',
+          name: 'Anthropic',
+          protocol: 'anthropic',
+          api_base: 'https://api.anthropic.com/v1',
+          website: 'https://console.anthropic.com/settings/keys',
+          price_source: 'https://docs.anthropic.com/en/docs/about-claude/pricing',
+          price_support: 'official_catalog_unqualified',
+        })}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  const user = userEvent.setup();
+  expect(screen.getByText(/do not publish machine-readable prices/i)).toBeTruthy();
+  await user.type(screen.getByLabelText('Provider API key'), 'sk-ant-synthetic');
+  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
+  const nextLink = await screen.findByRole('link', { name: 'Review & publish prices' });
+  expect(nextLink.getAttribute('href')).toBe('/admin/providers/anthropic?openPricing=1');
+  expect(screen.getByRole('status').textContent).toContain('Review and publish model prices');
+});
