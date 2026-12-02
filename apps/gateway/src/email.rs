@@ -270,10 +270,7 @@ impl Mailer {
              Sign in with {to} to accept this invitation. If you were not expecting this invitation, you can safely ignore this email.\n"
         );
         let html = render_email_html(
-            &format!(
-                "You&#39;re invited to join {}",
-                escape_html(&org)
-            ),
+            &format!("You&#39;re invited to join {}", escape_html(&org)),
             &escape_html(&intro),
             Some(("Accept invitation", &escape_html(invite_url))),
             &format!(
@@ -498,9 +495,24 @@ mod tests {
             .unwrap();
         let invite_body = capture.body.lock().unwrap().clone().unwrap();
         assert_eq!(invite_body["to"], json!(["invitee@example.test"]));
-        assert!(invite_body["html"].as_str().unwrap().contains("Acme &lt;Labs&gt;"));
-        assert!(invite_body["html"].as_str().unwrap().contains("Core &amp; AI"));
-        assert!(invite_body["html"].as_str().unwrap().contains("https://niu.example.test/invite/niu_invite_xyz"));
+        assert!(
+            invite_body["html"]
+                .as_str()
+                .unwrap()
+                .contains("Acme &lt;Labs&gt;")
+        );
+        assert!(
+            invite_body["html"]
+                .as_str()
+                .unwrap()
+                .contains("Core &amp; AI")
+        );
+        assert!(
+            invite_body["html"]
+                .as_str()
+                .unwrap()
+                .contains("https://niu.example.test/invite/niu_invite_xyz")
+        );
 
         mailer
             .send_registration_received("ada@example.test", "Ada <L>", "Analytical", "Niu")
@@ -508,7 +520,12 @@ mod tests {
             .unwrap();
         let recv_body = capture.body.lock().unwrap().clone().unwrap();
         assert!(recv_body["subject"].as_str().unwrap().contains("received"));
-        assert!(recv_body["html"].as_str().unwrap().contains("Ada &lt;L&gt;"));
+        assert!(
+            recv_body["html"]
+                .as_str()
+                .unwrap()
+                .contains("Ada &lt;L&gt;")
+        );
 
         mailer
             .send_registration_approved(
@@ -522,8 +539,18 @@ mod tests {
             .await
             .unwrap();
         let approve_body = capture.body.lock().unwrap().clone().unwrap();
-        assert!(approve_body["subject"].as_str().unwrap().contains("approved"));
-        assert!(approve_body["html"].as_str().unwrap().contains("https://niu.example.test/login"));
+        assert!(
+            approve_body["subject"]
+                .as_str()
+                .unwrap()
+                .contains("approved")
+        );
+        assert!(
+            approve_body["html"]
+                .as_str()
+                .unwrap()
+                .contains("https://niu.example.test/login")
+        );
 
         mailer
             .send_registration_rejected("ada@example.test", "Ada", "Niu")
@@ -531,6 +558,11 @@ mod tests {
             .unwrap();
         let reject_body = capture.body.lock().unwrap().clone().unwrap();
         assert!(reject_body["subject"].as_str().unwrap().contains("Update"));
-        assert!(reject_body["text"].as_str().unwrap().contains("could not be approved"));
+        assert!(
+            reject_body["text"]
+                .as_str()
+                .unwrap()
+                .contains("could not be approved")
+        );
     }
 }

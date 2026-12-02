@@ -147,33 +147,33 @@ pub async fn create_invitation(
         .await
         .map_err(ApiError::from_store)?;
     let accept_path = format!("/invite/{}", created.token);
-    let (delivery_state, email_sent) = match (state.email.as_deref(), state.password_auth.as_deref())
-    {
-        (Some(mailer), Some(auth)) => {
-            let invite_url = format!("{}{}", auth.origin(), accept_path);
-            let brand = crate::admin::passwords::brand_display_name(&state).await;
-            let sent = mailer
-                .send_member_invitation(
-                    &created.invitation.recipient_email,
-                    &invite_url,
-                    &created.invitation.organization_name,
-                    created.invitation.project_name.as_deref(),
-                    created.invitation.role.as_str(),
-                    created.invitation.invited_by.as_deref(),
-                    &brand,
-                )
-                .await
-                .is_ok();
-            let delivery_state = if sent { "sent" } else { "failed" };
-            let _ = state
-                .store
-                .set_member_invitation_delivery(created.invitation.id, delivery_state)
-                .await;
-            created.invitation.delivery = delivery_state.to_owned();
-            (delivery_state, sent)
-        }
-        _ => ("not_configured", false),
-    };
+    let (delivery_state, email_sent) =
+        match (state.email.as_deref(), state.password_auth.as_deref()) {
+            (Some(mailer), Some(auth)) => {
+                let invite_url = format!("{}{}", auth.origin(), accept_path);
+                let brand = crate::admin::passwords::brand_display_name(&state).await;
+                let sent = mailer
+                    .send_member_invitation(
+                        &created.invitation.recipient_email,
+                        &invite_url,
+                        &created.invitation.organization_name,
+                        created.invitation.project_name.as_deref(),
+                        created.invitation.role.as_str(),
+                        created.invitation.invited_by.as_deref(),
+                        &brand,
+                    )
+                    .await
+                    .is_ok();
+                let delivery_state = if sent { "sent" } else { "failed" };
+                let _ = state
+                    .store
+                    .set_member_invitation_delivery(created.invitation.id, delivery_state)
+                    .await;
+                created.invitation.delivery = delivery_state.to_owned();
+                (delivery_state, sent)
+            }
+            _ => ("not_configured", false),
+        };
     Ok((
         StatusCode::CREATED,
         Json(json!({

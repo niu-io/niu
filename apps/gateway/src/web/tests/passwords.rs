@@ -3677,7 +3677,10 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
     .await;
     assert_eq!(submit1.0, StatusCode::ACCEPTED);
     assert_eq!(mock.sent.lock().unwrap().len(), 1);
-    assert_eq!(mock.sent.lock().unwrap()[0]["to"], json!(["ada-reg@example.test"]));
+    assert_eq!(
+        mock.sent.lock().unwrap()[0]["to"],
+        json!(["ada-reg@example.test"])
+    );
 
     // Duplicate submission returns identical 202 and does NOT send another email (anti-enumeration).
     let submit_dup = request(
@@ -3738,7 +3741,10 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
     let approved = request(
         &app,
         Method::POST,
-        &format!("/api/v1/admin/registrations/{}/approve", ada["id"].as_str().unwrap()),
+        &format!(
+            "/api/v1/admin/registrations/{}/approve",
+            ada["id"].as_str().unwrap()
+        ),
         Some(ADMIN),
         None,
         json!({"expected_revision": ada["revision"].as_str().unwrap()}),
@@ -3750,7 +3756,10 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
     let rejected = request(
         &app,
         Method::POST,
-        &format!("/api/v1/admin/registrations/{}/reject", bob["id"].as_str().unwrap()),
+        &format!(
+            "/api/v1/admin/registrations/{}/reject",
+            bob["id"].as_str().unwrap()
+        ),
         Some(ADMIN),
         None,
         json!({
@@ -3765,7 +3774,17 @@ async fn registration_lifecycle_emails_receipt_approval_and_rejection_without_en
     let emails = mock.sent.lock().unwrap().clone();
     assert_eq!(emails.len(), 4);
     assert_eq!(emails[2]["to"], json!(["ada-reg@example.test"]));
-    assert!(emails[2]["text"].as_str().unwrap().contains("https://niu.example.test/login"));
+    assert!(
+        emails[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://niu.example.test/login")
+    );
     assert_eq!(emails[3]["to"], json!(["bob-reg@example.test"]));
-    assert!(!emails[3]["text"].as_str().unwrap().contains("Internal-only admin screening note"));
+    assert!(
+        !emails[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Internal-only admin screening note")
+    );
 }
