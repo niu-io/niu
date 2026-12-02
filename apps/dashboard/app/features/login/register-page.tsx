@@ -41,6 +41,7 @@ export default function RegisterRoute() {
   const [checking, setChecking] = useState(true);
   const [registrationMode, setRegistrationMode] = useState<RegistrationModeConfig>('disabled');
   const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
+  const [emailNotificationsEnabled, setEmailNotificationsEnabled] = useState(false);
   const [configFailed, setConfigFailed] = useState(false);
   const [configAttempt, setConfigAttempt] = useState(0);
   const [hasPublicModels, setHasPublicModels] = useState(false);
@@ -91,6 +92,7 @@ export default function RegisterRoute() {
             ? config.oauth_providers.filter((provider): provider is OAuthProvider => provider === 'github' || provider === 'google')
             : [],
         );
+        setEmailNotificationsEnabled(Boolean(config.password_reset_email));
         setConfigFailed(false);
       })
       .catch(() => {
@@ -368,10 +370,15 @@ export default function RegisterRoute() {
                 </p>
                 <p className="break-all font-medium text-foreground">{submittedEmail}</p>
                 <p>
-                  {t(
-                    'Once an administrator approves your request, sign in directly with this email address and the password you just set.',
-                    '管理员审批通过后，您可以直接使用此邮箱和刚才设置的密码登录，无需等待确认邮件。',
-                  )}
+                  {emailNotificationsEnabled
+                    ? t(
+                        'We emailed you a confirmation and will notify you as soon as an administrator approves your request. Once approved, sign in with this email address and the password you just set.',
+                        '我们已向此邮箱发送申请回执，管理员审批后会第一时间邮件通知您。审批通过后，请直接使用此邮箱和刚才设置的密码登录。',
+                      )
+                    : t(
+                        'Once an administrator approves your request, sign in directly with this email address and the password you just set.',
+                        '管理员审批通过后，您可以直接使用此邮箱和刚才设置的密码登录，无需等待确认邮件。',
+                      )}
                 </p>
               </div>
               <Button asChild className="dashboard-login-submit w-full">

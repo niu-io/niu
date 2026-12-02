@@ -1062,7 +1062,7 @@ pub struct ForgotPasswordInput {
     email: String,
 }
 
-async fn brand_display_name(state: &AppState) -> String {
+pub(crate) async fn brand_display_name(state: &AppState) -> String {
     state
         .store
         .branding_configuration_snapshot()

@@ -142,7 +142,10 @@ async fn open_registration_mode_provisions_workspace_and_establishes_session_imm
         Request::builder()
             .method("GET")
             .uri("/api/v1/admin/registration")
-            .header("authorization", "Bearer admin-secret")
+            .header(
+                "authorization",
+                "Bearer niu-test-admin-token-that-is-long-1234",
+            )
             .body(Body::empty())
             .unwrap(),
     )
@@ -155,7 +158,10 @@ async fn open_registration_mode_provisions_workspace_and_establishes_session_imm
         Request::builder()
             .method("PUT")
             .uri("/api/v1/admin/registration")
-            .header("authorization", "Bearer admin-secret")
+            .header(
+                "authorization",
+                "Bearer niu-test-admin-token-that-is-long-1234",
+            )
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({ "mode": "open", "expected_revision": rev }).to_string(),
@@ -370,7 +376,10 @@ async fn oauth_github_and_google_pkce_flows_enforce_state_verified_email_and_pol
         Request::builder()
             .method("GET")
             .uri("/api/v1/admin/registration")
-            .header("authorization", "Bearer admin-secret")
+            .header(
+                "authorization",
+                "Bearer niu-test-admin-token-that-is-long-1234",
+            )
             .body(Body::empty())
             .unwrap(),
     )
@@ -381,7 +390,10 @@ async fn oauth_github_and_google_pkce_flows_enforce_state_verified_email_and_pol
         Request::builder()
             .method("PUT")
             .uri("/api/v1/admin/registration")
-            .header("authorization", "Bearer admin-secret")
+            .header(
+                "authorization",
+                "Bearer niu-test-admin-token-that-is-long-1234",
+            )
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({ "mode": "open", "expected_revision": rev }).to_string(),
@@ -493,7 +505,10 @@ async fn oauth_github_and_google_pkce_flows_enforce_state_verified_email_and_pol
         Request::builder()
             .method("GET")
             .uri("/api/v1/admin/registration")
-            .header("authorization", "Bearer admin-secret")
+            .header(
+                "authorization",
+                "Bearer niu-test-admin-token-that-is-long-1234",
+            )
             .body(Body::empty())
             .unwrap(),
     )
@@ -504,7 +519,10 @@ async fn oauth_github_and_google_pkce_flows_enforce_state_verified_email_and_pol
         Request::builder()
             .method("PUT")
             .uri("/api/v1/admin/registration")
-            .header("authorization", "Bearer admin-secret")
+            .header(
+                "authorization",
+                "Bearer niu-test-admin-token-that-is-long-1234",
+            )
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({ "mode": "disabled", "expected_revision": rev }).to_string(),

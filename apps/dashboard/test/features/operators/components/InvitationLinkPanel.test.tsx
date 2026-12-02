@@ -43,4 +43,43 @@ describe('invitation link handoff', () => {
     expect(writeText).toHaveBeenCalledWith(link);
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
   });
+
+  it('confirms email delivery when state is sent while keeping backup link copyable', () => {
+    render(
+      <InvitationLinkPanel
+        created={{
+          ...created,
+          invitation: { ...created.invitation, delivery: 'sent' },
+          delivery: { state: 'sent', email_sent: true },
+        }}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: 'Invitation email sent' })).toBeTruthy();
+    expect(screen.queryByText('No email was sent')).toBeNull();
+    expect(screen.queryByText('Email delivery failed')).toBeNull();
+    expect((screen.getByLabelText('One-time invitation link') as HTMLInputElement).value).toContain(
+      '/invite/niu_invite_once_only_secret',
+    );
+  });
+
+  it('warns clearly when automatic email delivery fails', () => {
+    render(
+      <InvitationLinkPanel
+        created={{
+          ...created,
+          invitation: { ...created.invitation, delivery: 'failed' },
+          delivery: { state: 'failed', email_sent: false },
+        }}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: 'Invitation link ready' })).toBeTruthy();
+    expect(screen.getByText('Email delivery failed')).toBeTruthy();
+    expect((screen.getByLabelText('One-time invitation link') as HTMLInputElement).value).toContain(
+      '/invite/niu_invite_once_only_secret',
+    );
+  });
 });

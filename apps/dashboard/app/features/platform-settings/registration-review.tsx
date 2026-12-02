@@ -340,7 +340,9 @@ export function RegistrationRequestsQueue({
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadedFilter, setLoadedFilter] = useState<RegistrationStatus | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [noticeKind, setNoticeKind] = useState<'approved' | 'rejected' | ''>('');
+  const [noticeKind, setNoticeKind] = useState<
+    'approved' | 'approved_emailed' | 'rejected' | 'rejected_emailed' | ''
+  >('');
   const [dialog, setDialog] = useState<ReviewDialogState>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const activeFetch = useRef<AbortController | null>(null);
@@ -398,16 +400,16 @@ export function RegistrationRequestsQueue({
     return () => activeFetch.current?.abort();
   }, [loadQueue, statusFilter]);
 
-  function handleReviewed(updated: RegistrationRequestRecord) {
+  function handleReviewed(updated: RegistrationRequestRecord, notificationSent = false) {
     setDialog(null);
     invalidateQueries('/api/v1/admin/customers');
     invalidateQueries('/api/v1/workspaces');
     invalidateQueries('/api/v1/members');
     if (updated.status === 'approved') {
-      setNoticeKind('approved');
+      setNoticeKind(notificationSent ? 'approved_emailed' : 'approved');
       onApproved?.();
     } else {
-      setNoticeKind('rejected');
+      setNoticeKind(notificationSent ? 'rejected_emailed' : 'rejected');
     }
     void loadQueue(statusFilter);
   }
@@ -467,12 +469,19 @@ export function RegistrationRequestsQueue({
         {noticeKind && (
           <Alert>
             <AlertDescription>
-              {noticeKind === 'approved'
+              {noticeKind === 'approved_emailed'
                 ? t(
-                    'Registration approved and account provisioned. The user can now sign in with their registered email and password.',
-                    '已批准注册申请并完成账号开通，用户现可使用注册邮箱与密码登录。',
+                    'Registration approved and account provisioned. We notified the applicant by email so they can sign in right away.',
+                    '已批准注册申请并完成账号开通，已向申请人发送邮件通知，其现可直接登录。',
                   )
-                : t('Registration request rejected.', '已拒绝该注册申请。')}
+                : noticeKind === 'approved'
+                  ? t(
+                      'Registration approved and account provisioned. The user can now sign in with their registered email and password.',
+                      '已批准注册申请并完成账号开通，用户现可使用注册邮箱与密码登录。',
+                    )
+                  : noticeKind === 'rejected_emailed'
+                    ? t('Registration request rejected and status update emailed.', '已拒绝该注册申请，并向申请人发送了状态通知邮件。')
+                    : t('Registration request rejected.', '已拒绝该注册申请。')}
             </AlertDescription>
           </Alert>
         )}

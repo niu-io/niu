@@ -6904,7 +6904,7 @@ HTTP 403: Platform administration required.
 
 `POST /api/v1/admin/registrations/{registration}/approve`
 
-Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash.
+Platform administration required. Atomically creates the customer organization (and balance account in configured platform currency when present), initial workspace with human-readable slug, organization-wide owner operator, and password credentials from the applicant's submitted Argon2id hash. When transactional email delivery and a public origin are configured, sends a best-effort approval email after commit and reports `notification_sent`.
 
 Implementation: `implemented`. Operation: `approvePlatformRegistration`.
 
@@ -6985,11 +6985,15 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
       "$ref": "#/components/schemas/RegistrationRequestRecord"
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -7007,7 +7011,7 @@ HTTP 409: Request already reviewed, stale revision, or email already bound to an
 
 `POST /api/v1/admin/registrations/{registration}/reject`
 
-Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account.
+Platform administration required. Marks the pending request rejected and clears its stored password hash without creating an account. When transactional email delivery is configured, sends a best-effort neutral status update email after commit and reports `notification_sent`.
 
 Implementation: `implemented`. Operation: `rejectPlatformRegistration`.
 
@@ -7080,11 +7084,15 @@ Content type: `application/json`.
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "data"
+    "data",
+    "notification_sent"
   ],
   "properties": {
     "data": {
       "$ref": "#/components/schemas/RegistrationRequestRecord"
+    },
+    "notification_sent": {
+      "type": "boolean"
     }
   }
 }
@@ -39049,7 +39057,7 @@ HTTP 504: Upstream query or delivery timed out
 
 `POST /api/v1/organizations/{organization}/invitations`
 
-Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. This installation has no configured email provider: delivery is `not_configured`, no email is sent, and the owner receives a copyable one-time link. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.
+Current organization Owner or installation administrator only. Creates a short-lived, purpose-bound invitation for one email, role and workspace/organization scope. The response returns the redemption token exactly once and stores only its SHA-256 digest. A new invitation for the same organization, workspace and email replaces any earlier pending invitation, invalidating its link. When transactional email delivery and a public origin are configured, Niu sends the invitation email and records delivery as `sent` (or `failed` if upstream delivery fails); otherwise delivery is `not_configured` and no email is sent. In all states, the owner also receives the copyable one-time link once. The invitation cannot grant broader rights than the caller may assign, and an email that already has active access in the organization is rejected. No reusable access token or session is created. Responses are not cached.
 
 Implementation: `implemented`. Operation: `createMemberInvitation`.
 
@@ -48414,12 +48422,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "state": {
           "type": "string",
           "enum": [
-            "not_configured"
+            "not_configured",
+            "sent",
+            "failed"
           ]
         },
         "email_sent": {
-          "type": "boolean",
-          "const": false
+          "type": "boolean"
         }
       }
     }
@@ -52335,9 +52344,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "delivery": {
       "type": "string",
       "enum": [
-        "not_configured"
+        "not_configured",
+        "sent",
+        "failed"
       ],
-      "description": "No email provider is configured; the one-time link is the supported delivery."
+      "description": "Transactional email delivery state for this invitation (`sent`, `failed`, or `not_configured`)."
     },
     "created_at": {
       "type": "string",
