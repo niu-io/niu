@@ -221,7 +221,7 @@ HTTP 404: Request unavailable or expired
 
 `POST /api/v1/auth/agents/{code}`
 
-Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases and stores explicit scope, fixed model names, financial boundary and finite credential lifetime; it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
+Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.
 
 Implementation: `implemented`. Operation: `decideAgentAuthorization`.
 
@@ -320,9 +320,13 @@ Content type: `application/json`.
       }
     },
     "ttl_seconds": {
-      "type": "integer",
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 60,
-      "maximum": 86400
+      "maximum": 31536000,
+      "description": "Credential lifetime in seconds (60 seconds up to 365 days), or explicit null for a credential that remains valid until revoked."
     },
     "invocation_allowed": {
       "type": "boolean",
@@ -14003,6 +14007,20 @@ Optional customer account kind filter: personal or organization.
 }
 ```
 
+`readiness` (query, optional)
+
+Optional customer service readiness filter: ready or blocked.
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "ready",
+    "blocked"
+  ]
+}
+```
+
 ### Responses
 
 HTTP 200: Named company account page
@@ -14127,6 +14145,38 @@ Content type: `application/json`.
                 "minimum": 0
               }
             }
+          },
+          "service_readiness": {
+            "type": "object",
+            "description": "Live inference service readiness for this customer account, matching the payment readiness admission predicate.",
+            "required": [
+              "ready",
+              "reason",
+              "has_funding_arrangement",
+              "online_checkout_ready"
+            ],
+            "properties": {
+              "ready": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "currency_required",
+                  "payment_setup_required",
+                  null
+                ]
+              },
+              "has_funding_arrangement": {
+                "type": "boolean"
+              },
+              "online_checkout_ready": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }
@@ -14137,6 +14187,35 @@ Content type: `application/json`.
         "null"
       ],
       "format": "uuid"
+    },
+    "readiness_summary": {
+      "type": "object",
+      "description": "Installation-wide customer readiness summary across all customer accounts.",
+      "required": [
+        "operating_mode",
+        "currency_configured",
+        "online_checkout_ready",
+        "blocked_customer_count"
+      ],
+      "properties": {
+        "operating_mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "resale"
+          ]
+        },
+        "currency_configured": {
+          "type": "boolean"
+        },
+        "online_checkout_ready": {
+          "type": "boolean"
+        },
+        "blocked_customer_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     }
   }
 }
@@ -24488,7 +24567,7 @@ HTTP 422: Malformed JSON shape, missing fields or unknown fields
 
 `GET /api/v1/payments/readiness`
 
-Anonymous reads describe installation payment configuration only. Internal-use deployments do not require payment setup; this never authorizes shared commercial inference. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace features without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, credential inspection, model discovery, non-inference routing/evaluation/event management and funding recovery stay available. No amounts, merchant credentials or identities are returned.
+Anonymous reads describe installation payment configuration only. Internal-use deployments do not require payment setup; this never authorizes shared commercial inference. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace inference without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, non-spending workspace configuration (API keys, guardrails, limits, routing, evaluations, events, billing/rate reads), model discovery, saved history and funding recovery stay available while model invocation and paid dispatch remain gated. No amounts, merchant credentials or identities are returned.
 
 Implementation: `implemented`. Operation: `getPaymentReadiness`.
 

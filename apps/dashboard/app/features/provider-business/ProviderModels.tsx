@@ -827,6 +827,7 @@ function ScopedModels({
           initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
+          existingRetail={discountTarget.retail}
           enabling={discountDialog.enabling}
           busy={busy}
           error={dialogError}

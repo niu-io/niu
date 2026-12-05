@@ -1719,9 +1719,13 @@ listWorkspaceKeyPage(scope: TenantScope | string, query?: {
 listPlatformCustomerAccounts(page?: {
     after?: string;
     limit?: number;
+    q?: string;
+    kind?: 'personal' | 'organization';
+    readiness?: 'ready' | 'blocked';
 }, options?: RequestOptions): Promise<{
     data: PlatformCustomerAccount[];
     next_after: string | null;
+    readiness_summary?: PlatformCustomerReadinessSummary;
 }>;
 ```
 

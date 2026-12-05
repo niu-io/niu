@@ -7,6 +7,7 @@ import PageHeader from '@/components/PageHeader';
 import ConnectPrompt from '@/components/ConnectPrompt';
 import GatewayActivity from '@/features/executions/components/GatewayActivity';
 import { QuickKeyDialog, useQuickKeyProvisioner } from '@/features/generations/QuickKeyDialog';
+import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import OverviewQuickStart from './components/OverviewQuickStart';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { useDashboardContext } from '@/shell/dashboard-context';
@@ -78,6 +79,8 @@ export default function OverviewRoute() {
       : canManagePlatform
         ? <Button asChild><Link to="/admin" className="header-icon-action" aria-label={t('Admin setup', '进入管理后台')} title={t('Admin setup', '进入管理后台')}><Network aria-hidden="true" /><span>{t('Admin setup', '进入管理后台')}</span></Link></Button>
         : <Button asChild><Link to={modelsHref} className="header-icon-action" aria-label={t('Browse models', '浏览模型')} title={t('Browse models', '浏览模型')}><Network aria-hidden="true" /><span>{t('Browse models', '浏览模型')}</span></Link></Button>}</div>} />
+
+    {token && workspace && <WorkspaceFundingBanner organizationId={workspace.organization_id} className="mb-5" />}
 
     {token && workspace && (
       <section aria-label={t('Workspace status', '工作空间状态')} className="mb-5 grid gap-3 sm:grid-cols-3">

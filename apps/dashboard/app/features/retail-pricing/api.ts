@@ -5,6 +5,7 @@ import {
   lookupUpstreamPrice,
   type AdapterPricingResponse,
 } from '@/features/provider-business/upstream-pricing';
+import { floorSellingScheduleToPurchase, type ComparableTextSchedule } from './schedule-floor';
 export type RetailModelChoice = { model_alias: string; text: boolean; media: { channel: string; resolutions: string[]; reference_video: boolean; meter: string } | null };
 /** Registration supports price preparation; never infer supply from this list. */
 export async function registeredRetailModelChoices(token: string, signal: AbortSignal): Promise<RetailModelChoice[]> {
@@ -67,6 +68,8 @@ export type DefaultProviderTextSchedule = {
   cache_write_prompt_rate: string | null;
   reasoning_completion_rate: string | null;
   context_tiers: ContextPriceTier[];
+  /** Highest active Provider purchase floor observed for this model/currency, when available. */
+  purchase_floor?: ComparableTextSchedule | null;
 };
 
 export async function lookupProviderDefaultTextSchedule(
@@ -119,11 +122,22 @@ export async function lookupProviderDefaultTextSchedule(
               item => item.model_alias === modelAlias && item.rate_kind !== 'media' && item.currency === currency,
             ) ?? null
           : null;
+      const offerSchedule: ComparableTextSchedule | null =
+        offer && offer.rate_kind !== 'media'
+          ? {
+              prompt_rate: offer.prompt_rate,
+              completion_rate: offer.completion_rate,
+              cached_prompt_rate: offer.cached_prompt_rate ?? null,
+              cache_write_prompt_rate: offer.cache_write_prompt_rate ?? null,
+              reasoning_completion_rate: offer.reasoning_completion_rate ?? null,
+              context_tiers: offer.context_tiers ?? [],
+            }
+          : null;
       if (pricingRes.status === 'fulfilled' && pricingRes.value) {
         const upstreamMap = extractUpstreamStandardPrices(pricingRes.value);
         const upstream = lookupUpstreamPrice(upstreamMap, modelAlias, unprefixed);
         if (upstream && upstream.currency === currency) {
-          return {
+          const candidate: ComparableTextSchedule = {
             prompt_rate: upstream.inputPer1MNanos,
             completion_rate: upstream.outputPer1MNanos,
             cached_prompt_rate: upstream.cachedInputPer1MNanos ?? null,
@@ -131,16 +145,29 @@ export async function lookupProviderDefaultTextSchedule(
             reasoning_completion_rate: upstream.reasoningOutputPer1MNanos ?? offer?.reasoning_completion_rate ?? null,
             context_tiers: offer?.context_tiers ?? [],
           };
+          const safe = offerSchedule ? floorSellingScheduleToPurchase(candidate, offerSchedule) : {
+            prompt_rate: candidate.prompt_rate,
+            completion_rate: candidate.completion_rate,
+            cached_prompt_rate: candidate.cached_prompt_rate ?? null,
+            cache_write_prompt_rate: candidate.cache_write_prompt_rate ?? null,
+            reasoning_completion_rate: candidate.reasoning_completion_rate ?? null,
+            context_tiers: candidate.context_tiers ?? [],
+          };
+          return {
+            ...safe,
+            purchase_floor: offerSchedule,
+          };
         }
       }
-      if (offer && offer.rate_kind !== 'media') {
+      if (offerSchedule) {
         return {
-          prompt_rate: offer.prompt_rate,
-          completion_rate: offer.completion_rate,
-          cached_prompt_rate: offer.cached_prompt_rate ?? null,
-          cache_write_prompt_rate: offer.cache_write_prompt_rate ?? null,
-          reasoning_completion_rate: offer.reasoning_completion_rate ?? null,
-          context_tiers: offer.context_tiers ?? [],
+          prompt_rate: offerSchedule.prompt_rate,
+          completion_rate: offerSchedule.completion_rate,
+          cached_prompt_rate: offerSchedule.cached_prompt_rate ?? null,
+          cache_write_prompt_rate: offerSchedule.cache_write_prompt_rate ?? null,
+          reasoning_completion_rate: offerSchedule.reasoning_completion_rate ?? null,
+          context_tiers: offerSchedule.context_tiers ?? [],
+          purchase_floor: offerSchedule,
         };
       }
     }

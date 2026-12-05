@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-05
+
+### Fixed
+
+- Unblock non-spending workspace setup (creating API keys, viewing rates, guardrails, and limits) on commercial Resale deployments without online checkout configured, while keeping model invocation and paid dispatch gated until funding is arranged and translating `payment_setup_required` guidance cleanly in the dashboard.
+- Surface blocked customer accounts prominently on Admin → Customers (`/admin/customers` and `/admin/customers/:id`) with readiness alerts, status badges, a readiness filter, one-click funding actions, and post-approval funding reminders.
+- Floor default, prefilled, and synced text standard selling prices to at least the effective active Provider purchase cost across all five pricing dimensions and context tiers, and add one-click bulk alignment for below-cost models on Admin → Standard pricing (`/admin/pricing`).
+- Overhaul the `/connect` coding-agent and MCP authorization page with a wider two-column layout, 30-day default lifetimes (supporting up to 365 days or non-expiring credentials until revoked), default-enabled model calls covering all workspace models, upfront model availability preflight, and submit-adjacent recovery exits when no callable models are configured.
+
 ## [0.4.4] - 2026-11-30
 
 ### Changed
@@ -687,7 +696,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/niu-io/niu/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/niu-io/niu/compare/v0.4.2...v0.4.4
 [0.4.2]: https://github.com/niu-io/niu/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/niu-io/niu/compare/v0.4.0...v0.4.1

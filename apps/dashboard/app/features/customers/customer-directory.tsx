@@ -3,14 +3,14 @@ import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescript
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { IconBuilding, IconChevronDown, IconDots, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react';
+import { IconAlertTriangle, IconBuilding, IconChevronDown, IconDots, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import PageHeader from '@/components/PageHeader';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -19,7 +19,7 @@ import { RegistrationRequestsQueue } from '@/features/platform-settings/registra
 import { cachedGet, markCachedStale, peekCachedGet, request } from '@/features/providers/api';
 import { invalidateQueries } from '@/lib/query-cache';
 import { formatBalanceMoney, formatRateMoney } from '@/lib/money';
-import { NiuAdminClient, type CompanyMetadata, type CustomerBalance, type PlatformRegistrationQueuePage } from '@niu-io/sdk/admin';
+import { NiuAdminClient, type CompanyMetadata, type CustomerBalance, type PlatformCustomerReadinessSummary, type PlatformRegistrationQueuePage } from '@niu-io/sdk/admin';
 import CustomerSetup from './setup';
 import { GrantEditor, GrantHistory } from './grants';
 import { GiftCorrectionEditor } from './gift-corrections';
@@ -74,6 +74,7 @@ export function Customers({
   const initialPage = token ? peekCachedGet<AccountPage>(token, CUSTOMER_ACCOUNTS_PATH) : undefined;
   const initialValid = initialPage && Array.isArray(initialPage.data) ? initialPage : undefined;
   const [companies, setCompanies] = useState<Company[]>(() => initialValid?.data ?? []);
+  const [readinessSummary, setReadinessSummary] = useState<PlatformCustomerReadinessSummary | null>(() => initialValid?.readiness_summary ?? null);
   const [hasUnfilteredCustomers, setHasUnfilteredCustomers] = useState(Boolean(initialValid?.data.length));
   const [cursor, setCursor] = useState<string | null>(() => initialValid?.next_after ?? null);
   const [loading, setLoading] = useState(() => Boolean(token && !initialValid));
@@ -89,13 +90,17 @@ export function Customers({
   useEffect(() => { setDraft(null); }, [route.key]);
   const kind = searchParams.get('kind');
   const kindFilter = kind === 'personal' || kind === 'organization' ? kind : 'all';
+  const rawReadiness = searchParams.get('readiness');
+  const readinessFilter: 'all' | 'blocked' | 'ready' =
+    rawReadiness === 'blocked' || rawReadiness === 'ready' ? rawReadiness : 'all';
   const directoryState = { customerDirectorySearch: route.search };
 
-  function updateFilters(text: string, type: string) {
+  function updateFilters(text: string, type: string, nextReadiness: 'all' | 'blocked' | 'ready' = readinessFilter) {
     setDraft({ key: route.key, value: text });
     const next = new URLSearchParams(searchParams);
     if (text) next.set('q', text); else next.delete('q');
     if (type !== 'all') next.set('kind', type); else next.delete('kind');
+    if (nextReadiness !== 'all') next.set('readiness', nextReadiness); else next.delete('readiness');
     setSearchParams(next, { replace: true, preventScrollReset: true });
   }
   const [pendingRegistrations, setPendingRegistrations] = useState(0);
@@ -110,13 +115,15 @@ export function Customers({
     force = true,
     searchQuery?: string,
     accountKind?: 'all' | 'personal' | 'organization',
+    readiness?: 'all' | 'blocked' | 'ready',
   ) {
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
     const trimmedQuery = (searchQuery ?? query).trim();
     const effectiveKind = accountKind ?? kindFilter;
-    const hasFilter = Boolean(trimmedQuery) || effectiveKind !== 'all';
+    const effectiveReadiness = readiness ?? readinessFilter;
+    const hasFilter = Boolean(trimmedQuery) || effectiveKind !== 'all' || effectiveReadiness !== 'all';
     if (after || force || !initialValid || hasFilter) setLoading(true);
     setError('');
     setFailedCursor(undefined);
@@ -124,6 +131,7 @@ export function Customers({
     if (after) params.set('after', after);
     if (trimmedQuery) params.set('q', trimmedQuery);
     if (effectiveKind !== 'all') params.set('kind', effectiveKind);
+    if (effectiveReadiness !== 'all') params.set('readiness', effectiveReadiness);
     const path = `/api/v1/admin/customers?${params.toString()}`;
     try {
       const page = after || hasFilter
@@ -134,6 +142,7 @@ export function Customers({
         throw new Error('Account page did not advance. Refresh accounts.');
       }
       if (!after && !hasFilter) setHasUnfilteredCustomers(page.data.length > 0);
+      if (page.readiness_summary) setReadinessSummary(page.readiness_summary);
       setCompanies(current =>
         after
           ? [...current, ...page.data.filter(row => !current.some(saved => saved.organization_id === row.organization_id))]
@@ -152,7 +161,7 @@ export function Customers({
   }
 
   useEffect(() => {
-    void load(undefined, false, query, kindFilter);
+    void load(undefined, false, query, kindFilter, readinessFilter);
     return () => active.current?.abort();
   }, [token]);
 
@@ -163,10 +172,10 @@ export function Customers({
     }
     const delay = query.trim() ? 220 : 0;
     const timer = window.setTimeout(() => {
-      void load(undefined, true, query, kindFilter);
+      void load(undefined, true, query, kindFilter, readinessFilter);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [query, kindFilter]);
+  }, [query, kindFilter, readinessFilter]);
 
   useEffect(() => {
     if (!token || activeTab === 'registrations') return;
@@ -192,6 +201,8 @@ export function Customers({
     return companies.filter(company => {
       if (kindFilter === 'personal' && !isPersonalCustomer(company)) return false;
       if (kindFilter === 'organization' && isPersonalCustomer(company)) return false;
+      if (readinessFilter === 'blocked' && company.service_readiness?.ready !== false) return false;
+      if (readinessFilter === 'ready' && company.service_readiness?.ready === false) return false;
       if (!terms.length) return true;
       const haystack = [
         customerDisplayName(company, uiT),
@@ -203,11 +214,11 @@ export function Customers({
         .toLocaleLowerCase();
       return terms.every(term => haystack.includes(term));
     });
-  }, [companies, kindFilter, query, uiT]);
+  }, [companies, kindFilter, query, readinessFilter, uiT]);
 
   function refresh() {
     setRefreshTick(value => value + 1);
-    void load(undefined, true, query, kindFilter);
+    void load(undefined, true, query, kindFilter, readinessFilter);
   }
 
   function openSetup(company: Company) {
@@ -318,11 +329,18 @@ export function Customers({
   function rowActions(company: Company, account: CustomerBalance | null) {
     const detailHref = `/admin/customers/${encodeURIComponent(company.slug || company.organization_id)}`;
     const canTransact = Boolean(platformCurrency && (!account || account.currency === platformCurrency));
+    const blocked = company.service_readiness?.ready === false;
     return (
       <div className="inline-flex items-center justify-end gap-1">
-        <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex">
-          <Link to={detailHref} state={directoryState}>{uiT("Manage", "管理")}</Link>
-        </Button>
+        {blocked ? (
+          <Button asChild variant="default" size="sm" className="hidden sm:inline-flex">
+            <Link to={detailHref} state={directoryState}>{uiT("Arrange funding", "入账 / 授信")}</Link>
+          </Button>
+        ) : (
+          <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex">
+            <Link to={detailHref} state={directoryState}>{uiT("Manage", "管理")}</Link>
+          </Button>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -393,8 +411,38 @@ export function Customers({
           action={
             activeTab === 'customers' ? (
               <>
-                {(hasUnfilteredCustomers || companies.length > 0 || query.trim().length > 0 || kindFilter !== 'all') && (
+                {(hasUnfilteredCustomers || companies.length > 0 || query.trim().length > 0 || kindFilter !== 'all' || readinessFilter !== 'all') && (
                   <>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label={uiT("Filter readiness status", "筛选账号可用状态")}
+                          className={readinessFilter === 'blocked' ? 'border-destructive/50 text-destructive' : undefined}
+                        >
+                          <span>
+                            {readinessFilter === 'blocked'
+                              ? uiT("Blocked", "无法调用")
+                              : readinessFilter === 'ready'
+                                ? uiT("Ready", "可调用")
+                                : uiT("All status", "全部状态")}
+                          </span>
+                          <IconChevronDown size={15} className="text-muted-foreground" aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuRadioGroup
+                          value={readinessFilter}
+                          onValueChange={value => updateFilters(query, kindFilter, value as 'all' | 'blocked' | 'ready')}
+                        >
+                          <DropdownMenuRadioItem value="all">{uiT("All status", "全部状态")}</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="blocked">{uiT("Blocked · Needs funding", "无法调用 · 待入账/授信")}</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="ready">{uiT("Ready", "可正常调用")}</DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
@@ -416,7 +464,7 @@ export function Customers({
                       <DropdownMenuContent align="end">
                         <DropdownMenuRadioGroup
                           value={kindFilter}
-                          onValueChange={value => updateFilters(query, value)}
+                          onValueChange={value => updateFilters(query, value, readinessFilter)}
                         >
                           <DropdownMenuRadioItem value="all">{uiT("All", "全部")}</DropdownMenuRadioItem>
                           <DropdownMenuRadioItem value="personal">{uiT("Personal", "个人")}</DropdownMenuRadioItem>
@@ -476,6 +524,66 @@ export function Customers({
         />
 
         <TabsContent value="customers" className="space-y-4">
+          {readinessSummary && readinessSummary.blocked_customer_count > 0 && (
+            <Alert variant="destructive" data-testid="customers-blocked-banner">
+              <IconAlertTriangle size={16} aria-hidden="true" />
+              <AlertTitle>
+                {!readinessSummary.currency_configured
+                  ? uiT("Platform currency is not configured — all customer accounts are blocked", "尚未配置平台计费币种，所有客户账号当前均无法调用模型")
+                  : readinessSummary.blocked_customer_count === 1
+                    ? uiT("1 customer account cannot call models yet", "有 1 个客户账号当前无法调用模型")
+                    : uiF("{0} customer accounts cannot call models yet", [readinessSummary.blocked_customer_count])}
+              </AlertTitle>
+              <AlertDescription className="space-y-2.5">
+                <p>
+                  {!readinessSummary.currency_configured
+                    ? uiT(
+                        "Configure the platform currency in Platform Settings before customers can be funded or send model requests.",
+                        "请先在平台设置中配置计费币种，否则客户无法入账也无法发起模型调用。",
+                      )
+                    : uiT(
+                        "Online checkout is not enabled, and these customer accounts have no balance, noncash grant, or approved credit limit yet. Arrange funding on each blocked account or configure online payments.",
+                        "当前未启用在线充值，且以下客户账号尚未入账、未发放赠金也未设置信用额度，发起模型调用会直接报 503。请为受阻客户入账/授信，或配置在线支付渠道。",
+                      )}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {readinessFilter === 'blocked' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="bg-background/90 text-foreground hover:bg-background"
+                      onClick={() => updateFilters(query, kindFilter, 'all')}
+                    >
+                      {uiT("Show all customers", "查看全部客户")}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      onClick={() => updateFilters(query, kindFilter, 'blocked')}
+                    >
+                      {uiT("Show blocked accounts", "仅看受阻客户")}
+                    </Button>
+                  )}
+                  <Button
+                    asChild
+                    variant="outline"
+                    size="sm"
+                    className="bg-background/90 text-foreground hover:bg-background"
+                  >
+                    <Link to="/admin/settings?tab=payments">
+                      {!readinessSummary.currency_configured
+                        ? uiT("Configure platform currency", "去配置平台币种")
+                        : uiT("Configure payments", "去配置在线支付")}
+                    </Link>
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {pendingRegistrations > 0 && (
             <Alert>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
@@ -505,7 +613,7 @@ export function Customers({
 
           {loading && !companies.length && <TableSkeleton columns={5} rows={5} label={uiT("Loading customer balances…")} />}
 
-          {!loading && !error && !companies.length && !query.trim() && kindFilter === 'all' && (
+          {!loading && !error && !companies.length && !query.trim() && kindFilter === 'all' && readinessFilter === 'all' && (
             <Empty>
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -527,7 +635,7 @@ export function Customers({
             </Empty>
           )}
 
-          {!loading && !error && (companies.length > 0 || query.trim().length > 0 || kindFilter !== 'all') && filteredCompanies.length === 0 && (
+          {!loading && !error && (companies.length > 0 || query.trim().length > 0 || kindFilter !== 'all' || readinessFilter !== 'all') && filteredCompanies.length === 0 && (
             <Empty role="status">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -540,11 +648,11 @@ export function Customers({
                   type="button"
                   variant="outline"
                   onClick={() => {
-                    updateFilters('', 'all');
+                    updateFilters('', 'all', 'all');
                     searchTriggerRef.current?.focus();
                   }}
                 >
-                  {kindFilter === "all" ? uiT("Clear search") : uiT("Clear filters")}
+                  {kindFilter === "all" && readinessFilter === "all" ? uiT("Clear search") : uiT("Clear filters")}
                 </Button>
               </EmptyContent>
             </Empty>
@@ -583,6 +691,13 @@ export function Customers({
                           <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal text-muted-foreground">
                             {personalAccount ? uiT("Personal", "个人") : uiT("Organization", "组织")}
                           </Badge>
+                          {company.service_readiness?.ready === false && (
+                            <Badge variant="destructive" className="px-1.5 py-0 text-[11px] font-medium">
+                              {company.service_readiness.reason === 'currency_required'
+                                ? uiT("Blocked · Currency not set", "无法调用 · 未设币种")
+                                : uiT("Blocked · Needs funding", "无法调用 · 待入账/授信")}
+                            </Badge>
+                          )}
                         </div>
                         {renderOwnerSubtitle(company)}
                       </TableCell>

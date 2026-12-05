@@ -7,7 +7,7 @@ import LegacyMediaContracts from './legacy-media';
 import { DirectorySpread, mediaPrice, PriceComparison, supplyStateOf, type PricingHealth } from './pricing-health';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { IconChevronDown, IconCurrencyDollar, IconSearch, IconDots, IconRefresh } from '@tabler/icons-react';
+import { IconAlertTriangle, IconChevronDown, IconCurrencyDollar, IconSearch, IconDots, IconRefresh } from '@tabler/icons-react';
 import { ListRowsSkeleton, TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateQueries, peekQuery } from '@/lib/query-cache';
 import { useDashboardContext } from '@/shell/dashboard-context';
@@ -18,8 +18,9 @@ import { modelIdentity } from '@/lib/providers';
 import { money } from '@/lib/money';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -30,6 +31,7 @@ import { PromotionEditor } from './promotion-editor';
 import { ScheduleRevision, SellingSchedule } from './schedule';
 import { PromotionsManager } from './promotions';
 import { BrandedUnitTariffsSection } from './unit-tariffs';
+import { buildAlignedTextScheduleFromHealth, type AlignedDimensionChange, type TextScheduleFloorResult } from './schedule-floor';
 import type { RetailPriceRecord, RetailPriceHistory } from '@niu-io/sdk/admin';
 
 const base = '/api/v1/admin/pricing/standard-prices';
@@ -60,7 +62,8 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
   const [cursor, setCursor] = useState<string | null>(() => initialPage?.next_after ?? null);
   const [loading, setLoading] = useState(() => !initialPage), [error, setError] = useState(''), [filter, setFilter] = useState('');
   const priceSearch = useRef<HTMLInputElement>(null);
-  const [supplyFilter, setSupplyFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [supplyFilter, setSupplyFilter] = useState<'all' | 'active' | 'below_cost' | 'inactive'>('all');
+  const [alignDialogOpen, setAlignDialogOpen] = useState(false);
   const [failed, setFailed] = useState<string>(), [selected, setSelected] = useState<RetailPriceRecord | null>(null);
   const [editor, setEditor] = useState<{ kind: 'text' | 'media'; previous: RetailPriceRecord | null; initialModel?: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -133,39 +136,69 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
     const state = supplyStateOf(row.pricing_health);
     return state === 'inactive' || state === 'unconfigured';
   }).length;
+  const isRowBelowCost = (row: RetailPriceRecord & { pricing_health?: PricingHealth }) => {
+    const state = supplyStateOf(row.pricing_health);
+    if (state === 'inactive' || state === 'unconfigured') return false;
+    return Boolean(row.pricing_health?.checks.some(check => check.status === 'below_cost'));
+  };
+  const belowCostCount = rows.filter(isRowBelowCost).length;
+  const alignableBelowCost = rows
+    .map(row => {
+      const plan = buildAlignedTextScheduleFromHealth(row);
+      return plan ? { row, ...plan } : null;
+    })
+    .filter(
+      (item): item is { row: RetailPriceRecord & { pricing_health?: PricingHealth }; aligned: TextScheduleFloorResult; changes: AlignedDimensionChange[] } =>
+        item !== null,
+    );
   const sortedRows = hasSupplyData
     ? [...rows].sort((a, b) => {
-        const rank = (state: ReturnType<typeof supplyStateOf>) =>
-          state === 'active' ? 0 : state === 'unknown' ? 1 : state === 'inactive' ? 2 : 3;
-        return rank(supplyStateOf(a.pricing_health)) - rank(supplyStateOf(b.pricing_health));
+        const rank = (row: RetailPriceRecord & { pricing_health?: PricingHealth }) => {
+          if (isRowBelowCost(row)) return 0;
+          const state = supplyStateOf(row.pricing_health);
+          return state === 'active' ? 1 : state === 'unknown' ? 2 : state === 'inactive' ? 3 : 4;
+        };
+        return rank(a) - rank(b);
       })
     : rows;
   const visible = sortedRows.filter(row => {
     if (!row.model_alias.toLowerCase().includes(filter.trim().toLowerCase())) return false;
     if (supplyFilter === 'all' || !hasSupplyData) return true;
+    if (supplyFilter === 'below_cost') return isRowBelowCost(row);
     const state = supplyStateOf(row.pricing_health);
     return supplyFilter === 'active' ? state === 'active' : state !== 'active';
   });
   const supplyFilterLabel =
     supplyFilter === 'active'
       ? uiF("Active supply ({0})", [cursor ? activeSupplyCount + "+" : activeSupplyCount])
-      : supplyFilter === 'inactive'
-        ? uiF("No active supply ({0})", [cursor ? inactiveSupplyCount + "+" : inactiveSupplyCount])
-        : uiF("All models ({0})", [cursor ? rows.length + "+" : rows.length]);
+      : supplyFilter === 'below_cost'
+        ? uiF("Below purchase cost ({0})", [cursor ? belowCostCount + "+" : belowCostCount])
+        : supplyFilter === 'inactive'
+          ? uiF("No active supply ({0})", [cursor ? inactiveSupplyCount + "+" : inactiveSupplyCount])
+          : uiF("All models ({0})", [cursor ? rows.length + "+" : rows.length]);
   const modelSearch = <div className="relative w-full min-w-0 sm:max-w-sm"><IconSearch size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input ref={priceSearch} type="search" className="pl-9" aria-label={uiT("Filter model prices")} placeholder={uiT("Filter by model name…")} value={filter} onChange={event => setFilter(event.target.value)} /></div>;
   const supplyFilterControl = hasSupplyData ? (
     <div className="flex flex-wrap items-center gap-2">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="outline" size="sm" aria-label={uiT("Filter by supply status", "按供应状态筛选")}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={uiT("Filter by supply status", "按供应状态筛选")}
+            className={supplyFilter === 'below_cost' ? 'border-destructive/50 text-destructive' : undefined}
+          >
             <span>{supplyFilterLabel}</span>
             <IconChevronDown size={14} aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
-          <DropdownMenuRadioGroup value={supplyFilter} onValueChange={value => setSupplyFilter(value as 'all' | 'active' | 'inactive')}>
+          <DropdownMenuRadioGroup value={supplyFilter} onValueChange={value => setSupplyFilter(value as 'all' | 'active' | 'below_cost' | 'inactive')}>
             <DropdownMenuRadioItem value="all">{uiF("All models ({0})", [cursor ? rows.length + "+" : rows.length])}</DropdownMenuRadioItem>
             <DropdownMenuRadioItem value="active">{uiF("Active supply ({0})", [cursor ? activeSupplyCount + "+" : activeSupplyCount])}</DropdownMenuRadioItem>
+            {belowCostCount > 0 && (
+              <DropdownMenuRadioItem value="below_cost">{uiF("Below purchase cost ({0})", [cursor ? belowCostCount + "+" : belowCostCount])}</DropdownMenuRadioItem>
+            )}
             <DropdownMenuRadioItem value="inactive">{uiF("No active supply ({0})", [cursor ? inactiveSupplyCount + "+" : inactiveSupplyCount])}</DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
@@ -217,6 +250,61 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
       {editor && !editorOpen && <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{uiT("A price publication is awaiting confirmation. Reopen it to check or retry before leaving this page.")}</span><Button type="button" variant="outline" onClick={event => { dialogOpener.current = event.currentTarget; setEditorOpen(true); }}>{uiT("Return to publication")}</Button></AlertDescription></Alert>}
       <TabsContent value="currency" className="space-y-4">
         {!currency && <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{uiT("Configure the platform currency in Admin Settings before publishing currency prices. If it is already configured, refresh this page.")}</span><Button asChild variant="link" className="h-auto p-0"><Link to="/admin/settings">{uiT("Open Settings")}</Link></Button></AlertDescription></Alert>}
+        {belowCostCount > 0 && (
+          <Alert variant="destructive" data-testid="pricing-below-cost-alert">
+            <IconAlertTriangle size={16} aria-hidden="true" />
+            <AlertTitle>
+              {belowCostCount === 1
+                ? uiT("1 model standard price is below active Provider purchase cost", "有 1 个模型的标准售价低于当前供应商采购成本")
+                : uiF("{0} model standard prices are below active Provider purchase cost", [cursor ? `${belowCostCount}+` : belowCostCount])}
+            </AlertTitle>
+            <AlertDescription className="space-y-2.5">
+              <p>
+                {uiT(
+                  "This usually occurs when a Provider purchase quote increased, or when an optional dimension (such as Cache read, Cache write, or a context tier) fell below the supplier's effective quote. Align them in one click so every dimension is at least the highest active purchase cost.",
+                  "通常是因为供应商采购报价上调，或缓存读取/缓存写入/上下文分档等维度低于当前供应商生效采购价。可一键将低于采购价的维度全部上调至不低于最高生效采购成本（不影响历史订单）。",
+                )}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {alignableBelowCost.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    disabled={loading || Boolean(editor)}
+                    onClick={event => {
+                      dialogOpener.current = event.currentTarget;
+                      setAlignDialogOpen(true);
+                    }}
+                  >
+                    {uiF("Align {0} below-cost price(s)", [alignableBelowCost.length])}
+                  </Button>
+                )}
+                {supplyFilter === 'below_cost' ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="bg-background/90 text-foreground hover:bg-background"
+                    onClick={() => setSupplyFilter('all')}
+                  >
+                    {uiT("Show all models", "查看全部模型")}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="bg-background/90 text-foreground hover:bg-background"
+                    onClick={() => setSupplyFilter('below_cost')}
+                  >
+                    {uiT("Show below-cost only", "仅看低于采购价")}
+                  </Button>
+                )}
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
         {rows.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             {modelSearch}
@@ -256,7 +344,156 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
     {managed && <PromotionsManager token={token} price={managed} onClose={() => { setManaged(null); reloadFresh(); }} onPublish={baseline => { setManaged(null); setPromotion(baseline); }} />}
     {promotion && <PromotionEditor token={token} baseline={promotion} onClose={() => { setPromotion(null); reloadFresh(); }} onSaved={() => { setPromotion(null); setNotice('Finite promotion published. Existing request prices are unchanged.'); reloadFresh(); }} />}
     {selected && <History key={selected.price_id} token={token} price={selected} onCloseAutoFocus={restorePricingFocus} onClose={() => setSelected(null)} />}
+    {alignDialogOpen && (
+      <AlignBelowCostDialog
+        token={token}
+        items={alignableBelowCost}
+        onCloseAutoFocus={restorePricingFocus}
+        onClose={() => setAlignDialogOpen(false)}
+        onAligned={count => {
+          setAlignDialogOpen(false);
+          setNotice(uiF("Aligned {0} standard price(s) to at least active purchase cost.", [count]));
+          reloadFresh();
+        }}
+      />
+    )}
   </div>;
+}
+
+function AlignBelowCostDialog({
+  token,
+  items,
+  onClose,
+  onCloseAutoFocus,
+  onAligned,
+}: {
+  token: string;
+  items: Array<{
+    row: RetailPriceRecord & { pricing_health?: PricingHealth };
+    aligned: TextScheduleFloorResult;
+    changes: AlignedDimensionChange[];
+  }>;
+  onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
+  onAligned: (count: number) => void;
+}) {
+  const { t: uiT, format: uiF } = useUILocale();
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+
+  async function applyAll() {
+    if (busy || !items.length) return;
+    setBusy(true);
+    setError('');
+    let alignedCount = 0;
+    const failures: string[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const { row, aligned } = items[index];
+      if (row.schedule.kind !== 'text') continue;
+      setProgress(uiF("Aligning {0}/{1}: {2}…", [index + 1, items.length, row.model_alias]));
+      try {
+        await request(token, base, 'POST', {
+          model_alias: row.model_alias,
+          currency: row.currency,
+          schedule: {
+            kind: 'text',
+            prompt_rate: aligned.prompt_rate,
+            completion_rate: aligned.completion_rate,
+            cached_prompt_rate: aligned.cached_prompt_rate,
+            cache_write_prompt_rate: aligned.cache_write_prompt_rate,
+            reasoning_completion_rate: aligned.reasoning_completion_rate,
+            request_fee_nanos: row.schedule.request_fee_nanos,
+            minimum_charge_nanos: row.schedule.minimum_charge_nanos,
+            context_tiers: aligned.context_tiers,
+          },
+          expected_version: row.version,
+          idempotency_key: crypto.randomUUID(),
+          reason: 'Aligned below-cost standard price to active Provider purchase cost',
+        });
+        alignedCount += 1;
+      } catch (failure) {
+        failures.push(`${row.model_alias}: ${failure instanceof Error ? failure.message : 'failed'}`);
+      }
+    }
+    setBusy(false);
+    setProgress('');
+    if (failures.length > 0) {
+      setError(failures.slice(0, 3).join('; '));
+      if (alignedCount > 0) onAligned(alignedCount);
+      return;
+    }
+    onAligned(alignedCount);
+  }
+
+  return (
+    <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
+      <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
+        className="w-[calc(100vw-2rem)] sm:max-w-2xl"
+      >
+        <DialogHeader>
+          <DialogTitle>{uiT("Align below-cost standard prices", "一键对齐低于采购成本的标准售价")}</DialogTitle>
+          <DialogDescription>
+            {uiT(
+              "Raises every below-cost selling dimension to match the highest active Provider purchase quote across all tiers. Existing non-below-cost rates and historical request billing are unchanged.",
+              "仅将低于采购价的维度（含输入、输出、缓存与上下文分档）上调至不低于当前最高生效采购价；其余售价与历史请求账单保持不变。",
+            )}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="max-h-[50dvh] overflow-y-auto rounded-md border">
+          <Table aria-label={uiT("Below-cost prices to align", "待对齐的低价模型")}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{uiT("Model")}</TableHead>
+                <TableHead>{uiT("Adjustments", "调整项")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map(({ row, changes }) => (
+                <TableRow key={row.price_id}>
+                  <TableCell className="align-top font-medium whitespace-normal break-words">
+                    {row.model_alias}
+                  </TableCell>
+                  <TableCell className="space-y-1 whitespace-normal text-xs tabular-nums">
+                    {changes.map(change => (
+                      <div key={`${change.dimension}:${change.minimum_input_tokens}`}>
+                        <span className="font-medium text-foreground">{uiT(change.dimension)}</span>
+                        {change.minimum_input_tokens !== '0' && (
+                          <span className="text-muted-foreground"> (≥ {BigInt(change.minimum_input_tokens).toLocaleString()})</span>
+                        )}
+                        {': '}
+                        <span className="text-destructive line-through">{money(change.current, row.currency)}</span>
+                        {' → '}
+                        <span className="font-medium text-foreground">{money(change.target, row.currency)}</span>
+                      </div>
+                    ))}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+
+        {progress && <p role="status" className="text-xs text-muted-foreground">{progress}</p>}
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            {uiT("Cancel")}
+          </Button>
+          <Button type="button" disabled={busy || !items.length} onClick={() => void applyAll()}>
+            {busy ? uiT("Aligning…", "正在对齐…") : uiF("Align {0} price(s)", [items.length])}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 function History({ token, price, onClose, onCloseAutoFocus }: { token: string; price: RetailPriceRecord; onClose: () => void; onCloseAutoFocus: (event: Event) => void }) {
   const { t: uiT } = useUILocale();

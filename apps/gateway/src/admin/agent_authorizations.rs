@@ -28,6 +28,13 @@ pub struct Create {
 pub struct Exchange {
     device_secret: String,
 }
+fn deserialize_optional_ttl<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<i64>::deserialize(deserializer)?))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
@@ -36,7 +43,9 @@ pub struct Decision {
     workspace_id: Option<Uuid>,
     #[serde(default)]
     allowed_models: Vec<String>,
-    ttl_seconds: Option<i64>,
+    /// Required on approval: integer 60..=31536000 (up to 365 days) or explicit `null` (no expiry until revoked).
+    #[serde(default, deserialize_with = "deserialize_optional_ttl")]
+    ttl_seconds: Option<Option<i64>>,
     /// Required for approval. An omitted value must never become a paid grant.
     invocation_allowed: Option<bool>,
     /// Exact approved model interfaces. Required when invocation is allowed.
@@ -328,7 +337,7 @@ pub async fn view(
 ///   "operation": {
 ///     "operationId": "decideAgentAuthorization",
 ///     "summary": "Approve or decline an agent connection",
-///     "description": "Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases and stores explicit scope, fixed model names, financial boundary and finite credential lifetime; it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.",
+///     "description": "Requires an exact trusted same-origin Origin and a current Operator with write permission. Approval requires organization_id, workspace_id, allowed_models, ttl_seconds and an explicit invocation_allowed value, and checks write access to that workspace. Approved invocation also records the exact model interfaces; omitted interface scope never defaults to a paid grant. A decline may omit both scope fields; if supplied, both are checked. Installation credentials and inference keys cannot decide. Approval validates model aliases (or explicit wildcard ['*'] for all workspace models) and stores explicit scope, financial boundary and credential lifetime (60 seconds up to 365 days, or explicit null until revoked); it does not return a credential. State transition is one-time, with expiry and active approver checks. Existing workspace billing constraints still apply. No-store.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -409,9 +418,13 @@ pub async fn view(
 ///                 }
 ///               },
 ///               "ttl_seconds": {
-///                 "type": "integer",
+///                 "type": [
+///                   "integer",
+///                   "null"
+///                 ],
 ///                 "minimum": 60,
-///                 "maximum": 86400
+///                 "maximum": 31536000,
+///                 "description": "Credential lifetime in seconds (60 seconds up to 365 days), or explicit null for a credential that remains valid until revoked."
 ///               },
 ///               "invocation_allowed": {
 ///                 "type": "boolean",

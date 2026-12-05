@@ -11,6 +11,7 @@ pub struct AccountPage {
     limit: Option<i64>,
     q: Option<String>,
     kind: Option<String>,
+    readiness: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +78,15 @@ async fn actor(state: &AppState, headers: &HeaderMap) -> Result<OperatorAuditAct
 ///         "schema": {
 ///           "type": "string",
 ///           "enum": ["personal", "organization"]
+///         }
+///       },
+///       {
+///         "name": "readiness",
+///         "in": "query",
+///         "description": "Optional customer service readiness filter: ready or blocked.",
+///         "schema": {
+///           "type": "string",
+///           "enum": ["ready", "blocked"]
 ///         }
 ///       }
 ///     ],
@@ -199,6 +209,25 @@ async fn actor(state: &AppState, headers: &HeaderMap) -> Result<OperatorAuditAct
 ///                             "minimum": 0
 ///                           }
 ///                         }
+///                       },
+///                       "service_readiness": {
+///                         "type": "object",
+///                         "description": "Live inference service readiness for this customer account, matching the payment readiness admission predicate.",
+///                         "required": [
+///                           "ready",
+///                           "reason",
+///                           "has_funding_arrangement",
+///                           "online_checkout_ready"
+///                         ],
+///                         "properties": {
+///                           "ready": { "type": "boolean" },
+///                           "reason": {
+///                             "type": ["string", "null"],
+///                             "enum": ["currency_required", "payment_setup_required", null]
+///                           },
+///                           "has_funding_arrangement": { "type": "boolean" },
+///                           "online_checkout_ready": { "type": "boolean" }
+///                         }
 ///                       }
 ///                     }
 ///                   }
@@ -209,6 +238,25 @@ async fn actor(state: &AppState, headers: &HeaderMap) -> Result<OperatorAuditAct
 ///                     "null"
 ///                   ],
 ///                   "format": "uuid"
+///                 },
+///                 "readiness_summary": {
+///                   "type": "object",
+///                   "description": "Installation-wide customer readiness summary across all customer accounts.",
+///                   "required": [
+///                     "operating_mode",
+///                     "currency_configured",
+///                     "online_checkout_ready",
+///                     "blocked_customer_count"
+///                   ],
+///                   "properties": {
+///                     "operating_mode": {
+///                       "type": "string",
+///                       "enum": ["internal", "resale"]
+///                     },
+///                     "currency_configured": { "type": "boolean" },
+///                     "online_checkout_ready": { "type": "boolean" },
+///                     "blocked_customer_count": { "type": "integer", "minimum": 0 }
+///                   }
 ///                 }
 ///               }
 ///             }
@@ -231,6 +279,28 @@ async fn actor(state: &AppState, headers: &HeaderMap) -> Result<OperatorAuditAct
 ///   }
 /// }
 /// ```
+fn customer_service_readiness_json(
+    operating_mode: crate::state::OperatingMode,
+    online_checkout_ready: bool,
+    base_reason: Option<&str>,
+    has_funding_arrangement: bool,
+) -> Value {
+    let ready = operating_mode == crate::state::OperatingMode::Internal
+        || online_checkout_ready
+        || has_funding_arrangement;
+    let reason = if ready {
+        Value::Null
+    } else {
+        Value::String(base_reason.unwrap_or("payment_setup_required").to_owned())
+    };
+    json!({
+        "ready": ready,
+        "reason": reason,
+        "has_funding_arrangement": has_funding_arrangement,
+        "online_checkout_ready": online_checkout_ready,
+    })
+}
+
 pub async fn list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -259,11 +329,125 @@ pub async fn list(
             "kind must be personal or organization",
         ));
     }
-    let result = state
+    let readiness_filter = page
+        .readiness
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(value) = readiness_filter
+        && !matches!(value, "ready" | "blocked")
+    {
+        return Err(ApiError::invalid_request(
+            "readiness must be ready or blocked",
+        ));
+    }
+    let base_readiness = crate::payments::readiness::inspect(&state).await?;
+    let currency = state
         .store
-        .platform_customer_accounts(page.after, page.limit.unwrap_or(50), query, kind)
+        .platform_currency()
         .await
         .map_err(ApiError::from_store)?;
+    let operating_mode = state.operating_mode;
+    let online_checkout_ready = base_readiness.ready;
+    let blocked_customer_count =
+        if operating_mode == crate::state::OperatingMode::Internal || online_checkout_ready {
+            0
+        } else {
+            state
+                .store
+                .count_organizations_without_funding_arrangement(currency.as_deref())
+                .await
+                .map_err(ApiError::from_store)?
+        };
+    let readiness_summary = json!({
+        "operating_mode": match operating_mode {
+            crate::state::OperatingMode::Internal => "internal",
+            crate::state::OperatingMode::Resale => "resale",
+        },
+        "currency_configured": currency.is_some(),
+        "online_checkout_ready": online_checkout_ready,
+        "blocked_customer_count": blocked_customer_count,
+    });
+
+    // Short-circuit impossible readiness filter states without scanning organizations.
+    let (empty_shortcut, funding_filter) = match readiness_filter {
+        Some("blocked")
+            if operating_mode == crate::state::OperatingMode::Internal || online_checkout_ready =>
+        {
+            (true, None)
+        }
+        Some("blocked") => match currency.as_deref() {
+            Some(c) => (false, Some((false, c))),
+            None => (false, None),
+        },
+        Some("ready")
+            if operating_mode == crate::state::OperatingMode::Internal || online_checkout_ready =>
+        {
+            (false, None)
+        }
+        Some("ready") => match currency.as_deref() {
+            Some(c) => (false, Some((true, c))),
+            None => (true, None),
+        },
+        _ => (false, None),
+    };
+
+    if empty_shortcut {
+        return Ok(Json(json!({
+            "data": [],
+            "next_after": Value::Null,
+            "readiness_summary": readiness_summary,
+        })));
+    }
+
+    let mut result = state
+        .store
+        .platform_customer_accounts(
+            page.after,
+            page.limit.unwrap_or(50),
+            query,
+            kind,
+            funding_filter,
+        )
+        .await
+        .map_err(ApiError::from_store)?;
+    if let Some(items) = result.get_mut("data").and_then(Value::as_array_mut) {
+        let ids: Vec<Uuid> = items
+            .iter()
+            .filter_map(|item| item.get("organization_id").and_then(Value::as_str))
+            .filter_map(|raw| Uuid::parse_str(raw).ok())
+            .collect();
+        let funded = if let Some(currency) = currency.as_deref() {
+            state
+                .store
+                .organizations_with_funding_arrangement(&ids, currency)
+                .await
+                .map_err(ApiError::from_store)?
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        for item in items.iter_mut() {
+            let org_id = item
+                .get("organization_id")
+                .and_then(Value::as_str)
+                .and_then(|raw| Uuid::parse_str(raw).ok());
+            let has_funding = org_id.is_some_and(|id| funded.contains(&id));
+            if let Some(map) = item.as_object_mut() {
+                map.insert(
+                    "service_readiness".to_owned(),
+                    customer_service_readiness_json(
+                        operating_mode,
+                        online_checkout_ready,
+                        base_readiness.reason,
+                        has_funding,
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(root) = result.as_object_mut() {
+        root.insert("readiness_summary".to_owned(), readiness_summary);
+    }
     Ok(Json(result))
 }
 
@@ -505,12 +689,41 @@ pub async fn get_customer(
     Path(customer): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.authorize_platform_headers(&headers).await?;
-    let data = state
+    let mut data = state
         .store
         .platform_customer_account(customer)
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+    let base_readiness = crate::payments::readiness::inspect(&state).await?;
+    let currency = state
+        .store
+        .platform_currency()
+        .await
+        .map_err(ApiError::from_store)?;
+    let org_id = data
+        .get("organization_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let has_funding = match (org_id, currency.as_deref()) {
+        (Some(id), Some(currency)) => state
+            .store
+            .customer_has_funding_arrangement(id, currency)
+            .await
+            .map_err(ApiError::from_store)?,
+        _ => false,
+    };
+    if let Some(map) = data.as_object_mut() {
+        map.insert(
+            "service_readiness".to_owned(),
+            customer_service_readiness_json(
+                state.operating_mode,
+                base_readiness.ready,
+                base_readiness.reason,
+                has_funding,
+            ),
+        );
+    }
     Ok(Json(json!({ "data": data })))
 }
 

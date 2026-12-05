@@ -50,6 +50,9 @@ export const GATEWAY_ERROR_MESSAGES_ZH: Readonly<Record<string, string>> = {
 
   // Billing, credit, limits, and pricing
   'Insufficient available funds for this request': '账户可用余额不足。',
+  'Check Billing for available funding methods. If none are available, ask your service administrator to arrange funding. Retry after funds are credited.': '当前账户尚未配置可用资金或授信，暂无法调用模型。请前往“账单与充值”查看可用充值方式；若未开通在线充值，请联系平台管理员为账户入账或设置信用额度后重试。',
+  'Ask your service administrator to configure the platform currency, then retry.': '当前部署尚未配置平台计费币种，请联系平台管理员完成设置后重试。',
+  'Payment readiness could not be checked. Retry shortly. If the problem persists, contact your service administrator.': '暂时无法检查账户计费就绪状态，请稍后重试；如持续出现，请联系平台管理员。',
   'This API key\'s customer spending limit is exhausted': '此 API 密钥的消费限额已用尽。',
   'This request exceeds the workspace spending limit': '此请求超出工作空间消费限额。',
   'Invalid price, currency or monetary amount': '价格、币种或金额格式无效。',

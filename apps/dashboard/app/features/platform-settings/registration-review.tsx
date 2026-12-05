@@ -31,6 +31,7 @@ import { formatDateTime } from '@/features/operators/api';
 import { ApiRequestError, cachedGet, peekCachedGet, request } from '@/lib/api-client';
 import { invalidateQueries, primeQuery } from '@/lib/query-cache';
 import { useLocale } from '@/shell/ui-locale';
+import { usePaymentReadiness } from '@/shell/payment-readiness';
 import { ApproveRegistrationDialog, RejectRegistrationDialog } from './registration-dialogs';
 
 type ReviewDialogState =
@@ -330,6 +331,7 @@ export function RegistrationRequestsQueue({
   onCountsChange?: (counts: RegistrationCounts) => void;
 }) {
   const { t, reviewerLabel } = useLocalizedMessages();
+  const paymentReadiness = usePaymentReadiness(token);
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedStatus = searchParams.get('status');
   const statusFilter: RegistrationStatus = requestedStatus === 'approved' || requestedStatus === 'rejected' ? requestedStatus : 'pending';
@@ -343,6 +345,7 @@ export function RegistrationRequestsQueue({
   const [noticeKind, setNoticeKind] = useState<
     'approved' | 'approved_emailed' | 'rejected' | 'rejected_emailed' | ''
   >('');
+  const [approvedRecord, setApprovedRecord] = useState<RegistrationRequestRecord | null>(null);
   const [dialog, setDialog] = useState<ReviewDialogState>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const activeFetch = useRef<AbortController | null>(null);
@@ -407,9 +410,11 @@ export function RegistrationRequestsQueue({
     invalidateQueries('/api/v1/members');
     if (updated.status === 'approved') {
       setNoticeKind(notificationSent ? 'approved_emailed' : 'approved');
+      setApprovedRecord(updated);
       onApproved?.();
     } else {
       setNoticeKind(notificationSent ? 'rejected_emailed' : 'rejected');
+      setApprovedRecord(null);
     }
     void loadQueue(statusFilter);
   }
@@ -468,20 +473,43 @@ export function RegistrationRequestsQueue({
 
         {noticeKind && (
           <Alert>
-            <AlertDescription>
-              {noticeKind === 'approved_emailed'
-                ? t(
-                    'Registration approved and account provisioned. We notified the applicant by email so they can sign in right away.',
-                    '已批准注册申请并完成账号开通，已向申请人发送邮件通知，其现可直接登录。',
-                  )
-                : noticeKind === 'approved'
+            <AlertDescription className="space-y-2.5">
+              <p>
+                {noticeKind === 'approved_emailed'
                   ? t(
-                      'Registration approved and account provisioned. The user can now sign in with their registered email and password.',
-                      '已批准注册申请并完成账号开通，用户现可使用注册邮箱与密码登录。',
+                      'Registration approved and account provisioned. We notified the applicant by email so they can sign in right away.',
+                      '已批准注册申请并完成账号开通，已向申请人发送邮件通知，其现可直接登录。',
                     )
-                  : noticeKind === 'rejected_emailed'
-                    ? t('Registration request rejected and status update emailed.', '已拒绝该注册申请，并向申请人发送了状态通知邮件。')
-                    : t('Registration request rejected.', '已拒绝该注册申请。')}
+                  : noticeKind === 'approved'
+                    ? t(
+                        'Registration approved and account provisioned. The user can now sign in with their registered email and password.',
+                        '已批准注册申请并完成账号开通，用户现可使用注册邮箱与密码登录。',
+                      )
+                    : noticeKind === 'rejected_emailed'
+                      ? t('Registration request rejected and status update emailed.', '已拒绝该注册申请，并向申请人发送了状态通知邮件。')
+                      : t('Registration request rejected.', '已拒绝该注册申请。')}
+              </p>
+              {(noticeKind === 'approved' || noticeKind === 'approved_emailed') && paymentReadiness.status === 'blocked' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-[var(--destructive-ink)]">
+                  <span>
+                    {t(
+                      'Online checkout is not enabled yet — this customer will not be able to call models until you grant balance, record a top-up, or set a credit limit.',
+                      '当前未启用在线充值，请立即为该客户充值、发放赠金或设置信用额度，否则其无法发起模型调用。',
+                    )}
+                  </span>
+                  <Button asChild size="sm" variant="default">
+                    <Link
+                      to={
+                        approvedRecord?.approved_organization_slug
+                          ? `/admin/customers/${encodeURIComponent(approvedRecord.approved_organization_slug)}`
+                          : '/admin/customers?readiness=blocked'
+                      }
+                    >
+                      {t('Arrange funding now', '立即入账 / 授信')}
+                    </Link>
+                  </Button>
+                </div>
+              )}
             </AlertDescription>
           </Alert>
         )}
