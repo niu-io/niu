@@ -60,6 +60,11 @@ Promotion of `release/<minor>` into `main` requires all of the following:
 
 - Public checks green on the exact release tip.
 - A staging deployment of that same commit.
+- OpenRouter/OpenAI drop-in conformance and callable-model truth verification
+  passing against staging (`NIU_BASE_URL=https://your-staging.example.com NIU_API_KEY=... node scripts/verify-openrouter-dropin.mjs --smoke-all`),
+  confirming zero `400 PlatformCurrencyMismatch`, `501`, or `503` failures on
+  any `/v1/models` `callable: true` chat route and all drop-in client journeys
+  green.
 - Recorded staging acceptance evidence bound to that commit, including hosted
   journeys where the release checklist requires them. Run
   `python3 scripts/release-checklist.py --parent <current-gate-id> --check`

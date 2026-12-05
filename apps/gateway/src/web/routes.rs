@@ -2179,76 +2179,6 @@ async fn enterprise_ready(
 ///   }
 /// }
 /// ```
-struct CommercialReadinessContext<'a> {
-    operating_mode: crate::state::OperatingMode,
-    billing_mode: &'a str,
-    text_prices: &'a std::collections::BTreeMap<String, Value>,
-    media_priced_models: &'a std::collections::BTreeSet<String>,
-    unit_prices: &'a std::collections::BTreeMap<String, Value>,
-    provider_offer_models: &'a std::collections::BTreeSet<String>,
-}
-
-fn commercial_model_readiness(
-    ctx: &CommercialReadinessContext<'_>,
-    name: &str,
-    model: &crate::config::ModelConfig,
-    is_own_api_key: bool,
-    is_video: bool,
-    pool: Option<&niu_storage::ModelRoutePool>,
-) -> (bool, Vec<&'static str>) {
-    if ctx.operating_mode == crate::state::OperatingMode::Internal || is_own_api_key {
-        return (true, Vec::new());
-    }
-    if let Some(pool) = pool {
-        if pool.organization_id.is_some() {
-            return (true, Vec::new());
-        }
-        let has_procurement_pricing = model.pricing.is_some()
-            || pool.candidates.iter().any(|candidate| {
-                candidate.enabled && ctx.provider_offer_models.contains(&candidate.alias)
-            });
-        let alias_has_price = |alias: &str| {
-            if ctx.billing_mode == "credits" {
-                ctx.unit_prices.contains_key(alias)
-            } else {
-                ctx.text_prices.contains_key(alias)
-            }
-        };
-        let has_selling_price = match pool.billing_mode {
-            niu_storage::RoutePoolBillingMode::PoolTariff => alias_has_price(&pool.alias),
-            niu_storage::RoutePoolBillingMode::CandidateTariff => pool
-                .candidates
-                .iter()
-                .any(|candidate| candidate.enabled && alias_has_price(&candidate.alias)),
-        };
-        let mut issues = Vec::new();
-        if !has_procurement_pricing {
-            issues.push("procurement_pricing_missing");
-        }
-        if !has_selling_price {
-            issues.push("selling_price_missing");
-        }
-        return (issues.is_empty(), issues);
-    }
-    let has_procurement_pricing =
-        is_video || model.pricing.is_some() || ctx.provider_offer_models.contains(name);
-    let has_selling_price = if ctx.billing_mode == "credits" {
-        ctx.unit_prices.contains_key(name)
-    } else if is_video {
-        ctx.media_priced_models.contains(name)
-    } else {
-        ctx.text_prices.contains_key(name)
-    };
-    let mut issues = Vec::new();
-    if !has_procurement_pricing {
-        issues.push("procurement_pricing_missing");
-    }
-    if !has_selling_price {
-        issues.push("selling_price_missing");
-    }
-    (issues.is_empty(), issues)
-}
-
 async fn public_models(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2281,6 +2211,11 @@ async fn public_models(
     let provider_offer_models = state
         .store
         .active_text_provider_offer_aliases()
+        .await
+        .map_err(ApiError::from_store)?;
+    let paid_procurement_models = state
+        .store
+        .active_paid_text_provider_offer_aliases()
         .await
         .map_err(ApiError::from_store)?;
     let mut own_api_key_models = std::collections::BTreeSet::new();
@@ -2319,6 +2254,9 @@ async fn public_models(
                 media_priced_models: &media_priced_models,
                 unit_prices: &unit_prices,
                 provider_offer_models: &provider_offer_models,
+                paid_procurement_models: &paid_procurement_models,
+                cooling_down_models: &catalog.cooling_down_models,
+                own_api_key_models: &own_api_key_models,
             };
             let (callable, _) = commercial_model_readiness(
                 &readiness_ctx,
@@ -2373,6 +2311,175 @@ fn chat_tool_capabilities(model: &crate::config::ModelConfig) -> Value {
         "tool_calls": tools,
         "streaming_tool_calls": tools && model.protocol().supports_streaming() && model.supports_streaming_tool_calls
     })
+}
+
+struct CommercialReadinessContext<'a> {
+    operating_mode: crate::state::OperatingMode,
+    billing_mode: &'a str,
+    text_prices: &'a std::collections::BTreeMap<String, Value>,
+    media_priced_models: &'a std::collections::BTreeSet<String>,
+    unit_prices: &'a std::collections::BTreeMap<String, Value>,
+    provider_offer_models: &'a std::collections::BTreeSet<String>,
+    paid_procurement_models: &'a std::collections::BTreeSet<String>,
+    cooling_down_models: &'a std::collections::BTreeSet<String>,
+    own_api_key_models: &'a std::collections::BTreeSet<String>,
+}
+
+fn is_zero_customer_text_price(price: Option<&Value>) -> bool {
+    let Some(obj) = price.and_then(Value::as_object) else {
+        return false;
+    };
+    let rate_zero = |key: &str| {
+        obj.get(key)
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .unwrap_or(0)
+            == 0
+    };
+    let tiers_zero = obj
+        .get("context_tiers")
+        .and_then(Value::as_array)
+        .is_none_or(|tiers| {
+            tiers.iter().all(|tier| {
+                let tier_zero = |key: &str| {
+                    tier.get(key)
+                        .and_then(|v| {
+                            v.as_i64()
+                                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                        })
+                        .unwrap_or(0)
+                        == 0
+                };
+                tier_zero("prompt_rate")
+                    && tier_zero("completion_rate")
+                    && tier_zero("cached_prompt_rate")
+                    && tier_zero("cache_write_prompt_rate")
+                    && tier_zero("reasoning_completion_rate")
+            })
+        });
+    rate_zero("prompt_rate")
+        && rate_zero("completion_rate")
+        && rate_zero("cached_prompt_rate")
+        && rate_zero("cache_write_prompt_rate")
+        && rate_zero("reasoning_completion_rate")
+        && rate_zero("minimum_charge_nanos")
+        && rate_zero("request_fee_nanos")
+        && tiers_zero
+}
+
+fn model_has_positive_procurement_rate(model: &crate::config::ModelConfig) -> bool {
+    model.pricing.as_ref().is_some_and(|p| {
+        p.cash_prompt_rate > 1
+            || p.cash_completion_rate > 1
+            || p.api_prompt_rate > 1
+            || p.api_completion_rate > 1
+    })
+}
+
+fn commercial_model_readiness(
+    ctx: &CommercialReadinessContext<'_>,
+    name: &str,
+    model: &crate::config::ModelConfig,
+    is_own_api_key: bool,
+    is_video: bool,
+    pool: Option<&niu_storage::ModelRoutePool>,
+) -> (bool, Vec<&'static str>) {
+    if ctx.cooling_down_models.contains(name) {
+        return (false, vec!["credential_cooling_down"]);
+    }
+    if ctx.operating_mode == crate::state::OperatingMode::Internal || is_own_api_key {
+        return (true, Vec::new());
+    }
+    if let Some(pool) = pool {
+        if pool.organization_id.is_some()
+            && pool
+                .candidates
+                .iter()
+                .any(|c| c.enabled && ctx.own_api_key_models.contains(&c.alias))
+        {
+            return (true, Vec::new());
+        }
+        let has_procurement_pricing = model.pricing.is_some()
+            || pool.candidates.iter().any(|candidate| {
+                candidate.enabled && ctx.provider_offer_models.contains(&candidate.alias)
+            });
+        let alias_has_price = |alias: &str| {
+            if ctx.billing_mode == "credits" {
+                ctx.unit_prices.contains_key(alias)
+            } else {
+                ctx.text_prices.contains_key(alias)
+            }
+        };
+        let has_selling_price = match pool.billing_mode {
+            niu_storage::RoutePoolBillingMode::PoolTariff => alias_has_price(&pool.alias),
+            niu_storage::RoutePoolBillingMode::CandidateTariff => pool
+                .candidates
+                .iter()
+                .any(|candidate| candidate.enabled && alias_has_price(&candidate.alias)),
+        };
+        let mut issues = Vec::new();
+        if !has_procurement_pricing {
+            issues.push("procurement_pricing_missing");
+        }
+        if !has_selling_price {
+            issues.push("selling_price_missing");
+        }
+        if ctx.billing_mode != "credits" && has_selling_price {
+            let pool_paid = model_has_positive_procurement_rate(model)
+                || pool
+                    .candidates
+                    .iter()
+                    .any(|c| c.enabled && ctx.paid_procurement_models.contains(&c.alias));
+            let pool_zero_price = match pool.billing_mode {
+                niu_storage::RoutePoolBillingMode::PoolTariff => {
+                    is_zero_customer_text_price(ctx.text_prices.get(&pool.alias))
+                }
+                niu_storage::RoutePoolBillingMode::CandidateTariff => {
+                    let priced: Vec<_> = pool
+                        .candidates
+                        .iter()
+                        .filter(|c| c.enabled && ctx.text_prices.contains_key(&c.alias))
+                        .collect();
+                    !priced.is_empty()
+                        && priced
+                            .iter()
+                            .all(|c| is_zero_customer_text_price(ctx.text_prices.get(&c.alias)))
+                }
+            };
+            if pool_paid && pool_zero_price {
+                issues.push("zero_price_on_paid_route");
+            }
+        }
+        return (issues.is_empty(), issues);
+    }
+    let has_procurement_pricing =
+        is_video || model.pricing.is_some() || ctx.provider_offer_models.contains(name);
+    let has_selling_price = if ctx.billing_mode == "credits" {
+        ctx.unit_prices.contains_key(name)
+    } else if is_video {
+        ctx.media_priced_models.contains(name)
+    } else {
+        ctx.text_prices.contains_key(name)
+    };
+    let mut issues = Vec::new();
+    if !has_procurement_pricing {
+        issues.push("procurement_pricing_missing");
+    }
+    if !has_selling_price {
+        issues.push("selling_price_missing");
+    }
+    if !is_video
+        && ctx.billing_mode != "credits"
+        && has_selling_price
+        && (ctx.paid_procurement_models.contains(name)
+            || model_has_positive_procurement_rate(model))
+        && is_zero_customer_text_price(ctx.text_prices.get(name))
+    {
+        issues.push("zero_price_on_paid_route");
+    }
+    (issues.is_empty(), issues)
 }
 
 /// ```openapi
@@ -3183,6 +3290,12 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
         .active_text_provider_offer_aliases()
         .await
         .map_err(ApiError::from_store)?;
+    let paid_procurement_models = state
+        .store
+        .active_paid_text_provider_offer_aliases()
+        .await
+        .map_err(ApiError::from_store)?;
+    let empty_own_api_key = std::collections::BTreeSet::new();
     let sanitized_unit_prices: std::collections::BTreeMap<String, Value> = unit_prices
         .into_iter()
         .map(|(alias, value)| (alias, sanitize_public_unit_price(value)))
@@ -3208,6 +3321,9 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
                 media_priced_models: &media_priced_models,
                 unit_prices: &sanitized_unit_prices,
                 provider_offer_models: &provider_offer_models,
+                paid_procurement_models: &paid_procurement_models,
+                cooling_down_models: &catalog.cooling_down_models,
+                own_api_key_models: &empty_own_api_key,
             };
             let (callable, _) = commercial_model_readiness(
                 &readiness_ctx,
@@ -3362,6 +3478,11 @@ async fn admin_models(
         .active_text_provider_offer_aliases()
         .await
         .map_err(ApiError::from_store)?;
+    let paid_procurement_models = state
+        .store
+        .active_paid_text_provider_offer_aliases()
+        .await
+        .map_err(ApiError::from_store)?;
     let mut prices = std::collections::BTreeMap::new();
     let mut readiness_text_prices = std::collections::BTreeMap::new();
     let media_priced_models;
@@ -3470,6 +3591,9 @@ async fn admin_models(
                 media_priced_models: &media_priced_models,
                 unit_prices: &unit_prices,
                 provider_offer_models: &provider_offer_models,
+                paid_procurement_models: &paid_procurement_models,
+                cooling_down_models: &catalog.cooling_down_models,
+                own_api_key_models: &personal_models,
             };
             let (callable, readiness_issues) = commercial_model_readiness(
                 &readiness_ctx,

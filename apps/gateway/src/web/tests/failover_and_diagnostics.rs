@@ -915,8 +915,11 @@ async fn customer_inference_handles_cross_currency_legacy_pricing_and_reasoning_
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE customer_balance_accounts SET unlimited_credit = true WHERE organization_id = $1 AND currency = 'USD'",
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency, unlimited_credit) \
+         VALUES($1, $2, 'USD', true) \
+         ON CONFLICT (organization_id, currency) DO UPDATE SET unlimited_credit = true",
     )
+    .bind(Uuid::new_v4())
     .bind(scope.organization_id)
     .execute(&pool)
     .await
@@ -1156,4 +1159,665 @@ async fn customer_inference_handles_cross_currency_legacy_pricing_and_reasoning_
         StatusCode::OK,
         "one-time bootstrap_route_registry backfill must upgrade legacy false OpenAI chat routes: {after_backfill}"
     );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
+    let seen_chat = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_responses = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_chat_clone = seen_chat.clone();
+    let seen_responses_clone = seen_responses.clone();
+
+    let upstream = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let log = seen_chat_clone.clone();
+                async move {
+                    log.lock().unwrap().push(body.clone());
+                    Json(json!({
+                        "id": "chatcmpl-dropin-ok",
+                        "object": "chat.completion",
+                        "created": 1700000000,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "PONG" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(move |Json(body): Json<Value>| {
+                let log = seen_responses_clone.clone();
+                async move {
+                    log.lock().unwrap().push(body.clone());
+                    Json(json!({
+                        "id": "resp_dropin_ok",
+                        "object": "response",
+                        "status": "completed",
+                        "model": body["model"],
+                        "output": [{
+                            "id": "msg_dropin_1",
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{ "type": "output_text", "text": "PONG", "annotations": [] }]
+                        }],
+                        "usage": {
+                            "input_tokens": 10,
+                            "output_tokens": 2,
+                            "total_tokens": 12
+                        }
+                    }))
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "dropin-conformance-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    // 1. Create a managed OpenAI-compatible Provider with 4 models before platform_currency is set.
+    let (status, _, supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Dropin Provider" })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {supplier}"
+    );
+    let provider_id = supplier["data"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _, conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Dropin Key",
+            "adapter": "openai",
+            "api_base": api_base,
+            "api_key": "sk-dropin-upstream-key",
+            "enabled": true,
+            "supplier_id": provider_id
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {conn}"
+    );
+    let conn_id = conn["data"]["id"].as_str().unwrap().to_owned();
+    let conn_uuid = Uuid::parse_str(&conn_id).unwrap();
+
+    for (alias, upstream_model, supported_params) in [
+        (
+            "dropin/reasoning-ok",
+            "reasoning-model",
+            json!(["temperature", "tools", "reasoning"]),
+        ),
+        (
+            "dropin/non-reasoning",
+            "plain-model",
+            json!(["temperature", "tools", "response_format"]),
+        ),
+        (
+            "dropin/zero-priced",
+            "paid-upstream-model",
+            json!(["temperature"]),
+        ),
+        (
+            "legacy/cny-only",
+            "legacy-cny-model",
+            json!(["temperature"]),
+        ),
+    ] {
+        let (status, _, res) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+            Some(ADMIN),
+            Some(json!({
+                "alias": alias,
+                "upstream_model": upstream_model,
+                "public_catalog": true,
+                "enabled": true,
+                "capabilities": {
+                    "supports_responses": true,
+                    "catalog": {
+                        "supported_parameters": supported_params,
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"]
+                    }
+                }
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "model {alias}: {status} {res}"
+        );
+    }
+
+    // 2. Seed legacy CNY offer + CNY Standard Price on legacy/cny-only BEFORE locking USD.
+    let (status, _, cny_offer) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{provider_id}/offers"),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "legacy/cny-only",
+            "currency": "CNY",
+            "prompt_rate": "500",
+            "completion_rate": "1000",
+            "activate": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {cny_offer}"
+    );
+    let (status, _, cny_retail) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "legacy/cny-only",
+            "currency": "CNY",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "1000",
+                "completion_rate": "2000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "request_fee_nanos": "0",
+                "minimum_charge_nanos": "0",
+                "context_tiers": []
+            },
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "Legacy CNY price before USD migration"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {cny_retail}"
+    );
+
+    // 3. Configure platform_currency = USD, grant USD unlimited credit, and seed USD offers & Standard Prices.
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency, unlimited_credit) \
+         VALUES($1, $2, 'USD', true) \
+         ON CONFLICT (organization_id, currency) DO UPDATE SET unlimited_credit = true",
+    )
+    .bind(Uuid::new_v4())
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (alias, offer_prompt, offer_completion, sell_prompt, sell_completion) in [
+        ("dropin/reasoning-ok", "400", "800", "1000", "2000"),
+        ("dropin/non-reasoning", "400", "800", "1000", "2000"),
+        ("dropin/zero-priced", "400", "800", "0", "0"),
+    ] {
+        let (status, _, offer) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{provider_id}/offers"),
+            Some(ADMIN),
+            Some(json!({
+                "model_alias": alias,
+                "currency": "USD",
+                "prompt_rate": offer_prompt,
+                "completion_rate": offer_completion,
+                "activate": true
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "offer {alias}: {status} {offer}"
+        );
+        let (status, _, retail) = json_call(
+            &app,
+            Method::POST,
+            "/api/v1/admin/pricing/standard-prices",
+            Some(ADMIN),
+            Some(json!({
+                "model_alias": alias,
+                "currency": "USD",
+                "schedule": {
+                    "kind": "text",
+                    "prompt_rate": sell_prompt,
+                    "completion_rate": sell_completion,
+                    "cached_prompt_rate": null,
+                    "cache_write_prompt_rate": null,
+                    "reasoning_completion_rate": null,
+                    "request_fee_nanos": "0",
+                    "minimum_charge_nanos": "0",
+                    "context_tiers": []
+                },
+                "expected_version": "0",
+                "idempotency_key": Uuid::new_v4(),
+                "reason": format!("USD retail price for {alias}")
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "retail {alias}: {status} {retail}"
+        );
+    }
+
+    // 4. Create a commercial route pool using candidate_tariff without its own retail price.
+    let (status, _, pool_res) = json_call(
+        &app,
+        Method::PUT,
+        "/api/v1/admin/routing",
+        Some(ADMIN),
+        Some(json!({
+            "alias": "slides/dropin-flash",
+            "organization_id": null,
+            "public_catalog": true,
+            "billing_mode": "candidate_tariff",
+            "enabled": true,
+            "expected_revision": 0,
+            "candidates": [{
+                "alias": "dropin/reasoning-ok",
+                "priority": 100,
+                "weight": 1,
+                "enabled": true
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pool_res}");
+
+    // 5. Callable-model truth on GET /v1/models and Admin /api/v1/models?include_uncallable=true.
+    let (status, _, v1_models) = json_call(
+        &app,
+        Method::GET,
+        "/v1/models",
+        Some(&workspace_key.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v1_models}");
+    let callable_ids: std::collections::BTreeSet<String> = v1_models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert_eq!(
+                entry["callable"], true,
+                "every /v1/models item must be callable: {entry}"
+            );
+            entry["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert!(
+        callable_ids.contains("dropin/reasoning-ok"),
+        "{callable_ids:?}"
+    );
+    assert!(
+        callable_ids.contains("dropin/non-reasoning"),
+        "{callable_ids:?}"
+    );
+    assert!(
+        callable_ids.contains("slides/dropin-flash"),
+        "{callable_ids:?}"
+    );
+    assert!(
+        !callable_ids.contains("legacy/cny-only"),
+        "cross-currency legacy model must NOT be advertised in /v1/models: {callable_ids:?}"
+    );
+    assert!(
+        !callable_ids.contains("dropin/zero-priced"),
+        "$0 customer price on paid route must NOT be advertised in /v1/models: {callable_ids:?}"
+    );
+
+    let (status, _, admin_models) = json_call(
+        &app,
+        Method::GET,
+        "/api/v1/models?include_uncallable=true",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{admin_models}");
+    let find_admin_model = |id: &str| {
+        admin_models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("expected {id} in admin models: {admin_models}"))
+    };
+    let zero_entry = find_admin_model("dropin/zero-priced");
+    assert_eq!(zero_entry["callable"], false, "{zero_entry}");
+    assert!(
+        zero_entry["readiness_issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("zero_price_on_paid_route")),
+        "expected zero_price_on_paid_route issue: {zero_entry}"
+    );
+    let legacy_entry = find_admin_model("legacy/cny-only");
+    assert_eq!(legacy_entry["callable"], false, "{legacy_entry}");
+    assert!(
+        legacy_entry["readiness_issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("selling_price_missing")),
+        "expected selling_price_missing on cross-currency legacy model: {legacy_entry}"
+    );
+
+    // Direct calls to uncallable models must fail cleanly with 503 and zero admin leakage.
+    for uncallable in ["legacy/cny-only", "dropin/zero-priced"] {
+        let (status, _, err_body) = json_call(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            Some(&workspace_key.token),
+            Some(json!({
+                "model": uncallable,
+                "messages": [{ "role": "user", "content": "Hello" }],
+                "max_tokens": 16
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{uncallable}: {err_body}"
+        );
+        assert!(
+            !err_body.to_string().contains("Admin"),
+            "customer inference error must never leak Admin copy: {err_body}"
+        );
+    }
+
+    // Commercial pool alias resolves candidate pricing and succeeds with 200 OK.
+    let (status, _, pool_reply) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "slides/dropin-flash",
+            "messages": [{ "role": "user", "content": "Pool ping" }],
+            "max_tokens": 32
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "candidate_tariff commercial pool must resolve candidate pricing and return 200: {pool_reply}"
+    );
+
+    // 6. Active credential cooldown removes models from /v1/models and reports credential_cooling_down.
+    sqlx::query(
+        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until) VALUES($1, now() + interval '5 minutes') \
+         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until",
+    )
+    .bind(conn_uuid)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, _, cooling_v1) = json_call(
+        &app,
+        Method::GET,
+        "/v1/models",
+        Some(&workspace_key.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cooling_v1}");
+    assert!(
+        cooling_v1["data"].as_array().unwrap().is_empty(),
+        "cooling-down routes must not appear as callable in /v1/models: {cooling_v1}"
+    );
+    let (status, _, cooling_admin) = json_call(
+        &app,
+        Method::GET,
+        "/api/v1/models?include_uncallable=true",
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cooling_admin}");
+    let cooling_entry = cooling_admin["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some("dropin/reasoning-ok"))
+        .cloned()
+        .unwrap();
+    assert_eq!(cooling_entry["callable"], false, "{cooling_entry}");
+    assert!(
+        cooling_entry["readiness_issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("credential_cooling_down")),
+        "expected credential_cooling_down issue: {cooling_entry}"
+    );
+
+    // Clear cooldown via admin API and verify immediate restoration.
+    let (status, _, clear_res) = json_call(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/cooldown"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{clear_res}");
+
+    // 7. OpenRouter / OpenAI drop-in Chat requests on reasoning-capable & non-reasoning routes.
+    seen_chat.lock().unwrap().clear();
+    let (status, _, res1) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "dropin/reasoning-ok",
+            "messages": [{ "role": "user", "content": "Drop-in zero budget" }],
+            "max_tokens": 32,
+            "max_completion_tokens": null,
+            "stream_options": null,
+            "reasoning": { "max_tokens": 0, "exclude": true },
+            "include_reasoning": false,
+            "top_k": 40,
+            "min_p": 0.05,
+            "repetition_penalty": 1.0,
+            "metadata": { "app": "decken" },
+            "provider": { "allow_fallbacks": true },
+            "transforms": ["middle-out"],
+            "route": "fallback",
+            "store": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{res1}");
+    {
+        let forwarded = seen_chat.lock().unwrap();
+        let last = forwarded.last().unwrap();
+        assert_eq!(
+            last["reasoning"],
+            json!({ "enabled": false, "exclude": true }),
+            "max_tokens: 0 must normalize to enabled: false: {last}"
+        );
+        assert!(
+            last.get("provider").is_none(),
+            "provider hint must be stripped: {last}"
+        );
+        assert!(
+            last.get("route").is_none(),
+            "route hint must be stripped: {last}"
+        );
+        assert!(
+            last.get("transforms").is_none(),
+            "non-OpenRouter transforms hint must be stripped: {last}"
+        );
+    }
+
+    // Explicitly non-reasoning route must strip benign disable hints and return 200 OK.
+    for payload in [
+        json!({ "reasoning": { "max_tokens": 0 } }),
+        json!({ "reasoning": { "enabled": false } }),
+        json!({ "reasoning_effort": "none" }),
+        json!({ "include_reasoning": false }),
+    ] {
+        let mut req = json!({
+            "model": "dropin/non-reasoning",
+            "messages": [{ "role": "user", "content": "Non-reasoning drop-in" }],
+            "max_tokens": 32
+        });
+        req.as_object_mut()
+            .unwrap()
+            .extend(payload.as_object().unwrap().clone());
+        let (status, _, res) = json_call(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            Some(&workspace_key.token),
+            Some(req),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "payload {payload}: {res}");
+        {
+            let forwarded = seen_chat.lock().unwrap();
+            let last = forwarded.last().unwrap();
+            assert!(
+                last.get("reasoning").is_none(),
+                "disable hint should be stripped: {last}"
+            );
+            assert!(
+                last.get("reasoning_effort").is_none(),
+                "disable hint should be stripped: {last}"
+            );
+            assert!(
+                last.get("include_reasoning").is_none(),
+                "disable hint should be stripped: {last}"
+            );
+        }
+    }
+
+    // 8. Responses API drop-in reasoning controls.
+    seen_responses.lock().unwrap().clear();
+    let (status, _, resp1) = json_call(
+        &app,
+        Method::POST,
+        "/v1/responses",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "dropin/reasoning-ok",
+            "input": "Responses zero budget",
+            "max_output_tokens": 32,
+            "reasoning": { "max_tokens": 0 }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp1}");
+    {
+        let forwarded = seen_responses.lock().unwrap();
+        let last = forwarded.last().unwrap();
+        assert_eq!(
+            last["reasoning"]["effort"],
+            json!("none"),
+            "Responses reasoning.max_tokens=0 must normalize to effort=none: {last}"
+        );
+    }
+
+    for payload in [
+        json!({ "reasoning": { "max_tokens": 0 } }),
+        json!({ "reasoning": { "enabled": false } }),
+        json!({ "reasoning_effort": "none" }),
+    ] {
+        let mut req = json!({
+            "model": "dropin/non-reasoning",
+            "input": "Responses non-reasoning disable",
+            "max_output_tokens": 32
+        });
+        req.as_object_mut()
+            .unwrap()
+            .extend(payload.as_object().unwrap().clone());
+        let (status, _, resp) = json_call(
+            &app,
+            Method::POST,
+            "/v1/responses",
+            Some(&workspace_key.token),
+            Some(req),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "Responses benign disable on non-reasoning route must not 501 ({payload}): {resp}"
+        );
+        {
+            let forwarded = seen_responses.lock().unwrap();
+            let last = forwarded.last().unwrap();
+            assert!(
+                last.get("reasoning").is_none(),
+                "Responses benign disable on non-reasoning route must be stripped: {last}"
+            );
+        }
+    }
 }

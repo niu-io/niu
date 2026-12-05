@@ -208,6 +208,7 @@ pub struct ValidatedResponsesRequest {
     pub has_tool_history: bool,
     pub has_structured_output: bool,
     pub has_reasoning: bool,
+    pub reasoning_disabled: bool,
     pub output_validator: ResponsesOutputValidator,
 }
 
@@ -233,6 +234,7 @@ pub(crate) fn validate(
         "parallel_tool_calls",
         "text",
         "reasoning",
+        "reasoning_effort",
         "truncation",
         "store",
     ];
@@ -543,23 +545,44 @@ pub(crate) fn validate(
         false
     };
 
-    let has_reasoning = if let Some(reasoning) = object.get("reasoning") {
+    if object.contains_key("reasoning") && object.contains_key("reasoning_effort") {
+        return Err(ApiError::invalid_request(
+            "Specify either reasoning or reasoning_effort, not both",
+        ));
+    }
+    if let Some(effort) = object.remove("reasoning_effort") {
+        if !matches!(
+            effort.as_str(),
+            Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")
+        ) {
+            return Err(ApiError::invalid_request(
+                "reasoning_effort must be 'none', 'minimal', 'low', 'medium', 'high', or 'xhigh'",
+            ));
+        }
+        object.insert("reasoning".into(), serde_json::json!({ "effort": effort }));
+    }
+
+    let (has_reasoning, reasoning_disabled) = if let Some(reasoning) = object.get_mut("reasoning") {
         let reasoning_obj = reasoning
-            .as_object()
+            .as_object_mut()
             .ok_or_else(|| ApiError::invalid_request("reasoning must be a JSON object"))?;
-        if reasoning_obj
-            .keys()
-            .any(|key| !["effort", "summary"].contains(&key.as_str()))
+        if reasoning_obj.is_empty()
+            || reasoning_obj.keys().any(|key| {
+                !["effort", "summary", "enabled", "max_tokens", "exclude"].contains(&key.as_str())
+            })
         {
             return Err(ApiError::invalid_request(
                 "Unsupported field in reasoning configuration",
             ));
         }
         if let Some(effort) = reasoning_obj.get("effort")
-            && !matches!(effort.as_str(), Some("minimal" | "low" | "medium" | "high"))
+            && !matches!(
+                effort.as_str(),
+                Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")
+            )
         {
             return Err(ApiError::invalid_request(
-                "reasoning.effort must be 'minimal', 'low', 'medium', or 'high'",
+                "reasoning.effort must be 'none', 'minimal', 'low', 'medium', 'high', or 'xhigh'",
             ));
         }
         if let Some(summary) = reasoning_obj.get("summary")
@@ -569,9 +592,53 @@ pub(crate) fn validate(
                 "reasoning.summary must be 'auto', 'concise', or 'detailed'",
             ));
         }
-        true
+        if let Some(enabled) = reasoning_obj.get("enabled")
+            && !enabled.is_boolean()
+        {
+            return Err(ApiError::invalid_request(
+                "reasoning.enabled must be a boolean",
+            ));
+        }
+        if let Some(exclude) = reasoning_obj.get("exclude")
+            && !exclude.is_boolean()
+        {
+            return Err(ApiError::invalid_request(
+                "reasoning.exclude must be a boolean",
+            ));
+        }
+        if let Some(max_tokens) = reasoning_obj.get("max_tokens")
+            && !max_tokens.as_i64().is_some_and(|v| v >= 0)
+        {
+            return Err(ApiError::invalid_request(
+                "reasoning.max_tokens must be a non-negative integer",
+            ));
+        }
+        let disabled = reasoning_obj.get("enabled") == Some(&Value::Bool(false))
+            || reasoning_obj.get("max_tokens").and_then(Value::as_i64) == Some(0)
+            || reasoning_obj.get("effort").and_then(Value::as_str) == Some("none");
+        if reasoning_obj.get("enabled") == Some(&Value::Bool(false))
+            && (reasoning_obj
+                .get("max_tokens")
+                .is_some_and(|v| v.as_i64() != Some(0))
+                || reasoning_obj
+                    .get("effort")
+                    .is_some_and(|v| v.as_str() != Some("none")))
+        {
+            return Err(ApiError::invalid_request(
+                "Conflicting reasoning configuration with enabled: false",
+            ));
+        }
+        // Normalize OpenRouter disable shapes (`enabled: false` / `max_tokens: 0`) to
+        // canonical OpenAI Responses `reasoning.effort = "none"`.
+        if disabled {
+            reasoning_obj.remove("enabled");
+            reasoning_obj.remove("max_tokens");
+            reasoning_obj.remove("exclude");
+            reasoning_obj.insert("effort".into(), Value::String("none".into()));
+        }
+        (true, disabled)
     } else {
-        false
+        (false, false)
     };
 
     let input = object
@@ -842,6 +909,7 @@ pub(crate) fn validate(
         has_tool_history,
         has_structured_output,
         has_reasoning,
+        reasoning_disabled,
         output_validator,
     })
 }

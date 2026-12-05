@@ -33,6 +33,7 @@ pub(in crate::web) struct ResponsesRequestBounds {
     has_tool_history: bool,
     has_structured_output: bool,
     has_reasoning: bool,
+    reasoning_disabled: bool,
     output_validator: crate::native_responses::ResponsesOutputValidator,
 }
 
@@ -249,10 +250,12 @@ pub(in crate::web) struct ResponsesRequestBounds {
 ///                   "effort": {
 ///                     "type": "string",
 ///                     "enum": [
+///                       "none",
 ///                       "minimal",
 ///                       "low",
 ///                       "medium",
-///                       "high"
+///                       "high",
+///                       "xhigh"
 ///                     ]
 ///                   },
 ///                   "summary": {
@@ -262,8 +265,29 @@ pub(in crate::web) struct ResponsesRequestBounds {
 ///                       "concise",
 ///                       "detailed"
 ///                     ]
+///                   },
+///                   "enabled": {
+///                     "type": "boolean"
+///                   },
+///                   "max_tokens": {
+///                     "type": "integer",
+///                     "minimum": 0
+///                   },
+///                   "exclude": {
+///                     "type": "boolean"
 ///                   }
 ///                 }
+///               },
+///               "reasoning_effort": {
+///                 "type": "string",
+///                 "enum": [
+///                   "none",
+///                   "minimal",
+///                   "low",
+///                   "medium",
+///                   "high",
+///                   "xhigh"
+///                 ]
 ///               },
 ///               "truncation": {
 ///                 "type": "string",
@@ -881,9 +905,15 @@ pub(super) async fn execute_responses_attempt(
             .iter()
             .any(|parameter| parameter == "reasoning" || parameter == "include_reasoning")
     {
-        return Err(ApiError::unsupported_message(
-            "Reasoning configuration is not supported by this model.",
-        ));
+        if bounds.reasoning_disabled {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("reasoning");
+            }
+        } else {
+            return Err(ApiError::unsupported_message(
+                "Reasoning configuration is not supported by this model.",
+            ));
+        }
     }
     if let Some(price) = &model.pricing
         && bounds.input_bytes > price.max_input_tokens as usize
@@ -955,6 +985,7 @@ pub(in crate::web) fn validate_responses_request(
         has_tool_history: validated.has_tool_history,
         has_structured_output: validated.has_structured_output,
         has_reasoning: validated.has_reasoning,
+        reasoning_disabled: validated.reasoning_disabled,
         output_validator: validated.output_validator,
     })
 }

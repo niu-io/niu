@@ -227,7 +227,9 @@ impl Store {
     }
 
     /// Model aliases with an active, currently qualified text Provider offer whose
-    /// underlying route is available for commercial dispatch.
+    /// Active, qualified Provider text offer aliases aligned with the configured
+    /// platform currency (when configured) whose underlying route is available
+    /// for commercial dispatch.
     pub async fn active_text_provider_offer_aliases(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, StoreError> {
@@ -237,7 +239,42 @@ impl Store {
              JOIN provider_offer_revisions r ON r.id = o.current_revision \
              WHERE r.rate_kind = 'text' \
                AND o.active \
-               AND niu_supplier_model_route_available(o.model_alias)",
+               AND niu_supplier_model_route_available(o.model_alias) \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+               )",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Active, qualified platform-currency Provider text offer aliases that carry
+    /// a real positive procurement rate (> 1 nanounit, ignoring 1-nanounit free-model
+    /// placeholders). Used by catalog readiness checks to match admission's
+    /// zero-price-on-paid-route safeguard.
+    pub async fn active_paid_text_provider_offer_aliases(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, StoreError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT o.model_alias \
+             FROM provider_offers o \
+             JOIN provider_offer_revisions r ON r.id = o.current_revision \
+             WHERE r.rate_kind = 'text' \
+               AND o.active \
+               AND niu_supplier_model_route_available(o.model_alias) \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+               ) \
+               AND ( \
+                 r.prompt_rate > 1 \
+                 OR r.completion_rate > 1 \
+                 OR COALESCE(r.cached_prompt_rate, 0) > 1 \
+                 OR COALESCE(r.reasoning_completion_rate, 0) > 1 \
+                 OR COALESCE(r.cache_write_prompt_rate, 0) > 1 \
+               )",
         )
         .fetch_all(&self.pool)
         .await?;
