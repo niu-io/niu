@@ -23,7 +23,34 @@ npm install --global https://github.com/niu-io/niu/releases/download/v0.4.4/niu-
 
 Use `niu-mcp` as the command in your agent's MCP configuration. It can start from your application's workspace. If the editor does not inherit your shell's PATH, replace the command with the absolute executable path returned by `command -v niu-mcp`; JSON configuration does not expand shell variables or `~`. Do not use a path relative to the Niu repository.
 
-## Hosted Niu
+## Connect once & switch environments live (recommended)
+
+Configure `niu-mcp` once without `--hosted`, `NIU_API_KEY`, or `NIU_BASE_URL`:
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "command": "niu-mcp",
+      "args": [],
+      "env": {
+        "NIU_LOG_PAYLOADS": "false"
+      }
+    }
+  }
+}
+```
+
+Then connect each Niu environment once through `/connect` (`niu-login` stores each environment as a separate `0600` profile under `~/.config/niu/profiles/<name>.json` so you never copy/paste API keys):
+
+```sh
+niu-login --origin https://niu.io --profile production
+niu-login --origin https://staging.example.com --profile staging
+```
+
+Switch environments live without restarting MCP either from the CLI (`niu-profile use staging` / `niu-profile use production`) or directly inside the agent via the `list_profiles` and `switch_profile` MCP tools. To pin one workspace's MCP config to a specific profile without storing keys, set `"NIU_PROFILE": "staging"` in `env`.
+
+## Hosted Niu (pinned static key)
 
 Create a workspace API key in the dashboard and pass it only in the agent's environment. The installed package's `--hosted` configuration pins `https://niu.io/v1`. Do not put customer keys in the package, a shared configuration file, or the deployment image.
 
@@ -77,7 +104,8 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 ### Environment options
 
 - `NIU_API_KEY` (optional when using `/connect` credentials; required otherwise): Workspace API key (or console session token when `NIU_KEY_ID` is also set). When omitted, `niu-mcp` reads the `0600` credential file from `NIU_CREDENTIAL_FILE` (default `~/.config/niu/credential.json`).
-- `NIU_CREDENTIAL_FILE` (optional): Path to an owner-only (`0600`) JSON credential file written by `/connect` or `niu-login` (default `~/.config/niu/credential.json`). Used when `NIU_API_KEY` is unset.
+- `NIU_CREDENTIAL_FILE` (optional): Path to an owner-only (`0600`) JSON credential file written by `/connect` or `niu-login` (default `~/.config/niu/credential.json`). Named profiles live beside it in `profiles/<name>.json`. Used when `NIU_API_KEY` is unset.
+- `NIU_PROFILE` (optional): Select a specific saved profile name (for example `production` or `staging`) for this MCP process without placing any API key in configuration files.
 - `NIU_BASE_URL` (required without `--hosted` and without a saved credential file): Gateway `/v1` base URL. When a credential file is loaded, `NIU_BASE_URL` may be omitted or must match `{origin}{base_path}/v1`.
 - `NIU_KEY_ID` (optional): Canonical workspace key UUID sent as `X-Niu-Key-Id`.
 - `NIU_CREDENTIAL_HEADER` (optional): `authorization` (default) or `x-niu-api-key`.
@@ -88,7 +116,9 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 
 ## Tools
 
-### Key introspection, model discovery & telemetry
+### Profiles, key introspection, model discovery & telemetry
+- `list_profiles` — Lists saved `niu-login` environment profiles (for example `production` and `staging`), their gateway origins, the active profile, and whether live switching is permitted. Never exposes tokens.
+- `switch_profile` — Switches the active Niu environment profile live in this MCP session without restarting or copying API keys. Respects `--hosted`, `NIU_BASE_URL`, and static `NIU_API_KEY` boundaries. Never exposes tokens.
 - `inspect_key` — Reads `GET /v1/key` for the key's label, `invocation_allowed` (whether inference calls are permitted; off by default for `/connect` agent credentials), `allowed_models` (fixed model checklist or wildcard), `management_capabilities` (`pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`), `expires_at_ms` (Unix milliseconds; null means no automatic expiration), `spending_limits` (including `remaining_nanos`), rate_limits (requests_per_minute, tokens_per_minute, max_concurrent_requests, active_requests), 60-second `usage_window` (requests, known_usage_requests, unknown_usage_requests, known_prompt_tokens, known_completion_tokens), and `allowed_cidrs`.
 - `list_models` — Reads `GET /v1/models` for accessible models and published `customer_pricing`, with optional `search` and `priced_only` filters.
 - `list_catalog_models` — Reads `GET /catalog/v1/models` for public catalog metadata and protocol `capabilities` (`chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`), with optional `search` and `capability` filters.
@@ -161,7 +191,34 @@ npm install --global https://github.com/niu-io/niu/releases/download/v0.4.4/niu-
 
 在智能体的 MCP 配置中将命令设置为 `niu-mcp`。它可以从你的应用程序工作区直接启动。如果编辑器未继承你终端 Shell 的 `PATH`，请将该命令替换为 `command -v niu-mcp` 返回的可执行文件绝对路径；JSON 配置文件不会展开 Shell 变量或 `~`。请勿使用相对于 Niu 代码仓库的相对路径。
 
-## 托管版 Niu
+## 一次授权，多环境免拷贝密钥热切换（推荐）
+
+只需在 MCP 配置中配一次 `niu-mcp`，不加 `--hosted`，也不写死 `NIU_API_KEY` 和 `NIU_BASE_URL`：
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "command": "niu-mcp",
+      "args": [],
+      "env": {
+        "NIU_LOG_PAYLOADS": "false"
+      }
+    }
+  }
+}
+```
+
+随后通过 `/connect` 对每个 Niu 环境各登录一次（`niu-login` 会将每个环境分别保存为 `~/.config/niu/profiles/<name>.json` 私有 `0600` 凭证，不再互相覆盖，也无需反复复制 API Key）：
+
+```sh
+niu-login --origin https://niu.io --profile production
+niu-login --origin https://staging.example.com --profile staging
+```
+
+之后无需重启 MCP，既可在终端执行 `niu-profile use staging` / `niu-profile use production` 切换，也可直接在智能体中调用 `list_profiles` / `switch_profile` MCP 工具实时切换。如需将某个工作区固定到特定环境而不写入密钥，在 `env` 中设置 `"NIU_PROFILE": "staging"` 即可。
+
+## 托管版 Niu（固定静态密钥）
 
 在控制台中创建一个工作空间 API 密钥，并仅通过智能体的环境变量传入。已安装软件包的 `--hosted` 配置会将网关地址固定为 `https://niu.io/v1`。请勿将客户密钥硬编码到软件包、共享配置文件或部署镜像中。
 
@@ -215,7 +272,8 @@ pnpm --dir sdks/mcp build
 ### 环境变量选项
 
 - `NIU_API_KEY`（使用 `/connect` 凭证文件时可选；否则必填）：工作空间 API 密钥（或当同时设置了 `NIU_KEY_ID` 时的控制台会话令牌）。省略时，`niu-mcp` 会从 `NIU_CREDENTIAL_FILE`（默认 `~/.config/niu/credential.json`）读取 `0600` 凭证文件。
-- `NIU_CREDENTIAL_FILE`（可选）：由 `/connect` 或 `niu-login` 写入的仅所有者可读（`0600`）JSON 凭证文件路径（默认 `~/.config/niu/credential.json`），在未设置 `NIU_API_KEY` 时生效。
+- `NIU_CREDENTIAL_FILE`（可选）：由 `/connect` 或 `niu-login` 写入的仅所有者可读（`0600`）JSON 凭证文件路径（默认 `~/.config/niu/credential.json`），命名环境 Profile 保存在同目录的 `profiles/<name>.json` 下，在未设置 `NIU_API_KEY` 时生效。
+- `NIU_PROFILE`（可选）：为当前 MCP 进程固定使用某个已保存的环境 Profile（如 `production` 或 `staging`），无需在配置文件中写入任何 API 密钥。
 - `NIU_BASE_URL`（未使用 `--hosted` 且未加载已保存凭证文件时必填）：网关 `/v1` 基础 URL。使用凭证文件时可省略，若设置则必须与 `{origin}{base_path}/v1` 一致。
 - `NIU_KEY_ID`（可选）：作为 `X-Niu-Key-Id` 发送的工作空间密钥标准 UUID。
 - `NIU_CREDENTIAL_HEADER`（可选）：`authorization`（默认）或 `x-niu-api-key`。
@@ -226,7 +284,9 @@ pnpm --dir sdks/mcp build
 
 ## 工具列表（Tools）
 
-### 密钥自省、模型发现与遥测
+### 环境 Profile、密钥自省、模型发现与遥测
+- `list_profiles` — 列出通过 `niu-login` 保存的 Niu 环境 Profile（如 `production`、`staging`）、对应网关源站、当前生效环境以及是否允许热切换；绝不返回密钥原文。
+- `switch_profile` — 在当前 MCP 会话中实时切换生效的 Niu 环境 Profile，无需重启 MCP 或拷贝 API 密钥；严格遵守 `--hosted`、`NIU_BASE_URL` 和静态 `NIU_API_KEY` 边界，绝不返回密钥原文。
 - `inspect_key` — 读取 `GET /v1/key`，获取密钥标签、`invocation_allowed`（是否允许发起模型推理；通过 `/connect` 签发的 Agent 凭证默认关闭）、`allowed_models`（固定勾选的模型白名单或通配符）、`management_capabilities`（委托管理权限：`pools:read`、`pools:write`、`evaluations:read`、`evaluations:write`、`events:read`、`events:write`）、`expires_at_ms`（Unix 毫秒时间戳；`null` 表示不会自动过期）、`spending_limits`（消费限额，含 `remaining_nanos` 剩余额度）、`rate_limits`（速率限制：`requests_per_minute`、`tokens_per_minute`、`max_concurrent_requests`、`active_requests`）、60 秒 `usage_window`（用量窗口：`requests`、`known_usage_requests`、`unknown_usage_requests`、`known_prompt_tokens`、`known_completion_tokens`）以及 `allowed_cidrs`。
 - `list_models` — 读取 `GET /v1/models`，获取当前可访问的模型及已发布的 `customer_pricing`（客户定价），支持可选的 `search` 和 `priced_only` 过滤条件。
 - `list_catalog_models` — 读取 `GET /catalog/v1/models`，获取公开模型目录元数据与协议 `capabilities`（`chat_completions`、`streaming`、`embeddings`、`messages`、`messages_streaming`、`generate_content`、`responses`），支持可选的 `search` 和 `capability` 过滤条件。

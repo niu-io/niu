@@ -1,4 +1,5 @@
 import { gatewayOriginBase, type CredentialHeaderMode } from "./config.js";
+import type { ProfileManager } from "./profiles.js";
 
 export type GatewayHeaders = {
   get(name: string): string | null;
@@ -30,6 +31,7 @@ export type GatewayClient = {
   sleep?: (ms: number) => Promise<void>;
   prepareSigningSecret?: (baseURL: string, credential: string, subscription: string) => Promise<(secret: string) => Promise<string>>;
   writeBinaryFile?: (path: string, bytes: Uint8Array) => Promise<string>;
+  profileManager?: ProfileManager;
 };
 
 export type GatewayMeta = {

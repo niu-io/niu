@@ -81,7 +81,7 @@ function initialize(params: unknown): unknown {
     },
     serverInfo: { name: "niu", version: MCP_SERVER_VERSION },
     instructions:
-      "Use inspect_key, list_models, and list_catalog_models to inspect workspace permissions, model capabilities, and customer pricing. Call create_chat_completion, compare_models, create_response, create_message, generate_content, or create_embeddings with an explicit model id. Use get_generation with attempt_id to inspect token breakdowns, latency phases, and customer charges. Use list_video_models, estimate_video, create_video_job, wait_for_video_job, and download_video_result for video workflows. Each model call is a billed Niu request; the server never chooses or substitutes a model.",
+      "Use list_profiles and switch_profile to inspect or switch saved Niu environments (such as production and staging) without restarting MCP or copying API keys. Use inspect_key, list_models, and list_catalog_models to inspect workspace permissions, model capabilities, and customer pricing. Call create_chat_completion, compare_models, create_response, create_message, generate_content, or create_embeddings with an explicit model id. Use get_generation with attempt_id to inspect token breakdowns, latency phases, and customer charges. Use list_video_models, estimate_video, create_video_job, wait_for_video_job, and download_video_result for video workflows. Each model call is a billed Niu request; the server never chooses or substitutes a model.",
   };
 }
 
