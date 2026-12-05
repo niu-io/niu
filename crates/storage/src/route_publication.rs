@@ -155,13 +155,22 @@ impl Store {
         // before default-allow Chat capability semantics (niu-lb2h). Runs once
         // inside the published routing-registry transaction so future explicit
         // operator disable overrides are never overwritten on restart.
-        let backfill_inserted: Option<String> = sqlx::query_scalar(
-            "INSERT INTO registry_capability_backfills(name) \
-             VALUES('openai_chat_default_capabilities_v1') \
-             ON CONFLICT (name) DO NOTHING RETURNING name",
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
+        // Guard against rolling upgrades where migration 0457 has not applied yet.
+        let has_backfills_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('registry_capability_backfills')::text")
+                .fetch_one(&mut *tx)
+                .await?;
+        let backfill_inserted: Option<String> = if has_backfills_table.is_some() {
+            sqlx::query_scalar(
+                "INSERT INTO registry_capability_backfills(name) \
+                 VALUES('openai_chat_default_capabilities_v1') \
+                 ON CONFLICT (name) DO NOTHING RETURNING name",
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
         if backfill_inserted.is_some() {
             let candidates: Vec<(String, String, Value)> = sqlx::query_as(
                 "SELECT vm.alias, vm.upstream_model, vm.capabilities \

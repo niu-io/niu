@@ -307,8 +307,8 @@ async fn api_key_secrets_are_encrypted_audited_scoped_rewrappable_and_purged(poo
 /// niu-nnkd.5 & niu-nnkd.19:
 /// 1. Under default capture settings (DefaultOn), >1 MiB multimodal base64
 ///    image/PDF payloads on /v1/responses, /v1/messages, and /v1beta/models/*
-///    pass request_payloads::capture without HTTP 413 (while >1 MiB on
-///    /v1/chat/completions still returns 413).
+///    pass request_payloads::capture without HTTP 413 (including >1 MiB on
+///    /v1/chat/completions per niu-e8z1.6).
 /// 2. /v1/responses with `"store": false` persists ZERO request_payloads rows,
 ///    while omitting `"store"` persists a payload row under DefaultOn.
 #[sqlx::test(migrator = "niu_storage::MIGRATOR")]
@@ -534,20 +534,25 @@ async fn multimodal_capture_allows_1_to_8_mib_and_responses_honors_store_false(p
     );
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // 1d. /v1/chat/completions STILL enforces the 1 MiB limit with HTTP 413.
-    let chat_oversized = json!({
+    // 1d. /v1/chat/completions also passes >1 MiB bodies through capture without HTTP 413
+    //     so multimodal vision and 1M-context prompts succeed (niu-e8z1.6).
+    let chat_large = json!({
         "model": "fast",
         "messages": [{"role": "user", "content": b64}]
     });
-    let (status, _, _) = json_call(
+    let (status, _, chat_body) = json_call(
         &app,
         Method::POST,
         "/v1/chat/completions",
         Some(&key.token),
-        Some(chat_oversized),
+        Some(chat_large),
     )
     .await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_ne!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "logging capture must not 413-reject >1 MiB /v1/chat/completions: {chat_body}"
+    );
 
     // 2. niu-nnkd.19: /v1/responses with `"store": false` persists ZERO request_payloads rows.
     let (status, headers, body) = json_call(

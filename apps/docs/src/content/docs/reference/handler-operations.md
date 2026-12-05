@@ -42742,6 +42742,20 @@ Content type: `application/json`.
             "type": "string",
             "const": "niu"
           },
+          "callable": {
+            "type": "boolean"
+          },
+          "context_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1
+          },
           "customer_pricing": {
             "anyOf": [
               {

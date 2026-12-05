@@ -234,9 +234,18 @@ pub async fn capture(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    let honors_store_false = matches!(path, "/v1/chat/completions" | "/v1/responses");
-    let multimodal =
-        matches!(path, "/v1/responses" | "/v1/messages") || path.starts_with("/v1beta/models/");
+    let honors_store_false = matches!(
+        path,
+        "/v1/chat/completions" | "/v1/responses" | "/v1/images/generations"
+    );
+    let pass_through_above_capture_limit = matches!(
+        path,
+        "/v1/chat/completions"
+            | "/v1/responses"
+            | "/v1/messages"
+            | "/v1/embeddings"
+            | "/v1/images/generations"
+    ) || path.starts_with("/v1beta/models/");
     let saved_video_submit = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
@@ -244,12 +253,7 @@ pub async fn capture(
             route.as_str() == "/api/v1/workspaces/{workspace}/video/intents/{intent}/submit"
         });
     let video = path == "/v1/video/jobs" || saved_video_submit;
-    let inference = video
-        || matches!(
-            path,
-            "/v1/chat/completions" | "/v1/responses" | "/v1/messages" | "/v1/embeddings"
-        )
-        || path.starts_with("/v1beta/models/");
+    let inference = video || pass_through_above_capture_limit;
     if !inference || request.method() != axum::http::Method::POST {
         return next.run(request).await;
     }
@@ -267,10 +271,11 @@ pub async fn capture(
         let bytes = match read_body_prefix(body, LIMIT).await {
             Ok(ReadPrefix::Complete(bytes)) => bytes,
             Ok(ReadPrefix::Exceeded { prefix, rest }) => {
-                if multimodal {
-                    // Multimodal routes permit up to 8 MiB for base64 images/PDFs.
-                    // Skip payload capture above the 1 MiB capture cap and forward
-                    // the original stream intact so the route's own body limit applies.
+                if pass_through_above_capture_limit {
+                    // Optional payload capture must never reject valid multimodal or
+                    // long-context inference requests with HTTP 413. Skip capture above
+                    // the 1 MiB buffer and forward the stream intact so the route's own
+                    // transport body limit (e.g. 20 MiB) applies.
                     let reassembled =
                         futures_util::stream::iter(prefix.into_iter().map(Ok::<_, axum::Error>))
                             .chain(rest.into_data_stream());

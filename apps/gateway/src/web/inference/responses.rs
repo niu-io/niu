@@ -916,11 +916,13 @@ pub(super) async fn execute_responses_attempt(
         }
     }
     if let Some(price) = &model.pricing
-        && bounds.input_bytes > price.max_input_tokens as usize
+        && bounds.input_bytes.div_ceil(2) > price.max_input_tokens as usize
     {
-        return Err(ApiError::invalid_request(
-            "Responses input exceeds the priced route's conservative UTF-8 byte bound",
-        ));
+        return Err(ApiError::invalid_request_owned(format!(
+            "Estimated Responses input ({} tokens) exceeds the route's max_input_tokens limit ({})",
+            bounds.input_bytes.div_ceil(2),
+            price.max_input_tokens
+        )));
     }
     let api_key = resolved.api_key;
     let task_id = request_task_id(headers)?;

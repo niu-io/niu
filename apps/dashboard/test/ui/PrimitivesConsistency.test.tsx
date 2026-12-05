@@ -753,3 +753,16 @@ it('keeps every standalone auth/consent page on the unified .dashboard-login sin
   const checkbox = readFileSync(resolve('app/components/ui/checkbox.tsx'), 'utf8');
   expect(checkbox).toContain('disabled:data-[state=checked]:opacity-75');
 });
+
+it('keeps forms and text inputs out of Alert banners across the dashboard', () => {
+  const offenders: string[] = [];
+  for (const file of collectTsxFiles(resolve('app'))) {
+    const source = readFileSync(file, 'utf8');
+    for (const match of source.matchAll(/<Alert\b[^>]*>[\s\S]*?<\/Alert>/g)) {
+      if (/<(form|Input|Textarea)\b/.test(match[0])) {
+        offenders.push(relative(resolve('app'), file));
+      }
+    }
+  }
+  expect(offenders).toEqual([]);
+});

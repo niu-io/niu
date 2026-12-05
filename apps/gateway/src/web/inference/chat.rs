@@ -5,7 +5,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use litellm_core::chat_completions::{
     chat_completions, chat_completions_decline_reason, types::ChatCompletionsRequest,
@@ -1318,34 +1318,27 @@ async fn complete_openai_compatible(
         state.failures.fetch_add(1, Ordering::Relaxed);
         ApiError::upstream_invalid_response()
     })?;
-    if !value.get("choices").is_some_and(Value::is_array)
-        || !valid_chat_completion_features_with_validator(
-            &value,
-            &body,
-            route_requirements.schema_validator.as_ref(),
-        )
+    if !value
+        .get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| !choices.is_empty())
     {
         state.failures.fetch_add(1, Ordering::Relaxed);
-        // Delivery validation and upstream execution are separate facts. A
-        // terminal completion with valid usage remains accounting evidence
-        // even when its content cannot satisfy the client's output contract.
-        if terminal_chat_envelope(&value)
-            && let Some(usage) = reported_chat_usage(&value)
-        {
-            usage_attempt.report(&value["usage"]);
-            return Ok(ProviderResponse {
-                finish_reasons: niu_storage::RequestChoiceFinish::from_chat_response(&value),
-                token_categories: niu_storage::RequestTokenCategories::from_openai_usage(
-                    &value["usage"],
-                    usage,
-                ),
-                response: ApiError::upstream_invalid_response().into_response(),
-                completed: true,
-                usage: Some(usage),
-                provider_model: provider_reported_model(&value),
-            });
-        }
         return Err(ApiError::upstream_invalid_response());
+    }
+    // Never confiscate a real billed upstream completion with HTTP 502 if a model
+    // returned tool_calls with finish_reason="stop", markdown-fenced JSON, or a minor
+    // schema mismatch. Return the completion faithfully and attach a diagnostic header.
+    let output_format_mismatch = !valid_chat_completion_features_with_validator(
+        &value,
+        &body,
+        route_requirements.schema_validator.as_ref(),
+    );
+    if output_format_mismatch {
+        tracing::debug!(
+            model = public_model,
+            "Upstream Chat completion diverged from strict requested format/tool validator; returning completion faithfully to caller"
+        );
     }
     let provider_model = provider_reported_model(&value);
     if let Some(object) = value.as_object_mut() {
@@ -1360,12 +1353,21 @@ async fn complete_openai_compatible(
         usage_attempt.report(&value["usage"]);
     }
     crate::customer_response::sanitize(&mut value);
+    let finish_reasons = niu_storage::RequestChoiceFinish::from_chat_response(&value);
+    let token_categories = usage.and_then(|totals| {
+        niu_storage::RequestTokenCategories::from_openai_usage(&value["usage"], totals)
+    });
+    let mut http_response = buffered_json_response(value);
+    if output_format_mismatch {
+        http_response.headers_mut().insert(
+            "x-niu-output-warning",
+            axum::http::HeaderValue::from_static("format_mismatch"),
+        );
+    }
     Ok(ProviderResponse {
-        finish_reasons: niu_storage::RequestChoiceFinish::from_chat_response(&value),
-        token_categories: usage.and_then(|totals| {
-            niu_storage::RequestTokenCategories::from_openai_usage(&value["usage"], totals)
-        }),
-        response: buffered_json_response(value),
+        finish_reasons,
+        token_categories,
+        response: http_response,
         completed: true,
         usage,
         provider_model,
@@ -1375,14 +1377,8 @@ async fn complete_openai_compatible(
 pub(super) fn reported_chat_usage(value: &Value) -> Option<(u64, u64)> {
     let prompt = value.pointer("/usage/prompt_tokens")?.as_u64()?;
     let completion = value.pointer("/usage/completion_tokens")?.as_u64()?;
-    let total = prompt.checked_add(completion)?;
+    prompt.checked_add(completion)?;
     if prompt > i64::MAX as u64 || completion > i64::MAX as u64 {
-        return None;
-    }
-    if value
-        .pointer("/usage/total_tokens")
-        .is_some_and(|reported| reported.as_u64() != Some(total))
-    {
         return None;
     }
     Some((prompt, completion))
@@ -1465,6 +1461,7 @@ fn validate_generation_parameters(body: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[cfg(test)]
 fn terminal_chat_envelope(value: &Value) -> bool {
     value.get("error").is_none()
         && value
@@ -1787,53 +1784,56 @@ fn chat_route_requirements(body: &Value, stream: bool) -> Result<ChatRouteRequir
         .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
 
     let tool_names = if let Some(tools) = object.get("tools").filter(|v| !v.is_null()) {
-        let Some(tools) = tools
-            .as_array()
-            .filter(|tools| !tools.is_empty() && tools.len() <= 128)
-        else {
+        let Some(tools) = tools.as_array().filter(|tools| tools.len() <= 128) else {
             return Err(ApiError::invalid_request(
-                "tools must contain between 1 and 128 function definitions",
+                "Invalid field 'tools': must be an array of at most 128 function definitions",
             ));
         };
-        let mut names = std::collections::HashSet::with_capacity(tools.len());
-        for tool in tools {
-            let function = tool
-                .get("function")
-                .filter(|_| tool.get("type").and_then(Value::as_str) == Some("function"))
-                .ok_or_else(|| ApiError::invalid_request("Each tool must be a function tool"))?;
-            let name = function
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|name| {
-                    !name.is_empty()
-                        && name.len() <= 64
-                        && name
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-                })
-                .ok_or_else(|| {
-                    ApiError::invalid_request("Each function tool needs a valid name")
-                })?;
-            if !names.insert(name) {
-                return Err(ApiError::invalid_request(
-                    "Function tool names must be unique",
-                ));
+        if tools.is_empty() {
+            None
+        } else {
+            let mut names = std::collections::HashSet::with_capacity(tools.len());
+            for tool in tools {
+                let function = tool
+                    .get("function")
+                    .filter(|_| tool.get("type").and_then(Value::as_str) == Some("function"))
+                    .ok_or_else(|| {
+                        ApiError::invalid_request("Each tool must be a function tool")
+                    })?;
+                let name = function
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.len() <= 128
+                            && name
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
+                    })
+                    .ok_or_else(|| {
+                        ApiError::invalid_request("Each function tool needs a valid name")
+                    })?;
+                if !names.insert(name) {
+                    return Err(ApiError::invalid_request(
+                        "Function tool names must be unique",
+                    ));
+                }
+                if let Some(parameters) = function.get("parameters")
+                    && !parameters.is_object()
+                {
+                    return Err(ApiError::invalid_request(
+                        "Function tool parameters must be a JSON Schema object",
+                    ));
+                }
+                if function
+                    .get("strict")
+                    .is_some_and(|strict| !strict.is_boolean())
+                {
+                    return Err(ApiError::invalid_request("Tool strict must be a boolean"));
+                }
             }
-            if let Some(parameters) = function.get("parameters")
-                && !parameters.is_object()
-            {
-                return Err(ApiError::invalid_request(
-                    "Function tool parameters must be a JSON Schema object",
-                ));
-            }
-            if function
-                .get("strict")
-                .is_some_and(|strict| !strict.is_boolean())
-            {
-                return Err(ApiError::invalid_request("Tool strict must be a boolean"));
-            }
+            Some(names)
         }
-        Some(names)
     } else {
         None
     };
@@ -2116,11 +2116,14 @@ mod native_effort_tests {
             "usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}});
         assert!(terminal_chat_envelope(&response));
         assert_eq!(reported_chat_usage(&response), Some((11, 3)));
+        // Non-matching total_tokens (e.g. providers counting reasoning/cache tokens differently)
+        // still yields valid prompt/completion usage instead of breaking billing.
+        response["usage"] = json!({"prompt_tokens":11,"completion_tokens":3,"total_tokens":99});
+        assert_eq!(reported_chat_usage(&response), Some((11, 3)));
         for invalid in [
             json!({"prompt_tokens":11}),
             json!({"prompt_tokens":-1,"completion_tokens":3}),
             json!({"prompt_tokens":11,"completion_tokens":1.5}),
-            json!({"prompt_tokens":11,"completion_tokens":3,"total_tokens":99}),
             json!({"prompt_tokens":u64::MAX,"completion_tokens":1}),
         ] {
             response["usage"] = invalid;

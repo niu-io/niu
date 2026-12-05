@@ -454,10 +454,11 @@ function parseListCatalogModelsArgs(raw: unknown): { search?: string; capability
       "generate_content",
       "generate_content_streaming",
       "responses",
+      "image_generation",
     ].includes(capability)
   ) {
     throw new Error(
-      "capability must be one of chat_completions, streaming, embeddings, messages, messages_streaming, generate_content, generate_content_streaming, responses",
+      "capability must be one of chat_completions, streaming, embeddings, messages, messages_streaming, generate_content, generate_content_streaming, responses, image_generation",
     );
   }
   return { search, capability };

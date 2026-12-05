@@ -177,8 +177,83 @@ fn classify_upstream_rejection(
     }
 }
 
-/// Read only a bounded error envelope and classify a known regional or allowlisted refusal.
-/// Never expose the upstream message, metadata, URLs or credentials.
+/// Extract a bounded, credential- and URL-free upstream diagnostic error message
+/// for customer-actionable 4xx/429 rejections (e.g., invalid image dimensions,
+/// context length exceeded, content safety refusal, invalid JSON schema).
+/// Never exposes upstream credentials, supplier billing/account state, or URLs.
+pub(super) fn sanitize_upstream_error_message(
+    status: axum::http::StatusCode,
+    body: &[u8],
+) -> Option<String> {
+    // Never reflect provider account/auth/rate-limit internal messages on 401/402/403/429
+    // (supplier credential & quota boundary; 429 carries Retry-After cleanly instead).
+    if matches!(status.as_u16(), 401..=403 | 429) {
+        return None;
+    }
+    let parsed = serde_json::from_slice::<Value>(body).ok()?;
+    let raw = parsed
+        .pointer("/error/message")
+        .or_else(|| parsed.get("message"))
+        .or_else(|| parsed.get("detail"))
+        .and_then(Value::as_str)?;
+    let collapsed: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let lower = collapsed.to_ascii_lowercase();
+    for forbidden in [
+        "api key",
+        "api_key",
+        "apikey",
+        "authorization",
+        "bearer ",
+        "credit balance",
+        "insufficient credits",
+        "insufficient funds",
+        "billing",
+        "openrouter",
+        "qiniu",
+        "babelark",
+        "fastrouter",
+        "deepseek.com",
+        "private-upstream",
+        "stack trace",
+        "traceback",
+        "sk-",
+        "niu_",
+        "aiza",
+        "akia",
+    ] {
+        if lower.contains(forbidden) {
+            return None;
+        }
+    }
+    // Strip any URL tokens cleanly so internal upstream links never leak.
+    let scrubbed = collapsed
+        .split(' ')
+        .filter(|token| {
+            let t = token.to_ascii_lowercase();
+            !(t.starts_with("http://") || t.starts_with("https://") || t.contains("://"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = scrubbed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(400).collect();
+    Some(bounded)
+}
+
+/// Read only a bounded error envelope and classify a known regional or allowlisted refusal,
+/// preserving sanitized customer-actionable 4xx/429 diagnostic messages without exposing
+/// credentials, supplier account info, or URLs.
 pub(super) async fn provider_rejection(response: reqwest::Response) -> ApiError {
     provider_rejection_for_base(response, None).await
 }
@@ -210,14 +285,26 @@ pub(super) async fn provider_rejection_for_base(
         );
         return ApiError::upstream_status(status, true);
     }
-    if let Some((kind, message)) = classify_upstream_rejection(status, &body) {
+    let sanitized_detail = sanitize_upstream_error_message(status, &body);
+    if let Some((kind, fallback_message)) = classify_upstream_rejection(status, &body) {
         tracing::warn!(
             upstream_status = status.as_u16(),
             classified_kind = kind,
             retry_after_seconds = ?retry_after,
             "Provider rejected inference request"
         );
-        return ApiError::upstream_classified(status, kind, message, retry_after);
+        let effective_message: std::borrow::Cow<'static, str> = match sanitized_detail {
+            Some(detail) if matches!(status.as_u16(), 400 | 404 | 413 | 422 | 429) => {
+                std::borrow::Cow::Owned(detail)
+            }
+            _ => std::borrow::Cow::Borrowed(fallback_message),
+        };
+        let effective_retry = if status.as_u16() == 429 {
+            retry_after.or(Some(5))
+        } else {
+            retry_after
+        };
+        return ApiError::upstream_classified(status, kind, effective_message, effective_retry);
     }
     tracing::warn!(
         upstream_status = status.as_u16(),
@@ -225,7 +312,13 @@ pub(super) async fn provider_rejection_for_base(
         retry_after_seconds = ?retry_after,
         "Provider rejected inference request"
     );
-    ApiError::upstream_status(status, false).with_retry_after(retry_after)
+    let mut err = ApiError::upstream_status(status, false).with_retry_after(retry_after);
+    if let Some(detail) = sanitized_detail
+        && matches!(status.as_u16(), 400 | 404 | 413 | 422)
+    {
+        err = err.with_message(detail);
+    }
+    err
 }
 
 pub(super) async fn provider_json(mut response: reqwest::Response) -> Result<Value, ApiError> {

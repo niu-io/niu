@@ -356,8 +356,14 @@ async fn responses_protocol_tools_streaming_structured_reasoning_and_vision(pool
             .to_vec(),
     )
     .unwrap();
-    assert!(!bad_sse.contains("response.completed"));
-    assert!(bad_sse.contains("upstream_invalid_response"));
+    assert!(
+        bad_sse.contains("response.completed"),
+        "completed billed streams must forward terminal frame faithfully instead of injecting 502: {bad_sse}"
+    );
+    assert!(
+        !bad_sse.contains("upstream_invalid_response"),
+        "must not inject fake 502 error chunk after billed stream completion: {bad_sse}"
+    );
     let gen_bad = poll_generation(&app, &key.token, attempt_bad, |g| {
         g["execution"] == "confirmed_completed"
     })
