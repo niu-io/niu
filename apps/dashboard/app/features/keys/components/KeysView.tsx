@@ -123,7 +123,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   const [dialog, setDialog] = useState<KeyDialog>(null);
   const [name, setName] = useState('');
   const [copyError, setCopyError] = useState('');
-  const [ttl, setTtl] = useState<number|null>(expiryOptions[1].seconds);
+  const [ttl, setTtl] = useState<number|null>(null);
   const [allowedModels, setAllowedModels] = useState<string[]>(['*']);
   const [showAdvancedPolicies, setShowAdvancedPolicies] = useState(false);
   const {currency:spendingCurrency} = usePlatformCurrency();
@@ -334,7 +334,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
 
   function openCreate() {
     setName('');
-    setTtl(expiryOptions[1].seconds);
+    setTtl(null);
     setAllowedModels(['*']);
     setShowAdvancedPolicies(false);
     setSpendingAmount('');
@@ -671,7 +671,14 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
         <div className="key-once-notice"><Check size={17} /><span>{uiT("API key ready. You can also reveal and copy it anytime from the keys list.")}</span></div>
         <div className="key-copy-row"><Label htmlFor="issued-api-key">{uiT("API key")}</Label><div><Input id="issued-api-key" value={issued.token} readOnly type="text" /><Button type="button" variant="outline" onClick={() => void copy('key', issued.token)}><Clipboard size={15} />{copied === 'key' ? uiT("Copied") : uiT("Copy key")}</Button></div></div>
         <div className="key-copy-row"><Label htmlFor="issued-base-url">{uiT("Base URL")}</Label><div><Input id="issued-base-url" value={baseUrl()} readOnly /><Button type="button" variant="outline" onClick={() => void copy('url', baseUrl())}><Clipboard size={15} />{copied === 'url' ? uiT("Copied") : uiT("Copy URL")}</Button></div></div>
-        {invocationAllowed ? videoExample ? <div className="key-example key-example-prerequisite" role="status"><div><strong>{uiT("Request example unavailable")}</strong></div><p>{uiT("Video requests require the model’s current generation schema. Open Video to choose supported inputs and settings.")}</p></div> : <ConnectQuickStart apiKey={issued.token} baseUrl={baseUrl()} model={firstCallableModel} /> : <p role="status">{!invocationAllowed ? uiT("This key is for management only and cannot invoke models.") : uiT("Model invocation permission is unavailable for this key.")}</p>}
+        {invocationAllowed ? (
+          <ConnectQuickStart
+            apiKey={issued.token}
+            baseUrl={baseUrl()}
+            model={firstCallableModel}
+            kind={videoExample ? 'video' : 'chat'}
+          />
+        ) : <p role="status">{uiT("This key is for management only and cannot invoke models.")}</p>}
         {dialogError && <p role="alert" className="error-text">{uiT(dialogError)}</p>}
         <footer className="niu-modal-actions">{invocationAllowed && <Button asChild><Link to={(() => {if (!generationReturn.current) return `/generations?${new URLSearchParams({new: videoExample?'video':'1', workspace: decodeURIComponent(root.split('/').pop() ?? 'default'), key: issued.key?.slug || issued.id})}`; const target = new URL(generationReturn.current, window.location.origin); target.searchParams.set('key', issued.key?.slug || issued.id); return target.pathname + target.search + target.hash;})()} onClick={() => setDialog(null)}>{generationReturn.current ? uiT("Return to chat") : videoExample?uiT("Use in Video"):uiT("Open Generations", "试用")}</Link></Button>}<Button variant={invocationAllowed ? "outline" : "default"} onClick={() => setDialog(null)}>{uiT("Done")}</Button></footer>
       </div>}

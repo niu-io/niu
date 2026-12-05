@@ -15,6 +15,7 @@ import VideoArchivedSessions from '@/features/generations/VideoArchivedSessions'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { SidebarMenuAction, useSidebar } from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { Table as ShadcnTable, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -23,7 +24,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from '
 import { useNewChatAction } from '../useNewChatAction';
 import { useDraftNavigation } from '../useDraftNavigation';
 import { useChatDraft, prefetchChatDraft, clearPrefetchedChatDraft, type ChatDraft, type ChatDraftSnapshot } from '../useChatDraft';
-import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconPlus as Plus, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
+import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconPlus as Plus, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
 import PlaygroundModelPickerDialog from './PlaygroundModelPickerDialog';
 import GenerationKeyPicker from '@/features/generations/GenerationKeyPicker';
 import { QuickKeyDialog, useQuickKeyProvisioner } from '@/features/generations/QuickKeyDialog';
@@ -53,7 +54,8 @@ import { branchMessages, userMessage, type ConversationMessage } from '../conver
 
 type Scope = { organizationId: string; workspaceId: string; workspaceName?: string };
 type Usage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-type ChatResponse = { choices?: Array<{ message?: { content?: unknown }; delta?: { content?: unknown }; finish_reason?: unknown }>; usage?: Usage };
+type ChatPart = { content?: unknown; reasoning?: unknown; reasoning_content?: unknown };
+type ChatResponse = { choices?: Array<{ message?: ChatPart; delta?: ChatPart; finish_reason?: unknown }>; usage?: Usage };
 type RequestLedgerEntry = {
   attempt_id: string;
   reference?: string;
@@ -65,6 +67,7 @@ type ComparisonResult = {
   httpStatus?: number;
   model: string;
   content: string;
+  reasoning?: string;
   elapsedMs: number;
   promptTokens: number | null;
   completionTokens: number | null;
@@ -155,12 +158,41 @@ async function responseData<T>(response: Response): Promise<T> {
   return (payload && 'data' in payload ? payload.data : payload) as T;
 }
 
+const defaultTemperature = 0.7;
+
+function ReasoningPanel({ reasoning, thinking }: { reasoning: string; thinking: boolean }) {
+  const { t: uiT } = useUILocale();
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? thinking;
+  return (
+    <Collapsible open={open} onOpenChange={setManualOpen} className="playground-reasoning">
+      <CollapsibleTrigger asChild>
+        <Button type="button" variant="ghost" size="sm" className="playground-reasoning-trigger">
+          <Brain size={14} aria-hidden="true" />
+          <span>{thinking ? uiT('Thinking…', '思考中…') : uiT('Thinking', '思考过程')}</span>
+          <ChevronDown size={14} className={open ? 'rotate-180 transition-transform' : 'transition-transform'} aria-hidden="true" />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="playground-reasoning-content">
+        <div className="playground-reasoning-body">{reasoning}</div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function responseText(value: unknown) {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
     return value.map(part => part && typeof part === 'object' && 'text' in part && typeof part.text === 'string' ? part.text : '').filter(Boolean).join('\n');
   }
   return value == null ? '' : JSON.stringify(value, null, 2);
+}
+
+function reasoningText(source?: ChatPart | null) {
+  if (!source) return '';
+  const raw = source.reasoning_content ?? source.reasoning;
+  if (raw == null) return '';
+  return responseText(raw);
 }
 
 function tokenCount(value: unknown) {
@@ -178,7 +210,7 @@ async function runModel(
   apiKey: string,
   messages: ConversationMessage[],
   maxTokens: number,
-  temperature: number,
+  temperature: number | undefined,
   signal: AbortSignal,
   onUpdate: (result: ComparisonResult) => void,
   endpoint = '/v1/chat/completions',
@@ -188,6 +220,7 @@ async function runModel(
   const startedAt = performance.now();
   let attemptId: string | null = null;
   let content = '';
+  let reasoning = '';
   let finishReason: string | null = null;
   let promptTokens: number | null = null;
   let completionTokens: number | null = null;
@@ -195,6 +228,7 @@ async function runModel(
   const result = (phase: ComparisonResult['phase'], error: string | null = null): ComparisonResult => ({
     model,
     content,
+    ...(reasoning ? { reasoning } : {}),
     elapsedMs: Math.round(performance.now() - startedAt),
     promptTokens,
     completionTokens,
@@ -215,6 +249,16 @@ async function runModel(
   }
 
   try {
+    const requestBody: Record<string, unknown> = {
+      model,
+      messages,
+      max_completion_tokens: maxTokens,
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+    if (temperature !== undefined) {
+      requestBody.temperature = temperature;
+    }
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -224,7 +268,7 @@ async function runModel(
         'x-niu-log-payloads': String(logPayloads),
         ...(keyId ? { 'x-niu-key-id': keyId } : {}),
       },
-      body: JSON.stringify({ model, messages, max_completion_tokens: maxTokens, temperature, stream: true }),
+      body: JSON.stringify(requestBody),
       signal,
     });
     attemptId = response.headers.get('x-niu-attempt-id');
@@ -254,6 +298,7 @@ async function runModel(
         throw new Error('Niu returned an invalid chat response. Inspect the request before trying again.');
       }
       finishReason = typeof payload?.choices?.[0]?.finish_reason === 'string' ? payload.choices[0].finish_reason.slice(0,128) : null;
+      reasoning = reasoningText(message);
       content = responseText(message.content);
       applyUsage(payload?.usage);
       const complete = result('complete');
@@ -283,6 +328,8 @@ async function runModel(
       }
       const choice = payload.choices?.[0];
       if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason.slice(0,128);
+      const deltaReasoning = reasoningText(choice?.delta);
+      if (deltaReasoning) reasoning += deltaReasoning;
       content += responseText(choice?.delta?.content);
       applyUsage(payload.usage);
       onUpdate(result('streaming'));
@@ -463,7 +510,11 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     if (attachmentInput.current) attachmentInput.current.value = '';
   }
   const [maxTokens, setMaxTokens] = useState(() => initialDraftPayload?.settings.maxTokens ?? initialSelection?.settings?.maxTokens ?? 4096);
-  const [temperature, setTemperature] = useState(() => initialDraftPayload?.settings.temperature ?? initialSelection?.settings?.temperature ?? 0.7);
+  const [temperature, setTemperature] = useState(() => initialDraftPayload?.settings.temperature ?? initialSelection?.settings?.temperature ?? defaultTemperature);
+  const [temperatureEnabled, setTemperatureEnabled] = useState(() => {
+    const initial = initialDraftPayload?.settings.temperature ?? initialSelection?.settings?.temperature;
+    return initial !== undefined && initial !== defaultTemperature;
+  });
   const [logPayloads, setLogPayloads] = useState(() => initialDraftPayload?.settings.logPayloads ?? initialSelection?.settings?.logPayloads ?? true);
   const [selectedKeyId, setSelectedKeyId] = useState(() => cachedDraft?.payload?.keyId ?? '');
   const [running, setRunning] = useState(false);
@@ -608,7 +659,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         customizedModels.current=true;
         setSelectedModels(saved.models);setPrompt(saved.prompt);setAttachments(saved.attachments);
         setSystemPrompt(saved.settings.systemPrompt);setMaxTokens(saved.settings.maxTokens);
-        setTemperature(saved.settings.temperature);setLogPayloads(saved.settings.logPayloads);
+        setTemperature(saved.settings.temperature);setTemperatureEnabled(saved.settings.temperature !== defaultTemperature);setLogPayloads(saved.settings.logPayloads);
         return { ...saved, sessionId: matched.id };
       }
       const hasUnsentDraft = Boolean(saved.prompt.trim() || saved.attachments.length > 0);
@@ -621,7 +672,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       customizedModels.current=true;
       setSelectedModels(saved.models);setPrompt(saved.prompt);setAttachments(saved.attachments);
       setSystemPrompt(saved.settings.systemPrompt);setMaxTokens(saved.settings.maxTokens);
-      setTemperature(saved.settings.temperature);setLogPayloads(saved.settings.logPayloads);
+      setTemperature(saved.settings.temperature);setTemperatureEnabled(saved.settings.temperature !== defaultTemperature);setLogPayloads(saved.settings.logPayloads);
     }});
   useEffect(() => {
     const controller = new AbortController();
@@ -638,7 +689,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         customizedModels.current=true;
         setSelectedModels(cachedDraftSnapshot.payload.models);setPrompt(cachedDraftSnapshot.payload.prompt);setAttachments(cachedDraftSnapshot.payload.attachments);
         setSystemPrompt(cachedDraftSnapshot.payload.settings.systemPrompt);setMaxTokens(cachedDraftSnapshot.payload.settings.maxTokens);
-        setTemperature(cachedDraftSnapshot.payload.settings.temperature);setLogPayloads(cachedDraftSnapshot.payload.settings.logPayloads);
+        setTemperature(cachedDraftSnapshot.payload.settings.temperature);setTemperatureEnabled(cachedDraftSnapshot.payload.settings.temperature !== defaultTemperature);setLogPayloads(cachedDraftSnapshot.payload.settings.logPayloads);
       }
     } else {
       setResults(null);
@@ -702,7 +753,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             customizedModels.current=true;
             setSelectedModels(latestDraftSnapshot.payload.models);setPrompt(latestDraftSnapshot.payload.prompt);setAttachments(latestDraftSnapshot.payload.attachments);
             setSystemPrompt(latestDraftSnapshot.payload.settings.systemPrompt);setMaxTokens(latestDraftSnapshot.payload.settings.maxTokens);
-            setTemperature(latestDraftSnapshot.payload.settings.temperature);setLogPayloads(latestDraftSnapshot.payload.settings.logPayloads);
+            setTemperature(latestDraftSnapshot.payload.settings.temperature);setTemperatureEnabled(latestDraftSnapshot.payload.settings.temperature !== defaultTemperature);setLogPayloads(latestDraftSnapshot.payload.settings.logPayloads);
           }
           const isGenerationsRoute = location.pathname === '/generations' || location.pathname.startsWith('/generations/');
           const canonicalSession = initial.reference ?? (requestedSession ? initial.id : null);
@@ -895,6 +946,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setPrompt('');
     setAttachments([]);
     setSystemPrompt('');
+    setTemperature(defaultTemperature);
+    setTemperatureEnabled(false);
     setPromptCategory('all');
     setResults(null);
     setNotice('');
@@ -922,7 +975,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setAttachments([]);
     setSystemPrompt(item.settings?.systemPrompt ?? '');
     setMaxTokens(item.settings?.maxTokens ?? 4096);
-    setTemperature(item.settings?.temperature ?? 0.7);
+    const restoredTemp = item.settings?.temperature ?? defaultTemperature;
+    setTemperature(restoredTemp);
+    setTemperatureEnabled(item.settings?.temperature !== undefined && restoredTemp !== defaultTemperature);
     setLogPayloads(item.settings?.logPayloads ?? true);
     customizedModels.current = true;
     setSelectedModels(item.results.map(result => result.model));
@@ -1061,7 +1116,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         if (generation !== comparisonGeneration.current) return;
         // Coalesce updates received during a write. Only show response text that
         // another browser can already recover from the saved conversation.
-        if (checkpointError || (!next.content && next.phase === 'streaming')) return;
+        if (checkpointError || (!(next.content || next.reasoning) && next.phase === 'streaming')) return;
         pendingSnapshot = { ...saved };
         if (!checkpoint) {
           checkpoint = persistVisibleResults().catch(cause => {
@@ -1072,7 +1127,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       const completed = await Promise.all(selectedModels.map(model => {
         const messages: ConversationMessage[] = systemPrompt.trim() ? [{ role: 'system', content: systemPrompt.trim() }] : [];
         messages.push(...branchMessages(previousTurns, model), userMessage(currentTurn));
-        return runModel(model, apiKey, messages, maxTokens, temperature, controller.signal, updateResult, chatEndpoint, logPayloads, managedKey?.id);
+        return runModel(model, apiKey, messages, maxTokens, temperatureEnabled ? temperature : undefined, controller.signal, updateResult, chatEndpoint, logPayloads, managedKey?.id);
       }));
       await checkpoint;
       if (checkpointError) throw checkpointError;
@@ -1160,7 +1215,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const visiblePromptExamples = promptExamples.filter(item => promptCategory === 'all' || item.category === promptCategory);
   const currentWorkspaceSegment = workspace ? workspacePathSegment(workspace, workspaces) : workspaceId;
   const activeTurns = activeComparison?.turns ?? (results ? [{ prompt: activeComparison?.prompt ?? '', results }] : []);
-  const contextPanelData = buildChatContextPanelData(activeTurns, customerCharge, dashboard.models ?? [], workspaceRoot, { systemPrompt, maxTokens, temperature, logPayloads });
+  const contextPanelData = buildChatContextPanelData(activeTurns, customerCharge, dashboard.models ?? [], workspaceRoot, { systemPrompt, maxTokens, temperature: temperatureEnabled ? temperature : null, logPayloads });
   const isFirstRunEmpty = Boolean(initialScope && !results && !activeComparison && !keyBlocked);
   const showComposer = Boolean(keyBlocked || (initialScope && modelAliases.length >= minComparisonModels));
 
@@ -1217,7 +1272,42 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         <div className="flex items-start gap-3"><Checkbox id="chat-log-payloads" checked={logPayloads} disabled={!draft.ready || running || settingsSaving} onCheckedChange={value => setLogPayloads(value === true)} /><div className="space-y-1"><Label htmlFor="chat-log-payloads">{uiT("Save payloads in Logs")}</Label><p className="text-sm text-muted-foreground">{uiT("Keep request and response content in this workspace for 24 hours. Applies to new requests only.")}</p></div></div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-2"><Label htmlFor="playground-max-tokens">{uiT("Max output tokens")}</Label><Input id="playground-max-tokens" type="number" min="1" step="1" disabled={!draft.ready || running || settingsSaving} value={Number.isNaN(maxTokens) ? '' : maxTokens} aria-invalid={!Number.isSafeInteger(maxTokens) || maxTokens <= 0} onChange={event => setMaxTokens(event.target.value === '' ? NaN : Number(event.target.value))} />{(!Number.isSafeInteger(maxTokens) || maxTokens <= 0) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a positive whole number.")}</p>}</div>
-        <div className="space-y-2"><Label htmlFor="playground-temperature">{uiT("Temperature")}</Label><Input id="playground-temperature" aria-describedby="playground-temperature-help" type="number" min="0" max="2" step="0.1" disabled={!draft.ready || running || settingsSaving} value={Number.isNaN(temperature) ? '' : temperature} aria-invalid={!Number.isFinite(temperature) || temperature < 0 || temperature > 2} onChange={event => setTemperature(event.target.value === '' ? NaN : Number(event.target.value))} /><p id="playground-temperature-help" className="text-sm text-muted-foreground">{uiT("Lower values generally make responses more predictable; higher values increase variety.")}</p>{(!Number.isFinite(temperature) || temperature < 0 || temperature > 2) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a temperature from 0 to 2.")}</p>}</div>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="playground-temperature">{uiT("Temperature")}</Label>
+            {temperatureEnabled ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-auto px-1.5 py-0 text-xs text-muted-foreground"
+                disabled={!draft.ready || running || settingsSaving}
+                onClick={() => { setTemperature(defaultTemperature); setTemperatureEnabled(false); }}
+              >
+                {uiT("Use default", "恢复默认")}
+              </Button>
+            ) : (
+              <span className="text-xs text-muted-foreground">{uiT("Model default", "模型默认")}</span>
+            )}
+          </div>
+          <Input
+            id="playground-temperature"
+            aria-describedby="playground-temperature-help"
+            type="number"
+            min="0"
+            max="2"
+            step="0.1"
+            disabled={!draft.ready || running || settingsSaving}
+            value={Number.isNaN(temperature) ? '' : temperature}
+            aria-invalid={!Number.isFinite(temperature) || temperature < 0 || temperature > 2}
+            onChange={event => {
+              setTemperatureEnabled(true);
+              setTemperature(event.target.value === '' ? NaN : Number(event.target.value));
+            }}
+          />
+          <p id="playground-temperature-help" className="text-sm text-muted-foreground">{uiT("Leave untouched to use the model default (recommended for reasoning models). Editing sends this value.", "保持默认将不发送 temperature（推理模型推荐）；修改后将随请求发送。")}</p>
+          {(!Number.isFinite(temperature) || temperature < 0 || temperature > 2) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a temperature from 0 to 2.")}</p>}
+        </div>
         <div className="space-y-2 sm:col-span-2"><Label htmlFor="playground-system-prompt">{uiT("System instructions")}</Label><Textarea id="playground-system-prompt" rows={4} maxLength={12000} disabled={!draft.ready || running || settingsSaving} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} placeholder={uiT("Optional")} /></div>
 
       </div>
@@ -1302,7 +1392,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                       <div className="playground-result-card-heading"><div><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model })} size="small" /><h3>{disambiguatedCatalogTitle(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model }, dashboard.models ?? [])}{disambiguatedCatalogTitle(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model }, dashboard.models ?? []) !== result.model && <span className="sr-only"> {result.model}</span>}</h3></div><Button type="button" variant="ghost" className="playground-status-trigger h-auto p-0" title={result.phase === 'connecting' || result.phase === 'streaming' ? uiT("View progress") : uiT("Generation details")} onClick={() => openGenerationsContextRun(`turn-${turnIndex + 1}:${result.model}:${index}`)}><Badge variant={result.phase === 'failed' ? 'destructive' : 'secondary'}>{result.phase === 'failed' ? uiT("Failed") : result.phase === 'cancelled' ? uiT("Cancelled") : result.phase === 'connecting' ? uiT("Connecting") : result.phase === 'streaming' ? uiT("Generating") : uiT(generationOutcome(result.finishReason).label)}</Badge></Button></div>
                       {result.phase === 'complete' && generationOutcome(result.finishReason).detail && <p className="px-5 pt-3 text-sm text-muted-foreground">{uiT(generationOutcome(result.finishReason).detail)}</p>}
                       {result.phase === 'failed' && <p className="playground-response-error">{result.httpStatus && <span>HTTP {result.httpStatus} · </span>}{result.error && uiT(result.error)}</p>}
-                      {result.content ? <div className="playground-response"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}>{mathDelimiters(result.content)}</ReactMarkdown></div> : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p> : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
+                      {result.reasoning && <ReasoningPanel reasoning={result.reasoning} thinking={(result.phase === 'connecting' || result.phase === 'streaming') && !result.content} />}
+                      {result.content ? <div className="playground-response"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}>{mathDelimiters(result.content)}</ReactMarkdown></div> : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? (result.reasoning ? null : <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p>) : result.reasoning ? null : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
                       <div className="playground-result-footer">
                         <div className="playground-card-metrics">
                           <div><Clock3 size={15} /><span>{uiT("Time")}</span><strong>{result.elapsedMs.toLocaleString(readUILocale())}{" "}{uiT("ms")}</strong></div>

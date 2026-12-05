@@ -1,51 +1,112 @@
 ---
-title: Use the JavaScript / TypeScript SDK
-description: Install a local Niu SDK package, discover a model, send a request and handle a stream.
+title: Use the JavaScript / TypeScript & Drop-in SDKs
+description: Install @niu-io/sdk or point the OpenAI, Anthropic, and Google GenAI SDKs directly at https://niu.io/v1.
 ---
 
 <div data-lang="en">
 
-The fetch-based `@niu-io/sdk` client exposes Niu's inference and management interfaces. Use a **workspace API key** with `NiuClient`. Keep privileged management credentials server-side.
+Use your existing **OpenAI**, **Anthropic**, or **Google GenAI** SDK directly against Niu, or install the fetch-based `@niu-io/sdk` client for typed Niu inference and workspace management APIs. Always use a **workspace API key** (`NIU_API_KEY`) and keep privileged credentials server-side.
 
-## Install from this checkout
+## Drop-in OpenAI, Anthropic & Gemini SDKs
 
-Until you have a published or released SDK package, build and pack the checked-in SDK. From the Niu repository:
-
-```sh
-pnpm --dir sdks/javascript build
-pnpm --dir sdks/javascript pack --pack-destination /tmp/niu-sdk
-```
-
-In your application's directory, install the resulting package:
+Set your endpoint and workspace API key once (for self-hosted deployments, replace `https://niu.io` with your deployment origin such as `http://localhost:2555`):
 
 ```sh
-npm install /tmp/niu-sdk/niu-io-sdk-0.4.4.tgz
-```
-
-Use the filename produced by `pack` if the package version has changed. A published package can be installed by its pinned package version instead.
-
-## Configure the client
-
-Enter your installation's endpoint ending in `/v1`, and set `NIU_API_KEY` to your workspace key. For example, hosted Niu uses `https://niu.io/v1`, a container on your computer normally uses `http://localhost:2555/v1`, and repository development uses `http://127.0.0.1:2566/v1`. Use your actual deployment address if it differs. Only enter an address you trust: requests send your workspace key to it.
-
-Run this command, then enter the endpoint including `/v1` and press Enter:
-
-```sh
-read -r NIU_BASE_URL; export NIU_BASE_URL
-```
-
-After entering the address, set the key:
-
-```sh
+export NIU_ORIGIN=https://niu.io
+export NIU_BASE_URL=https://niu.io/v1
 export NIU_API_KEY='your-workspace-api-key'
 ```
+
+### OpenAI SDK (JavaScript / TypeScript)
+
+```js
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: process.env.NIU_BASE_URL ?? 'https://niu.io/v1',
+  apiKey: process.env.NIU_API_KEY,
+});
+
+const completion = await client.chat.completions.create({
+  model: 'openai/gpt-4o-mini',
+  messages: [{ role: 'user', content: 'Say hello in one sentence.' }],
+});
+
+console.log(completion.choices[0]?.message.content);
+```
+
+### OpenAI SDK (Python)
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ.get("NIU_BASE_URL", "https://niu.io/v1"),
+    api_key=os.environ["NIU_API_KEY"],
+)
+
+completion = client.chat.completions.create(
+    model="openai/gpt-4o-mini",
+    messages=[{"role": "user", "content": "Say hello in one sentence."}],
+)
+
+print(completion.choices[0].message.content)
+```
+
+### Anthropic SDK (native `/v1/messages`)
+
+```js
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic({
+  baseURL: process.env.NIU_ORIGIN ?? 'https://niu.io',
+  apiKey: process.env.NIU_API_KEY,
+});
+
+const message = await client.messages.create({
+  model: 'anthropic/claude-sonnet-4-5',
+  max_tokens: 256,
+  messages: [{ role: 'user', content: 'Say hello in one sentence.' }],
+});
+
+console.log(message.content);
+```
+
+### Google GenAI SDK (native `/v1beta/models/...`)
+
+```js
+import { GoogleGenAI } from '@google/genai';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.NIU_API_KEY,
+  httpOptions: { baseUrl: process.env.NIU_ORIGIN ?? 'https://niu.io' },
+});
+
+const response = await ai.models.generateContent({
+  model: 'google/gemini-2.5-pro',
+  contents: 'Say hello in one sentence.',
+});
+
+console.log(response.text);
+```
+
+## Use `@niu-io/sdk` (TypeScript)
+
+Install the Niu TypeScript SDK:
+
+```sh
+npm install @niu-io/sdk
+```
+
+Configure `NiuClient` with `NIU_BASE_URL` (`https://niu.io/v1`) and `NIU_API_KEY`:
 
 ```typescript
 import { NiuClient } from '@niu-io/sdk';
 
 const niu = new NiuClient({
   apiKey: process.env.NIU_API_KEY!,
-  baseURL: process.env.NIU_BASE_URL!,
+  baseURL: process.env.NIU_BASE_URL ?? 'https://niu.io/v1',
 });
 
 const models = await niu.models.list();
@@ -54,7 +115,7 @@ console.log(models.data.map(model => model.id));
 
 Choose an available text model from discovery; replace the placeholder below. The generated [NiuClientOptions](/docs/api/sdk/niuclientoptions/) page lists the complete constructor options.
 
-## Send a request
+### Send a request
 
 ```typescript
 const completion = await niu.chat.completions({
@@ -69,7 +130,7 @@ console.log(completion.usage);
 
 Use the generated [ChatCompletionRequest](/docs/api/sdk/chatcompletionrequest/) and [ChatCompletionResponse](/docs/api/sdk/chatcompletionresponse/) references for exact types. Optional capabilities still depend on the selected route.
 
-## Read a stream
+### Read a stream
 
 ```typescript
 for await (const event of niu.chat.stream({
@@ -83,7 +144,7 @@ for await (const event of niu.chat.stream({
 
 The current stream event type is `unknown`: validate the event shape before reading fields. The SDK throws on malformed or incomplete streams and does not automatically reconnect or retry. Consume the stream's terminal state; breaking the loop cancels the response body but does not prove upstream cancellation.
 
-## Handle API errors
+### Handle API errors
 
 ```typescript
 import { NiuAPIError } from '@niu-io/sdk';
@@ -109,49 +170,110 @@ See [NiuAPIError](/docs/api/sdk/niuapierror/) for its actual properties. Keep co
 
 </div>
 
-<div data-lang="zh" data-title-zh="使用 JavaScript / TypeScript SDK">
+<div data-lang="zh" data-title-zh="使用 SDK 快速接入">
 
-基于 `fetch` 的 `@niu-io/sdk` 客户端封装了 Niu 的推理与管理接口。请将**工作空间 API 密钥**与 `NiuClient` 配合使用，并将高权限管理凭证保留在服务端。
+你可以直接将现有的 **OpenAI**、**Anthropic** 或 **Google GenAI** SDK 指向 Niu，也可以安装基于 `fetch` 的 `@niu-io/sdk` 客户端使用强类型的推理与工作空间管理接口。请始终使用**工作空间 API 密钥**（`NIU_API_KEY`），并将高权限凭证保留在服务端。
 
-## 从当前代码检出安装
+## 无缝接入 OpenAI / Anthropic / Gemini SDK
 
-在获取已发布或正式发行的 SDK 包之前，你可以从当前检出的 Niu 代码仓库中构建并打包 SDK。在 Niu 仓库根目录下运行：
-
-```sh
-pnpm --dir sdks/javascript build
-pnpm --dir sdks/javascript pack --pack-destination /tmp/niu-sdk
-```
-
-在你的应用程序目录中安装生成的包：
+先设置端点与工作空间 API 密钥（如为自托管部署，请将 `https://niu.io` 替换为实际部署地址，例如 `http://localhost:2555`）：
 
 ```sh
-npm install /tmp/niu-sdk/niu-io-sdk-0.4.4.tgz
-```
-
-如果包版本号已更改，请使用 `pack` 实际生成的文件名。对于已发布的包，可以直接指定固定的包版本号进行安装。
-
-## 配置客户端
-
-输入你的 Niu 实例中以 `/v1` 结尾的端点地址，并将 `NIU_API_KEY` 设置为你的工作空间密钥。例如，托管 Niu 使用 `https://niu.io/v1`，本机容器通常使用 `http://localhost:2555/v1`，源码本地开发使用 `http://127.0.0.1:2566/v1`。如果实际部署地址不同，请使用实际地址。请求会向该地址发送工作空间密钥，因此只输入你信任的地址。
-
-运行以下命令，然后输入包含 `/v1` 的端点地址并按回车：
-
-```sh
-read -r NIU_BASE_URL; export NIU_BASE_URL
-```
-
-输入地址后，再设置密钥：
-
-```sh
+export NIU_ORIGIN=https://niu.io
+export NIU_BASE_URL=https://niu.io/v1
 export NIU_API_KEY='your-workspace-api-key'
 ```
+
+### OpenAI SDK（JavaScript / TypeScript）
+
+```js
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: process.env.NIU_BASE_URL ?? 'https://niu.io/v1',
+  apiKey: process.env.NIU_API_KEY,
+});
+
+const completion = await client.chat.completions.create({
+  model: 'openai/gpt-4o-mini',
+  messages: [{ role: 'user', content: 'Say hello in one sentence.' }],
+});
+
+console.log(completion.choices[0]?.message.content);
+```
+
+### OpenAI SDK（Python）
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ.get("NIU_BASE_URL", "https://niu.io/v1"),
+    api_key=os.environ["NIU_API_KEY"],
+)
+
+completion = client.chat.completions.create(
+    model="openai/gpt-4o-mini",
+    messages=[{"role": "user", "content": "Say hello in one sentence."}],
+)
+
+print(completion.choices[0].message.content)
+```
+
+### Anthropic SDK（原生 `/v1/messages`）
+
+```js
+import Anthropic from '@anthropic-ai/sdk';
+
+const client = new Anthropic({
+  baseURL: process.env.NIU_ORIGIN ?? 'https://niu.io',
+  apiKey: process.env.NIU_API_KEY,
+});
+
+const message = await client.messages.create({
+  model: 'anthropic/claude-sonnet-4-5',
+  max_tokens: 256,
+  messages: [{ role: 'user', content: 'Say hello in one sentence.' }],
+});
+
+console.log(message.content);
+```
+
+### Google GenAI SDK（原生 `/v1beta/models/...`）
+
+```js
+import { GoogleGenAI } from '@google/genai';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.NIU_API_KEY,
+  httpOptions: { baseUrl: process.env.NIU_ORIGIN ?? 'https://niu.io' },
+});
+
+const response = await ai.models.generateContent({
+  model: 'google/gemini-2.5-pro',
+  contents: 'Say hello in one sentence.',
+});
+
+console.log(response.text);
+```
+
+## 使用 `@niu-io/sdk`（TypeScript）
+
+安装 Niu TypeScript SDK：
+
+```sh
+npm install @niu-io/sdk
+```
+
+使用 `NIU_BASE_URL`（`https://niu.io/v1`）与 `NIU_API_KEY` 初始化 `NiuClient`：
 
 ```ts
 import { NiuClient } from '@niu-io/sdk';
 
 const niu = new NiuClient({
   apiKey: process.env.NIU_API_KEY!,
-  baseURL: process.env.NIU_BASE_URL!,
+  baseURL: process.env.NIU_BASE_URL ?? 'https://niu.io/v1',
 });
 
 const models = await niu.models.list();
@@ -160,7 +282,7 @@ console.log(models.data.map(model => model.id));
 
 从模型发现结果中选择一个可用的文本模型，并替换下方示例中的占位符。自动生成的 [NiuClientOptions](/docs/api/sdk/niuclientoptions/) 页面列出了完整的构造函数选项。
 
-## 发送请求
+### 发送请求
 
 ```ts
 const completion = await niu.chat.completions({
@@ -175,7 +297,7 @@ console.log(completion.usage);
 
 请参考自动生成的 [ChatCompletionRequest](/docs/api/sdk/chatcompletionrequest/) 与 [ChatCompletionResponse](/docs/api/sdk/chatcompletionresponse/) 了解精确的类型定义。可选能力是否可用仍取决于所选的模型路由。
 
-## 读取流式响应
+### 读取流式响应
 
 ```ts
 for await (const event of niu.chat.stream({
@@ -189,7 +311,7 @@ for await (const event of niu.chat.stream({
 
 当前流事件的类型为 `unknown`：在读取字段前请先校验事件结构。当遇到格式错误或未完整结束的流时，SDK 会抛出异常，且不会自动重连或重试。请完整消费流的终止状态；提前跳出循环会取消响应正文读取，但并不能证明上游生成请求已取消。
 
-## 处理 API 错误
+### 处理 API 错误
 
 ```ts
 import { NiuAPIError } from '@niu-io/sdk';

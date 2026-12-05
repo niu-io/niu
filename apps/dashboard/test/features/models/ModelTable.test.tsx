@@ -54,11 +54,12 @@ it('appends results instead of replacing pages and opens deep-linked details', a
 });
 
 it('renders provider metadata and preserves the developer/model detail path', () => {
-  const enriched = [{ ...models[0], customer_pricing: {currency:'USD',unit:'nanounits_per_million_tokens' as const,prompt_rate:'0',completion_rate:'2000000000'}, catalog: { name: 'Example model', description: 'Provider description', context_length: 128000 } }];
-  render(<MemoryRouter initialEntries={['/models']}><Routes><Route path="/models/*" element={<SidebarProvider><ModelTable models={enriched} /></SidebarProvider>} /></Routes></MemoryRouter>);
+  const enriched = [{ ...models[0], customer_pricing: {currency:'USD',unit:'nanounits_per_million_tokens' as const,prompt_rate:'0',completion_rate:'2000000000'}, catalog: { name: 'Example model', description: 'Provider description', context_length: 128000, max_completion_tokens: 16000 } }];
+  render(<MemoryRouter initialEntries={['/models']}><Routes><Route path="/models/*" element={<SidebarProvider><ModelTable publicMode models={enriched} /></SidebarProvider>} /></Routes></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Example model' }).getAttribute('href')).toBe('/models/openai/model-0');
   expect(screen.getByText('Provider description')).toBeTruthy();
   expect(screen.getByText('128K context')).toBeTruthy();
+  expect(screen.getByText('16K max output')).toBeTruthy();
   expect(screen.getByText('$0.00/M input tokens')).toBeTruthy();
   expect(screen.getByText('$2.00/M output tokens')).toBeTruthy();
 });
@@ -186,7 +187,7 @@ it('lets users expand a clipped model description and starts another model colla
   const height=vi.spyOn(HTMLElement.prototype,'scrollHeight','get').mockReturnValue(144);
   try {
     const entries=models.slice(0,2).map(model=>({...model,catalog:{description:'First paragraph.\n\nDocumentation: https://example.com/models and [unsafe](javascript:alert(1)).'}}));
-    render(<MemoryRouter initialEntries={['/models/openai/model-0']}><Routes><Route path="/models/*" element={<SidebarProvider><Link to="/models/openai/model-1">Next model</Link><ModelTable models={entries}/></SidebarProvider>}/></Routes></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/models/openai/model-0']}><Routes><Route path="/models/*" element={<SidebarProvider><Link to="/models/openai/model-1">Next model</Link><ModelTable publicMode models={entries}/></SidebarProvider>}/></Routes></MemoryRouter>);
     const user=userEvent.setup();const more=await screen.findByRole('button',{name:'Show more',exact:true});
     expect(more.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByRole('link',{name:'https://example.com/models'}).tabIndex).toBe(-1);
@@ -501,4 +502,63 @@ it('surfaces credential_cooling_down and zero_price_on_paid_route readiness stat
   );
   expect(screen.getByRole('status').textContent).toContain('Selling price is $0 on paid route');
   expect(screen.getByRole('link', { name: 'Update selling price' }).getAttribute('href')).toBe('/admin/pricing?model=qiniu%2Fzero-paid-model&publish=text');
+});
+
+it('renders valid POST /v1/video/jobs JSON content array and tabbed SDK snippets on model detail', async () => {
+  const user = userEvent.setup();
+  const videoModel = {
+    id: 'fastrouter/seedance-pro',
+    provider: 'fastrouter',
+    provider_name: 'FastRouter',
+    public_catalog: true,
+    generation_capabilities: { chat: false, video: true },
+    catalog: { name: 'Seedance Pro', output_modalities: ['video'] },
+  };
+  const chatModel = {
+    id: 'openai/gpt-5',
+    provider: 'openrouter',
+    provider_name: 'OpenRouter',
+    public_catalog: true,
+    catalog: { name: 'GPT-5', output_modalities: ['text'], context_length: 256000, max_completion_tokens: 32000 },
+  };
+
+  const videoView = render(
+    <MemoryRouter initialEntries={['/models/fastrouter/seedance-pro']}>
+      <Routes>
+        <Route path="/models/*" element={<SidebarProvider><ModelTable models={[videoModel]} /></SidebarProvider>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const videoSnippet = document.querySelector('pre.model-route-example')?.textContent ?? '';
+  expect(videoSnippet).toContain('/video/jobs');
+  expect(videoSnippet).toContain('"content":[{"type":"text","text":"A calm mountain lake at sunrise"}]');
+  expect(videoSnippet).not.toContain('"prompt"');
+  videoView.unmount();
+
+  const headerHost = document.createElement('div');
+  headerHost.id = 'dashboard-page-tabs';
+  document.body.appendChild(headerHost);
+  try {
+    render(
+      <MemoryRouter initialEntries={['/models/openai/gpt-5']}>
+        <Routes>
+          <Route path="/models/*" element={<SidebarProvider><ModelTable models={[chatModel]} /></SidebarProvider>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(headerHost.childElementCount).toBe(0);
+    expect(screen.getByRole('tabpanel').textContent).toContain('/chat/completions');
+    expect(screen.getByRole('tabpanel').textContent).toContain('"model":"openai/gpt-5"');
+
+    await user.click(screen.getByRole('tab', { name: 'OpenAI Python' }));
+    expect(screen.getByRole('tabpanel').textContent).toContain('model="openai/gpt-5"');
+
+    await user.click(screen.getByRole('tab', { name: 'Anthropic' }));
+    expect(screen.getByRole('tabpanel').textContent).toContain("model: 'openai/gpt-5'");
+
+    await user.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    expect(screen.getByRole('tabpanel').textContent).toContain('ANTHROPIC_BASE_URL');
+  } finally {
+    headerHost.remove();
+  }
 });
