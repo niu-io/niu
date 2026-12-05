@@ -901,9 +901,11 @@ pub(super) async fn execute_chat_attempt(
     }
     let route_requirements = validate_chat_capabilities_with_requirements(&body, model, stream)?;
     if let Some(price) = &model.pricing {
-        if body.get("reasoning").is_some() && model.provider != "openrouter" {
+        if (body.get("reasoning").is_some() || body.get("reasoning_effort").is_some())
+            && !protocol.is_openai_compatible()
+        {
             return Err(ApiError::unsupported_message(
-                "Explicit reasoning budgets on priced Chat routes currently require OpenRouter",
+                "Explicit reasoning controls on priced Chat routes require an OpenAI-compatible protocol",
             ));
         }
         validate_priced_request(&mut body, price)?;

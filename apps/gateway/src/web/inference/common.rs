@@ -914,7 +914,7 @@ pub(super) async fn begin_retry_attempt(
                 retry.map(|(_, policy)| policy),
             )
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
         state
             .store
             .mark_dispatched(principal, attempt)
@@ -942,7 +942,7 @@ pub(super) async fn begin_retry_attempt(
                 },
             )
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
         state
             .store
             .admit_priced_gateway_with_retry(
@@ -994,7 +994,7 @@ pub(super) async fn begin_retry_attempt(
                 retry.map(|(_, policy)| policy),
             )
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
     } else {
         // Shared commercial routes must never fall back to unpriced admission.
         return Err(ApiError::from_store(

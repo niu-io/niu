@@ -24,16 +24,39 @@ impl Store {
     /// An explicit compatibility enrollment wins, including an explicit null
     /// selecting legacy prices. New workspaces inherit the published platform
     /// price in the installation's configured currency without enrollment.
+    /// If a legacy explicit enrollment points to a head whose currency no longer
+    /// matches the configured platform currency, ignore the stale head and fall
+    /// back to the configured platform-currency price so inference never trips
+    /// the platform-currency guard.
     pub(crate) async fn retail_text_price_in_tx(
         tx: &mut Transaction<'_, Postgres>,
         scope: TenantScope,
         model: &str,
     ) -> Result<Option<Uuid>, StoreError> {
-        let explicit: Option<Option<Uuid>> = sqlx::query_scalar(
-            "SELECT price_id FROM retail_text_enrollments WHERE organization_id=$1 AND project_id=$2 AND model_alias=$3",
-        ).bind(scope.organization_id).bind(scope.project_id).bind(model)
-            .fetch_optional(&mut **tx).await?;
-        if let Some(price) = explicit {
+        let explicit: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT e.price_id, \
+                    CASE \
+                      WHEN e.price_id IS NULL THEN TRUE \
+                      ELSE EXISTS ( \
+                        SELECT 1 FROM platform_retail_price_heads h \
+                        WHERE h.id = e.price_id \
+                          AND ( \
+                            NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                            OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency) \
+                          ) \
+                      ) \
+                    END \
+             FROM retail_text_enrollments e \
+             WHERE e.organization_id=$1 AND e.project_id=$2 AND e.model_alias=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(model)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((price, currency_valid)) = explicit
+            && currency_valid
+        {
             return Ok(price);
         }
         Ok(sqlx::query_scalar(

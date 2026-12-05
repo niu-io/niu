@@ -507,3 +507,653 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         true
     );
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn single_key_429_does_not_trip_connection_cooldown_for_sibling_models(pool: PgPool) {
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            match body["model"].as_str().unwrap_or("") {
+                "upstream-rate-limited" => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, "30")],
+                    Json(json!({
+                        "error": {
+                            "code": "rate_limit_exceeded",
+                            "message": "Too many requests for this model"
+                        }
+                    })),
+                )
+                    .into_response(),
+                "upstream-auth-rejected" => (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": {
+                            "code": "invalid_api_key",
+                            "message": "Invalid credential"
+                        }
+                    })),
+                )
+                    .into_response(),
+                other => Json(json!({
+                    "id": "chatcmpl-sibling-ok",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": other,
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": format!("ok:{other}") },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12 }
+                }))
+                .into_response(),
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Internal;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "single-key-429-test", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    let (_, _, prov) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Single Key Provider" })),
+    )
+    .await;
+    let prov_id = prov["data"]["id"].as_str().unwrap().to_owned();
+
+    let (_, _, conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Only Key",
+            "adapter": "openai",
+            "api_base": api_base,
+            "api_key": "sk-only-key",
+            "enabled": true,
+            "supplier_id": prov_id,
+            "access_scope": "internal"
+        })),
+    )
+    .await;
+    let conn_id = conn["data"]["id"].as_str().unwrap().to_owned();
+
+    for (alias, upstream_model) in [
+        ("single/rate-limited", "upstream-rate-limited"),
+        ("single/healthy-sibling", "upstream-healthy-sibling"),
+        ("single/auth-rejected", "upstream-auth-rejected"),
+    ] {
+        let (status, _, res) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+            Some(ADMIN),
+            Some(json!({
+                "alias": alias,
+                "upstream_model": upstream_model,
+                "public_catalog": true,
+                "enabled": true
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{status} {res}"
+        );
+    }
+
+    // 4 burst 429s with Retry-After on a single-key Provider must return honest 429
+    // and must NOT pause the credential for unrelated sibling models.
+    for i in 0..4 {
+        let (status, _, body) = json_call(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            Some(&workspace_key.token),
+            Some(json!({
+                "model": "single/rate-limited",
+                "messages": [{ "role": "user", "content": format!("burst {i}") }]
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "attempt {i} must return 429, not 503 cooldown: {body}"
+        );
+        assert_eq!(body["error"]["type"], "rate_limit_exceeded");
+    }
+
+    let (status, _, cooldown) = json_call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/cooldown"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cooldown}");
+    assert_eq!(
+        cooldown["data"]["active"], false,
+        "429s on a single key must not trip connection cooldown: {cooldown}"
+    );
+
+    let (status, _, sibling) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "single/healthy-sibling",
+            "messages": [{ "role": "user", "content": "sibling check" }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "healthy sibling model must still succeed: {sibling}"
+    );
+    assert_eq!(
+        sibling["choices"][0]["message"]["content"],
+        "ok:upstream-healthy-sibling"
+    );
+
+    // Confirm real credential failures (3x HTTP 401) still trip connection cooldown.
+    for i in 0..3 {
+        let (status, _, body) = json_call(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            Some(&workspace_key.token),
+            Some(json!({
+                "model": "single/auth-rejected",
+                "messages": [{ "role": "user", "content": format!("auth {i}") }]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
+    let (status, _, cooldown) = json_call(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/cooldown"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cooldown}");
+    assert_eq!(
+        cooldown["data"]["active"], true,
+        "3x HTTP 401 must still trip credential cooldown: {cooldown}"
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn customer_inference_handles_cross_currency_legacy_pricing_and_reasoning_controls(
+    pool: PgPool,
+) {
+    let seen_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_clone = seen_bodies.clone();
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let log = seen_clone.clone();
+            async move {
+                log.lock().unwrap().push(body.clone());
+                let content = if body
+                    .pointer("/response_format/type")
+                    .and_then(Value::as_str)
+                    == Some("json_object")
+                {
+                    r#"{"ok":true}"#
+                } else {
+                    "OK"
+                };
+                Json(json!({
+                    "id": "chatcmpl-qiniu-ok",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": content },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14 }
+                }))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "currency-reasoning-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    // 1. Create a non-OpenRouter OpenAI-compatible Provider + model before platform_currency is set.
+    let (_, _, prov) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Qiniu Compatible" })),
+    )
+    .await;
+    let prov_id = prov["data"]["id"].as_str().unwrap().to_owned();
+
+    let (_, _, conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Qiniu Key",
+            "adapter": "openai",
+            "api_base": api_base,
+            "api_key": "sk-qiniu-test",
+            "enabled": true,
+            "supplier_id": prov_id
+        })),
+    )
+    .await;
+    let conn_id = conn["data"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _, res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "qiniu/deepseek-v4.1-flash",
+            "upstream_model": "deepseek-v4.1-flash",
+            "public_catalog": true,
+            "enabled": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {res}"
+    );
+
+    // 2. Publish a legacy CNY standard price and enroll the workspace BEFORE locking
+    //    platform_currency to USD.
+    let (status, _, cny_price) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "qiniu/deepseek-v4.1-flash",
+            "currency": "CNY",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "200",
+                "completion_rate": "2000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "request_fee_nanos": "0",
+                "minimum_charge_nanos": "0",
+                "context_tiers": []
+            },
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "Legacy CNY price before USD lock"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {cny_price}"
+    );
+    let cny_price_id = cny_price["data"]["price_id"]
+        .as_str()
+        .or_else(|| cny_price["data"]["id"].as_str())
+        .expect("price id")
+        .to_owned();
+
+    // Ensure the org has a CNY account so enrollment succeeds before USD lock.
+    sqlx::query(
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency) VALUES($1, $2, 'CNY') ON CONFLICT DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, _, enroll_res) = json_call(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/workspaces/{}/billing/retail-price-enrollment",
+            scope.project_id
+        ),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "qiniu/deepseek-v4.1-flash",
+            "price_id": cny_price_id,
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "Legacy CNY enrollment"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{enroll_res}");
+
+    // 3. Lock platform_currency to USD and grant USD unlimited credit.
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE customer_balance_accounts SET unlimited_credit = true WHERE organization_id = $1 AND currency = 'USD'",
+    )
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 4. Before any USD standard price exists, customer inference must return 503 service_not_ready,
+    //    NEVER HTTP 400 leaking "Admin → Account balances".
+    let (status, _, no_usd) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "hello" }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "mismatched-currency route must not return 400 admin message: {no_usd}"
+    );
+    let err_msg = no_usd["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        !err_msg.contains("Admin"),
+        "customer error must never leak Admin UI instructions: {no_usd}"
+    );
+
+    // 5. Publish a USD standard price. Even with the legacy CNY enrollment row still present,
+    //    customer inference resolves the USD price and forwards explicit reasoning controls on
+    //    non-OpenRouter OpenAI-compatible Chat routes!
+    let (status, _, usd_price) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "qiniu/deepseek-v4.1-flash",
+            "currency": "USD",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "20",
+                "completion_rate": "200",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "request_fee_nanos": "0",
+                "minimum_charge_nanos": "0",
+                "context_tiers": []
+            },
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "USD standard price"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {usd_price}"
+    );
+
+    let (status, _, res1) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "Reply OK." }],
+            "max_completion_tokens": 32,
+            "reasoning": { "enabled": false }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "reasoning: {{enabled: false}} must succeed on non-OpenRouter OpenAI-compatible route: {res1}"
+    );
+
+    let (status, _, res2) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "Reply OK." }],
+            "max_completion_tokens": 32,
+            "reasoning_effort": "none"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "reasoning_effort: none must succeed on non-OpenRouter OpenAI-compatible route: {res2}"
+    );
+
+    {
+        let recorded = seen_bodies.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0]["reasoning"]["enabled"], false);
+        assert_eq!(recorded[1]["reasoning_effort"], "none");
+    }
+
+    // 6. Verify niu-lb2h: an OpenAI-compatible Chat model created with omitted capability flags
+    //    default-allows function tools and structured output instead of returning HTTP 501,
+    //    while an explicit operator override (`supports_tool_calls: false`) still blocks with 501.
+    let (status, _, tool_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "Call the tool" }],
+            "max_completion_tokens": 32,
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "OpenAI-compatible Chat route with default capabilities must allow tool_calls: {tool_res}"
+    );
+
+    let (status, _, json_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "Return JSON" }],
+            "max_completion_tokens": 32,
+            "response_format": { "type": "json_object" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "OpenAI-compatible Chat route with default capabilities must allow structured output: {json_res}"
+    );
+
+    // Explicit operator disable override must still enforce HTTP 501 as a circuit breaker.
+    let (status, _, disable_res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "qiniu/deepseek-v4.1-flash",
+            "upstream_model": "deepseek-v4.1-flash",
+            "public_catalog": true,
+            "enabled": true,
+            "expected_revision": 1,
+            "capabilities": {
+                "supports_tool_calls": false,
+                "supports_streaming_tool_calls": false,
+                "supports_structured_output": true
+            }
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{status} {disable_res}"
+    );
+
+    let (status, _, blocked_tools) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "Call the tool" }],
+            "max_completion_tokens": 32,
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_IMPLEMENTED,
+        "explicit supports_tool_calls=false override must still return 501: {blocked_tools}"
+    );
+
+    // Simulate a pre-v0.4.6 installation upgrading on boot: clear the one-time backfill marker,
+    // re-run bootstrap_route_registry, and confirm legacy false flags upgrade automatically.
+    sqlx::query("DELETE FROM registry_capability_backfills WHERE name = 'openai_chat_default_capabilities_v1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let (status, _, after_backfill) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "qiniu/deepseek-v4.1-flash",
+            "messages": [{ "role": "user", "content": "Call the tool after backfill" }],
+            "max_completion_tokens": 32,
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "one-time bootstrap_route_registry backfill must upgrade legacy false OpenAI chat routes: {after_backfill}"
+    );
+}
