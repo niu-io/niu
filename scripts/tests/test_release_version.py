@@ -28,11 +28,13 @@ def create_fixture_repo(
     version: str = "0.3.1",
     *,
     sdk_version: str | None = None,
+    llms_version: str | None = None,
     mcp_rpc_dynamic: bool = False,
     changelog_body: str | None = "### Fixed\n- Curated release entry.",
     changelog_date: str = "2026-11-20",
 ) -> None:
     sdk_ver = sdk_version if sdk_version is not None else version
+    llms_ver = llms_version if llms_version is not None else version
     (root / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     (root / "Cargo.toml").write_text(
         f'[workspace.package]\nversion = "{version}"\n',
@@ -100,6 +102,13 @@ def create_fixture_repo(
     )
     (root / ".env.example").write_text("NIU_ADMIN_TOKENS=replace\n", encoding="utf-8")
     (root / "render.yaml").write_text("NIU_ADMIN_TOKENS\n", encoding="utf-8")
+    llms_path = root / "apps/docs/public/llms.txt"
+    llms_path.parent.mkdir(parents=True, exist_ok=True)
+    llms_path.write_text(
+        f"# Niu\n- standalone MCP (`niu-io-mcp-{llms_ver}.tgz`)\n"
+        f"- Prepackaged Niu `v{llms_ver}` host bundles\n",
+        encoding="utf-8",
+    )
 
     changelog_lines = ["# Changelog", "", "## [Unreleased]", ""]
     if changelog_body is not None:
@@ -198,6 +207,9 @@ class ReleaseVersionTests(unittest.TestCase):
                 data = json.loads((repo / rel).read_text(encoding="utf-8"))
                 self.assertEqual(data["version"], "0.3.2", msg=rel)
             self.assertIn('version: "0.3.2"', (repo / "sdks/mcp/src/rpc.ts").read_text(encoding="utf-8"))
+            llms_text = (repo / "apps/docs/public/llms.txt").read_text(encoding="utf-8")
+            self.assertIn("niu-io-mcp-0.3.2.tgz", llms_text)
+            self.assertIn("Niu `v0.3.2`", llms_text)
 
             # Still fails check until 0.3.2 changelog entry exists
             err = io.StringIO()
@@ -215,6 +227,16 @@ class ReleaseVersionTests(unittest.TestCase):
             (repo / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(self.rv.check_versions("v0.3.2", root=repo), 0)
+
+    def test_check_fails_when_llms_txt_version_drifts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="niu-rv-llms-") as tmp:
+            repo = Path(tmp)
+            create_fixture_repo(repo, "0.4.5", llms_version="0.4.4")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = self.rv.check_versions("v0.4.5", root=repo)
+            self.assertEqual(code, 1)
+            self.assertIn("apps/docs/public/llms.txt='0.4.4'", err.getvalue())
 
     def test_real_repo_changelog_has_curated_0_3_1_entry_and_date(self) -> None:
         section = self.rv.extract_changelog_section("0.3.1", root=ROOT)

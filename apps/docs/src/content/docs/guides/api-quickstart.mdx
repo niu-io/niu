@@ -19,17 +19,10 @@ Use a **workspace API key** from your workspace's **API keys** page. Your instal
 
 ## Set your endpoint and key
 
-Enter the origin of the Niu installation you are using. Hosted Niu uses `https://niu.io`, a container on your computer normally uses `http://localhost:2555`, and repository development uses `http://127.0.0.1:2566`. Use your actual deployment address if it differs. Only enter an address you trust: subsequent requests send your workspace key to it.
-
-Run this command, then enter the address without `/v1` and press Enter:
+Set the origin of the Niu installation you are using (without `/v1`). Hosted Niu uses `https://niu.io`; replace it with `http://localhost:2555` for a local container or `http://127.0.0.1:2566` for repository development. Only point requests to an address you trust:
 
 ```sh
-read -r NIU_ORIGIN; export NIU_ORIGIN
-```
-
-After entering the address, set the key:
-
-```sh
+export NIU_ORIGIN=https://niu.io
 export NIU_API_KEY='your-workspace-api-key'
 ```
 
@@ -97,17 +90,10 @@ Preserve the response's error body and request-correlation headers for investiga
 
 ## 设置端点与密钥
 
-输入你正在使用的 Niu 实例地址。托管 Niu 使用 `https://niu.io`，本机容器通常使用 `http://localhost:2555`，源码本地开发使用 `http://127.0.0.1:2566`。如果实际部署地址不同，请使用实际地址。后续请求会向该地址发送工作空间密钥，因此只输入你信任的地址。
-
-运行以下命令，然后输入不含 `/v1` 的地址并按回车：
+设置你正在使用的 Niu 实例地址（不含 `/v1`）。托管 Niu 使用 `https://niu.io`；本机容器可替换为 `http://localhost:2555`，源码本地开发可替换为 `http://127.0.0.1:2566`。后续请求会向该地址发送工作空间密钥，请仅指向你信任的地址：
 
 ```sh
-read -r NIU_ORIGIN; export NIU_ORIGIN
-```
-
-输入地址后，再设置密钥：
-
-```sh
+export NIU_ORIGIN=https://niu.io
 export NIU_API_KEY='your-workspace-api-key'
 ```
 
