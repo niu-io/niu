@@ -898,13 +898,24 @@ SELECT jsonb_build_object(
         })))
     }
 
-    /// Current platform retail text rates for one alias, used to price shared routes.
+    /// Current platform retail text rates for one alias, used to price shared routes
+    /// in the configured platform currency (when configured).
     pub async fn platform_retail_text_pricing(
         &self,
         alias: &str,
     ) -> Result<Option<(String, i64, i64)>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT h.currency,(r.schedule->>'prompt_rate')::bigint,(r.schedule->>'completion_rate')::bigint FROM platform_retail_price_heads h JOIN platform_retail_standard_revisions r ON r.id=h.current_revision WHERE h.model_alias=$1 AND h.rate_kind='text'",
+            "SELECT h.currency,(r.schedule->>'prompt_rate')::bigint,(r.schedule->>'completion_rate')::bigint \
+             FROM platform_retail_price_heads h \
+             JOIN platform_retail_standard_revisions r ON r.id=h.current_revision \
+             WHERE h.model_alias=$1 \
+               AND h.rate_kind='text' \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency=h.currency) \
+               ) \
+             ORDER BY h.id \
+             LIMIT 1",
         )
         .bind(alias)
         .fetch_optional(&self.pool)

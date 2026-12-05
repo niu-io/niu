@@ -2022,7 +2022,7 @@ pub(super) async fn create_as(
                 Some(&route.vendor.api_base),
             )
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
     }
     state
         .store
@@ -2061,7 +2061,7 @@ pub(super) async fn create_as(
             .store
             .bind_and_reserve_customer_video_rate(scope, attempt, &route, rate)
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
     }
     let dispatch = if let Some(provider) = &provider_assets {
         let assets = provider.dispatch_references();

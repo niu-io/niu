@@ -8557,14 +8557,17 @@ async fn internal_provider_import_is_private_idempotent_and_bill_safe(pool: PgPo
         .find(|model| model.upstream_model == "maker/second")
         .unwrap();
     assert_eq!(unknown.alias, "deepseek-official/second");
+    // OpenAI-compatible Chat models whose /v1/models omits supported_parameters
+    // default-allow standard Chat tools & structured output (niu-lb2h), while
+    // keeping separate endpoints like /v1/responses explicitly opt-in.
     for flag in [
         "supports_tool_calls",
         "supports_streaming_tool_calls",
         "supports_structured_output",
-        "supports_responses",
     ] {
-        assert_eq!(unknown.capabilities[flag], false, "{flag}");
+        assert_eq!(unknown.capabilities[flag], true, "{flag}");
     }
+    assert_eq!(unknown.capabilities["supports_responses"], false);
     let (status, listed) = call(
         &app,
         Method::GET,

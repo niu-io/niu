@@ -167,3 +167,49 @@ export function emptyCapabilities(): ModelCapabilities {
     supports_generate_content_streaming: false,
   };
 }
+
+const NON_CHAT_MODALITY_TOKENS = new Set([
+  'video', 'seedance', 'wan2', 'kling', 'veo', 'sora', 'vidu', 'hailuo', 'luma',
+  'runway', 'seedream', 'flux', 'imagen', 'kolors', 'embedding', 'embeddings',
+  'embed', 'rerank', 'reranker', 'whisper', 'tts', 'asr', 'moderation',
+]);
+
+function hasNonChatModalityToken(identifier?: string): boolean {
+  if (!identifier) return false;
+  return identifier
+    .split(/[^A-Za-z0-9]+/)
+    .some(token => token.length > 0 && NON_CHAT_MODALITY_TOKENS.has(token.toLowerCase()));
+}
+
+/** Default capabilities for a newly created model route: standard OpenAI-compatible
+ *  Chat models default-allow tools & structured output unless upstream catalog
+ *  parameters explicitly omit them or the model is a non-chat modality. */
+export function defaultCapabilitiesForAdapter(
+  adapter?: ProviderAdapter,
+  upstreamModel?: string,
+  catalog?: ProviderCatalogModel['catalog'],
+): ModelCapabilities {
+  const base = emptyCapabilities();
+  if (adapter !== 'openai' && adapter !== 'openrouter') return base;
+  const outputs = catalog?.output_modalities;
+  const nonTextOutput = Array.isArray(outputs) && outputs.length > 0 && !outputs.includes('text');
+  if (nonTextOutput || hasNonChatModalityToken(upstreamModel)) return base;
+  const params = catalog?.supported_parameters;
+  if (Array.isArray(params) && params.length > 0) {
+    const lower = new Set(params.map(p => p.toLowerCase()));
+    const tools = lower.has('tools');
+    return {
+      ...base,
+      supports_tool_calls: tools,
+      supports_streaming_tool_calls: tools,
+      supports_structured_output: lower.has('structured_outputs') || lower.has('response_format'),
+      supports_responses: lower.has('responses'),
+    };
+  }
+  return {
+    ...base,
+    supports_tool_calls: true,
+    supports_streaming_tool_calls: true,
+    supports_structured_output: true,
+  };
+}

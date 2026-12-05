@@ -15,6 +15,37 @@ pub struct ApiError {
 pub(crate) struct UpstreamRetryAfterSeconds(pub(crate) u32);
 
 impl ApiError {
+    /// Customer-facing inference storage error mapping. Prevents internal
+    /// platform-currency configuration instructions ("Admin → Account balances")
+    /// from leaking as HTTP 400 client errors on customer inference endpoints.
+    pub fn from_inference_store(error: niu_storage::StoreError) -> Self {
+        if let niu_storage::StoreError::Database(ref database) = error {
+            if let Some(mapped) = niu_storage::trigger_error::classify(database) {
+                return Self::from_inference_store(mapped);
+            }
+            if let Some(mapped) =
+                niu_storage::trigger_error::classify_integrity_or_concurrency(database)
+            {
+                return Self::from_inference_store(mapped);
+            }
+        }
+        match error {
+            niu_storage::StoreError::PlatformCurrencyMismatch => {
+                tracing::error!(
+                    "customer inference rejected due to platform currency mismatch in configured route pricing"
+                );
+                Self {
+                    failure: None,
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    kind: "service_not_ready",
+                    message: "This model's pricing is not aligned with the deployment currency; contact the platform administrator",
+                    retry_after_seconds: None,
+                }
+            }
+            other => Self::from_store(other),
+        }
+    }
+
     pub fn from_store(error: niu_storage::StoreError) -> Self {
         // Storage methods translate trigger failures they observe. This catch
         // keeps errors returned from custom SQL in other paths on the same
@@ -1114,6 +1145,15 @@ mod endpoint_tests {
             assert!(!err.message.contains("sqlx"));
             assert!(!err.message.contains("constraint"));
         }
+        let inference_currency =
+            ApiError::from_inference_store(niu_storage::StoreError::PlatformCurrencyMismatch);
+        assert_eq!(inference_currency.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(inference_currency.kind, "service_not_ready");
+        assert!(!inference_currency.message.contains("Admin"));
+        let admin_currency =
+            ApiError::from_store(niu_storage::StoreError::PlatformCurrencyMismatch);
+        assert_eq!(admin_currency.status, StatusCode::BAD_REQUEST);
+        assert!(admin_currency.message.contains("Admin"));
     }
 
     #[tokio::test]

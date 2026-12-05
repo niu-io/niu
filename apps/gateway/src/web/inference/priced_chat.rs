@@ -32,6 +32,7 @@ pub(super) fn validate_priced_request(
         "tool_choice",
         "parallel_tool_calls",
         "reasoning",
+        "reasoning_effort",
     ];
     if object.keys().any(|k| !ALLOWED.contains(&k.as_str()))
         || object.get("n").is_some_and(|v| v.as_u64() != Some(1))
@@ -111,32 +112,69 @@ pub(super) fn validate_priced_request(
             json!(price.max_output_tokens),
         );
     }
+    if object.contains_key("reasoning") && object.contains_key("reasoning_effort") {
+        return Err(ApiError::invalid_request(
+            "Specify either reasoning or reasoning_effort, not both",
+        ));
+    }
+    if let Some(effort) = object.get("reasoning_effort")
+        && !is_valid_reasoning_effort(effort)
+    {
+        return Err(ApiError::invalid_request(
+            "reasoning_effort must be one of none, minimal, low, medium, high, or xhigh",
+        ));
+    }
     if let Some(reasoning) = object.get("reasoning") {
+        let total_output = object
+            .get("max_completion_tokens")
+            .or_else(|| object.get("max_tokens"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let valid = reasoning.as_object().is_some_and(|options| {
-            options
+            let allowed_keys = options
                 .keys()
-                .all(|key| ["max_tokens", "exclude"].contains(&key.as_str()))
-                && options.get("exclude").is_none_or(Value::is_boolean)
-                && options
-                    .get("max_tokens")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|budget| {
-                        budget > 0
-                            && budget
-                                < object
-                                    .get("max_completion_tokens")
-                                    .or_else(|| object.get("max_tokens"))
-                                    .and_then(Value::as_i64)
-                                    .unwrap_or(0)
-                    })
+                .all(|key| ["enabled", "effort", "max_tokens", "exclude"].contains(&key.as_str()));
+            let has_control = options.contains_key("enabled")
+                || options.contains_key("effort")
+                || options.contains_key("max_tokens");
+            let valid_exclude = options.get("exclude").is_none_or(Value::is_boolean);
+            let valid_enabled = options.get("enabled").is_none_or(Value::is_boolean);
+            let valid_effort = options.get("effort").is_none_or(is_valid_reasoning_effort);
+            let valid_max_tokens = options.get("max_tokens").is_none_or(|value| {
+                value
+                    .as_i64()
+                    .is_some_and(|budget| budget > 0 && budget < total_output)
+            });
+            let no_effort_and_budget_conflict =
+                !(options.contains_key("effort") && options.contains_key("max_tokens"));
+            let no_disabled_conflict = options.get("enabled") != Some(&Value::Bool(false))
+                || (!options.contains_key("max_tokens")
+                    && options
+                        .get("effort")
+                        .is_none_or(|value| value.as_str() == Some("none")));
+            allowed_keys
+                && has_control
+                && valid_exclude
+                && valid_enabled
+                && valid_effort
+                && valid_max_tokens
+                && no_effort_and_budget_conflict
+                && no_disabled_conflict
         });
         if !valid {
             return Err(ApiError::invalid_request(
-                "Priced reasoning requires a positive max_tokens budget below the total output limit and an optional boolean exclude",
+                "Priced reasoning accepts enabled, effort (none/minimal/low/medium/high/xhigh), or a positive max_tokens budget below the total output limit, with an optional boolean exclude",
             ));
         }
     }
     Ok(())
+}
+
+fn is_valid_reasoning_effort(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh")
+    )
 }
 
 pub(super) fn text_message(message: &Value) -> bool {
@@ -353,5 +391,67 @@ mod tests {
         let mut user = json!({"role":"user","content":"hi"});
         user["reasoning_content"] = json!("not an assistant");
         assert!(!text_message(&user));
+    }
+
+    #[test]
+    fn validates_reasoning_and_reasoning_effort_on_priced_chat_routes() {
+        let price = crate::config::RoutePricing {
+            currency: "USD".into(),
+            api_prompt_rate: 1,
+            api_completion_rate: 1,
+            cash_prompt_rate: 1,
+            cash_completion_rate: 1,
+            max_input_tokens: 4096,
+            max_output_tokens: 256,
+        };
+        let base = |extra: Value| {
+            let mut body = json!({
+                "model": "qiniu/deepseek-v4.1-flash",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_completion_tokens": 128
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            body
+        };
+
+        for valid in [
+            json!({"reasoning_effort": "none"}),
+            json!({"reasoning_effort": "minimal"}),
+            json!({"reasoning_effort": "low"}),
+            json!({"reasoning_effort": "high"}),
+            json!({"reasoning": {"enabled": false}}),
+            json!({"reasoning": {"enabled": true, "exclude": true}}),
+            json!({"reasoning": {"effort": "none"}}),
+            json!({"reasoning": {"effort": "medium", "exclude": true}}),
+            json!({"reasoning": {"max_tokens": 64, "exclude": false}}),
+        ] {
+            let mut body = base(valid.clone());
+            assert!(
+                validate_priced_request(&mut body, &price).is_ok(),
+                "expected valid reasoning payload: {valid}"
+            );
+        }
+
+        for invalid in [
+            json!({"reasoning_effort": "extreme"}),
+            json!({"reasoning_effort": true}),
+            json!({"reasoning": {}}),
+            json!({"reasoning": {"exclude": true}}),
+            json!({"reasoning": {"max_tokens": 0}}),
+            json!({"reasoning": {"max_tokens": 128}}),
+            json!({"reasoning": {"enabled": false, "max_tokens": 32}}),
+            json!({"reasoning": {"enabled": false, "effort": "low"}}),
+            json!({"reasoning": {"effort": "low", "max_tokens": 32}}),
+            json!({"reasoning": {"enabled": false}, "reasoning_effort": "none"}),
+            json!({"reasoning": {"unknown": true}}),
+        ] {
+            let mut body = base(invalid.clone());
+            assert!(
+                validate_priced_request(&mut body, &price).is_err(),
+                "expected invalid reasoning payload to fail: {invalid}"
+            );
+        }
     }
 }

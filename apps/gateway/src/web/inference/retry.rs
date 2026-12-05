@@ -187,7 +187,14 @@ pub(crate) async fn execute_with_extra(
                 .copied(),
         ) && failure.is_some_and(|f| {
             f.kind == niu_storage::RequestFailureKind::UpstreamHttpError
-                && matches!(f.upstream_http_status, Some(429 | 503 | 529))
+                && match f.upstream_http_status {
+                    Some(503 | 529) => true,
+                    // HTTP 429 is commonly per-model or short burst rate limiting;
+                    // only pause a pooled credential when sibling keys exist to
+                    // absorb traffic instead of cooling down unrelated models.
+                    Some(429) => pooled_key_count > 1,
+                    _ => false,
+                }
         }) {
             let _ = state
                 .store

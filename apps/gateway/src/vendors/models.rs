@@ -16,9 +16,9 @@ pub(super) struct Capabilities {
     supports_embeddings: bool,
     supports_embedding_dimensions: bool,
     supports_embedding_base64: bool,
-    supports_tool_calls: bool,
-    supports_streaming_tool_calls: bool,
-    supports_structured_output: bool,
+    supports_tool_calls: Option<bool>,
+    supports_streaming_tool_calls: Option<bool>,
+    supports_structured_output: Option<bool>,
     supports_responses: bool,
     supports_messages: bool,
     supports_messages_streaming: bool,
@@ -392,21 +392,21 @@ async fn resolve_pool(
             .store
             .active_provider_offer_text_pricing(&route.model.alias)
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
             None => match state
                 .store
                 .platform_retail_text_pricing(&pool.alias)
                 .await
-                .map_err(ApiError::from_store)?
+                .map_err(ApiError::from_inference_store)?
             {
                 Some(price) => Some(price),
                 None => state
                     .store
                     .platform_retail_text_pricing(&route.model.alias)
                     .await
-                    .map_err(ApiError::from_store)?,
+                    .map_err(ApiError::from_inference_store)?,
             },
         };
         if let Some((currency, prompt, completion)) = fallback {
@@ -492,6 +492,24 @@ pub(super) fn make_model(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| ApiError::invalid_request("Invalid model pricing"))?;
+    // 3-state capability resolution (niu-lb2h):
+    // - Some(true): explicitly enabled / synced-supported
+    // - Some(false): explicit operator circuit-breaker override
+    // - None (omitted): default-allow standard Chat features on OpenAI-compatible
+    //   Chat routes (excluding embeddings, video, and non-chat modalities).
+    let default_openai_chat = matches!(adapter, "openai" | "openrouter")
+        && caps.video_schema.is_none()
+        && !caps.supports_embeddings
+        && !niu_media::has_non_chat_modality_token(upstream_model)
+        && (caps.catalog.output_modalities.is_empty()
+            || caps.catalog.output_modalities.iter().any(|m| m == "text"));
+    let supports_tool_calls = caps.supports_tool_calls.unwrap_or(default_openai_chat);
+    let supports_streaming_tool_calls = caps
+        .supports_streaming_tool_calls
+        .unwrap_or(supports_tool_calls && default_openai_chat);
+    let supports_structured_output = caps
+        .supports_structured_output
+        .unwrap_or(default_openai_chat);
     Ok(ModelConfig {
         catalog: caps.catalog,
         provider: adapter.to_owned(),
@@ -503,9 +521,9 @@ pub(super) fn make_model(
         supports_embeddings: caps.supports_embeddings,
         supports_embedding_dimensions: caps.supports_embedding_dimensions,
         supports_embedding_base64: caps.supports_embedding_base64,
-        supports_tool_calls: caps.supports_tool_calls,
-        supports_streaming_tool_calls: caps.supports_streaming_tool_calls,
-        supports_structured_output: caps.supports_structured_output,
+        supports_tool_calls,
+        supports_streaming_tool_calls,
+        supports_structured_output,
         supports_responses: caps.supports_responses,
         supports_messages: caps.supports_messages,
         supports_messages_streaming: caps.supports_messages_streaming,
@@ -822,14 +840,14 @@ async fn finish_commercial_pooled_selection(
             .store
             .active_provider_offer_text_pricing(&route.model.alias)
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
             None => state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
-                .map_err(ApiError::from_store)?,
+                .map_err(ApiError::from_inference_store)?,
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {
@@ -1057,14 +1075,14 @@ async fn resolve_published(
             .store
             .active_provider_offer_text_pricing(&route.model.alias)
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
             None => state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
-                .map_err(ApiError::from_store)?,
+                .map_err(ApiError::from_inference_store)?,
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {
