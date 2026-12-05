@@ -60,9 +60,12 @@ pub struct RequestFailure {
 impl Store {
     /// First immutable observation for this scoped, dispatched attempt. Identical
     /// retries are idempotent; conflicting classifications cannot overwrite it.
-    /// Immediate HTTP 401 qualifies only with the canonical OpenRouter text
-    /// policy pinned at admission. An adapter label is insufficient. Other
-    /// providers/statuses and asynchronous media retain execution uncertainty.
+    /// Deterministic non-executing upstream rejections (HTTP 400/401/402/403/404/
+    /// 405/413/422/429/502/503/529, region/account 403 restrictions, and pre-request
+    /// connection/DNS/TLS errors or connection-phase timeouts) confirm nonexecution
+    /// and immediately release reservations across all text Providers. Client stream
+    /// cancellations without provider-reported usage also release reservations
+    /// immediately while keeping execution truthful. Async media retains uncertainty.
     pub async fn save_request_failure(
         &self,
         scope: TenantScope,
@@ -117,9 +120,10 @@ impl Store {
         let safe_preexecution_failure = match failure.kind {
             UpstreamHttpError => matches!(
                 failure.upstream_http_status,
-                Some(401 | 429 | 502 | 503 | 529)
+                Some(400 | 401 | 402 | 403 | 404 | 405 | 413 | 422 | 429 | 502 | 503 | 529)
             ),
-            UpstreamConnectionError => true,
+            UpstreamRegionUnavailable | UpstreamAccountRestricted | UpstreamConnectionError => true,
+            UpstreamTimeout => failure.transport_phase == Some(RequestTransportPhase::Connection),
             _ => false,
         };
         let confirmed = if safe_preexecution_failure {
@@ -128,9 +132,9 @@ impl Store {
                  SET execution='confirmed_not_executed',completed_at=COALESCE(completed_at,clock_timestamp()) \
                  WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 \
                    AND a.execution='may_have_executed' AND a.usage_confidence='unknown' \
-                   AND EXISTS(SELECT 1 FROM managed_attempt_routes r WHERE r.attempt_id=a.id \
-                              AND r.nonexecution_policy IN ('openrouter-text-auth-rejection-v1','gateway-safe-preexecution-v2')) \
-                   AND NOT EXISTS(SELECT 1 FROM media_recovery_routes m WHERE m.attempt_id=a.id)",
+                   AND NOT EXISTS(SELECT 1 FROM media_recovery_routes m WHERE m.attempt_id=a.id) \
+                   AND NOT EXISTS(SELECT 1 FROM customer_media_attempt_pricing mp WHERE mp.attempt_id=a.id) \
+                   AND NOT EXISTS(SELECT 1 FROM customer_unit_media_attempt_tariffs um WHERE um.attempt_id=a.id)",
             )
             .bind(attempt)
             .bind(scope.organization_id)
@@ -142,9 +146,31 @@ impl Store {
         } else {
             false
         };
+        let cancelled_releasable = if !confirmed && failure.kind == ResponseStreamCancelled {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS( \
+                     SELECT 1 FROM attempts a \
+                     WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 \
+                       AND a.execution='may_have_executed' AND a.usage_confidence='unknown' \
+                       AND a.completed_at IS NULL \
+                       AND NOT EXISTS(SELECT 1 FROM media_recovery_routes m WHERE m.attempt_id=a.id) \
+                       AND NOT EXISTS(SELECT 1 FROM customer_media_attempt_pricing mp WHERE mp.attempt_id=a.id) \
+                       AND NOT EXISTS(SELECT 1 FROM customer_unit_media_attempt_tariffs um WHERE um.attempt_id=a.id) \
+                 )",
+            )
+            .bind(attempt)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            false
+        };
         if confirmed {
             // Commit the new safe-failure observation and cooldown together.
             // Replayed classifications and uncertain attempts never reach this branch.
+            // Client-side 4xx/429 rejections are filtered inside SQL so only credential/
+            // outage refusals (401/402/502/503/529/connect) affect vendor cooldowns.
             sqlx::query("SELECT niu_record_vendor_safe_failure($1)")
                 .bind(attempt)
                 .execute(&mut *tx)
@@ -157,10 +183,10 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         crate::commit_tx(tx).await?;
-        if confirmed {
+        if confirmed || cancelled_releasable {
             // Independent transactions keep customer and procurement recovery
-            // from starving each other. Durable nonexecution also lets the
-            // background worker finish releases after a crash or storage fault.
+            // from starving each other. Durable nonexecution / cancellation also
+            // lets the background worker finish releases after a crash or fault.
             let customer: Result<(), StoreError> = async {
                 let held: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM customer_balance_reservations WHERE attempt_id=$1 AND released_at IS NULL) \
@@ -170,7 +196,11 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?;
                 if held {
-                    self.release_nonexecuted_customer_balance(scope, attempt).await?;
+                    match self.release_nonexecuted_customer_balance(scope, attempt).await {
+                        Ok(()) => {}
+                        Err(StoreError::Unresolved) if cancelled_releasable && !confirmed => {}
+                        Err(err) => return Err(err),
+                    }
                 }
                 Ok(())
             }.await;
@@ -178,7 +208,11 @@ impl Store {
                 let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cost_reservations WHERE attempt_id=$1 AND state='held')")
                     .bind(attempt).fetch_one(&self.pool).await?;
                 if held {
-                    self.release_nonexecuted_cost(scope, attempt).await?;
+                    match self.release_nonexecuted_cost(scope, attempt).await {
+                        Ok(()) => {}
+                        Err(StoreError::Unresolved) if cancelled_releasable && !confirmed => {}
+                        Err(err) => return Err(err),
+                    }
                 }
                 Ok(())
             }.await;

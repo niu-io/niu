@@ -233,11 +233,6 @@ impl Store {
     ) -> Result<WorkspaceModelPool, StoreError> {
         input.validate()?;
         let mut tx = self.begin_bounded_recording().await?;
-        sqlx::query(
-            "ALTER TABLE workspace_model_pool_history ALTER COLUMN actor_key_id DROP NOT NULL",
-        )
-        .execute(&mut *tx)
-        .await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!(
                 "workspace-pool:{}:{}:{}",

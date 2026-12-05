@@ -795,7 +795,7 @@ where
     let state = (
         Box::pin(upstream),
         GenerateContentStreamState::new(public_model, validator, sse),
-        PendingStreamAttempt(Some(attempt)),
+        PendingStreamAttempt::new(attempt),
         false,
         crate::request_timings::current(),
     );
@@ -809,6 +809,7 @@ where
                 match upstream.next().await {
                     Some(Ok(bytes)) => match state.feed(&bytes) {
                         Ok(out) => {
+                            attempt.record_partial_usage(state.completion(false));
                             if state.has_output
                                 && let Some(timing) = &timing
                             {

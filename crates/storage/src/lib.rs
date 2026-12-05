@@ -460,12 +460,13 @@ pub struct ManagedRouteSnapshot {
     pub model_revision: i64,
 }
 
-/// Provenance of a conservative admission bound, not measured usage.
+/// Provenance of an admission bound, not measured usage.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum TokenBoundEstimator {
     #[default]
     SerializedUtf8PlusOutput,
     RouteInputLimitPlusOutput,
+    EstimatedPromptPlusOutput,
 }
 
 impl TokenBoundEstimator {
@@ -473,6 +474,7 @@ impl TokenBoundEstimator {
         match self {
             Self::SerializedUtf8PlusOutput => "serialized-utf8-plus-output-v1",
             Self::RouteInputLimitPlusOutput => "route-input-limit-plus-output-v1",
+            Self::EstimatedPromptPlusOutput => "estimated-prompt-plus-output-v2",
         }
     }
 }

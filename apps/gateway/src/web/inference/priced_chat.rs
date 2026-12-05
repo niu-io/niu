@@ -447,6 +447,7 @@ fn is_valid_reasoning_effort(value: &Value) -> bool {
     )
 }
 
+#[cfg(test)]
 pub(super) fn text_message(message: &Value) -> bool {
     message_shape(message, false)
 }
@@ -572,23 +573,6 @@ fn image_part(part: &Value) -> bool {
             && url.username().is_empty()
             && url.password().is_none()
     })
-}
-
-pub(super) fn has_image_input(body: &Value) -> bool {
-    body.get("messages")
-        .and_then(Value::as_array)
-        .is_some_and(|messages| {
-            messages.iter().any(|message| {
-                message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts.iter().any(|part| {
-                            part.get("type").and_then(Value::as_str) == Some("image_url")
-                        })
-                    })
-            })
-        })
 }
 
 fn nonempty_string(value: Option<&Value>) -> bool {

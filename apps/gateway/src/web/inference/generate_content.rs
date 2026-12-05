@@ -979,6 +979,7 @@ pub(super) async fn execute_generate_content_attempt(
     if snapshot.input_outcome.as_deref() == Some("redacted") {
         validated = validate(&body)?;
     }
+    let caller_completion_bound = validated.bound;
     if let Some(price) = &model.pricing {
         if validated.has_media {
             return Err(ApiError::invalid_request(
@@ -1037,7 +1038,7 @@ pub(super) async fn execute_generate_content_attempt(
             personal_route: resolved.personal_route.as_ref(),
             public_model,
             model,
-            completion_bound: validated.bound,
+            completion_bound: caller_completion_bound,
             task_id: task_id.as_deref(),
             snapshot,
             request_body: &body,

@@ -825,11 +825,13 @@ impl Store {
                        r.account_id,
                        SUM(GREATEST(r.amount_nanos, COALESCE(m.amount_nanos, 0)))::numeric AS amount
                 FROM root_attempts ra
+                CROSS JOIN as_of
                 JOIN customer_balance_reservations r ON r.attempt_id=ra.attempt_id
                 JOIN org_accounts oa ON oa.id=r.account_id
                 LEFT JOIN customer_media_charges m ON m.attempt_id=r.attempt_id
                 WHERE r.released_at IS NULL
                   AND NOT EXISTS(SELECT 1 FROM customer_balance_entries e WHERE e.attempt_id=r.attempt_id AND e.kind='charge')
+                  AND NOT niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, as_of.ts)
                 GROUP BY ra.spending_root_id, r.account_id
             ),
             root_spending_limits AS MATERIALIZED (
@@ -909,6 +911,7 @@ impl Store {
                            COALESCE(c.charged_atoms, mc.charged_atoms, 0)::numeric
                        )) AS amount
                 FROM root_attempts ra
+                CROSS JOIN as_of
                 JOIN customer_unit_reservations r ON r.attempt_id=ra.attempt_id
                 LEFT JOIN customer_unit_reservation_extensions e ON e.attempt_id=r.attempt_id
                 LEFT JOIN customer_unit_text_charges c ON c.attempt_id=r.attempt_id
@@ -918,16 +921,19 @@ impl Store {
                   AND r.organization_id=$1
                   AND r.project_id=$2
                   AND NOT EXISTS(SELECT 1 FROM customer_unit_resolutions s WHERE s.attempt_id=r.attempt_id)
+                  AND NOT niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, as_of.ts)
                 GROUP BY ra.spending_root_id
             ),
             active_requests_by_root AS MATERIALIZED (
                 SELECT k.spending_root_id, count(*)::bigint AS active_requests
                 FROM root_keys k
+                CROSS JOIN as_of
                 JOIN attempts a ON a.api_key_id=k.id
                 WHERE a.dispatched_at IS NOT NULL
                   AND a.execution='may_have_executed'
                   AND a.completed_at IS NULL
-                  AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id AND rf.kind<>'response_stream_cancelled')
+                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                  AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id)
                 GROUP BY k.spending_root_id
             ),
             token_known AS MATERIALIZED (
@@ -947,7 +953,11 @@ impl Store {
             token_pending AS MATERIALIZED (
                 SELECT k.spending_root_id,
                        COALESCE(sum(b.token_bound::numeric), 0) AS reserved_tokens,
-                       count(*) FILTER (WHERE b.token_bound IS NULL)::bigint AS unbounded_requests
+                       count(*) FILTER (
+                           WHERE b.token_bound IS NULL
+                             AND rf.attempt_id IS NULL
+                             AND COALESCE(a.completed_at, a.dispatched_at) > as_of.ts - interval '60 seconds'
+                       )::bigint AS unbounded_requests
                 FROM root_keys k
                 CROSS JOIN as_of
                 JOIN attempts a ON a.api_key_id=k.id
@@ -967,22 +977,35 @@ impl Store {
                       AND niu_request_failure_releases_tpm_immediately(rf.kind, rf.upstream_http_status, rf.transport_phase)
                   )
                   AND (
-                      COALESCE(
-                          a.completed_at,
-                          rf.recorded_at,
-                          CASE
-                              WHEN rf.attempt_id IS NOT NULL THEN
-                                  a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
-                          END
-                      ) IS NULL
-                      OR COALESCE(
-                          a.completed_at,
-                          rf.recorded_at,
-                          CASE
-                              WHEN rf.attempt_id IS NOT NULL THEN
-                                  a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
-                          END
-                      ) > as_of.ts - interval '60 seconds'
+                      (
+                          b.token_bound IS NOT NULL
+                          AND (
+                              (
+                                  COALESCE(
+                                      a.completed_at,
+                                      rf.recorded_at,
+                                      CASE
+                                          WHEN rf.attempt_id IS NOT NULL THEN
+                                              a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
+                                      END
+                                  ) IS NULL
+                                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                              )
+                              OR COALESCE(
+                                  a.completed_at,
+                                  rf.recorded_at,
+                                  CASE
+                                      WHEN rf.attempt_id IS NOT NULL THEN
+                                          a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
+                                  END
+                              ) > as_of.ts - interval '60 seconds'
+                          )
+                      )
+                      OR (
+                          b.token_bound IS NULL
+                          AND rf.attempt_id IS NULL
+                          AND COALESCE(a.completed_at, a.dispatched_at) > as_of.ts - interval '60 seconds'
+                      )
                   )
                 GROUP BY k.spending_root_id
             ),

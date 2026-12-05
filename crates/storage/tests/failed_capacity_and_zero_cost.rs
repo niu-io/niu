@@ -170,9 +170,9 @@ async fn failed_requests_release_capacity_according_to_failure_semantics(pool: P
         .await
         .unwrap();
 
-    // Key 2: Uncertain HTTP 502 releases concurrency immediately, holds TPM for 60s, and expires after 60s.
+    // Key 2: Uncertain HTTP 500 releases concurrency immediately, holds TPM for 60s, and expires after 60s.
     let key2 = store
-        .issue_key(scope, "Uncertain 502 key", &["*".into()], 3600)
+        .issue_key(scope, "Uncertain 500 key", &["*".into()], 3600)
         .await
         .unwrap();
     store
@@ -196,23 +196,23 @@ async fn failed_requests_release_capacity_according_to_failure_semantics(pool: P
         .await
         .unwrap();
 
-    let op502 = store.create_operation(scope, "fast").await.unwrap();
-    let att502 = store
-        .prepare_attempt(scope, op502, "internal-route", "fixture")
+    let op500 = store.create_operation(scope, "fast").await.unwrap();
+    let att500 = store
+        .prepare_attempt(scope, op500, "internal-route", "fixture")
         .await
         .unwrap();
     store
-        .bind_key_token_bound(scope, att502, Some(80))
+        .bind_key_token_bound(scope, att500, Some(80))
         .await
         .unwrap();
-    store.mark_dispatched(&principal2, att502).await.unwrap();
+    store.mark_dispatched(&principal2, att500).await.unwrap();
     store
         .save_request_failure(
             scope,
-            att502,
+            att500,
             RequestFailure {
                 kind: RequestFailureKind::UpstreamHttpError,
-                upstream_http_status: Some(502),
+                upstream_http_status: Some(500),
                 transport_phase: None,
             },
         )
@@ -272,7 +272,8 @@ async fn failed_requests_release_capacity_according_to_failure_semantics(pool: P
     .unwrap();
     assert_eq!(expired, (0, 10, 0));
 
-    // Key 3: Client disconnect (response_stream_cancelled) retains concurrency until settled while expiring TPM after 60s.
+    // Key 3: Client disconnect (response_stream_cancelled) immediately releases concurrency
+    // so stream disconnects can never permanently lock out a key, while expiring TPM after 60s.
     let key3 = store
         .issue_key(scope, "Disconnect key", &["*".into()], 3600)
         .await
@@ -320,7 +321,7 @@ async fn failed_requests_release_capacity_according_to_failure_semantics(pool: P
             .await
             .unwrap()
             .unwrap()["active_requests"],
-        1
+        0
     );
     assert_eq!(
         store
@@ -328,20 +329,18 @@ async fn failed_requests_release_capacity_according_to_failure_semantics(pool: P
             .await
             .unwrap()
             .unwrap()["total"],
-        1
+        0
     );
-    // Second concurrent attempt must still be blocked by concurrency limit=1.
-    let op_blocked = store.create_operation(scope, "fast").await.unwrap();
-    let att_blocked = store
-        .prepare_attempt(scope, op_blocked, "internal-route", "fixture")
+    // Subsequent dispatch succeeds because response_stream_cancelled freed the concurrency slot.
+    let op_followup_cancel = store.create_operation(scope, "fast").await.unwrap();
+    let att_followup_cancel = store
+        .prepare_attempt(scope, op_followup_cancel, "internal-route", "fixture")
         .await
         .unwrap();
-    assert!(
-        store
-            .mark_dispatched(&principal3, att_blocked)
-            .await
-            .is_err()
-    );
+    store
+        .mark_dispatched(&principal3, att_followup_cancel)
+        .await
+        .unwrap();
 
     let cancel_expired: (i64, i64, i64) = sqlx::query_as(
         "SELECT known_tokens::bigint, reserved_tokens::bigint, unbounded_requests FROM niu_key_token_budget($1, NULL, clock_timestamp() + interval '61 seconds')",
@@ -417,51 +416,51 @@ async fn zero_cost_failed_requests_are_not_pending_while_paid_failures_remain_pe
         .await
         .unwrap();
 
-    let (_, free_502) = store
+    let (_, free_500) = store
         .prepare_gateway_attempt(scope, "free-text", None, "fixture")
         .await
         .unwrap();
     store
-        .bind_customer_tariff(scope, free_502, "free-text")
+        .bind_customer_tariff(scope, free_500, "free-text")
         .await
         .unwrap();
-    store.mark_dispatched(&principal, free_502).await.unwrap();
+    store.mark_dispatched(&principal, free_500).await.unwrap();
     store
         .save_request_failure(
             scope,
-            free_502,
+            free_500,
             RequestFailure {
                 kind: RequestFailureKind::UpstreamHttpError,
-                upstream_http_status: Some(502),
+                upstream_http_status: Some(500),
                 transport_phase: None,
             },
         )
         .await
         .unwrap();
 
-    let (_, paid_502) = store
+    let (_, paid_500) = store
         .prepare_gateway_attempt(scope, "paid-text", None, "fixture")
         .await
         .unwrap();
     store
-        .bind_customer_tariff(scope, paid_502, "paid-text")
+        .bind_customer_tariff(scope, paid_500, "paid-text")
         .await
         .unwrap();
-    store.mark_dispatched(&principal, paid_502).await.unwrap();
+    store.mark_dispatched(&principal, paid_500).await.unwrap();
     store
         .save_request_failure(
             scope,
-            paid_502,
+            paid_500,
             RequestFailure {
                 kind: RequestFailureKind::UpstreamHttpError,
-                upstream_http_status: Some(502),
+                upstream_http_status: Some(500),
                 transport_phase: None,
             },
         )
         .await
         .unwrap();
 
-    // Both failed zero-cost attempts report not_charged; paid 502 remains pending.
+    // Both failed zero-cost attempts report not_charged; uncertain paid 500 remains pending.
     assert_eq!(
         store
             .gateway_request(scope, free_429)
@@ -473,7 +472,7 @@ async fn zero_cost_failed_requests_are_not_pending_while_paid_failures_remain_pe
     );
     assert_eq!(
         store
-            .gateway_request(scope, free_502)
+            .gateway_request(scope, free_500)
             .await
             .unwrap()
             .unwrap()
@@ -482,7 +481,7 @@ async fn zero_cost_failed_requests_are_not_pending_while_paid_failures_remain_pe
     );
     assert_eq!(
         store
-            .gateway_request(scope, paid_502)
+            .gateway_request(scope, paid_500)
             .await
             .unwrap()
             .unwrap()
@@ -526,8 +525,8 @@ async fn zero_cost_failed_requests_are_not_pending_while_paid_failures_remain_pe
                 "createdAt": 1,
                 "results": [
                     {"attemptId": free_429, "model": "free-text", "phase": "error", "elapsedMs": 1},
-                    {"attemptId": free_502, "model": "free-text", "phase": "error", "elapsedMs": 1},
-                    {"attemptId": paid_502, "model": "paid-text", "phase": "error", "elapsedMs": 1}
+                    {"attemptId": free_500, "model": "free-text", "phase": "error", "elapsedMs": 1},
+                    {"attemptId": paid_500, "model": "paid-text", "phase": "error", "elapsedMs": 1}
                 ],
                 "turns": []
             }),

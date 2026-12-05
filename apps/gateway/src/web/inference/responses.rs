@@ -27,6 +27,7 @@ struct ResponsesExecution<'a> {
 #[derive(Clone)]
 pub(in crate::web) struct ResponsesRequestBounds {
     pub(in crate::web) input_bytes: usize,
+    #[cfg(test)]
     pub(in crate::web) max_output_tokens: Option<i64>,
     has_vision: bool,
     has_tools: bool,
@@ -858,6 +859,10 @@ pub(super) async fn execute_responses_attempt(
         &mut body,
     )
     .await?;
+    let caller_max_output_tokens = body
+        .get("max_output_tokens")
+        .filter(|v| !v.is_null())
+        .and_then(Value::as_i64);
     let bounds = validate_responses_request(&mut body, model.pricing.as_ref())?;
     let streaming = body["stream"] == true;
     if !model.protocol().is_openai_compatible() {
@@ -944,7 +949,7 @@ pub(super) async fn execute_responses_attempt(
             personal_route: resolved.personal_route.as_ref(),
             public_model,
             model,
-            completion_bound: bounds.max_output_tokens,
+            completion_bound: caller_max_output_tokens,
             task_id: task_id.as_deref(),
             snapshot: inspected_snapshot,
             request_body: &body,
@@ -979,6 +984,7 @@ pub(in crate::web) fn validate_responses_request(
     let validated = crate::native_responses::validate(body, price)?;
     Ok(ResponsesRequestBounds {
         input_bytes: validated.input_bytes,
+        #[cfg(test)]
         max_output_tokens: validated.max_output_tokens,
         has_vision: validated.has_vision,
         has_tools: validated.has_tools,
