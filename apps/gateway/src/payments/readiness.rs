@@ -211,7 +211,7 @@ pub(crate) struct ReadinessQuery {
 }
 
 /// ```openapi
-/// {"path":"/api/v1/payments/readiness","method":"get","operation":{"operationId":"getPaymentReadiness","summary":"Read deployment service and payment readiness","x-niu-implementation":"implemented","security":[{},{"bearerAuth":[]}],"description":"Anonymous reads describe installation payment configuration only. Internal-use deployments do not require payment setup; this never authorizes shared commercial inference. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace features without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, credential inspection, model discovery, non-inference routing/evaluation/event management and funding recovery stay available. No amounts, merchant credentials or identities are returned.","responses":{"200":{"description":"Current prerequisite state","content":{"application/json":{"schema":{"type":"object","required":["data"],"properties":{"data":{"type":"object","required":["ready","reason"],"properties":{"ready":{"type":"boolean"},"reason":{"type":["string","null"],"enum":["currency_required","payment_setup_required",null]}}}}}}}},"500":{"description":"Readiness could not be established; clients must not assume readiness."},"401":{"description":"Requested authenticated scope has no valid session"},"403":{"description":"Company outside authorized scope"}},"parameters":[{"name":"organization","in":"query","required":false,"schema":{"type":"string","format":"uuid"},"description":"Authenticated company scope; installation credentials may select a company, members may only select their own."}]}}
+/// {"path":"/api/v1/payments/readiness","method":"get","operation":{"operationId":"getPaymentReadiness","summary":"Read deployment service and payment readiness","x-niu-implementation":"implemented","security":[{},{"bearerAuth":[]}],"description":"Anonymous reads describe installation payment configuration only. Internal-use deployments do not require payment setup; this never authorizes shared commercial inference. Authenticated reads may select an authorized company using organization; member sessions default to their own company. An explicit funded, granted or approved-credit arrangement in the platform currency permits that company to use self-hosted workspace inference without a merchant. Empty accounts and another company’s funds never qualify. This setup decision is separate from per-request balance reservation; spending credits does not hide history or settings. Authentication, administration, directory lookup, non-spending workspace configuration (API keys, guardrails, limits, routing, evaluations, events, billing/rate reads), model discovery, saved history and funding recovery stay available while model invocation and paid dispatch remain gated. No amounts, merchant credentials or identities are returned.","responses":{"200":{"description":"Current prerequisite state","content":{"application/json":{"schema":{"type":"object","required":["data"],"properties":{"data":{"type":"object","required":["ready","reason"],"properties":{"ready":{"type":"boolean"},"reason":{"type":["string","null"],"enum":["currency_required","payment_setup_required",null]}}}}}}}},"500":{"description":"Readiness could not be established; clients must not assume readiness."},"401":{"description":"Requested authenticated scope has no valid session"},"403":{"description":"Company outside authorized scope"}},"parameters":[{"name":"organization","in":"query","required":false,"schema":{"type":"string","format":"uuid"},"description":"Authenticated company scope; installation credentials may select a company, members may only select their own."}]}}
 /// ```
 pub(crate) async fn read(
     State(state): State<AppState>,
@@ -395,7 +395,15 @@ async fn current_stripe_verification(
 fn customer_feature(path: &str) -> bool {
     if matches!(
         path,
-        "/api/v1/public/currency" | "/api/v1/public/branding" | "/v1/key" | "/v1/models"
+        "/api/v1/public/currency"
+            | "/api/v1/public/branding"
+            | "/v1/key"
+            | "/v1/models"
+            | "/v1/credits"
+            | "/v1/generations"
+            | "/v1/generations/{id}"
+            | "/v1/video/models"
+            | "/v1/media/capabilities"
     ) {
         return false;
     }
@@ -414,6 +422,11 @@ fn customer_feature(path: &str) -> bool {
         "/api/v1/workspaces/{workspace}/routing",
         "/api/v1/workspaces/{workspace}/evaluations",
         "/api/v1/workspaces/{workspace}/events",
+        "/api/v1/workspaces/{workspace}/guardrails",
+        "/api/v1/workspaces/{workspace}/spending-limit",
+        "/api/v1/workspaces/{workspace}/units/limit",
+        "/api/v1/workspaces/{workspace}/billing",
+        "/api/v1/workspaces/{workspace}/codex-connections",
     ]
     .iter()
     .any(|root| {
@@ -431,27 +444,54 @@ fn customer_feature(path: &str) -> bool {
             .is_some_and(|path| path == "workspaces" || path.starts_with("workspaces/"))
 }
 
-// These operations maintain existing credentials; they do not admit spending.
-// Match registered templates and methods so key creation and limit writes remain gated.
+// Credential and key-policy management never dispatches upstream inference or
+// reserves customer funds; actual model calls remain strictly gated by readiness
+// and per-request monetary reservation.
 fn credential_maintenance(path: &str, method: &axum::http::Method) -> bool {
     let Some(rest) = path.strip_prefix("/api/v1/workspaces/{workspace}/keys") else {
         return false;
     };
-    (rest.is_empty() && *method == axum::http::Method::GET)
-        || (rest == "/{key}"
-            && (*method == axum::http::Method::GET || *method == axum::http::Method::DELETE))
-        || (rest == "/{key}/rotate" && *method == axum::http::Method::POST)
-        || (rest == "/requests/{request}" && *method == axum::http::Method::GET)
+    if rest.is_empty() {
+        return matches!(*method, axum::http::Method::GET | axum::http::Method::POST);
+    }
+    rest.starts_with('/')
+        && matches!(
+            *method,
+            axum::http::Method::GET
+                | axum::http::Method::POST
+                | axum::http::Method::PUT
+                | axum::http::Method::PATCH
+                | axum::http::Method::DELETE
+        )
 }
 
-// Existing request history remains readable without funding. Individual
-// handlers still enforce workspace and payload authorization.
+// Existing request history, drafts and read-only media/asset inspection remain
+// available without funding. Individual handlers still enforce workspace and
+// payload authorization, while paid upstream dispatches remain strictly gated.
 fn saved_history(path: &str, method: &axum::http::Method) -> bool {
+    // Allow local chat/draft housekeeping and privacy payload deletion (no upstream call).
+    if matches!(
+        path,
+        "/api/v1/workspaces/{workspace}/chats/draft"
+            | "/api/v1/workspaces/{workspace}/chats/{id}"
+            | "/api/v1/workspaces/{workspace}/chats/{id}/archive"
+            | "/api/v1/workspaces/{workspace}/video/draft"
+    ) && matches!(
+        *method,
+        axum::http::Method::GET | axum::http::Method::PUT | axum::http::Method::DELETE
+    ) {
+        return true;
+    }
+    if path == "/api/v1/workspaces/{workspace}/requests/{attempt}/payloads"
+        && *method == axum::http::Method::DELETE
+    {
+        return true;
+    }
     if *method != axum::http::Method::GET {
         return false;
     }
-    // Read-only incident and customer billing history remains available without
-    // funding; each handler independently enforces its scope and grant.
+    // Read-only incident, asset, artifact, media-operation and billing history
+    // remains available without funding; each handler independently enforces its scope.
     if matches!(
         path,
         "/v1/incidents/{reference}"
@@ -460,11 +500,21 @@ fn saved_history(path: &str, method: &axum::http::Method) -> bool {
             | "/api/v1/workspaces/{workspace}/billing/invoices"
             | "/api/v1/workspaces/{workspace}/billing/invoices/{invoice}"
             | "/api/v1/workspaces/{workspace}/video/draft"
+            | "/api/v1/workspaces/{workspace}/media/asset-operation-models"
     ) {
         return true;
     }
     path.strip_prefix("/api/v1/workspaces/{workspace}/requests")
-        .is_some_and(|rest| matches!(rest, "" | "/{attempt}" | "/{attempt}/payloads" | "/export"))
+        .is_some_and(|rest| {
+            matches!(
+                rest,
+                "" | "/{attempt}"
+                    | "/{attempt}/payloads"
+                    | "/{attempt}/guardrails"
+                    | "/{attempt}/usage-reconciliation"
+                    | "/export"
+            )
+        })
         || path
             .strip_prefix("/api/v1/workspaces/{workspace}/chats")
             .is_some_and(|rest| matches!(rest, "" | "/draft" | "/{id}" | "/{id}/export"))
@@ -475,8 +525,25 @@ fn saved_history(path: &str, method: &axum::http::Method) -> bool {
             .strip_prefix("/api/v1/workspaces/{workspace}/video/intents")
             .is_some_and(|rest| matches!(rest, "" | "/{intent}"))
         || path
+            .strip_prefix("/api/v1/workspaces/{workspace}/asset-group-intents")
+            .is_some_and(|rest| matches!(rest, "" | "/{intent}/request"))
+        || path
             .strip_prefix("/api/v1/workspaces/{workspace}/tasks")
             .is_some_and(|rest| matches!(rest, "" | "/{task}" | "/{task}/diagnostics"))
+        || path
+            .strip_prefix("/api/v1/workspaces/{workspace}/assets")
+            .is_some_and(|rest| matches!(rest, "" | "/{asset}" | "/{asset}/content"))
+        || path
+            .strip_prefix("/api/v1/workspaces/{workspace}/artifacts")
+            .is_some_and(|rest| {
+                matches!(
+                    rest,
+                    "" | "/{task}/{kind}" | "/{task}/{kind}/content" | "/{task}/{kind}/capture"
+                )
+            })
+        || path
+            .strip_prefix("/api/v1/workspaces/{workspace}/media/operations")
+            .is_some_and(|rest| matches!(rest, "" | "/{id}" | "/by-idempotency/{id}"))
 }
 
 pub(crate) async fn gate(
@@ -726,28 +793,36 @@ mod tests {
         }
     }
     #[test]
-    fn credential_maintenance_is_read_only_except_revocation_and_rotation() {
+    fn credential_maintenance_allows_non_spending_key_setup_while_history_blocks_paid_writes() {
         use axum::http::Method;
         let keys = "/api/v1/workspaces/{workspace}/keys";
         assert!(credential_maintenance(keys, &Method::GET));
-        assert!(!credential_maintenance(keys, &Method::POST));
+        assert!(credential_maintenance(keys, &Method::POST));
         let key = "/api/v1/workspaces/{workspace}/keys/{key}";
         assert!(credential_maintenance(key, &Method::GET));
+        assert!(credential_maintenance(key, &Method::PATCH));
         assert!(credential_maintenance(key, &Method::DELETE));
-        assert!(!credential_maintenance(key, &Method::PATCH));
         let rotate = "/api/v1/workspaces/{workspace}/keys/{key}/rotate";
         assert!(credential_maintenance(rotate, &Method::POST));
-        assert!(!credential_maintenance(rotate, &Method::GET));
-        for spending in [
+        for policy in [
             "/api/v1/workspaces/{workspace}/keys/{key}/spending-limit/USD",
             "/api/v1/workspaces/{workspace}/keys/{key}/guardrail",
         ] {
-            assert!(!credential_maintenance(spending, &Method::PUT));
+            assert!(credential_maintenance(policy, &Method::PUT));
         }
-        // Saved history is read-only; a write must still pass the gate.
+        // Saved history allows reads and privacy deletion; paid submissions still hit the gate.
         let history = "/api/v1/workspaces/{workspace}/requests/{attempt}/payloads";
         assert!(saved_history(history, &Method::GET));
+        assert!(saved_history(history, &Method::DELETE));
         assert!(!saved_history(history, &Method::POST));
+        assert!(!saved_history(
+            "/api/v1/workspaces/{workspace}/video/intents/{intent}/submit",
+            &Method::POST
+        ));
+        assert!(!saved_history(
+            "/api/v1/workspaces/{workspace}/media/operations",
+            &Method::POST
+        ));
     }
     #[test]
     fn stripe_evidence_digest_covers_every_checkout_and_callback_setting() {
@@ -1982,13 +2057,73 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), expected, "{path}");
         }
-        // Credential inspection is exempt; creation and limit writes can widen
-        // spend authority and must still require payment readiness.
-        let key_id = uuid::Uuid::new_v4();
-        for (method, path) in [
-            ("POST", keys.clone()),
-            ("PATCH", format!("{keys}/{key_id}")),
-            ("PUT", format!("{keys}/{key_id}/spending-limit/USD")),
+        // Non-spending workspace setup (creating API keys, reading guardrails/limits)
+        // remains available while the installation awaits payment setup or funding,
+        // whereas actual model invocation and paid dispatch stay 503-gated.
+        let create_key = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(keys.as_str())
+                    .header(
+                        "authorization",
+                        "Bearer readiness-fixture-administrator-token",
+                    )
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "name": "Pre-funding onboarding key",
+                            "allowed_models": ["*"],
+                            "ttl_seconds": 3600
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_key.status(), axum::http::StatusCode::CREATED);
+        let created_body: serde_json::Value = serde_json::from_slice(
+            &http_body_util::BodyExt::collect(create_key.into_body())
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        let issued_token = created_body["token"].as_str().unwrap();
+
+        for (method, path, auth, body) in [
+            (
+                "POST",
+                "/v1/chat/completions".to_owned(),
+                format!("Bearer {issued_token}"),
+                Body::from(
+                    r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#,
+                ),
+            ),
+            (
+                "POST",
+                "/v1/responses".to_owned(),
+                format!("Bearer {issued_token}"),
+                Body::from(r#"{"model":"gpt-4o-mini","input":"hi"}"#),
+            ),
+            (
+                "POST",
+                format!(
+                    "/api/v1/workspaces/{}/video/intents/{}/submit",
+                    scope.project_id,
+                    uuid::Uuid::new_v4()
+                ),
+                "Bearer readiness-fixture-administrator-token".to_owned(),
+                Body::empty(),
+            ),
+            (
+                "POST",
+                format!("/api/v1/workspaces/{}/media/operations", scope.project_id),
+                "Bearer readiness-fixture-administrator-token".to_owned(),
+                Body::empty(),
+            ),
         ] {
             let response = app
                 .clone()
@@ -1996,11 +2131,9 @@ mod tests {
                     Request::builder()
                         .method(method)
                         .uri(&path)
-                        .header(
-                            "authorization",
-                            "Bearer readiness-fixture-administrator-token",
-                        )
-                        .body(Body::empty())
+                        .header("authorization", auth)
+                        .header("content-type", "application/json")
+                        .body(body)
                         .unwrap(),
                 )
                 .await
@@ -2011,5 +2144,130 @@ mod tests {
                 "{method} {path}"
             );
         }
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore = "requires PostgreSQL"]
+    async fn admin_customers_report_service_readiness_and_clear_on_funding(pool: sqlx::PgPool) {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let store = niu_storage::Store::from_pool(pool);
+        store.configure_platform_currency("CNY").await.unwrap();
+        let blocked_org = store
+            .create_prepaid_organization("Tiwater Blocked", "CNY")
+            .await
+            .unwrap();
+        let funded_org = store
+            .create_prepaid_organization("Funded Org", "CNY")
+            .await
+            .unwrap();
+        store
+            .configure_customer_balance_policy(funded_org, "CNY", 100_000_000_000, None, 0)
+            .await
+            .unwrap();
+
+        let state = AppState::new(
+            toml::from_str("[models]").unwrap(),
+            store.clone(),
+            crate::state::TokenSet::parse(
+                "NIU_ADMIN_TOKENS",
+                "readiness-fixture-administrator-token".into(),
+            )
+            .unwrap(),
+            std::collections::HashMap::new(),
+        );
+        let app = crate::web::router(state);
+
+        let fetch_json = |uri: String| {
+            let app = app.clone();
+            async move {
+                let res = app
+                    .oneshot(
+                        Request::builder()
+                            .uri(&uri)
+                            .header(
+                                "authorization",
+                                "Bearer readiness-fixture-administrator-token",
+                            )
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), axum::http::StatusCode::OK, "{uri}");
+                serde_json::from_slice::<serde_json::Value>(
+                    &res.into_body().collect().await.unwrap().to_bytes(),
+                )
+                .unwrap()
+            }
+        };
+
+        let list = fetch_json("/api/v1/admin/customers?limit=50".into()).await;
+        assert_eq!(
+            list["readiness_summary"]["online_checkout_ready"],
+            json!(false)
+        );
+        assert_eq!(
+            list["readiness_summary"]["currency_configured"],
+            json!(true)
+        );
+        assert!(
+            list["readiness_summary"]["blocked_customer_count"]
+                .as_i64()
+                .unwrap()
+                >= 1
+        );
+
+        let blocked_only =
+            fetch_json("/api/v1/admin/customers?readiness=blocked&limit=50".into()).await;
+        let blocked_ids: Vec<&str> = blocked_only["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["organization_id"].as_str())
+            .collect();
+        assert!(blocked_ids.contains(&blocked_org.to_string().as_str()));
+        assert!(!blocked_ids.contains(&funded_org.to_string().as_str()));
+
+        let detail_before = fetch_json(format!("/api/v1/admin/customers/{blocked_org}")).await;
+        assert_eq!(
+            detail_before["data"]["service_readiness"]["ready"],
+            json!(false)
+        );
+        assert_eq!(
+            detail_before["data"]["service_readiness"]["reason"],
+            json!("payment_setup_required")
+        );
+
+        // Arrange funding via credit policy and confirm readiness flips to ready immediately.
+        store
+            .configure_customer_balance_policy(blocked_org, "CNY", 50_000_000_000, None, 0)
+            .await
+            .unwrap();
+
+        let detail_after = fetch_json(format!("/api/v1/admin/customers/{blocked_org}")).await;
+        assert_eq!(
+            detail_after["data"]["service_readiness"]["ready"],
+            json!(true)
+        );
+        assert_eq!(
+            detail_after["data"]["service_readiness"]["reason"],
+            json!(null)
+        );
+        assert_eq!(
+            detail_after["data"]["service_readiness"]["has_funding_arrangement"],
+            json!(true)
+        );
+
+        let blocked_after =
+            fetch_json("/api/v1/admin/customers?readiness=blocked&limit=50".into()).await;
+        let blocked_ids_after: Vec<&str> = blocked_after["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["organization_id"].as_str())
+            .collect();
+        assert!(!blocked_ids_after.contains(&blocked_org.to_string().as_str()));
     }
 }

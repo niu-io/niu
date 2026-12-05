@@ -217,7 +217,7 @@ impl Store {
             scope,
             actor,
             models,
-            ttl_seconds,
+            Some(ttl_seconds),
             invocation_allowed,
             invocation_protocols,
             None,
@@ -226,6 +226,7 @@ impl Store {
     }
 
     /// Approves a pending agent authorization request with explicit scope, model interfaces, and optional narrowed management capabilities.
+    /// `ttl_seconds` may be `Some(60..=31_536_000)` (up to 365 days) or `None` for a non-expiring key valid until revoked.
     #[allow(clippy::too_many_arguments)]
     pub async fn approve_agent_authorization_with_capabilities_and_scope(
         &self,
@@ -233,12 +234,12 @@ impl Store {
         scope: TenantScope,
         actor: Uuid,
         models: &[String],
-        ttl_seconds: i64,
+        ttl_seconds: Option<i64>,
         invocation_allowed: bool,
         invocation_protocols: &[String],
         capabilities: Option<&[String]>,
     ) -> Result<(), StoreError> {
-        if !(60..=86400).contains(&ttl_seconds)
+        if ttl_seconds.is_some_and(|ttl| !(60..=31_536_000).contains(&ttl))
             || models.is_empty()
             || models.iter().any(|m| m.is_empty() || m.len() > 200)
             || (models.iter().any(|m| m == "*") && models.len() != 1)

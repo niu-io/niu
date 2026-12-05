@@ -113,26 +113,37 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
     if (!item.model || !Array.isArray(item.rates)) continue;
     const unconditional = item.rates.filter(r => !r.condition);
     const pool = unconditional.length > 0 ? unconditional : item.rates;
-    const input = pool.find(r => r.meter === 'input_tokens' && r.amount && r.currency && r.per_units);
-    const output = pool.find(r => r.meter === 'output_tokens' && r.amount && r.currency && r.per_units);
-    if (!input?.amount || !input.currency || !input.per_units || !output?.amount || !output.per_units || input.currency !== output.currency) continue;
-    const inputNanos = rateToPer1MNanos(input.amount, input.per_units);
-    const outputNanos = rateToPer1MNanos(output.amount, output.per_units);
-    if (inputNanos === null || outputNanos === null) continue;
-    const cached = pool.find(r => r.meter === 'cached_input_tokens' && r.amount && r.currency === input.currency && r.per_units);
-    const cachedNanos = cached?.amount && cached.per_units ? rateToPer1MNanos(cached.amount, cached.per_units) : null;
-    const cacheWrite = pool.find(r => r.meter === 'cache_write_tokens' && r.amount && r.currency === input.currency && r.per_units);
-    const cacheWriteNanos = cacheWrite?.amount && cacheWrite.per_units ? rateToPer1MNanos(cacheWrite.amount, cacheWrite.per_units) : null;
-    const reasoning = pool.find(r => r.meter === 'reasoning_tokens' && r.amount && r.currency === input.currency && r.per_units);
-    const reasoningNanos = reasoning?.amount && reasoning.per_units ? rateToPer1MNanos(reasoning.amount, reasoning.per_units) : null;
+    // Choose the conservative maximum rate per meter so conditional off-peak or
+    // lower-tier rows never prefill default selling prices below peak purchase cost.
+    const maxRateByMeter = (meter: string, currencyFilter?: string): { nanos: bigint; currency: string } | null => {
+      let best: { nanos: bigint; currency: string } | null = null;
+      for (const r of pool) {
+        if (r.meter !== meter || !r.amount || !r.currency || !r.per_units) continue;
+        const curr = r.currency.toUpperCase();
+        if (currencyFilter && curr !== currencyFilter) continue;
+        const nanos = rateToPer1MNanos(r.amount, r.per_units);
+        if (nanos === null) continue;
+        if (!best || nanos > best.nanos) {
+          best = { nanos, currency: curr };
+        }
+      }
+      return best;
+    };
+    const input = maxRateByMeter('input_tokens');
+    if (!input) continue;
+    const output = maxRateByMeter('output_tokens', input.currency);
+    if (!output) continue;
+    const cached = maxRateByMeter('cached_input_tokens', input.currency);
+    const cacheWrite = maxRateByMeter('cache_write_tokens', input.currency);
+    const reasoning = maxRateByMeter('reasoning_tokens', input.currency);
     const entry: UpstreamStandardPrice = {
       model: item.model,
-      currency: input.currency.toUpperCase(),
-      inputPer1MNanos: inputNanos.toString(),
-      outputPer1MNanos: outputNanos.toString(),
-      cachedInputPer1MNanos: cachedNanos !== null ? cachedNanos.toString() : null,
-      cacheWriteInputPer1MNanos: cacheWriteNanos !== null ? cacheWriteNanos.toString() : null,
-      reasoningOutputPer1MNanos: reasoningNanos !== null ? reasoningNanos.toString() : null,
+      currency: input.currency,
+      inputPer1MNanos: input.nanos.toString(),
+      outputPer1MNanos: output.nanos.toString(),
+      cachedInputPer1MNanos: cached !== null ? cached.nanos.toString() : null,
+      cacheWriteInputPer1MNanos: cacheWrite !== null ? cacheWrite.nanos.toString() : null,
+      reasoningOutputPer1MNanos: reasoning !== null ? reasoning.nanos.toString() : null,
       source: 'official',
     };
     map.set(item.model, entry);

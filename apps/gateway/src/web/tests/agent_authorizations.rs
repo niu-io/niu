@@ -1007,3 +1007,185 @@ async fn universal_clients_and_narrowed_capabilities_are_enforced(pool: PgPool) 
         .unwrap();
     assert_eq!(denied_write.status(), StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn agent_authorization_supports_long_and_non_expiring_lifetimes_with_all_models(
+    pool: PgPool,
+) {
+    let mut state = test_state(None, pool);
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    let store = state.store.clone();
+    let scope = store.default_workspace().await.unwrap();
+    let owner = store
+        .create_operator(
+            OperatorScope {
+                organization_id: scope.organization_id,
+                project_id: Some(scope.project_id),
+            },
+            "Long lifetime owner",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let app = router(state);
+
+    // 1. Omitting ttl_seconds must still fail validation; exceeding 365 days must fail validation.
+    let (status, _, created_bad) = request(
+        &app,
+        "/api/v1/auth/agents",
+        None,
+        None,
+        json!({"client_name": "Antigravity"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let bad_code = created_bad["user_code"].as_str().unwrap();
+
+    let (status, _, _) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{bad_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({
+            "approve": true,
+            "organization_id": scope.organization_id,
+            "workspace_id": scope.project_id,
+            "allowed_models": ["*"],
+            "invocation_allowed": true,
+            "invocation_protocols": ["chat"]
+        }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "omitted ttl_seconds must fail"
+    );
+
+    let (status, _, _) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{bad_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({
+            "approve": true,
+            "organization_id": scope.organization_id,
+            "workspace_id": scope.project_id,
+            "allowed_models": ["*"],
+            "ttl_seconds": 31_536_001,
+            "invocation_allowed": true,
+            "invocation_protocols": ["chat"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "ttl > 365 days must fail");
+
+    // 2. 30-day default lifetime with wildcard ["*"] and invocation_allowed=true succeeds.
+    let (status, _, _) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{bad_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({
+            "approve": true,
+            "organization_id": scope.organization_id,
+            "workspace_id": scope.project_id,
+            "allowed_models": ["*"],
+            "ttl_seconds": 2_592_000,
+            "invocation_allowed": true,
+            "invocation_protocols": ["chat", "responses", "messages", "content", "decisions", "embeddings", "video"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, exchanged_30d) = request(
+        &app,
+        "/api/v1/auth/agents/token",
+        None,
+        None,
+        json!({"device_secret": created_bad["device_secret"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token_30d = exchanged_30d["token"].as_str().unwrap();
+    let key_30d = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/key")
+                .header("authorization", format!("Bearer {token_30d}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key_30d.status(), StatusCode::OK);
+    let data_30d: Value =
+        serde_json::from_slice(&to_bytes(key_30d.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(data_30d["data"]["allowed_models"], json!(["*"]));
+    assert_eq!(data_30d["data"]["invocation_allowed"], json!(true));
+    assert!(data_30d["data"]["expires_at_ms"].as_i64().is_some());
+
+    // 3. Explicit ttl_seconds: null issues a non-expiring credential valid until revoked.
+    let (status, _, created_never) = request(
+        &app,
+        "/api/v1/auth/agents",
+        None,
+        None,
+        json!({"client_name": "Claude Code"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let never_code = created_never["user_code"].as_str().unwrap();
+    let (status, _, _) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{never_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({
+            "approve": true,
+            "organization_id": scope.organization_id,
+            "workspace_id": scope.project_id,
+            "allowed_models": ["*"],
+            "ttl_seconds": null,
+            "invocation_allowed": true,
+            "invocation_protocols": ["chat"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, exchanged_never) = request(
+        &app,
+        "/api/v1/auth/agents/token",
+        None,
+        None,
+        json!({"device_secret": created_never["device_secret"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token_never = exchanged_never["token"].as_str().unwrap();
+    let key_never = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/key")
+                .header("authorization", format!("Bearer {token_never}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key_never.status(), StatusCode::OK);
+    let data_never: Value =
+        serde_json::from_slice(&to_bytes(key_never.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(data_never["data"]["expires_at_ms"], json!(null));
+    assert_eq!(data_never["data"]["invocation_allowed"], json!(true));
+    assert_eq!(data_never["data"]["allowed_models"], json!(["*"]));
+}

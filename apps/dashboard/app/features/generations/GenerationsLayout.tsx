@@ -7,6 +7,7 @@ import { IconDotsVertical, IconLayoutSidebarRight, IconPlus, IconArchive, IconLa
 import { useBranding } from '@/shell/branding';
 import { Sidebar, SidebarHeader, SidebarContent, SidebarFooter, SidebarProvider, useSidebar } from '@/components/ui/sidebar';
 import { WorkspaceLibrary } from '@/features/library/page';
+import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import { workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
 import SessionHistory from './SessionHistory';
 import GenerationsContextPanel, { GenerationsContextTrigger, OPEN_CONTEXT_EVENT, type GenerationsContextPanelData, type OpenContextEventDetail } from './GenerationsContextPanel';
@@ -234,7 +235,7 @@ function GenerationsCanvas({ children, navigation }: { children: ReactNode; navi
         </DropdownMenuContent>
       </DropdownMenu>
     </div></header>
-    <div className="generations-session-content"><div className="generations-session-primary">{children}</div>{assetsOpen && workspace && token && (
+    <div className="generations-session-content"><div className="generations-session-primary">{workspace && <WorkspaceFundingBanner organizationId={workspace.organization_id} className="mx-4 mt-3 w-auto" />}{children}</div>{assetsOpen && workspace && token && (
       <aside
         id="generations-assets-panel"
         className="generations-context-panel"

@@ -190,6 +190,91 @@ impl Store {
         .fetch_one(&self.pool)
         .await?)
     }
+
+    /// Batch equivalent of `customer_has_funding_arrangement` for platform administration.
+    /// Uses the exact same qualification predicate so admin readiness badges never diverge from admission.
+    pub async fn organizations_with_funding_arrangement(
+        &self,
+        organizations: &[Uuid],
+        currency: &str,
+    ) -> Result<std::collections::BTreeSet<Uuid>, StoreError> {
+        if organizations.is_empty() {
+            return Ok(std::collections::BTreeSet::new());
+        }
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT t.org_id
+             FROM unnest($1::uuid[]) AS t(org_id)
+             WHERE EXISTS(
+                 SELECT 1 FROM customer_balance_accounts a
+                 WHERE a.organization_id = t.org_id
+                   AND a.currency = $2
+                   AND (
+                       a.unlimited_credit
+                       OR a.credit_limit_nanos > 0
+                       OR EXISTS(SELECT 1 FROM customer_balance_entries e WHERE e.account_id = a.id AND e.kind = 'funding')
+                       OR EXISTS(
+                           SELECT 1 FROM customer_balance_grants g
+                           WHERE g.account_id = a.id
+                             AND NOT EXISTS(SELECT 1 FROM customer_balance_grant_corrections c WHERE c.grant_id = g.id)
+                       )
+                   )
+             ) OR EXISTS(
+                 SELECT 1
+                 FROM customer_unit_configuration c
+                 JOIN customer_unit_lots l ON l.organization_id = t.org_id
+                 WHERE c.singleton AND c.billing_mode = 'credits'
+             )",
+        )
+        .bind(organizations)
+        .bind(currency)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Counts customer organizations that lack an explicit funding arrangement in the configured
+    /// platform currency. When `currency` is `None`, every organization is unready.
+    pub async fn count_organizations_without_funding_arrangement(
+        &self,
+        currency: Option<&str>,
+    ) -> Result<i64, StoreError> {
+        let Some(currency) = currency else {
+            return Ok(
+                sqlx::query_scalar("SELECT COUNT(*)::bigint FROM organizations")
+                    .fetch_one(&self.pool)
+                    .await?,
+            );
+        };
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint
+             FROM organizations o
+             WHERE NOT (
+                 EXISTS(
+                     SELECT 1 FROM customer_balance_accounts a
+                     WHERE a.organization_id = o.id
+                       AND a.currency = $1
+                       AND (
+                           a.unlimited_credit
+                           OR a.credit_limit_nanos > 0
+                           OR EXISTS(SELECT 1 FROM customer_balance_entries e WHERE e.account_id = a.id AND e.kind = 'funding')
+                           OR EXISTS(
+                               SELECT 1 FROM customer_balance_grants g
+                               WHERE g.account_id = a.id
+                                 AND NOT EXISTS(SELECT 1 FROM customer_balance_grant_corrections c WHERE c.grant_id = g.id)
+                           )
+                       )
+                 ) OR EXISTS(
+                     SELECT 1
+                     FROM customer_unit_configuration c
+                     JOIN customer_unit_lots l ON l.organization_id = o.id
+                     WHERE c.singleton AND c.billing_mode = 'credits'
+                 )
+             )",
+        )
+        .bind(currency)
+        .fetch_one(&self.pool)
+        .await?)
+    }
     /// Bind only a claimed checkout before any provider response has been saved.
     /// Replays cannot attach today's configuration to a legacy checkout.
     pub async fn bind_payment_checkout_verification(

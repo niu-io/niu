@@ -5253,4 +5253,11 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Published and activated {0} models ({1} Credits tariffs).": "已发布并启用 {0} 个模型（含 {1} 条额度费率）。",
   "Published and activated {0} models.": "已发布并启用 {0} 个模型。",
   "{0} models discovered. Review and publish model prices on the next screen to make them callable.": "已发现 {0} 个模型。请在下一页核对并发布模型价格，发布后即可供调用。",
+  "{0} customer accounts cannot call models yet": "有 {0} 个客户账号当前无法调用模型",
+  "Below purchase cost ({0})": "低于采购成本（{0}）",
+  "{0} model standard prices are below active Provider purchase cost": "有 {0} 个模型的标准售价低于当前供应商采购成本",
+  "Align {0} below-cost price(s)": "一键对齐 {0} 个低价模型",
+  "Aligned {0} standard price(s) to at least active purchase cost.": "已将 {0} 个模型的标准售价对齐至不低于当前采购成本。",
+  "Aligning {0}/{1}: {2}…": "正在对齐 {0}/{1}：{2}…",
+  "Align {0} price(s)": "确认对齐（{0} 个）",
 };

@@ -8,6 +8,10 @@ import {
 } from './upstream-pricing';
 import type { SingleModelPricingSubmit } from './ModelDiscountDialog';
 import type { ModelRowEntry, ResolvedModelRow } from './ProviderModelsTable';
+import {
+  floorSellingScheduleToPurchase,
+  type ComparableTextSchedule,
+} from '@/features/retail-pricing/schedule-floor';
 
 export function normalizeApiBase(apiBase: string): string {
   return apiBase.trim().replace(/\/+$/, '');
@@ -37,15 +41,6 @@ export function hasEnabledPoolKey(
     candidate => candidate.enabled && candidate.has_credential,
   );
 }
-
-type ComparableTextSchedule = {
-  prompt_rate: string;
-  completion_rate: string;
-  cached_prompt_rate?: string | null;
-  cache_write_prompt_rate?: string | null;
-  reasoning_completion_rate?: string | null;
-  context_tiers?: ContextPriceTier[];
-};
 
 function unscaleOfferNanos(offerNanos: string, discountPercent: number | null): string {
   if (!discountPercent || Math.abs(discountPercent - 100) < 0.05 || discountPercent <= 0) {
@@ -166,7 +161,7 @@ export function isRetailBelowPurchaseSchedule(
       const s = effectiveDimensionRate(sellingAt, field, fallback);
       const c = effectiveDimensionRate(purchaseAt, field, fallback);
       if (s === null || c === null) return true;
-      if (s < c && c > 1n) return true;
+      if (s < c) return true;
     }
   }
   return false;
@@ -257,7 +252,7 @@ export function buildStandardAndPurchaseSchedules(
       ? pricing.standardReasoningOutputNanos
       : info.stdReasoningOutputNanos ?? null;
   const stdTiers = info.stdContextTiers ?? [];
-  const standard: ComparableTextSchedule = {
+  const rawStandard: ComparableTextSchedule = {
     prompt_rate: pricing.standardInputNanos,
     completion_rate: pricing.standardOutputNanos,
     cached_prompt_rate: pricing.standardCachedInputNanos,
@@ -283,6 +278,10 @@ export function buildStandardAndPurchaseSchedules(
           : null,
     context_tiers: stdTiers.length > 0 ? scaleContextTiers(stdTiers, pricing.discountPercent) : [],
   };
+  // Never emit a default/synced customer standard selling schedule below its own
+  // effective purchase cost in any dimension or context tier (including markup > 100%
+  // or null-fallback cache/reasoning dimensions).
+  const standard = floorSellingScheduleToPurchase(rawStandard, purchase);
   return { standard, purchase };
 }
 
@@ -292,13 +291,8 @@ export function shouldAutoSyncCustomerPrice(
   currency: string,
 ): boolean {
   if (!info.retail) return true;
-  if (pricing.discountPercent <= 100) {
-    const { purchase } = buildStandardAndPurchaseSchedules(info, pricing);
-    if (isRetailBelowPurchaseSchedule(info.retail, purchase, currency)) {
-      return true;
-    }
-  }
-  return false;
+  const { purchase } = buildStandardAndPurchaseSchedules(info, pricing);
+  return isRetailBelowPurchaseSchedule(info.retail, purchase, currency);
 }
 
 export function buildResolvedModelRow({
