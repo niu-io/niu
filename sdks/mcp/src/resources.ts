@@ -12,8 +12,16 @@ import {
   listVideoModels,
   type GatewayClient,
 } from "./gateway.js";
+import { listProfilesPayload } from "./profiles.js";
 
 export const resourceDefinitions = [
+  {
+    uri: "niu://profiles",
+    name: "Saved Niu Connection Profiles",
+    description:
+      "Saved Niu environment profiles (for example production and staging), their gateway origins, and the active profile. Never includes API keys or tokens.",
+    mimeType: "application/json",
+  },
   {
     uri: "niu://key",
     name: "Workspace API Key & Limits",
@@ -78,6 +86,9 @@ export async function readResource(
   client: GatewayClient,
   uri: string,
 ): Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> {
+  if (uri === "niu://profiles") {
+    return jsonResource(uri, await listProfilesPayload(client));
+  }
   if (uri === "niu://key") {
     return jsonResource(uri, await inspectKey(client));
   }

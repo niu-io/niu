@@ -1,6 +1,7 @@
 import { callEvaluationTool, evaluationToolDefinitions } from "./evaluations.js";
 import { callEventTool, eventToolDefinitions } from "./events.js";
 import { callPoolTool, poolToolDefinitions } from "./pools.js";
+import { callProfileTool, profileToolDefinitions } from "./profiles.js";
 import {
   assertModelName,
   assertUuid,
@@ -59,6 +60,9 @@ export async function callTool(
     }
     if (poolToolDefinitions.some(tool => tool.name === name)) {
       return text(JSON.stringify(await callPoolTool(client, name, raw)));
+    }
+    if (profileToolDefinitions.some(tool => tool.name === name)) {
+      return text(JSON.stringify(await callProfileTool(client, name, raw)));
     }
     switch (name) {
       case "inspect_key": {
@@ -1698,6 +1702,7 @@ const ROUTING_CONTEXT_SCHEMA = {
 } as const;
 
 export const toolDefinitions = [
+  ...profileToolDefinitions,
   ...evaluationToolDefinitions,
   ...eventToolDefinitions,
   ...poolToolDefinitions,

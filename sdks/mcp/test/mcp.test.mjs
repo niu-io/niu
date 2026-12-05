@@ -649,13 +649,13 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
     },
   };
 
-  assert.equal(toolDefinitions.length, 52);
-  assert.equal(resourceDefinitions.length, 6);
+  assert.equal(toolDefinitions.length, 54);
+  assert.equal(resourceDefinitions.length, 7);
   assert.equal(resourceTemplates.length, 2);
   assert.equal(promptDefinitions.length, 4);
 
   const listedResources = JSON.parse(await dispatch(client, rpc('resources/list', {})));
-  assert.equal(listedResources.result.resources.length, 6);
+  assert.equal(listedResources.result.resources.length, 7);
 
   const readKey = JSON.parse(await dispatch(client, rpc('resources/read', { uri: 'niu://key' })));
   assert.equal(JSON.parse(readKey.result.contents[0].text).data.label, 'dev-key');
