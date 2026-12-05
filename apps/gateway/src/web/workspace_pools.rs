@@ -1569,8 +1569,36 @@ pub(super) struct Selection {
     scope: niu_storage::TenantScope,
     slug: String,
     revision: i64,
-    selected_model: String,
+    pub(super) selected_model: String,
+    pub(super) fallback_candidates: Vec<String>,
     decision: Option<Value>,
+}
+
+fn ranked_fallback_aliases(
+    eligible: &[(&RoutePoolCandidate, String)],
+    selected: &str,
+) -> Vec<String> {
+    let mut rest: Vec<(&RoutePoolCandidate, &str)> = eligible
+        .iter()
+        .filter(|(_, alias)| alias != selected)
+        .map(|(candidate, alias)| (*candidate, alias.as_str()))
+        .collect();
+    rest.sort_by(|(a, a_alias), (b, b_alias)| {
+        b.priority
+            .cmp(&a.priority)
+            .then_with(|| b.weight.cmp(&a.weight))
+            .then_with(|| a_alias.cmp(b_alias))
+    });
+    let mut out = Vec::new();
+    for (_, alias) in rest {
+        if !out.iter().any(|existing: &String| existing == alias) {
+            out.push(alias.to_owned());
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Select before the normal inference/billing pipeline. Candidates never expand
@@ -1622,7 +1650,7 @@ pub(super) async fn select_for_request(
     let eligible_aliases: std::collections::BTreeSet<String> =
         eligible.iter().map(|(_, alias)| alias.clone()).collect();
     let mut decision_evidence = None;
-    let selected_model = match pool.strategy.mode {
+    let (selected_model, fallback_candidates) = match pool.strategy.mode {
         WorkspaceRoutingMode::Auto => {
             let auto = pool.strategy.auto().ok_or_else(ApiError::unavailable)?;
             let decision = Box::pin(crate::web::routing_auto::decide_with_context(
@@ -1636,7 +1664,7 @@ pub(super) async fn select_for_request(
                 None,
             ))
             .await?;
-            let selected = match decision.outcome {
+            let (selected, fallbacks) = match decision.outcome {
                 niu_storage::AutoDecisionOutcome::Cancelled => {
                     return Err(ApiError::unavailable());
                 }
@@ -1655,19 +1683,23 @@ pub(super) async fn select_for_request(
                         .filter(|(candidate, _)| path.candidates.contains(&candidate.alias))
                         .map(|(candidate, alias)| (*candidate, alias.clone()))
                         .collect();
-                    crate::vendors::select_candidate(path_eligible)
-                        .ok_or_else(ApiError::route_pool_unavailable)?
+                    let chosen = crate::vendors::select_candidate(path_eligible.clone())
+                        .ok_or_else(ApiError::route_pool_unavailable)?;
+                    let fallbacks = ranked_fallback_aliases(&path_eligible, &chosen);
+                    (chosen, fallbacks)
                 }
                 niu_storage::AutoDecisionOutcome::PriorityWeightFallback => {
                     // Deterministic fallback over the same eligible candidates.
                     // An unknown or failed decision never silently changes the
                     // request's response type or expands model grants.
-                    crate::vendors::select_candidate(eligible.clone())
-                        .ok_or_else(ApiError::route_pool_unavailable)?
+                    let chosen = crate::vendors::select_candidate(eligible.clone())
+                        .ok_or_else(ApiError::route_pool_unavailable)?;
+                    let fallbacks = ranked_fallback_aliases(&eligible, &chosen);
+                    (chosen, fallbacks)
                 }
             };
             decision_evidence = Some(decision.evidence());
-            selected
+            (selected, fallbacks)
         }
         WorkspaceRoutingMode::CustomerPrice => {
             let price_strategy = pool
@@ -1683,17 +1715,43 @@ pub(super) async fn select_for_request(
             let evaluation =
                 routing_prices::evaluate(price_strategy, &prices, &eligible_candidates);
             if let Some(alias) = evaluation.selected_alias {
-                alias
+                let mut priced_order: Vec<(&str, Option<i64>)> = evaluation
+                    .candidates
+                    .iter()
+                    .filter(|entry| entry.alias != alias)
+                    .map(|entry| (entry.alias.as_str(), entry.estimated_charge_nanos))
+                    .collect();
+                priced_order.sort_by(|(a_alias, a_cost), (b_alias, b_cost)| {
+                    match (a_cost, b_cost) {
+                        (Some(a), Some(b)) => a.cmp(b),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    }
+                    .then_with(|| a_alias.cmp(b_alias))
+                });
+                let fallbacks: Vec<String> = priced_order
+                    .into_iter()
+                    .map(|(a, _)| a.to_owned())
+                    .take(3)
+                    .collect();
+                (alias, fallbacks)
             } else {
                 // No candidate has a comparable customer selling price. Preserve
                 // the existing deterministic priority/weight fallback instead of
                 // treating an unknown price as free or failing the request.
-                crate::vendors::select_candidate(eligible)
-                    .ok_or_else(ApiError::route_pool_unavailable)?
+                let chosen = crate::vendors::select_candidate(eligible.clone())
+                    .ok_or_else(ApiError::route_pool_unavailable)?;
+                let fallbacks = ranked_fallback_aliases(&eligible, &chosen);
+                (chosen, fallbacks)
             }
         }
-        WorkspaceRoutingMode::PriorityWeight => crate::vendors::select_candidate(eligible)
-            .ok_or_else(ApiError::route_pool_unavailable)?,
+        WorkspaceRoutingMode::PriorityWeight => {
+            let chosen = crate::vendors::select_candidate(eligible.clone())
+                .ok_or_else(ApiError::route_pool_unavailable)?;
+            let fallbacks = ranked_fallback_aliases(&eligible, &chosen);
+            (chosen, fallbacks)
+        }
     };
     let id = state
         .store
@@ -1715,6 +1773,7 @@ pub(super) async fn select_for_request(
         slug: pool.slug,
         revision: pool.revision,
         selected_model,
+        fallback_candidates,
         decision: decision_evidence,
     }))
 }

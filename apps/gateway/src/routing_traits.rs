@@ -60,11 +60,10 @@ pub(crate) fn supports(protocol: Protocol, request_trait: RequestTrait) -> bool 
             request_trait,
             Streaming | Vision | Tools | StructuredOutput | Reasoning | TokenBounds
         ),
-        // Native Messages supports streaming, tools, media and extended thinking;
-        // structured output remains unsupported on the 2023-06-01 Messages subset.
+        // Native Messages supports streaming, tools, media, extended thinking, and structured output.
         Protocol::Messages => matches!(
             request_trait,
-            Streaming | Vision | Tools | Reasoning | TokenBounds
+            Streaming | Vision | Tools | StructuredOutput | Reasoning | TokenBounds
         ),
         Protocol::GenerateContent => matches!(
             request_trait,
@@ -615,7 +614,14 @@ mod tests {
             ),
             (
                 Protocol::Messages,
-                vec![Streaming, Vision, Tools, Reasoning, TokenBounds],
+                vec![
+                    Streaming,
+                    Vision,
+                    Tools,
+                    StructuredOutput,
+                    Reasoning,
+                    TokenBounds,
+                ],
             ),
             (
                 Protocol::GenerateContent,
@@ -852,6 +858,12 @@ mod tests {
                     "../tests/fixtures/routing-traits/generate-content-unsupported.json"
                 )),
             ),
+            (
+                "messages",
+                fixture(include_str!(
+                    "../tests/fixtures/routing-traits/messages-unsupported.json"
+                )),
+            ),
         ] {
             let protocol = protocol(name);
             let traits = extract(protocol, &request);
@@ -860,36 +872,19 @@ mod tests {
                 "{name} should now be supported"
             );
         }
-        let fixtures = [
-            (
-                "messages",
-                fixture(include_str!(
-                    "../tests/fixtures/routing-traits/messages-unsupported.json"
-                )),
-                json!({
-                    "protocol": "messages",
-                    "vision": true,
-                    "structured_output": true,
-                    "reasoning": true
-                }),
-                "Messages requests do not support structured output",
-            ),
-            (
-                "chat",
-                json!({"model":"pool/assistant","messages":[{"role":"user","content":"Hi"}]}),
-                json!({
-                    "protocol": "chat",
-                    "embedding_dimensions": true
-                }),
-                "Embedding dimensions are only supported by the Embeddings protocol",
-            ),
-        ];
-        for (index, (name, request, preview, message)) in fixtures.into_iter().enumerate() {
+        let fixtures = [(
+            "chat",
+            json!({"model":"pool/assistant","messages":[{"role":"user","content":"Hi"}]}),
+            json!({
+                "protocol": "chat",
+                "embedding_dimensions": true
+            }),
+            "Embedding dimensions are only supported by the Embeddings protocol",
+        )];
+        for (name, request, preview, message) in fixtures {
             let protocol = protocol(name);
             let mut dispatch = extract(protocol, &request);
-            if index == 1 {
-                dispatch.embedding_dimensions = true;
-            }
+            dispatch.embedding_dimensions = true;
             let preview_traits = extract_traits_from_preview(&preview);
             let dispatch_error = require_supported(protocol, &dispatch)
                 .expect_err("unsupported native traits must be rejected");

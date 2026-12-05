@@ -54,6 +54,35 @@ pub(crate) async fn execute_with_extra(
     allow_transport_retry: bool,
     extra: ProtocolExtra,
 ) -> Result<Response, ApiError> {
+    execute_with_extra_and_fallbacks(
+        state,
+        principal,
+        headers,
+        body,
+        public_model,
+        protocol,
+        requirements,
+        allow_transport_retry,
+        extra,
+        Vec::new(),
+    )
+    .await
+    .1
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_with_extra_and_fallbacks(
+    state: AppState,
+    principal: niu_storage::Principal,
+    headers: HeaderMap,
+    mut body: Value,
+    mut public_model: String,
+    protocol: crate::guardrails::input::Protocol,
+    requirements: Option<crate::config::ModelRequirements>,
+    allow_transport_retry: bool,
+    extra: ProtocolExtra,
+    fallback_models: Vec<String>,
+) -> (String, Result<Response, ApiError>) {
     let retry_protocol = match protocol {
         crate::guardrails::input::Protocol::Chat => niu_storage::GatewayRetryProtocol::Chat,
         crate::guardrails::input::Protocol::Responses => {
@@ -63,7 +92,7 @@ pub(crate) async fn execute_with_extra(
         crate::guardrails::input::Protocol::GenerateContent => {
             niu_storage::GatewayRetryProtocol::GenerateContent
         }
-        _ => return Err(ApiError::unavailable()),
+        _ => return (public_model, Err(ApiError::unavailable())),
     };
     let deadline = std::time::Instant::now()
         + Duration::from_secs(state.config.server.request_timeout_seconds);
@@ -72,7 +101,8 @@ pub(crate) async fn execute_with_extra(
     requirements.project_id = Some(principal.scope().project_id);
     let mut excluded = Vec::new();
     let mut continuation = None;
-    let mut previous_response = None;
+    let mut previous_response: Option<Response> = None;
+    let mut fallbacks = std::collections::VecDeque::from(fallback_models);
     loop {
         let resolved = match crate::vendors::resolve_scoped_model_excluding(
             &state,
@@ -85,7 +115,28 @@ pub(crate) async fn execute_with_extra(
         .await
         {
             Ok(resolved) => resolved,
-            Err(error) => return previous_response.map_or_else(|| Err(error), Ok),
+            Err(error) => {
+                if allow_transport_retry
+                    && !deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .is_zero()
+                    && (error.is_preexecution_pool_failover_eligible()
+                        || previous_response.is_some())
+                    && let Some(next_model) = fallbacks.pop_front()
+                {
+                    public_model = next_model;
+                    if let Some(model_field) = body.get_mut("model") {
+                        *model_field = serde_json::json!(public_model);
+                    }
+                    excluded.clear();
+                    continuation = None;
+                    continue;
+                }
+                return (
+                    public_model,
+                    previous_response.map_or_else(|| Err(error), Ok),
+                );
+            }
         };
         let pooled_key_count = resolved.pooled_key_count;
         let qualified = allow_transport_retry
@@ -96,7 +147,10 @@ pub(crate) async fn execute_with_extra(
         let vendor = resolved.managed_route.as_ref().map(|route| route.vendor_id);
         let timeout = deadline.saturating_duration_since(std::time::Instant::now());
         if timeout.is_zero() {
-            return previous_response.map_or_else(|| Err(ApiError::upstream()), Ok);
+            return (
+                public_model,
+                previous_response.map_or_else(|| Err(ApiError::upstream()), Ok),
+            );
         }
         let retry = continuation.or_else(|| {
             qualified.then(|| {
@@ -140,7 +194,7 @@ pub(crate) async fn execute_with_extra(
                 )
                 .await
             }
-            _ => return Err(ApiError::unavailable()),
+            _ => return (public_model, Err(ApiError::unavailable())),
         };
         let (dispatch, result) = match outcome {
             Ok(outcome) => outcome,
@@ -157,6 +211,21 @@ pub(crate) async fn execute_with_extra(
                     excluded.push(vendor_id);
                     continue;
                 }
+                if allow_transport_retry
+                    && error.is_preexecution_pool_failover_eligible()
+                    && !deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .is_zero()
+                    && let Some(next_model) = fallbacks.pop_front()
+                {
+                    public_model = next_model;
+                    if let Some(model_field) = body.get_mut("model") {
+                        *model_field = serde_json::json!(public_model);
+                    }
+                    excluded.clear();
+                    continuation = None;
+                    continue;
+                }
                 if let Some(previous) = previous_response {
                     let mut response = error.into_response();
                     for name in ["x-niu-operation-id", "x-niu-attempt-id"] {
@@ -164,9 +233,9 @@ pub(crate) async fn execute_with_extra(
                             response.headers_mut().insert(name, value.clone());
                         }
                     }
-                    return Ok(response);
+                    return (public_model, Ok(response));
                 }
-                return Err(error);
+                return (public_model, Err(error));
             }
         };
         let operation = dispatch.operation;
@@ -205,22 +274,47 @@ pub(crate) async fn execute_with_extra(
             (failure.kind == niu_storage::RequestFailureKind::UpstreamHttpError
                 && matches!(
                     failure.upstream_http_status,
-                    Some(401 | 429 | 502 | 503 | 529)
+                    Some(401 | 429 | 502 | 503 | 504 | 529)
                 ))
                 || failure.kind == niu_storage::RequestFailureKind::UpstreamConnectionError
         });
-        if !qualified || continuation.is_some() || !rejected {
-            return Ok(response);
+        if rejected
+            && qualified
+            && continuation.is_none()
+            && let Some(vendor_id) = vendor
+        {
+            excluded.push(vendor_id);
+            continuation = Some((
+                operation,
+                niu_storage::GatewayRetryAdmission::Successor {
+                    protocol: retry_protocol,
+                    predecessor_id: attempt,
+                },
+            ));
+            previous_response = Some(response);
+            continue;
         }
-        excluded.push(vendor.ok_or_else(ApiError::unavailable)?);
-        continuation = Some((
-            operation,
-            niu_storage::GatewayRetryAdmission::Successor {
-                protocol: retry_protocol,
-                predecessor_id: attempt,
-            },
-        ));
-        previous_response = Some(response);
+        // Pre-first-byte transparent pool failover to the next healthy candidate
+        // when the primary candidate returned a transient upstream error before
+        // emitting any body bytes to the client.
+        if rejected
+            && allow_transport_retry
+            && !response.status().is_success()
+            && !deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .is_zero()
+            && let Some(next_model) = fallbacks.pop_front()
+        {
+            public_model = next_model;
+            if let Some(model_field) = body.get_mut("model") {
+                *model_field = serde_json::json!(public_model);
+            }
+            excluded.clear();
+            continuation = None;
+            previous_response = Some(response);
+            continue;
+        }
+        return (public_model, Ok(response));
     }
 }
 

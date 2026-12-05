@@ -117,7 +117,7 @@ impl Store {
         let safe_preexecution_failure = match failure.kind {
             UpstreamHttpError => matches!(
                 failure.upstream_http_status,
-                Some(401 | 429 | 502 | 503 | 529)
+                Some(401 | 429 | 502 | 503 | 504 | 529)
             ),
             UpstreamConnectionError => true,
             _ => false,

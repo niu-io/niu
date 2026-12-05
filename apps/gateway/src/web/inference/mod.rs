@@ -6,7 +6,7 @@ mod generate_content;
 mod images;
 mod messages;
 pub(super) use generate_content::generate_content;
-pub(super) use messages::messages;
+pub(super) use messages::{count_tokens as messages_count_tokens, messages};
 mod priced_chat;
 mod responses;
 pub(crate) mod retry;

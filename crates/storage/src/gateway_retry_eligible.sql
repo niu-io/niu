@@ -11,7 +11,7 @@ SELECT EXISTS (
         AND a.execution='confirmed_not_executed'
         AND a.usage_confidence='unknown'
         AND (
-            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 429, 502, 503, 529))
+            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 429, 502, 503, 504, 529))
             OR f.kind='upstream_connection_error'
         )
         AND m.vendor_id<>$3

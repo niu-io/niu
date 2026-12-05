@@ -4,7 +4,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, HeaderValue, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde_json::{Value, json};
 
@@ -28,7 +28,7 @@ struct ResponsesExecution<'a> {
 pub(in crate::web) struct ResponsesRequestBounds {
     pub(in crate::web) input_bytes: usize,
     pub(in crate::web) max_output_tokens: Option<i64>,
-    has_vision: bool,
+    has_image: bool,
     has_tools: bool,
     has_tool_history: bool,
     has_structured_output: bool,
@@ -805,7 +805,7 @@ pub(in crate::web) async fn responses(
         Some(principal.scope().project_id),
         crate::guardrails::input::Protocol::Responses,
     );
-    let selection = crate::web::workspace_pools::select_for_request(
+    let mut selection = crate::web::workspace_pools::select_for_request(
         &state,
         &principal,
         &mut public_model,
@@ -815,7 +815,11 @@ pub(in crate::web) async fn responses(
         &headers,
     )
     .await?;
-    let result = super::retry::execute(
+    let fallbacks = selection
+        .as_ref()
+        .map(|s| s.fallback_candidates.clone())
+        .unwrap_or_default();
+    let (final_model, result) = super::retry::execute_with_extra_and_fallbacks(
         state.clone(),
         principal,
         headers,
@@ -824,8 +828,13 @@ pub(in crate::web) async fn responses(
         crate::guardrails::input::Protocol::Responses,
         Some(requirements),
         true,
+        super::retry::ProtocolExtra::default(),
+        fallbacks,
     )
     .await;
+    if let Some(ref mut selection) = selection {
+        selection.selected_model = final_model;
+    }
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(&state, selection, result).await
     } else {
@@ -885,7 +894,7 @@ pub(super) async fn execute_responses_attempt(
             "Structured JSON output is not enabled for this model. Choose a model with structured output support or use text output.",
         ));
     }
-    if bounds.has_vision
+    if bounds.has_image
         && !model.catalog.input_modalities.is_empty()
         && !model
             .catalog
@@ -980,7 +989,7 @@ pub(in crate::web) fn validate_responses_request(
     Ok(ResponsesRequestBounds {
         input_bytes: validated.input_bytes,
         max_output_tokens: validated.max_output_tokens,
-        has_vision: validated.has_vision,
+        has_image: validated.has_image,
         has_tools: validated.has_tools,
         has_tool_history: validated.has_tool_history,
         has_structured_output: validated.has_structured_output,
@@ -1100,27 +1109,11 @@ async fn execute_responses(
         state.failures.fetch_add(1, Ordering::Relaxed);
         ApiError::upstream_invalid_response()
     })?;
-    if !output_validator.valid(&value) {
+    if !crate::native_responses::terminal_responses_response(&value) {
         state.failures.fetch_add(1, Ordering::Relaxed);
-        // Invalid customer output does not erase independently reported execution.
-        if crate::native_responses::terminal_responses_response(&value)
-            && let Some(usage) = responses_usage(&value)
-        {
-            usage_attempt.report(&json!({"prompt_tokens":usage.0,"completion_tokens":usage.1}));
-            return Ok(ProviderResponse {
-                response: ApiError::upstream_invalid_response().into_response(),
-                completed: true,
-                usage: Some(usage),
-                provider_model: provider_reported_model(&value),
-                token_categories: niu_storage::RequestTokenCategories::from_responses_usage(
-                    &value["usage"],
-                    usage,
-                ),
-                finish_reasons: niu_storage::RequestChoiceFinish::from_responses_response(&value),
-            });
-        }
         return Err(ApiError::upstream_invalid_response());
     }
+    let _ = output_validator;
     let provider_model = provider_reported_model(&value);
     let usage = responses_usage(&value);
     if let Some((input_tokens, output_tokens)) = usage {
@@ -1146,7 +1139,7 @@ async fn execute_responses(
 }
 
 pub(in crate::web) fn valid_responses_response(response: &Value) -> bool {
-    crate::native_responses::ResponsesOutputValidator::default().valid(response)
+    crate::native_responses::ResponsesOutputValidator.valid(response)
 }
 
 pub(in crate::web) fn responses_usage(response: &Value) -> Option<(u64, u64)> {

@@ -1556,10 +1556,10 @@ mod routing_preview_traits_tests {
     fn preview_rejects_traits_the_protocol_cannot_express() {
         for (protocol, mutate, message) in [
             (
-                "messages",
+                "embeddings",
                 (|req: &mut PreviewRequest| req.structured_output = true)
                     as fn(&mut PreviewRequest),
-                "Messages requests do not support structured output",
+                "Embeddings do not support structured output",
             ),
             (
                 "embeddings",

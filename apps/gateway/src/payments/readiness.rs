@@ -577,10 +577,18 @@ pub(crate) async fn gate(
             return next.run(request).await;
         }
         let scope = if path.starts_with("/v1") {
-            state
-                .authorize_api_headers(request.headers())
-                .await
-                .map(|principal| Some(principal.scope().organization_id))
+            let auth = if path == "/v1/messages" || path == "/v1/messages/count_tokens" {
+                state
+                    .authorize_invocation_headers(request.headers(), "messages")
+                    .await
+            } else if path.starts_with("/v1beta/models/") {
+                state
+                    .authorize_invocation_headers(request.headers(), "content")
+                    .await
+            } else {
+                state.authorize_api_headers(request.headers()).await
+            };
+            auth.map(|principal| Some(principal.scope().organization_id))
         } else {
             match state
                 .authorize_admin_headers(request.headers(), niu_storage::AdminPermission::Read)

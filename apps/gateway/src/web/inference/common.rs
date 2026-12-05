@@ -466,28 +466,7 @@ pub(super) async fn inspect_request_input_with_image_requirements(
                     | crate::guardrails::input::Protocol::VideoText
             )
             || (body.get("stream").and_then(Value::as_bool) == Some(true)
-                && (!matches!(
-                    protocol,
-                    crate::guardrails::input::Protocol::Chat
-                        | crate::guardrails::input::Protocol::Responses
-                ) || body.get("n").is_some_and(|n| n.as_u64() != Some(1))))
-            || body.get("tools").is_some()
-            || body.get("tool_choice").is_some()
-            || body.get("toolConfig").is_some()
-            || body.get("functions").is_some()
-            || body.get("response_format").is_some()
-            || body
-                .pointer("/text/format/type")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind != "text")
-            || body.get("thinking").is_some_and(|thinking| {
-                thinking.get("type").and_then(Value::as_str) != Some("disabled")
-            })
-            || body
-                .pointer("/generationConfig/responseMimeType")
-                .and_then(Value::as_str)
-                .is_some_and(|mime| mime != "text/plain")
-            || body.pointer("/generationConfig/thinkingConfig").is_some())
+                && body.get("n").is_some_and(|n| n.as_u64() != Some(1))))
     {
         state
             .store
@@ -751,11 +730,18 @@ fn request_token_bound(body: &Value, protocol: &crate::guardrails::input::Protoc
         }
         Protocol::Embeddings => {
             let input = body.get("input")?;
-            if !input.is_string()
-                && !input
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string))
-            {
+            let valid_input = input.is_string()
+                || input.as_array().is_some_and(|items| {
+                    !items.is_empty()
+                        && (items.iter().all(Value::is_string)
+                            || items.iter().all(Value::is_u64)
+                            || items.iter().all(|row| {
+                                row.as_array().is_some_and(|toks| {
+                                    !toks.is_empty() && toks.iter().all(Value::is_u64)
+                                })
+                            }))
+                });
+            if !valid_input {
                 return None;
             }
             0
@@ -797,20 +783,99 @@ pub(super) async fn begin_retry_attempt(
         protocol,
     } = request;
     // Every shared route needs an explicit cost bound, including first attempts
-    // and non-prepaid workspaces. Personal credentials remain owner-funded.
-    if personal_route.is_none() && model.pricing.is_none() {
+    // and non-prepaid workspaces. Personal credentials and workspace-private
+    // Codex OAuth connections remain owner-funded.
+    let is_private_codex = model.provider == "codex" && public_model.starts_with("codex/");
+    if personal_route.is_none() && model.pricing.is_none() && !is_private_codex {
         return Err(ApiError::from_store(
             niu_storage::StoreError::ProcurementUnavailable,
         ));
     }
     let evaluation = request_evaluation_binding(headers, protocol, request_body)?;
-    let (token_bound, token_bound_estimator) = if protocol
-        == crate::guardrails::input::Protocol::Chat
-        && super::priced_chat::has_image_input(request_body)
-        && model.pricing.is_some()
-    {
-        // Image URLs and compressed bytes do not bound image tokens. Reserve the
-        // same operator-attested input ceiling used for monetary admission.
+    let has_media_input = match protocol {
+        crate::guardrails::input::Protocol::Chat => {
+            super::priced_chat::has_image_input(request_body)
+        }
+        crate::guardrails::input::Protocol::Messages => request_body
+            .get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                let kind = part.get("type").and_then(Value::as_str);
+                                matches!(kind, Some("image" | "document"))
+                                    || (kind == Some("tool_result")
+                                        && part
+                                            .get("content")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|nested| {
+                                                nested.iter().any(|item| {
+                                                    matches!(
+                                                        item.get("type").and_then(Value::as_str),
+                                                        Some("image" | "document")
+                                                    )
+                                                })
+                                            }))
+                            })
+                        })
+                })
+            }),
+        crate::guardrails::input::Protocol::GenerateContent => request_body
+            .get("contents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .chain(request_body.get("systemInstruction"))
+            .any(|content| {
+                content
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part.get("inlineData").is_some()
+                                || part.get("inline_data").is_some()
+                                || part.get("fileData").is_some()
+                                || part.get("file_data").is_some()
+                        })
+                    })
+            }),
+        crate::guardrails::input::Protocol::Responses => request_body
+            .get("input")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                matches!(
+                                    part.get("type").and_then(Value::as_str),
+                                    Some("input_image" | "input_file")
+                                )
+                            })
+                        })
+                        || item
+                            .get("output")
+                            .and_then(Value::as_array)
+                            .is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    matches!(
+                                        part.get("type").and_then(Value::as_str),
+                                        Some("input_image" | "input_file")
+                                    )
+                                })
+                            })
+                })
+            }),
+        _ => false,
+    };
+    let (token_bound, token_bound_estimator) = if has_media_input && model.pricing.is_some() {
+        // Media URLs, PDFs, and compressed bytes do not bound vision tokens 1:1.
+        // Reserve the operator-attested input ceiling used for monetary admission.
         let bound = model.pricing.as_ref().and_then(|price| {
             price
                 .max_input_tokens
@@ -1013,6 +1078,73 @@ pub(super) async fn begin_retry_attempt(
             )
             .await
             .map_err(ApiError::from_inference_store)?
+    } else if is_private_codex {
+        state
+            .gateway_writes
+            .admit_unpriced(
+                principal,
+                crate::admission::UnpricedAdmissionRequest {
+                    evaluation,
+                    route_generation,
+                    managed_route: managed_route.cloned(),
+                    token_bound,
+                    token_bound_estimator,
+                    inspected_guardrails: snapshot,
+                    scope,
+                    model: public_model,
+                    upstream_model: &model.upstream_model,
+                    provider: &model.provider,
+                    api_base: model.api_base.as_deref(),
+                    task_id,
+                    revision: &revision,
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                crate::admission::AdmissionError::EvaluationBindingMismatch => {
+                    ApiError::from_store(niu_storage::StoreError::EvaluationBindingMismatch)
+                }
+                crate::admission::AdmissionError::EvaluationGrantRequired => {
+                    ApiError::from_store(niu_storage::StoreError::EvaluationGrantRequired)
+                }
+                crate::admission::AdmissionError::TokenRateExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::KeyTokenRateExceeded)
+                }
+                crate::admission::AdmissionError::TokenBoundRequired => {
+                    ApiError::from_store(niu_storage::StoreError::KeyTokenBoundRequired)
+                }
+                crate::admission::AdmissionError::ConcurrencyExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::KeyConcurrencyExceeded)
+                }
+                crate::admission::AdmissionError::VendorRequestRateExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::VendorRequestRateExceeded)
+                }
+                crate::admission::AdmissionError::RequestRateExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::KeyRequestRateExceeded)
+                }
+                crate::admission::AdmissionError::RequestRateDisabled => {
+                    ApiError::from_store(niu_storage::StoreError::KeyRequestRateDisabled)
+                }
+                crate::admission::AdmissionError::VendorRequestRateDisabled => {
+                    ApiError::from_store(niu_storage::StoreError::VendorRequestRateDisabled)
+                }
+                crate::admission::AdmissionError::Unauthorized => ApiError::unauthorized(),
+                crate::admission::AdmissionError::ManagedRouteChanged => {
+                    ApiError::from_store(niu_storage::StoreError::ManagedRouteChanged)
+                }
+                crate::admission::AdmissionError::GuardrailAdmissionConflict => {
+                    ApiError::from_store(niu_storage::StoreError::GuardrailAdmissionConflict)
+                }
+                crate::admission::AdmissionError::Conflict => {
+                    ApiError::from_store(niu_storage::StoreError::Conflict)
+                }
+                crate::admission::AdmissionError::AccountUnavailable => {
+                    ApiError::from_store(niu_storage::StoreError::AccountUnavailable)
+                }
+                crate::admission::AdmissionError::StorageUnavailable => {
+                    ApiError::storage_unavailable()
+                }
+            })?
     } else {
         // Shared commercial routes must never fall back to unpriced admission.
         return Err(ApiError::from_store(
@@ -1498,7 +1630,13 @@ async fn inspect_required_output(
         Err(error) => Err(error),
     }
     .and_then(|(value, changed)| {
-        if stream_replay {
+        if stream_replay
+            && matches!(
+                protocol,
+                crate::guardrails::input::Protocol::Chat
+                    | crate::guardrails::input::Protocol::Responses
+            )
+        {
             crate::streaming::output_policy::validate_filtered_replay(
                 &value,
                 protocol == crate::guardrails::input::Protocol::Responses,
@@ -1713,6 +1851,52 @@ pub(super) struct DispatchContext {
     pub(super) attempt: Uuid,
     pub(super) priced: bool,
     pending_cancellation: Option<PendingDispatchAttempt>,
+}
+
+impl DispatchContext {
+    pub(super) fn buffered_stream_policy(
+        &self,
+        state: &AppState,
+    ) -> Result<Option<crate::streaming::output_policy::BufferedOutputPolicy>, ApiError> {
+        if let Some(existing) = self.buffered_stream_output.clone() {
+            return Ok(Some(existing));
+        }
+        if self.output_rules.is_empty() {
+            return Ok(None);
+        }
+        let slot = std::sync::Arc::new(
+            BUFFERED_OUTPUT_SLOTS
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::guardrail_output_busy())?,
+        );
+        let state = state.clone();
+        let rules = self.output_rules.clone();
+        let scope = self.scope;
+        let attempt = self.attempt;
+        let protocol = self.protocol;
+        Ok(Some(
+            crate::streaming::output_policy::BufferedOutputPolicy {
+                slot,
+                inspect: std::sync::Arc::new(move |original| {
+                    let state = state.clone();
+                    let rules = rules.clone();
+                    Box::pin(async move {
+                        inspect_required_output(
+                            &state,
+                            scope,
+                            attempt,
+                            protocol,
+                            RequiredOutputInput::Stream(original),
+                            &rules,
+                            std::time::Instant::now(),
+                        )
+                        .await
+                    })
+                }),
+            },
+        ))
+    }
 }
 
 pub(super) struct ProviderResponse {

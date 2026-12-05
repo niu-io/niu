@@ -607,6 +607,14 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn is_preexecution_pool_failover_eligible(&self) -> bool {
+        self.is_vendor_rate_limited()
+            || matches!(
+                self.kind,
+                "upstream_credential_cooldown" | "route_pool_unavailable" | "service_unavailable"
+            )
+    }
+
     pub(crate) fn credential_cooldown() -> Self {
         Self {
             failure: None,

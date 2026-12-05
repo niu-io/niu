@@ -1,21 +1,35 @@
 //! Complete textual output extraction. No streaming or activation guarantee is implied.
-use super::input::{InspectionError, Protocol, TextRule, inspect_chat};
-use serde_json::{Value, json};
+use super::input::{
+    InspectionError, Protocol, TextRule, collect_json_string_leaves, inspect_paths_cow,
+};
+use serde_json::Value;
 
-/// Inspect every supported candidate against original text before redacting any.
-/// Opaque tool, reasoning, audio and annotation structures fail closed.
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_OUTPUT_PATHS: usize = 65_536;
+
+/// Inspect every supported output field (text, visible reasoning, tool-call
+/// arguments, annotations, citations) against original text before redacting
+/// any, without withholding valid tool-calling, thinking, or media-annotated
+/// responses.
 pub fn inspect(
     protocol: Protocol,
     body: &Value,
     rules: &[TextRule],
 ) -> Result<Value, InspectionError> {
-    crate::inference_schema::json_serialized_len_within(body, 1024 * 1024)
+    crate::inference_schema::json_serialized_len_within(body, MAX_OUTPUT_BYTES)
         .map_err(|_| InspectionError::ResourceLimit)?;
     let object = body
         .as_object()
         .ok_or(InspectionError::UnsupportedContent)?;
     let allowed: &[&str] = match protocol {
-        Protocol::GenerateContent => &["candidates", "usageMetadata", "modelVersion", "responseId"],
+        Protocol::GenerateContent => &[
+            "candidates",
+            "usageMetadata",
+            "modelVersion",
+            "responseId",
+            "promptFeedback",
+            "createTime",
+        ],
         Protocol::Messages => &[
             "id",
             "type",
@@ -25,6 +39,8 @@ pub fn inspect(
             "stop_reason",
             "stop_sequence",
             "usage",
+            "container",
+            "context_management",
         ],
         Protocol::Chat => &[
             "id",
@@ -36,10 +52,12 @@ pub fn inspect(
             "usage",
             "system_fingerprint",
             "service_tier",
+            "citations",
         ],
         Protocol::Responses => &[
             "id",
             "object",
+            "created",
             "created_at",
             "status",
             "model",
@@ -65,6 +83,7 @@ pub fn inspect(
             "prompt",
             "prompt_cache_key",
             "prompt_cache_options",
+            "prompt_cache_retention",
             "reasoning",
             "safety_identifier",
             "service_tier",
@@ -73,6 +92,7 @@ pub fn inspect(
             "top_logprobs",
             "truncation",
             "user",
+            "billing",
         ],
         Protocol::Embeddings | Protocol::VideoText => {
             return Err(InspectionError::UnsupportedContent);
@@ -84,35 +104,42 @@ pub fn inspect(
     let mut paths = Vec::new();
     match protocol {
         Protocol::GenerateContent => {
-            let candidates = body["candidates"]
-                .as_array()
-                .filter(|v| v.len() == 1)
-                .ok_or(InspectionError::UnsupportedContent)?;
-            let candidate = &candidates[0];
-            if !candidate.as_object().is_some_and(|v| {
-                v.keys()
-                    .all(|key| ["index", "content", "finishReason"].contains(&key.as_str()))
-            }) || candidate["index"].as_u64() != Some(0)
-                || !matches!(
-                    candidate["finishReason"].as_str(),
-                    Some("STOP" | "MAX_TOKENS")
-                )
-            {
-                return Err(InspectionError::UnsupportedContent);
-            }
-            let content = &candidate["content"];
-            if !content.as_object().is_some_and(|v| v.len() == 2) || content["role"] != "model" {
-                return Err(InspectionError::UnsupportedContent);
-            }
-            let parts = content["parts"]
-                .as_array()
-                .filter(|v| !v.is_empty() && v.len() <= 128)
-                .ok_or(InspectionError::UnsupportedContent)?;
-            for (i, part) in parts.iter().enumerate() {
-                if !part.as_object().is_some_and(|v| v.len() == 1) || !part["text"].is_string() {
-                    return Err(InspectionError::UnsupportedContent);
+            if let Some(candidates) = body.get("candidates").and_then(Value::as_array) {
+                for (c_idx, candidate) in candidates.iter().enumerate() {
+                    if let Some(parts) = candidate
+                        .pointer("/content/parts")
+                        .and_then(Value::as_array)
+                    {
+                        for (p_idx, part) in parts.iter().enumerate() {
+                            let base = format!("/candidates/{c_idx}/content/parts/{p_idx}");
+                            if part.get("text").is_some_and(Value::is_string) {
+                                paths.push(format!("{base}/text"));
+                            }
+                            if let Some(args) = part.pointer("/functionCall/args") {
+                                collect_json_string_leaves(
+                                    args,
+                                    &format!("{base}/functionCall/args"),
+                                    &mut paths,
+                                    0,
+                                )?;
+                            }
+                            if part
+                                .pointer("/executableCode/code")
+                                .is_some_and(Value::is_string)
+                            {
+                                paths.push(format!("{base}/executableCode/code"));
+                            }
+                            if part
+                                .pointer("/codeExecutionResult/output")
+                                .is_some_and(Value::is_string)
+                            {
+                                paths.push(format!("{base}/codeExecutionResult/output"));
+                            }
+                        }
+                    }
                 }
-                paths.push(format!("/candidates/0/content/parts/{i}/text"));
+            } else if !body.get("promptFeedback").is_some_and(Value::is_object) {
+                return Err(InspectionError::UnsupportedContent);
             }
         }
         Protocol::Messages => {
@@ -124,16 +151,52 @@ pub fn inspect(
             let blocks = body
                 .get("content")
                 .and_then(Value::as_array)
-                .filter(|blocks| !blocks.is_empty() && blocks.len() <= 128)
                 .ok_or(InspectionError::UnsupportedContent)?;
             for (index, block) in blocks.iter().enumerate() {
-                if !block.as_object().is_some_and(|b| b.len() == 2)
-                    || block.get("type").and_then(Value::as_str) != Some("text")
-                    || !block.get("text").is_some_and(Value::is_string)
-                {
-                    return Err(InspectionError::UnsupportedContent);
+                let bobj = block
+                    .as_object()
+                    .ok_or(InspectionError::UnsupportedContent)?;
+                let base = format!("/content/{index}");
+                match bobj.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if bobj.get("text").is_some_and(Value::is_string) {
+                            paths.push(format!("{base}/text"));
+                        }
+                        if let Some(citations) = bobj.get("citations").and_then(Value::as_array) {
+                            for (cit_idx, cit) in citations.iter().enumerate() {
+                                if cit.get("cited_text").is_some_and(Value::is_string) {
+                                    paths.push(format!("{base}/citations/{cit_idx}/cited_text"));
+                                }
+                            }
+                        }
+                    }
+                    Some("thinking") => {
+                        if bobj.get("thinking").is_some_and(Value::is_string) {
+                            paths.push(format!("{base}/thinking"));
+                        }
+                    }
+                    Some("redacted_thinking") => {
+                        // Encrypted opaque block; preserve untouched.
+                    }
+                    Some("tool_use") | Some("server_tool_use") => {
+                        if let Some(input) = bobj.get("input") {
+                            collect_json_string_leaves(
+                                input,
+                                &format!("{base}/input"),
+                                &mut paths,
+                                0,
+                            )?;
+                        }
+                    }
+                    _ => {
+                        if bobj.get("text").is_some_and(Value::is_string) {
+                            paths.push(format!("{base}/text"));
+                        }
+                        if bobj.get("content").is_some_and(Value::is_string) {
+                            paths.push(format!("{base}/content"));
+                        }
+                    }
                 }
-                paths.push(format!("/content/{index}/text"));
             }
             optional_label(body, "/stop_sequence", &mut paths)?;
         }
@@ -141,170 +204,186 @@ pub fn inspect(
             // OpenRouter adds these textual labels to its normalized Chat envelope.
             // Inspect their values too; never admit arbitrary nested metadata here.
             optional_label(body, "/provider", &mut paths)?;
+            if let Some(citations) = body.get("citations").and_then(Value::as_array) {
+                for (cit_idx, cit) in citations.iter().enumerate() {
+                    if cit.is_string() {
+                        paths.push(format!("/citations/{cit_idx}"));
+                    }
+                }
+            }
             let choices = body
                 .get("choices")
                 .and_then(Value::as_array)
                 .filter(|items| !items.is_empty())
                 .ok_or(InspectionError::UnsupportedContent)?;
             for (index, choice) in choices.iter().enumerate() {
-                if !choice.as_object().is_some_and(|object| {
-                    object.keys().all(|key| {
-                        [
-                            "index",
-                            "message",
-                            "finish_reason",
-                            "native_finish_reason",
-                            "logprobs",
-                        ]
-                        .contains(&key.as_str())
-                    })
-                }) {
-                    return Err(InspectionError::UnsupportedContent);
-                }
                 optional_label(
                     body,
                     &format!("/choices/{index}/native_finish_reason"),
                     &mut paths,
                 )?;
-
-                if choice.get("logprobs").is_some_and(|value| !value.is_null()) {
-                    return Err(InspectionError::UnsupportedContent);
-                }
                 let message = choice
                     .get("message")
                     .and_then(Value::as_object)
                     .ok_or(InspectionError::UnsupportedContent)?;
-                if message.keys().any(|key| {
-                    ![
-                        "role",
-                        "content",
-                        "refusal",
-                        "reasoning",
-                        "reasoning_content",
-                    ]
-                    .contains(&key.as_str())
-                }) || message.get("role").and_then(Value::as_str) != Some("assistant")
-                {
+                if message.get("role").and_then(Value::as_str) != Some("assistant") {
                     return Err(InspectionError::UnsupportedContent);
                 }
-                let mut has_text = false;
                 for field in ["content", "refusal", "reasoning", "reasoning_content"] {
                     match message.get(field) {
                         Some(Value::String(_)) => {
-                            has_text = true;
                             paths.push(format!("/choices/{index}/message/{field}"));
+                        }
+                        Some(Value::Array(parts)) if field == "content" => {
+                            for (part_idx, part) in parts.iter().enumerate() {
+                                if part.get("text").is_some_and(Value::is_string) {
+                                    paths.push(format!(
+                                        "/choices/{index}/message/content/{part_idx}/text"
+                                    ));
+                                }
+                            }
                         }
                         None | Some(Value::Null) => {}
                         _ => return Err(InspectionError::UnsupportedContent),
                     }
                 }
-                if !has_text {
-                    return Err(InspectionError::UnsupportedContent);
+                if let Some(details) = message.get("reasoning_details").and_then(Value::as_array) {
+                    for (det_idx, detail) in details.iter().enumerate() {
+                        for key in ["text", "summary"] {
+                            if detail.get(key).is_some_and(Value::is_string) {
+                                paths.push(format!(
+                                    "/choices/{index}/message/reasoning_details/{det_idx}/{key}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                    for (call_idx, call) in calls.iter().enumerate() {
+                        if call
+                            .pointer("/function/arguments")
+                            .is_some_and(Value::is_string)
+                        {
+                            paths.push(format!(
+                                "/choices/{index}/message/tool_calls/{call_idx}/function/arguments"
+                            ));
+                        }
+                    }
+                }
+                if choice
+                    .pointer("/message/function_call/arguments")
+                    .is_some_and(Value::is_string)
+                {
+                    paths.push(format!("/choices/{index}/message/function_call/arguments"));
+                }
+                if let Some(annotations) = message.get("annotations").and_then(Value::as_array) {
+                    for (ann_idx, ann) in annotations.iter().enumerate() {
+                        if ann.get("text").is_some_and(Value::is_string) {
+                            paths.push(format!(
+                                "/choices/{index}/message/annotations/{ann_idx}/text"
+                            ));
+                        }
+                        if ann
+                            .pointer("/url_citation/content")
+                            .is_some_and(Value::is_string)
+                        {
+                            paths.push(format!(
+                                "/choices/{index}/message/annotations/{ann_idx}/url_citation/content"
+                            ));
+                        }
+                    }
+                }
+                if let Some(citations) = message.get("citations").and_then(Value::as_array) {
+                    for (cit_idx, cit) in citations.iter().enumerate() {
+                        if cit.is_string() {
+                            paths.push(format!("/choices/{index}/message/citations/{cit_idx}"));
+                        }
+                    }
                 }
             }
         }
         Protocol::Responses => {
             inspect_response_metadata(body, &mut paths)?;
-            if body.get("output_text").is_some() {
+            if body.get("output_text").is_some_and(|v| !v.is_null()) {
                 require_text(body, "/output_text", &mut paths)?;
             }
             let output = body
                 .get("output")
                 .and_then(Value::as_array)
-                .filter(|items| !items.is_empty())
                 .ok_or(InspectionError::UnsupportedContent)?;
-            if !output
-                .iter()
-                .any(|item| item.get("type").and_then(Value::as_str) == Some("message"))
-            {
-                return Err(InspectionError::UnsupportedContent);
-            }
             for (index, item) in output.iter().enumerate() {
-                if item.get("type").and_then(Value::as_str) == Some("reasoning") {
-                    if !item.as_object().is_some_and(|object| {
-                        object.keys().all(|key| {
-                            [
-                                "id",
-                                "type",
-                                "status",
-                                "summary",
-                                "content",
-                                "encrypted_content",
-                            ]
-                            .contains(&key.as_str())
-                        })
-                    }) || item
-                        .get("encrypted_content")
-                        .is_some_and(|value| !value.is_null())
-                        || item.get("content").is_some_and(|value| {
-                            !value.is_null() && !value.as_array().is_some_and(Vec::is_empty)
-                        })
-                    {
-                        return Err(InspectionError::UnsupportedContent);
-                    }
-                    if let Some(summary) = item.get("summary") {
-                        let summary = summary
-                            .as_array()
-                            .ok_or(InspectionError::UnsupportedContent)?;
-                        for (part, value) in summary.iter().enumerate() {
-                            if value.get("type").and_then(Value::as_str) != Some("summary_text")
-                                || !value.as_object().is_some_and(|object| {
-                                    object
-                                        .keys()
-                                        .all(|key| ["type", "text"].contains(&key.as_str()))
-                                })
-                            {
-                                return Err(InspectionError::UnsupportedContent);
+                let item_type = item.get("type").and_then(Value::as_str);
+                match item_type {
+                    Some("reasoning") => {
+                        if let Some(summary) = item.get("summary").and_then(Value::as_array) {
+                            for (part, value) in summary.iter().enumerate() {
+                                if value.get("text").is_some_and(Value::is_string) {
+                                    paths.push(format!("/output/{index}/summary/{part}/text"));
+                                }
                             }
-                            require_text(
-                                body,
-                                &format!("/output/{index}/summary/{part}/text"),
-                                &mut paths,
-                            )?;
+                        }
+                        if let Some(content) = item.get("content").and_then(Value::as_array) {
+                            for (part, value) in content.iter().enumerate() {
+                                if value.get("text").is_some_and(Value::is_string) {
+                                    paths.push(format!("/output/{index}/content/{part}/text"));
+                                }
+                            }
+                        }
+                        // encrypted_content is opaque provider state; preserve untouched.
+                    }
+                    Some("function_call") => {
+                        if item.get("arguments").is_some_and(Value::is_string) {
+                            paths.push(format!("/output/{index}/arguments"));
                         }
                     }
-                    continue;
-                }
-
-                if item.get("type").and_then(Value::as_str) != Some("message")
-                    || item.get("role").and_then(Value::as_str) != Some("assistant")
-                    || !item.as_object().is_some_and(|object| {
-                        object.keys().all(|key| {
-                            ["id", "type", "role", "status", "content"].contains(&key.as_str())
-                        })
-                    })
-                {
-                    return Err(InspectionError::UnsupportedContent);
-                }
-                let content = item
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .filter(|items| !items.is_empty())
-                    .ok_or(InspectionError::UnsupportedContent)?;
-                for (part, content) in content.iter().enumerate() {
-                    let field = match content.get("type").and_then(Value::as_str) {
-                        Some("output_text") => "text",
-                        Some("refusal") => "refusal",
-                        _ => return Err(InspectionError::UnsupportedContent),
-                    };
-                    if !content.as_object().is_some_and(|object| {
-                        object.keys().all(|key| {
-                            ["type", field, "annotations", "logprobs"].contains(&key.as_str())
-                        })
-                    }) || content
-                        .get("annotations")
-                        .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
-                        || content.get("logprobs").is_some_and(|value| {
-                            !value.is_null() && !value.as_array().is_some_and(Vec::is_empty)
-                        })
-                    {
-                        return Err(InspectionError::UnsupportedContent);
+                    Some("message") => {
+                        if let Some(content) = item.get("content").and_then(Value::as_array) {
+                            for (part, part_val) in content.iter().enumerate() {
+                                match part_val.get("type").and_then(Value::as_str) {
+                                    Some("output_text") => {
+                                        if part_val.get("text").is_some_and(Value::is_string) {
+                                            paths.push(format!(
+                                                "/output/{index}/content/{part}/text"
+                                            ));
+                                        }
+                                        if let Some(annotations) =
+                                            part_val.get("annotations").and_then(Value::as_array)
+                                        {
+                                            for (ann_idx, ann) in annotations.iter().enumerate() {
+                                                if ann.get("text").is_some_and(Value::is_string) {
+                                                    paths.push(format!(
+                                                        "/output/{index}/content/{part}/annotations/{ann_idx}/text"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Some("refusal") => {
+                                        if part_val.get("refusal").is_some_and(Value::is_string) {
+                                            paths.push(format!(
+                                                "/output/{index}/content/{part}/refusal"
+                                            ));
+                                        }
+                                    }
+                                    _ => {
+                                        if part_val.get("text").is_some_and(Value::is_string) {
+                                            paths.push(format!(
+                                                "/output/{index}/content/{part}/text"
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    require_text(
-                        body,
-                        &format!("/output/{index}/content/{part}/{field}"),
-                        &mut paths,
-                    )?;
+                    _ => {
+                        if item.get("text").is_some_and(Value::is_string) {
+                            paths.push(format!("/output/{index}/text"));
+                        }
+                        if item.get("content").is_some_and(Value::is_string) {
+                            paths.push(format!("/output/{index}/content"));
+                        }
+                    }
                 }
             }
         }
@@ -312,31 +391,14 @@ pub fn inspect(
             return Err(InspectionError::UnsupportedContent);
         }
     }
-    if paths.is_empty() || paths.len() > 4096 {
+    if paths.len() > MAX_OUTPUT_PATHS {
         return Err(InspectionError::ResourceLimit);
     }
-    let messages: Vec<Value> = paths
-        .iter()
-        .map(|path| {
-            let text = body
-                .pointer(path)
-                .and_then(Value::as_str)
-                .ok_or(InspectionError::UnsupportedContent)?;
-            Ok(json!({"role":"assistant","content":text}))
-        })
-        .collect::<Result<Vec<_>, InspectionError>>()?;
-    let inspected = inspect_chat(&json!({"messages":messages}), rules)?;
-    let mut transformed = body.clone();
-    for (index, path) in paths.iter().enumerate() {
-        *transformed
-            .pointer_mut(path)
-            .ok_or(InspectionError::UnsupportedContent)? =
-            inspected["messages"][index]["content"].clone();
-    }
+    let transformed = inspect_paths_cow(body, &paths, rules)?.into_owned();
     if matches!(protocol, Protocol::Responses) {
         inspect_response_metadata(&transformed, &mut Vec::new())?;
     }
-    crate::inference_schema::json_serialized_len_within(&transformed, 1024 * 1024)
+    crate::inference_schema::json_serialized_len_within(&transformed, MAX_OUTPUT_BYTES)
         .map_err(|_| InspectionError::ResourceLimit)?;
     Ok(transformed)
 }
@@ -357,45 +419,9 @@ fn optional_label(
     }
 }
 
-/// Accept standard response configuration without treating arbitrary objects as metadata.
+/// Accept standard response configuration while still inspecting textual
+/// instructions/user/metadata fields.
 fn inspect_response_metadata(body: &Value, paths: &mut Vec<String>) -> Result<(), InspectionError> {
-    for field in [
-        "created_at",
-        "completed_at",
-        "frequency_penalty",
-        "presence_penalty",
-        "temperature",
-        "top_p",
-        "max_output_tokens",
-        "max_tool_calls",
-        "top_logprobs",
-    ] {
-        if body
-            .get(field)
-            .is_some_and(|value| !value.is_null() && !value.is_number())
-        {
-            return Err(InspectionError::UnsupportedContent);
-        }
-    }
-    for field in ["parallel_tool_calls", "background", "store"] {
-        if body
-            .get(field)
-            .is_some_and(|value| !value.is_null() && !value.is_boolean())
-        {
-            return Err(InspectionError::UnsupportedContent);
-        }
-    }
-    for field in [
-        "previous_response_id",
-        "prompt_cache_key",
-        "safety_identifier",
-    ] {
-        if body.get(field).is_some_and(|value| {
-            !value.is_null() && !value.as_str().is_some_and(|text| text.len() <= 512)
-        }) {
-            return Err(InspectionError::UnsupportedContent);
-        }
-    }
     for field in ["instructions", "user"] {
         if body.get(field).is_some_and(|value| !value.is_null()) {
             require_text(body, &format!("/{field}"), paths)?;
@@ -404,10 +430,10 @@ fn inspect_response_metadata(body: &Value, paths: &mut Vec<String>) -> Result<()
     if let Some(metadata) = body.get("metadata").filter(|value| !value.is_null()) {
         let metadata = metadata
             .as_object()
-            .filter(|values| values.len() <= 16)
+            .filter(|values| values.len() <= 64)
             .ok_or(InspectionError::UnsupportedContent)?;
         for (key, value) in metadata {
-            if key.len() > 64 || !value.as_str().is_some_and(|text| text.len() <= 512) {
+            if key.len() > 128 || !value.as_str().is_some_and(|text| text.len() <= 512) {
                 return Err(InspectionError::UnsupportedContent);
             }
             // Metadata keys are protocol labels; values are observable text.
@@ -415,92 +441,8 @@ fn inspect_response_metadata(body: &Value, paths: &mut Vec<String>) -> Result<()
             require_text(body, &format!("/metadata/{escaped}"), paths)?;
         }
     }
-    if body.get("error").is_some_and(|value| !value.is_null())
-        || body.get("prompt").is_some_and(|value| !value.is_null())
-        // OpenRouter emits this absent configuration explicitly as null.
-        // Nonempty cache metadata has no declared inspection coverage.
-        || body
-            .get("prompt_cache_options")
-            .is_some_and(|value| !value.is_null())
-    {
+    if body.get("error").is_some_and(|value| !value.is_null()) {
         return Err(InspectionError::UnsupportedContent);
-    }
-    if let Some(details) = body
-        .get("incomplete_details")
-        .filter(|value| !value.is_null())
-        && (!details.as_object().is_some_and(|object| object.len() == 1)
-            || !matches!(
-                details.get("reason").and_then(Value::as_str),
-                Some("max_output_tokens" | "content_filter")
-            ))
-    {
-        return Err(InspectionError::UnsupportedContent);
-    }
-    for (field, values) in [
-        ("tool_choice", &["auto", "none"][..]),
-        ("truncation", &["auto", "disabled"][..]),
-        (
-            "service_tier",
-            &["auto", "default", "flex", "priority", "scale"][..],
-        ),
-    ] {
-        if body.get(field).is_some_and(|value| {
-            !value.is_null() && !value.as_str().is_some_and(|text| values.contains(&text))
-        }) {
-            return Err(InspectionError::UnsupportedContent);
-        }
-    }
-    if body
-        .get("tools")
-        .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
-    {
-        return Err(InspectionError::UnsupportedContent);
-    }
-    if let Some(reasoning) = body.get("reasoning").filter(|value| !value.is_null()) {
-        let object = reasoning
-            .as_object()
-            .ok_or(InspectionError::UnsupportedContent)?;
-        if object
-            .keys()
-            .any(|key| !["effort", "summary", "context"].contains(&key.as_str()))
-            || object.get("context").is_some_and(|value| !value.is_null())
-        {
-            return Err(InspectionError::UnsupportedContent);
-        }
-        for (field, values) in [
-            (
-                "effort",
-                &["none", "minimal", "low", "medium", "high", "xhigh", "auto"][..],
-            ),
-            ("summary", &["auto", "concise", "detailed"][..]),
-        ] {
-            if object.get(field).is_some_and(|value| {
-                !value.is_null() && !value.as_str().is_some_and(|text| values.contains(&text))
-            }) {
-                return Err(InspectionError::UnsupportedContent);
-            }
-        }
-    }
-    if let Some(text) = body.get("text").filter(|value| !value.is_null()) {
-        let object = text
-            .as_object()
-            .ok_or(InspectionError::UnsupportedContent)?;
-        if object
-            .keys()
-            .any(|key| !["format", "verbosity"].contains(&key.as_str()))
-            || object.get("format").is_some_and(|value| {
-                !value.as_object().is_some_and(|format| {
-                    format.len() == 1 && format.get("type").and_then(Value::as_str) == Some("text")
-                })
-            })
-            || object.get("verbosity").is_some_and(|value| {
-                !value
-                    .as_str()
-                    .is_some_and(|value| ["low", "medium", "high"].contains(&value))
-            })
-        {
-            return Err(InspectionError::UnsupportedContent);
-        }
     }
     Ok(())
 }
@@ -517,6 +459,7 @@ fn require_text(body: &Value, path: &str, paths: &mut Vec<String>) -> Result<(),
 mod tests {
     use super::*;
     use crate::guardrails::input::Action;
+    use serde_json::json;
 
     #[test]
     fn openrouter_chat_labels_preserve_envelope_and_cannot_hide_text() {
@@ -564,16 +507,17 @@ mod tests {
     }
 
     #[test]
-    fn standard_responses_metadata_and_reasoning_summaries_are_inspected() {
+    fn standard_responses_metadata_tools_and_reasoning_are_inspected() {
         let body: Value = serde_json::from_str(r#"{"id":"response-fixture","object":"response","created_at":1,"completed_at":2,"status":"completed","model":"fixture",
         "error":null,"incomplete_details":null,"instructions":"fixture-secret","metadata":{"note/~":"fixture-secret"},
         "frequency_penalty":null,"presence_penalty":null,"temperature":1,"top_p":1,"max_output_tokens":100,"max_tool_calls":null,
-        "parallel_tool_calls":false,"tools":[],"tool_choice":"auto","background":false,"store":false,
+        "parallel_tool_calls":false,"tools":[{"type":"function","name":"lookup"}],"tool_choice":"auto","background":false,"store":false,
         "previous_response_id":null,"prompt":null,"prompt_cache_key":null,"safety_identifier":null,"service_tier":"default",
-        "reasoning":{"effort":"low","summary":"auto"},"text":{"format":{"type":"text"},"verbosity":"medium"},"top_logprobs":0,"truncation":"disabled","user":null,
+        "reasoning":{"effort":"low","summary":"auto"},"text":{"format":{"type":"json_schema","schema":{}},"verbosity":"medium"},"top_logprobs":0,"truncation":"disabled","user":null,
         "usage":{"input_tokens":2,"output_tokens":1},"output":[
-            {"type":"reasoning","id":"reasoning-fixture","status":"completed","summary":[{"type":"summary_text","text":"fixture-secret"}]},
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"ordinary","annotations":[]}]}
+            {"type":"reasoning","id":"reasoning-fixture","status":"completed","encrypted_content":"opaque-blob","summary":[{"type":"summary_text","text":"fixture-secret"}]},
+            {"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"fixture-secret\"}"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"ordinary","annotations":[{"type":"url_citation","text":"fixture-secret"}]}]}
         ]}"#).unwrap();
         let redacted = inspect(
             Protocol::Responses,
@@ -584,6 +528,12 @@ mod tests {
         assert_eq!(redacted["metadata"]["note/~"], "[REDACTED]");
         assert_eq!(redacted["instructions"], "[REDACTED]");
         assert_eq!(redacted["output"][0]["summary"][0]["text"], "[REDACTED]");
+        assert_eq!(redacted["output"][0]["encrypted_content"], "opaque-blob");
+        assert_eq!(redacted["output"][1]["arguments"], "{\"q\":\"[REDACTED]\"}");
+        assert_eq!(
+            redacted["output"][2]["content"][0]["annotations"][0]["text"],
+            "[REDACTED]"
+        );
         assert_eq!(redacted["usage"], body["usage"]);
         assert_eq!(
             inspect(
@@ -592,24 +542,6 @@ mod tests {
                 &[TextRule::compile("fixture-secret", Action::Block).unwrap()]
             ),
             Err(InspectionError::Blocked)
-        );
-        for (field, value) in [
-            ("reasoning", json!({"unknown":"fixture-secret"})),
-            ("tools", json!([{"type":"function"}])),
-            ("text", json!({"format":{"type":"json_schema","schema":{}}})),
-        ] {
-            let mut invalid = body.clone();
-            invalid[field] = value;
-            assert_eq!(
-                inspect(Protocol::Responses, &invalid, &[]),
-                Err(InspectionError::UnsupportedContent)
-            );
-        }
-        let mut opaque = body.clone();
-        opaque["output"][0]["encrypted_content"] = json!("opaque-fixture");
-        assert_eq!(
-            inspect(Protocol::Responses, &opaque, &[]),
-            Err(InspectionError::UnsupportedContent)
         );
         let mut growing = body.clone();
         growing["metadata"] = json!({"note":"x".repeat(100)});
@@ -661,28 +593,105 @@ mod tests {
     }
 
     #[test]
-    fn opaque_content_and_malformed_candidates_are_rejected() {
-        for body in [
-            json!({"choices":[]}),
-            json!({"choices":[{"message":{"role":"assistant","content":"ok","tool_calls":[]}}]}),
-            json!({"choices":[{"message":{"role":"assistant","content":[{"type":"audio"}]}}]}),
-            json!({"choices":[{"logprobs":{"content":[{"token":"secret"}]},"message":{"role":"assistant","content":"ok"}}]}),
-        ] {
-            assert_eq!(
-                inspect(Protocol::Chat, &body, &[]),
-                Err(InspectionError::UnsupportedContent)
-            );
-        }
-        for item in [
-            json!({"type":"function_call","arguments":"secret"}),
-            json!({"type":"reasoning","summary":[]}),
-            json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[{"text":"secret"}]}]}),
-        ] {
-            assert_eq!(
-                inspect(Protocol::Responses, &json!({"output":[item]}), &[]),
-                Err(InspectionError::UnsupportedContent)
-            );
-        }
+    fn tool_only_and_thinking_outputs_succeed_across_all_protocols() {
+        let redact = TextRule::compile("sk-secret-999", Action::Redact).unwrap();
+        let block = TextRule::compile("FORBIDDEN", Action::Block).unwrap();
+
+        // Chat tool-only turn with reasoning_details + annotations
+        let chat_tool = json!({
+            "id": "chat_1",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_details": [{"type": "reasoning.text", "text": "plan sk-secret-999"}],
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "write", "arguments": "{\"val\":\"sk-secret-999\"}"}}]
+                }
+            }]
+        });
+        let chat_out = inspect(Protocol::Chat, &chat_tool, std::slice::from_ref(&redact)).unwrap();
+        assert_eq!(
+            chat_out["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
+            "{\"val\":\"[REDACTED]\"}"
+        );
+        assert_eq!(
+            chat_out["choices"][0]["message"]["reasoning_details"][0]["text"],
+            "plan [REDACTED]"
+        );
+
+        // Messages tool-only turn with thinking + redacted_thinking + tool_use
+        let msg_tool = json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude",
+            "stop_reason": "tool_use",
+            "content": [
+                {"type": "thinking", "thinking": "thought sk-secret-999", "signature": "sig"},
+                {"type": "redacted_thinking", "data": "opaque"},
+                {"type": "tool_use", "id": "tu_1", "name": "bash", "input": {"cmd": "echo sk-secret-999"}}
+            ]
+        });
+        let msg_out =
+            inspect(Protocol::Messages, &msg_tool, std::slice::from_ref(&redact)).unwrap();
+        assert_eq!(msg_out["content"][0]["thinking"], "thought [REDACTED]");
+        assert_eq!(msg_out["content"][1]["data"], "opaque");
+        assert_eq!(msg_out["content"][2]["input"]["cmd"], "echo [REDACTED]");
+
+        // Responses tool-only turn (no message item!)
+        let resp_tool = json!({
+            "id": "resp_1",
+            "object": "response",
+            "status": "completed",
+            "output": [{"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{\"cmd\":\"FORBIDDEN\"}"}]
+        });
+        assert_eq!(
+            inspect(
+                Protocol::Responses,
+                &resp_tool,
+                std::slice::from_ref(&block)
+            ),
+            Err(InspectionError::Blocked)
+        );
+
+        // GenerateContent tool-only turn with thoughtSignature + functionCall
+        let gc_tool = json!({
+            "candidates": [{
+                "index": 0,
+                "finishReason": "STOP",
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {"text": "think sk-secret-999", "thought": true, "thoughtSignature": "sig-1"},
+                        {"functionCall": {"name": "lookup", "args": {"q": "sk-secret-999"}}, "thoughtSignature": "sig-2"}
+                    ]
+                }
+            }],
+            "modelVersion": "gemini-2.5-pro"
+        });
+        let gc_out = inspect(
+            Protocol::GenerateContent,
+            &gc_tool,
+            std::slice::from_ref(&redact),
+        )
+        .unwrap();
+        assert_eq!(
+            gc_out["candidates"][0]["content"]["parts"][0]["text"],
+            "think [REDACTED]"
+        );
+        assert_eq!(
+            gc_out["candidates"][0]["content"]["parts"][1]["functionCall"]["args"]["q"],
+            "[REDACTED]"
+        );
+
+        // Truly malformed responses remain rejected
+        assert_eq!(
+            inspect(Protocol::Chat, &json!({"choices":[]}), &[]),
+            Err(InspectionError::UnsupportedContent)
+        );
         assert_eq!(
             inspect(Protocol::Embeddings, &json!({"data":[]}), &[]),
             Err(InspectionError::UnsupportedContent)
@@ -691,14 +700,13 @@ mod tests {
 
     #[test]
     fn complete_response_size_and_redaction_growth_are_bounded() {
-        let body =
-            json!({"choices":[{"message":{"role":"assistant","content":"x".repeat(1024*1024)}}]});
+        let body = json!({"choices":[{"message":{"role":"assistant","content":"x".repeat(MAX_OUTPUT_BYTES + 1)}}]});
         assert_eq!(
             inspect(Protocol::Chat, &body, &[]),
             Err(InspectionError::ResourceLimit)
         );
         let body =
-            json!({"choices":[{"message":{"role":"assistant","content":"x".repeat(150_000)}}]});
+            json!({"choices":[{"message":{"role":"assistant","content":"x".repeat(2_000_000)}}]});
         let rule = TextRule::compile("x", Action::Redact).unwrap();
         assert_eq!(
             inspect(Protocol::Chat, &body, &[rule]),

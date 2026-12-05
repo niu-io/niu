@@ -231,7 +231,7 @@ fn responses_contract_bounds_text_inputs_and_validates_output_items() {
         json!({"model":"fast","input":[]}),
         json!({"model":"fast","input":"hi","stream":"true"}),
         json!({"model":"fast","input":"hi","max_output_tokens":11}),
-        json!({"model":"fast","input":"hi","tools":[]}),
+        json!({"model":"fast","input":"hi","tools":[{"type":"web_search_preview"}]}),
         json!({"model":"fast","input":"hi","temperature":3}),
         json!({"model":"fast","input":"hi","metadata":{"bad":["value"]}}),
     ] {
