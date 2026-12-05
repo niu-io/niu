@@ -1,9 +1,9 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { IconChevronDown, IconLanguage } from '@tabler/icons-react';
 import {
   AlertTriangle,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronsUpDown,
@@ -17,13 +17,16 @@ import { canManagePlatform, useDashboardContext } from '@/shell/dashboard-contex
 import { organizationDisplayName, resolveWorkspacePathSegment, workspacePathSegment } from '@/shell/workspace-route';
 import { authJourneyHref } from '@/shell/login-return';
 import { useBranding } from '@/shell/branding';
-import { useLocale } from '@/shell/ui-locale';
+import { useLocale, type Locale } from '@/shell/ui-locale';
+import ThemeMenu from '@/shell/ThemeMenu';
+import NiuBrand from '@/components/NiuBrand';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -84,11 +87,13 @@ type BlockerAction = {
   onClick?: () => void;
   href?: string;
   external?: boolean;
+  icon?: 'external' | 'refresh';
   variant?: 'default' | 'outline' | 'secondary';
 };
 
 type BlockerItem = {
   id: string;
+  testId?: string;
   message: string;
   actions?: BlockerAction[];
 };
@@ -96,7 +101,7 @@ type BlockerItem = {
 export default function ConnectAgent() {
   const context = useDashboardContext();
   const { settings, logo } = useBranding();
-  const { t, isZh } = useLocale();
+  const { locale, setLocale, t, isZh } = useLocale();
   const location = useLocation();
   const navigate = useNavigate();
   const [query, setQuery] = useSearchParams();
@@ -238,7 +243,7 @@ export default function ConnectAgent() {
     return () => controller.abort();
   }, [code, validCode, context.token, retry, isZh]);
 
-  // Upfront model availability probe for the currently selected workspace (runs even before toggling invocation).
+  // Upfront model availability probe for the currently selected workspace.
   useEffect(() => {
     const controller = new AbortController();
     setSelectedModels([]);
@@ -276,7 +281,7 @@ export default function ConnectAgent() {
     return () => controller.abort();
   }, [modelScope, workspace?.id, workspace?.organization_id, context.token, modelRetry]);
 
-  // Silently preflight model counts for sibling workspaces (up to 10) so the workspace selector displays availability.
+  // Silently preflight model counts for sibling workspaces (up to 10).
   useEffect(() => {
     void modelRetry;
     if (grant?.state !== 'pending' || context.workspaces.length <= 1 || context.workspaces.length > 10) return;
@@ -416,7 +421,13 @@ export default function ConnectAgent() {
           '当前账号下还没有任何工作空间。请先创建工作空间，或切换其他账号登录。',
         ),
         actions: [
-          { label: t('Open Dashboard', '前往控制台'), href: '/workspaces/default/', external: true, variant: 'default' },
+          {
+            label: t('Open Dashboard', '前往控制台'),
+            href: '/workspaces/default/',
+            external: true,
+            icon: 'external',
+            variant: 'default',
+          },
           { label: t('Switch account', '切换其他账号登录'), onClick: () => void switchAccount(), variant: 'outline' },
         ],
       });
@@ -458,13 +469,14 @@ export default function ConnectAgent() {
         blockers.push({
           id: 'catalog-error',
           message: t(
-            'Could not load available models for this workspace. Retry, continue with discovery/management only, or switch account.',
+            'Could not load available models for this workspace. Retry, continue with discovery and management only, or switch account.',
             '无法加载当前工作空间的模型列表。你可以重新检测、暂不开启模型调用继续授权，或切换账号。',
           ),
           actions: [
             {
               label: t('Re-check models', '重新检测可用模型'),
               onClick: () => setModelRetry(value => value + 1),
+              icon: 'refresh',
               variant: 'default',
             },
             {
@@ -482,20 +494,23 @@ export default function ConnectAgent() {
       } else if (noModelsAvailable) {
         blockers.push({
           id: 'no-models',
+          testId: 'connect-no-models-alert',
           message: t(
-            'This workspace has 0 available models, so model calls cannot be enabled yet. Configure models/Providers, switch workspace/account, or continue with discovery & management access only.',
-            '当前工作空间暂无可用模型（0 个），暂无法开启模型调用。你可以先去配置模型/供应商、切换工作空间或账号，或暂不开启模型调用继续授权。',
+            'This workspace has 0 available models, so model calls cannot be enabled yet. Configure models or Providers (opens in a new tab), re-check, switch account, or continue with discovery & management access only.',
+            '当前工作空间暂无可用模型（0 个），暂无法开启模型调用。你可以先去配置模型/供应商（新标签页打开，不丢失当前进度）、重新检测、切换账号，或暂不开启模型调用继续授权。',
           ),
           actions: [
             {
               label: isPlatformAdmin ? t('Configure Providers', '去配置模型 / Provider') : t('Open workspace models', '去查看工作空间模型'),
               href: configureModelsHref,
               external: true,
+              icon: 'external',
               variant: 'default',
             },
             {
-              label: t('Re-check models', '重新检测可用模型'),
+              label: t('Re-check available models', '重新检测可用模型'),
               onClick: () => setModelRetry(value => value + 1),
+              icon: 'refresh',
               variant: 'outline',
             },
             {
@@ -571,226 +586,300 @@ export default function ConnectAgent() {
   };
 
   return (
-    <main className="min-h-screen bg-background px-5 py-8 sm:px-8 sm:py-12">
-      <section className="mx-auto w-full max-w-4xl space-y-6" aria-labelledby="connect-title">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
-          <a href={import.meta.env.BASE_URL || '/'} className="inline-flex items-center gap-2 text-lg font-semibold">
-            <img src={logo} alt="" className="size-6 shrink-0" />
-            <span>{settings.display_name}</span>
-          </a>
-          {context.session && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">{accountLabel}</span>
-              <Button variant="outline" size="sm" onClick={() => void switchAccount()}>
-                <UserRoundCog className="size-3.5" aria-hidden="true" />
-                {t('Switch account', '切换账号')}
+    <main className="dashboard-login">
+      <header className="dashboard-login-topbar">
+        <Link className="dashboard-login-brand" to="/" aria-label={t(`${settings.display_name} home`, `${settings.display_name} 首页`)}>
+          {settings.display_name === 'Niu' && !settings.logo_data_url ? (
+            <NiuBrand locale={locale} />
+          ) : (
+            <>
+              <img src={logo} alt="" />
+              <span>{settings.display_name}</span>
+            </>
+          )}
+        </Link>
+        <nav aria-label={t('Account and display options', '账户与显示选项')} className="dashboard-login-nav">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="sm" aria-label={t('Language', '语言')}>
+                <IconLanguage size={16} aria-hidden="true" />
+                <span className="max-sm:sr-only">{locale === 'zh-CN' ? '简体中文' : 'English'}</span>
+                <IconChevronDown size={14} className="max-sm:hidden" aria-hidden="true" />
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => void context.signOut()}>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup value={locale} onValueChange={value => setLocale(value as Locale)}>
+                <DropdownMenuRadioItem value="en">English</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="zh-CN">简体中文</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <TooltipProvider>
+            <ThemeMenu context={context} side="bottom" />
+          </TooltipProvider>
+          {context.session && (
+            <>
+              <span className="mx-1 hidden h-4 w-px shrink-0 bg-border sm:block" aria-hidden="true" />
+              <span
+                className="hidden max-w-[190px] truncate px-1 text-xs text-muted-foreground md:inline"
+                title={accountLabel}
+              >
+                {accountLabel}
+              </span>
+              <Button type="button" variant="ghost" size="sm" onClick={() => void switchAccount()}>
+                <UserRoundCog className="hidden size-3.5 sm:inline-block" aria-hidden="true" />
+                <span>{t('Switch account', '切换账号')}</span>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => void context.signOut()}>
                 {t('Sign out', '退出登录')}
               </Button>
-            </div>
+            </>
           )}
-        </div>
+        </nav>
+      </header>
 
-        <header className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 id="connect-title" className="text-2xl font-semibold tracking-tight">
-              {t('Connect your agent', '连接你的 Agent')}
-            </h1>
-            {grant && !terminal && code && (
-              <Badge variant="outline" className="font-mono text-xs">
-                {code.match(/.{1,4}/g)?.join('-')}
-              </Badge>
-            )}
-          </div>
-          <p className="max-w-2xl text-sm text-muted-foreground">
-            {t(
-              'Review and authorize access for your coding agent or MCP client. Your account password stays in Niu, and you can revoke this key anytime from workspace API keys.',
-              '审核并批准你的编码 Agent 或 MCP 客户端访问。账户密码仅保留在 Niu 中，签发的凭据可随时在工作空间 API 密钥页一键撤销。',
-            )}
-          </p>
-        </header>
+      <div className="dashboard-login-stage">
+        <div className="w-full max-w-[600px] space-y-4">
+          {grant && !terminal && workspace && (
+            <WorkspaceFundingBanner organizationId={workspace.organization_id} openInNewTab />
+          )}
 
-        {loading && <FormSectionSkeleton fields={3} label={t('Loading connection request…', '正在加载连接请求…')} />}
-
-        {!loading && !error && !grant && !code && (
-          <div className="max-w-lg space-y-4 text-sm">
-            <p className="text-muted-foreground">
-              {t(
-                'Enter the 12-character verification code shown by your coding agent, or open the verification link it provided.',
-                '请输入编码 Agent 显示的 12 位验证码，或直接打开其提供的验证链接。',
-              )}
-            </p>
-            <form onSubmit={submitManualCode} className="space-y-3">
-              <div className="grid gap-2">
-                <Label htmlFor="agent-verification-code">{t('Verification code', '验证码')}</Label>
-                <div className="flex flex-wrap gap-2">
-                  <Input
-                    id="agent-verification-code"
-                    value={manualCode}
-                    onChange={event => setManualCode(event.target.value)}
-                    placeholder={t('ABCD-1234-EF56', 'ABCD-1234-EF56')}
-                    className="max-w-xs font-mono uppercase"
-                    maxLength={20}
-                  />
-                  <Button type="submit" disabled={!manualCode.trim()}>
-                    {t('Continue', '继续')}
-                  </Button>
+          <section
+            className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm"
+            aria-labelledby="connect-title"
+          >
+            {/* Unified panel header */}
+            <header className="border-b border-border/70 px-6 py-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  {grant && !terminal && (
+                    <p className="text-xs font-medium text-muted-foreground">
+                      {t('Connect your agent', '连接你的 Agent')}
+                    </p>
+                  )}
+                  <h1
+                    id="connect-title"
+                    className={
+                      grant && !terminal
+                        ? 'mt-1 text-xl font-semibold tracking-tight text-foreground'
+                        : 'text-xl font-semibold tracking-tight text-foreground'
+                    }
+                  >
+                    {grant && !terminal ? (
+                      <>
+                        <span>{t('Authorize', '授权')}</span>{' '}
+                        <span>{grant.client_name}</span>
+                      </>
+                    ) : (
+                      t('Connect your agent', '连接你的 Agent')
+                    )}
+                  </h1>
                 </div>
+                {grant && !terminal && code && (
+                  <Badge variant="outline" className="mt-0.5 shrink-0 font-mono text-xs tracking-wider">
+                    {code.match(/.{1,4}/g)?.join('-')}
+                  </Badge>
+                )}
               </div>
-            </form>
-          </div>
-        )}
+              <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                {t(
+                  'Approve scoped workspace access for your coding agent or MCP client. Revoke anytime in workspace API keys.',
+                  '批准编码 Agent 或 MCP 客户端访问指定工作空间，签发的凭据可随时在工作空间 API 密钥页一键撤销。',
+                )}
+              </p>
+            </header>
 
-        {error && (
-          <Alert variant="destructive" className="max-w-2xl">
-            <AlertTriangle className="size-4" aria-hidden="true" />
-            <AlertTitle>{t('Connection request issue', '连接请求异常')}</AlertTitle>
-            <AlertDescription className="space-y-4">
-              <p>{t(error)}</p>
-              {!grant && (
-                <form onSubmit={submitManualCode} className="space-y-3">
-                  <div className="grid gap-2">
+            {loading && (
+              <div className="px-6 py-6">
+                <FormSectionSkeleton fields={3} label={t('Loading connection request…', '正在加载连接请求…')} />
+              </div>
+            )}
+
+            {!loading && !error && !grant && !code && (
+              <div className="space-y-4 px-6 py-6 text-sm">
+                <p className="text-muted-foreground">
+                  {t(
+                    'Enter the 12-character verification code shown by your coding agent, or open the verification link it provided.',
+                    '请输入编码 Agent 显示的 12 位验证码，或直接打开其提供的验证链接。',
+                  )}
+                </p>
+                <form onSubmit={submitManualCode} className="grid gap-2">
+                  <Label htmlFor="agent-verification-code">{t('Verification code', '验证码')}</Label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Input
+                      id="agent-verification-code"
+                      value={manualCode}
+                      onChange={event => setManualCode(event.target.value)}
+                      placeholder={t('ABCD-1234-EF56', 'ABCD-1234-EF56')}
+                      className="flex-1 font-mono uppercase"
+                      maxLength={20}
+                    />
+                    <Button type="submit" disabled={!manualCode.trim()} className="sm:min-w-[112px]">
+                      {t('Continue', '继续')}
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {error && (
+              <div className="space-y-5 px-6 py-6 text-sm">
+                <Alert variant="destructive">
+                  <AlertTriangle className="size-4" aria-hidden="true" />
+                  <AlertTitle>{t('Connection request issue', '连接请求异常')}</AlertTitle>
+                  <AlertDescription className="space-y-3">
+                    <p>{t(error)}</p>
+                    {validCode && (
+                      <div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="bg-background/90 text-foreground hover:bg-background"
+                          disabled={pending}
+                          onClick={() => setRetry(value => value + 1)}
+                        >
+                          <RefreshCw className="size-3.5" aria-hidden="true" />
+                          {t('Reload request', '重新加载请求')}
+                        </Button>
+                      </div>
+                    )}
+                  </AlertDescription>
+                </Alert>
+
+                {!grant && (
+                  <form onSubmit={submitManualCode} className="grid gap-2">
                     <Label htmlFor="agent-verification-code">{t('Verification code', '验证码')}</Label>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-col gap-2 sm:flex-row">
                       <Input
                         id="agent-verification-code"
                         value={manualCode}
                         onChange={event => setManualCode(event.target.value)}
                         placeholder={t('ABCD-1234-EF56', 'ABCD-1234-EF56')}
-                        className="max-w-xs bg-background font-mono uppercase text-foreground"
+                        className="flex-1 font-mono uppercase"
                         maxLength={20}
                       />
-                      <Button type="submit" disabled={!manualCode.trim()}>
+                      <Button type="submit" disabled={!manualCode.trim()} className="sm:min-w-[112px]">
                         {t('Continue', '继续')}
                       </Button>
                     </div>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {terminal && (
+              <div role="status" className="divide-y divide-border/70">
+                <div className="flex items-start gap-3 px-6 py-5">
+                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <Check className="size-4" aria-hidden="true" />
                   </div>
-                </form>
-              )}
-              {validCode && (
-                <Button variant="outline" size="sm" disabled={pending} onClick={() => setRetry(value => value + 1)}>
-                  {t('Reload request', '重新加载请求')}
-                </Button>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold">
+                      {grant.state === 'denied' ? t('Connection declined', '已拒绝连接') : t('Authorization approved', '已批准授权')}
+                    </h2>
+                    <p className="text-sm leading-relaxed text-muted-foreground">
+                      {grant.state === 'denied'
+                        ? t('Your agent has not been granted access.', '尚未向 Agent 授予访问权限。')
+                        : t(
+                            'Return to your agent — it will receive the credential automatically and can verify connectivity immediately. You can revoke it anytime under API keys.',
+                            '请返回你的 Agent，它将自动接收凭据并立即验证连通性。你随时可在 API 密钥页面撤销此凭据。',
+                          )}
+                    </p>
+                  </div>
+                </div>
 
-        {terminal && (
-          <div role="status" className="max-w-2xl space-y-5 rounded-xl border border-border/80 bg-card/60 p-6">
-            <div className="flex items-start gap-3">
-              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                <Check className="size-4" aria-hidden="true" />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-base font-semibold">
-                  {grant.state === 'denied' ? t('Connection declined', '已拒绝连接') : t('Authorization approved', '已批准授权')}
-                </h2>
-                <p className="text-sm text-muted-foreground">
-                  {grant.state === 'denied'
-                    ? t('Your agent has not been granted access.', '尚未向 Agent 授予访问权限。')
-                    : t(
-                        'Return to your agent — it will receive the credential automatically and can verify connectivity with a minimal call. You can revoke it anytime under API keys.',
-                        '请返回你的 Agent，它将自动接收凭据并可直接发起一次最小调用验证连通性。你随时可在 API 密钥页面撤销此凭据。',
-                      )}
-                </p>
-              </div>
-            </div>
+                {grant.state === 'approved' && approvedSummary && (
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-4 px-6 py-5 text-sm sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs text-muted-foreground">{t('Agent client', 'Agent 客户端')}</dt>
+                      <dd className="mt-1 font-medium">{approvedSummary.clientName}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted-foreground">{t('Workspace', '工作空间')}</dt>
+                      <dd className="mt-1 font-medium">{approvedSummary.workspaceName}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted-foreground">{t('Session duration', '授权有效期')}</dt>
+                      <dd className="mt-1 font-medium">{approvedSummary.ttlLabel}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted-foreground">{t('Model calls', '模型调用')}</dt>
+                      <dd className="mt-1 font-medium">
+                        {!approvedSummary.invocationAllowed
+                          ? t('Disabled (discovery & management only)', '已禁用（仅发现模型与管理）')
+                          : approvedSummary.modelScopeMode === 'all'
+                            ? t('All workspace models (updates automatically)', '工作空间全部模型（自动跟随更新）')
+                            : approvedSummary.models.length === 1
+                              ? t('1 specific model', '已允许 1 个指定模型')
+                              : t(`${approvedSummary.models.length} specific models`, `已允许 ${approvedSummary.models.length} 个指定模型`)}
+                      </dd>
+                    </div>
+                    {approvedSummary.capabilities.length > 0 && (
+                      <div className="sm:col-span-2">
+                        <dt className="text-xs text-muted-foreground">{t('Approved management access', '已批准的管理权限')}</dt>
+                        <dd className="mt-1.5 flex flex-wrap gap-1.5">
+                          {approvedSummary.capabilities.map(capability => (
+                            <Badge key={capability} variant="secondary" className="font-normal">
+                              {capabilityLabels[capability] || capability}
+                            </Badge>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
 
-            {grant.state === 'approved' && approvedSummary && (
-              <dl className="grid gap-3 rounded-lg bg-muted/40 p-4 text-sm sm:grid-cols-2">
-                <div>
-                  <dt className="text-xs text-muted-foreground">{t('Agent client', 'Agent 客户端')}</dt>
-                  <dd className="mt-0.5 font-medium">{approvedSummary.clientName}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">{t('Workspace', '工作空间')}</dt>
-                  <dd className="mt-0.5 font-medium">{approvedSummary.workspaceName}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">{t('Session duration', '授权有效期')}</dt>
-                  <dd className="mt-0.5 font-medium">{approvedSummary.ttlLabel}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">{t('Model calls', '模型调用')}</dt>
-                  <dd className="mt-0.5 font-medium">
-                    {!approvedSummary.invocationAllowed
-                      ? t('Disabled (discovery & management only)', '已禁用（仅发现模型与管理）')
-                      : approvedSummary.modelScopeMode === 'all'
-                        ? t('All workspace models (updates automatically)', '工作空间全部模型（自动跟随更新）')
-                        : approvedSummary.models.length === 1
-                          ? t('1 specific model', '已允许 1 个指定模型')
-                          : t(`${approvedSummary.models.length} specific models`, `已允许 ${approvedSummary.models.length} 个指定模型`)}
-                  </dd>
-                </div>
-                {approvedSummary.capabilities.length > 0 && (
-                  <div className="sm:col-span-2">
-                    <dt className="text-xs text-muted-foreground">{t('Approved management access', '已批准的管理权限')}</dt>
-                    <dd className="mt-0.5 font-medium">
-                      {approvedSummary.capabilities.map(capability => capabilityLabels[capability] || capability).join(' · ')}
-                    </dd>
+                {grant.state === 'approved' && workspace && (
+                  <div className="flex flex-wrap items-center justify-end gap-2 bg-muted/30 px-6 py-4">
+                    <Button asChild variant="ghost" size="sm">
+                      <Link to={workspaceModelsHref}>
+                        {t('Open Models', '查看模型目录')}
+                      </Link>
+                    </Button>
+                    <Button asChild variant="outline" size="sm">
+                      <Link to={`/workspaces/${workspacePathSegment(workspace, context.workspaces)}/keys`}>
+                        {t('Open API keys', '打开 API 密钥')}
+                      </Link>
+                    </Button>
                   </div>
                 )}
-              </dl>
-            )}
-
-            {grant.state === 'approved' && workspace && (
-              <div className="flex flex-wrap gap-2">
-                <Button asChild variant="outline" size="sm">
-                  <Link to={`/workspaces/${workspacePathSegment(workspace, context.workspaces)}/keys`}>
-                    {t('Open API keys', '打开 API 密钥')}
-                  </Link>
-                </Button>
-                <Button asChild variant="ghost" size="sm">
-                  <Link to={workspaceModelsHref}>
-                    {t('Open Models', '查看模型目录')}
-                  </Link>
-                </Button>
               </div>
             )}
-          </div>
-        )}
 
-        {grant && !terminal && (
-          <>
-            {workspace && <WorkspaceFundingBanner organizationId={workspace.organization_id} openInNewTab />}
-
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start">
-              {/* Left column: Scope, duration, model access, advanced */}
-              <div className="space-y-6">
-                {/* 1. Workspace selection + upfront model preflight */}
-                <div className="space-y-4 rounded-xl border border-border/80 bg-card/40 p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold">{t('Workspace & availability', '工作空间与可用状态')}</h2>
-                    {workspace && (
-                      <div className="flex items-center gap-2">
-                        {catalogLoading ? (
-                          <Badge variant="secondary">{t('Checking models…', '检测模型中…')}</Badge>
+            {grant && !terminal && (
+              <div className="divide-y divide-border/70">
+                {/* 1. Balanced 2-column Workspace + Session duration row */}
+                <div className="grid grid-cols-1 gap-4 px-6 py-5 sm:grid-cols-2">
+                  <div className="grid content-start gap-2">
+                    <div className="flex min-h-5 items-center justify-between gap-2">
+                      <Label>{t('Workspace', '工作空间')}</Label>
+                      {workspace && (
+                        catalogLoading ? (
+                          <span className="text-xs text-muted-foreground">{t('Checking…', '检测中…')}</span>
                         ) : catalogError ? (
-                          <Badge variant="destructive">{t('Model check failed', '模型检测失败')}</Badge>
+                          <Badge variant="destructive" className="h-5 px-1.5 text-[11px]">
+                            {t('Check failed', '检测失败')}
+                          </Badge>
                         ) : noModelsAvailable ? (
-                          <Badge variant="destructive">{t('0 available models · Setup needed', '0 个可用模型 · 需先配置')}</Badge>
+                          <Badge variant="destructive" className="h-5 px-1.5 text-[11px]">
+                            {t('0 models', '0 个模型')}
+                          </Badge>
                         ) : (
-                          <Badge variant="secondary">
+                          <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-[11px] font-medium">
                             <Sparkles className="size-3" aria-hidden="true" />
                             {catalog.models.length === 1
                               ? t('1 available model', '1 个可用模型')
                               : t(`${catalog.models.length} available models`, `${catalog.models.length} 个可用模型`)}
                           </Badge>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="grid gap-2">
-                    <Label>{t('Workspace', '工作空间')}</Label>
+                        )
+                      )}
+                    </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
                           ref={workspaceTriggerRef}
                           variant="outline"
-                          className="w-full justify-between"
+                          className="h-9 w-full justify-between font-normal"
                           disabled={pending || !canApprove || context.workspaces.length === 0}
                         >
                           <span className="truncate">
@@ -823,28 +912,30 @@ export default function ConnectAgent() {
                         </DropdownMenuRadioGroup>
                       </DropdownMenuContent>
                     </DropdownMenu>
-                    {workspace?.organization_name && (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Organization', '组织')}: {organizationDisplayName(workspace.organization_name)}
-                      </p>
-                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {workspace?.organization_name
+                        ? `${t('Organization', '组织')}: ${organizationDisplayName(workspace.organization_name)}`
+                        : t('Scoped to one workspace only.', '仅限授权所选工作空间。')}
+                    </p>
                   </div>
 
-                  <div className="grid gap-2">
-                    <Label>{t('Session duration', '授权有效期')}</Label>
+                  <div className="grid content-start gap-2">
+                    <div className="flex min-h-5 items-center justify-between gap-2">
+                      <Label>{t('Session duration', '授权有效期')}</Label>
+                    </div>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button
                           variant="outline"
-                          className="w-full justify-between font-normal"
+                          className="h-9 w-full justify-between font-normal"
                           disabled={pending || !canApprove}
                           aria-label={t('Session duration', '授权有效期')}
                         >
-                          <span>{t(selectedTtlOption.en, selectedTtlOption.zh)}</span>
+                          <span className="truncate">{t(selectedTtlOption.en, selectedTtlOption.zh)}</span>
                           <ChevronsUpDown className="size-4 shrink-0 opacity-60" aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent className="w-[var(--radix-dropdown-menu-trigger-width)]">
+                      <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
                         <DropdownMenuRadioGroup
                           value={selectedTtlOption.value}
                           onValueChange={value => {
@@ -861,321 +952,254 @@ export default function ConnectAgent() {
                       </DropdownMenuContent>
                     </DropdownMenu>
                     <p className="text-xs text-muted-foreground">
-                      {t(
-                        'Longer lifetimes avoid daily re-authorization for local MCP clients. Revoke anytime in workspace API keys.',
-                        '较长有效期可避免本地 MCP 客户端每天重复授权；你随时可在 API 密钥页一键撤销。',
-                      )}
+                      {t('Revoke anytime from workspace API keys.', '可随时在工作空间 API 密钥页撤销。')}
                     </p>
                   </div>
                 </div>
 
-                {/* 2. Model calls configuration */}
-                <div className="space-y-4 rounded-xl border border-border/80 bg-card/40 p-5 text-sm">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <Checkbox
-                        id="agent-invocation"
-                        checked={invocationAllowed}
-                        disabled={pending || !workspace || !canApprove}
-                        onCheckedChange={value => setInvocationAllowed(value === true)}
-                      />
-                      <div className="space-y-1">
-                        <Label htmlFor="agent-invocation" className="text-sm font-medium">
-                          {t('Allow model calls', '允许调用模型')}
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          {invocationAllowed
-                            ? t(
-                                'Your agent can call models and verify connectivity immediately, governed by workspace and key spending limits.',
-                                'Agent 可直接调用模型并验证端到端连通性，受工作空间与密钥消费限额约束。',
-                              )
-                            : t(
-                                'Discovery and management only — model inference requests will be denied.',
-                                '仅允许发现模型与读取/管理配置，所有模型调用请求将被拒绝。',
-                              )}
-                        </p>
-                      </div>
+                {/* 2. Model calls toggle + equal-width scope control */}
+                <div className="space-y-4 px-6 py-5 text-sm">
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="agent-invocation"
+                      className="mt-0.5"
+                      checked={invocationAllowed}
+                      disabled={pending || !workspace || !canApprove}
+                      onCheckedChange={value => setInvocationAllowed(value === true)}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <Label htmlFor="agent-invocation" className="text-sm font-medium">
+                        {t('Allow model calls', '允许调用模型')}
+                      </Label>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {invocationAllowed
+                          ? t(
+                              'Your agent can call models immediately under existing workspace and key spending limits.',
+                              'Agent 可立即调用模型并验证连通性，受工作空间与密钥消费限额约束。',
+                            )
+                          : t(
+                              'Discovery and management only — model inference requests will be denied.',
+                              '仅允许发现模型与读取/管理配置，所有模型调用请求将被拒绝。',
+                            )}
+                      </p>
                     </div>
                   </div>
 
-                  {invocationAllowed && workspace && (
-                    <div className="space-y-3 border-t border-border/60 pt-4">
-                      {catalogLoading ? (
-                        <p role="status" className="text-xs text-muted-foreground">
-                          {t('Loading workspace models…', '正在加载工作空间模型…')}
+                  {invocationAllowed && workspace && catalogLoading && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {t('Loading workspace models…', '正在加载工作空间模型…')}
+                    </p>
+                  )}
+
+                  {invocationAllowed && workspace && catalogReady && catalog.models.length > 0 && (
+                    <div className="space-y-3 pt-1">
+                      <div className="grid gap-2">
+                        <Label className="text-xs font-medium text-muted-foreground">
+                          {t('Model access scope', '允许调用的模型范围')}
+                        </Label>
+                        <fieldset
+                          className="m-0 grid grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-2"
+                          aria-label={t('Model access scope', '允许调用的模型范围')}
+                        >
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-auto min-h-9 w-full justify-center px-3 py-1.5 whitespace-normal text-center leading-snug"
+                            aria-pressed={modelScopeMode === 'all'}
+                            disabled={pending}
+                            onClick={() => setModelScopeMode('all')}
+                          >
+                            {t('All workspace models (recommended)', '工作空间全部模型（推荐）')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-auto min-h-9 w-full justify-center px-3 py-1.5 whitespace-normal text-center leading-snug"
+                            aria-pressed={modelScopeMode === 'specific'}
+                            disabled={pending}
+                            onClick={() => {
+                              setModelScopeMode('specific');
+                              if (selectedModels.length === 0 && catalog.models.length > 0) {
+                                setSelectedModels(catalog.models);
+                              }
+                            }}
+                          >
+                            {t('Specific models only', '仅限指定模型')}
+                          </Button>
+                        </fieldset>
+                        <p className="text-xs text-muted-foreground">
+                          {modelScopeMode === 'all'
+                            ? t(
+                                `Allows all ${catalog.models.length} current model(s) and automatically includes future models added to this workspace.`,
+                                `允许调用当前工作空间的全部 ${catalog.models.length} 个模型，并自动跟随后续新增模型。`,
+                              )
+                            : t(
+                                'Restricts calls strictly to the models selected below.',
+                                '仅允许调用下方手动勾选的指定模型。',
+                              )}
                         </p>
-                      ) : catalogError ? (
-                        <Alert variant="destructive">
-                          <AlertTriangle className="size-4" aria-hidden="true" />
-                          <AlertTitle>{t('Could not load workspace models', '无法加载工作空间模型')}</AlertTitle>
-                          <AlertDescription className="space-y-3">
-                            <p>
-                              {t(
-                                'Retry the check, switch accounts, or turn off model calls to continue with discovery and management access.',
-                                '请重新检测模型列表、切换其他账号，或暂不开启模型调用以继续授予发现与管理权限。',
-                              )}
-                            </p>
-                            <div className="flex flex-wrap gap-2">
+                      </div>
+
+                      {modelScopeMode === 'specific' && (
+                        <div className="grid gap-2">
+                          <Label>{t('Allowed models', '允许的模型')}</Label>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
                               <Button
-                                size="sm"
+                                ref={modelTriggerRef}
                                 variant="outline"
-                                className="bg-background/90 text-foreground hover:bg-background"
+                                className="h-9 w-full justify-between font-normal"
                                 disabled={pending}
-                                onClick={() => setModelRetry(value => value + 1)}
+                                aria-label={t('Allowed models', '允许的模型')}
                               >
-                                <RefreshCw className="size-3.5" aria-hidden="true" />
-                                {t('Retry model list', '重新加载模型列表')}
+                                <span className="truncate">
+                                  {selectedModels.length === 1
+                                    ? t('1 model selected', '已选择 1 个模型')
+                                    : selectedModels.length
+                                      ? t(`${selectedModels.length} models selected`, `已选择 ${selectedModels.length} 个模型`)
+                                      : t('Choose models', '选择模型')}
+                                </span>
+                                <ChevronsUpDown className="size-4 shrink-0 opacity-60" aria-hidden="true" />
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="bg-background/90 text-foreground hover:bg-background"
-                                disabled={pending}
-                                onClick={() => setInvocationAllowed(false)}
-                              >
-                                {t('Continue without model calls', '暂不开启模型调用，继续授权')}
-                              </Button>
-                            </div>
-                          </AlertDescription>
-                        </Alert>
-                      ) : noModelsAvailable ? (
-                        <Alert variant="destructive" data-testid="connect-no-models-alert">
-                          <AlertTriangle className="size-4" aria-hidden="true" />
-                          <AlertTitle>{t('No models are available in this workspace yet', '当前工作空间暂无可用模型')}</AlertTitle>
-                          <AlertDescription className="space-y-3">
-                            <p>
-                              {t(
-                                'Configure a Provider or publish models for this workspace first (opens in a new tab so you keep this authorization code), switch workspace/account, or continue with discovery & management access only.',
-                                '请先为该工作空间配置供应商或开通模型（新标签页打开，不丢失当前授权进度），或者切换其他工作空间/账号，也可以暂不开启模型调用继续授权。',
-                              )}
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                              <Button asChild size="sm" variant="default">
-                                <Link to={configureModelsHref} target="_blank" rel="noopener noreferrer">
-                                  <ExternalLink className="size-3.5" aria-hidden="true" />
-                                  {isPlatformAdmin
-                                    ? t('Configure models / Providers', '去配置模型 / Provider')
-                                    : t('Open workspace models', '去配置工作空间模型')}
-                                </Link>
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="bg-background/90 text-foreground hover:bg-background"
-                                disabled={pending}
-                                onClick={() => setModelRetry(value => value + 1)}
-                              >
-                                <RefreshCw className="size-3.5" aria-hidden="true" />
-                                {t('Re-check available models', '重新检测可用模型')}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="bg-background/90 text-foreground hover:bg-background"
-                                disabled={pending}
-                                onClick={() => setInvocationAllowed(false)}
-                              >
-                                {t('Continue without model calls', '暂不开启模型调用，继续授权')}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="bg-background/90 text-foreground hover:bg-background"
-                                disabled={pending}
-                                onClick={() => void switchAccount()}
-                              >
-                                {t('Switch account', '切换其他账号登录')}
-                              </Button>
-                            </div>
-                          </AlertDescription>
-                        </Alert>
-                      ) : (
-                        <>
-                          <div className="grid gap-2">
-                            <Label>{t('Model access scope', '允许调用的模型范围')}</Label>
-                            <fieldset className="flex flex-wrap gap-2 border-0 p-0" aria-label={t('Model access scope', '允许调用的模型范围')}>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                aria-pressed={modelScopeMode === 'all'}
-                                disabled={pending}
-                                onClick={() => setModelScopeMode('all')}
-                              >
-                                {t('All workspace models (recommended)', '工作空间全部模型（推荐）')}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                aria-pressed={modelScopeMode === 'specific'}
-                                disabled={pending}
-                                onClick={() => {
-                                  setModelScopeMode('specific');
-                                  if (selectedModels.length === 0 && catalog.models.length > 0) {
-                                    setSelectedModels(catalog.models);
-                                  }
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align="start"
+                              className="max-h-80 w-[var(--radix-dropdown-menu-trigger-width)] max-w-[calc(100vw-2rem)] overflow-y-auto"
+                            >
+                              <div className="p-2">
+                                <Input
+                                  aria-label={t('Filter models', '筛选模型')}
+                                  placeholder={t('Filter models', '筛选模型')}
+                                  value={modelQuery}
+                                  onChange={event => setModelQuery(event.target.value)}
+                                  onKeyDown={event => {
+                                    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                      event.preventDefault();
+                                      event.stopPropagation();
+                                      const items = event.currentTarget
+                                        .closest('[role="menu"]')
+                                        ?.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not([data-disabled])');
+                                      (event.key === 'ArrowDown' ? items?.[0] : items?.[items.length - 1])?.focus();
+                                    } else if (event.key !== 'Escape' && event.key !== 'Tab') {
+                                      event.stopPropagation();
+                                    }
+                                  }}
+                                />
+                              </div>
+                              <DropdownMenuItem
+                                onSelect={event => {
+                                  event.preventDefault();
+                                  setSelectedModels(catalog.models);
                                 }}
                               >
-                                {t('Specific models only', '仅限指定模型')}
-                              </Button>
-                            </fieldset>
-                            <p className="text-xs text-muted-foreground">
-                              {modelScopeMode === 'all'
-                                ? t(
-                                    `Allows all ${catalog.models.length} current model(s) and automatically follows future models added to this workspace.`,
-                                    `允许调用当前工作空间的全部 ${catalog.models.length} 个模型，并自动跟随工作空间后续新增的模型，无需重复授权。`,
-                                  )
-                                : t(
-                                    'Restricts calls to only the explicit model names selected below.',
-                                    '仅允许调用下方手动勾选的指定模型。',
-                                  )}
-                            </p>
-                          </div>
-
-                          {modelScopeMode === 'specific' && (
-                            <div className="grid gap-2">
-                              <Label>{t('Allowed models', '允许的模型')}</Label>
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button
-                                    ref={modelTriggerRef}
-                                    variant="outline"
-                                    className="w-full justify-between"
-                                    disabled={pending}
-                                    aria-label={t('Allowed models', '允许的模型')}
-                                  >
-                                    <span>
-                                      {selectedModels.length === 1
-                                        ? t('1 model selected', '已选择 1 个模型')
-                                        : selectedModels.length
-                                          ? t(`${selectedModels.length} models selected`, `已选择 ${selectedModels.length} 个模型`)
-                                          : t('Choose models', '选择模型')}
-                                    </span>
-                                    <ChevronsUpDown className="size-4 shrink-0 opacity-60" aria-hidden="true" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent
-                                  align="start"
-                                  className="max-h-80 w-[var(--radix-dropdown-menu-trigger-width)] max-w-[calc(100vw-2rem)] overflow-y-auto"
-                                >
-                                  <div className="p-2">
-                                    <Input
-                                      aria-label={t('Filter models', '筛选模型')}
-                                      placeholder={t('Filter models', '筛选模型')}
-                                      value={modelQuery}
-                                      onChange={event => setModelQuery(event.target.value)}
-                                      onKeyDown={event => {
-                                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                                          event.preventDefault();
-                                          event.stopPropagation();
-                                          const items = event.currentTarget
-                                            .closest('[role="menu"]')
-                                            ?.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not([data-disabled])');
-                                          (event.key === 'ArrowDown' ? items?.[0] : items?.[items.length - 1])?.focus();
-                                        } else if (event.key !== 'Escape' && event.key !== 'Tab') {
-                                          event.stopPropagation();
-                                        }
+                                {t('Select all current models', '选择当前所有模型')}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={event => {
+                                  event.preventDefault();
+                                  setSelectedModels([]);
+                                }}
+                              >
+                                {t('Clear selection', '清空已选')}
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              {catalog.models
+                                .filter(model => {
+                                  const title = catalogTitle(model);
+                                  const q = modelQuery.trim().toLocaleLowerCase();
+                                  return model.toLocaleLowerCase().includes(q) || title.toLocaleLowerCase().includes(q);
+                                })
+                                .map(model => {
+                                  const found = context.models?.find(item => item.id === model);
+                                  const title = found?.catalog?.name?.trim() ? catalogTitle(found) : model;
+                                  return (
+                                    <DropdownMenuCheckboxItem
+                                      key={model}
+                                      checked={selectedModels.includes(model)}
+                                      onSelect={event => event.preventDefault()}
+                                      onCheckedChange={checked => {
+                                        setSelectedModels(current =>
+                                          checked ? [...current, model] : current.filter(value => value !== model),
+                                        );
                                       }}
-                                    />
-                                  </div>
-                                  <DropdownMenuItem
-                                    onSelect={event => {
-                                      event.preventDefault();
-                                      setSelectedModels(catalog.models);
-                                    }}
-                                  >
-                                    {t('Select all current models', '选择当前所有模型')}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onSelect={event => {
-                                      event.preventDefault();
-                                      setSelectedModels([]);
-                                    }}
-                                  >
-                                    {t('Clear selection', '清空已选')}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuSeparator />
-                                  {catalog.models
-                                    .filter(model => {
-                                      const title = catalogTitle(model);
-                                      const q = modelQuery.trim().toLocaleLowerCase();
-                                      return model.toLocaleLowerCase().includes(q) || title.toLocaleLowerCase().includes(q);
-                                    })
-                                    .map(model => {
-                                      const found = context.models?.find(item => item.id === model);
-                                      const title = found?.catalog?.name?.trim() ? catalogTitle(found) : model;
-                                      return (
-                                        <DropdownMenuCheckboxItem
-                                          key={model}
-                                          checked={selectedModels.includes(model)}
-                                          onSelect={event => event.preventDefault()}
-                                          onCheckedChange={checked => {
-                                            setSelectedModels(current =>
-                                              checked ? [...current, model] : current.filter(value => value !== model),
-                                            );
-                                          }}
-                                        >
-                                          {title}
-                                          {title !== model && <span className="sr-only"> {model}</span>}
-                                        </DropdownMenuCheckboxItem>
-                                      );
-                                    })}
-                                  {!catalog.models.some(model => {
-                                    const title = catalogTitle(model);
-                                    const q = modelQuery.trim().toLocaleLowerCase();
-                                    return model.toLocaleLowerCase().includes(q) || title.toLocaleLowerCase().includes(q);
-                                  }) && <DropdownMenuItem disabled>{t('No matching models', '没有匹配的模型')}</DropdownMenuItem>}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </div>
-                          )}
-                        </>
+                                    >
+                                      {title}
+                                      {title !== model && <span className="sr-only"> {model}</span>}
+                                    </DropdownMenuCheckboxItem>
+                                  );
+                                })}
+                              {!catalog.models.some(model => {
+                                const title = catalogTitle(model);
+                                const q = modelQuery.trim().toLocaleLowerCase();
+                                return model.toLocaleLowerCase().includes(q) || title.toLocaleLowerCase().includes(q);
+                              }) && <DropdownMenuItem disabled>{t('No matching models', '没有匹配的模型')}</DropdownMenuItem>}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
                       )}
                     </div>
                   )}
                 </div>
 
-                {/* 3. Requested management capabilities & collapsible advanced options */}
+                {/* 3. Requested management capabilities (compact scannable pills) */}
                 {Boolean(grant.capabilities?.length) && (
-                  <div className="space-y-2 rounded-xl border border-border/80 bg-card/40 p-5 text-sm">
-                    <h2 className="font-semibold">
-                      {t('Workspace management access', '工作空间管理权限')}
-                    </h2>
-                    <p className="text-muted-foreground">
-                      {approvedCapabilities.length
-                        ? approvedCapabilities
-                            .map(
-                              capability =>
-                                capabilityLabels[capability] ||
-                                t('Unrecognized permission — decline this request.', '无法识别的权限，请拒绝此请求。'),
-                            )
-                            .join(' · ')
-                        : t('All management permissions unchecked (discovery only).', '已取消全部管理权限（仅保留模型发现与读取）。')}
-                    </p>
+                  <div className="space-y-2.5 px-6 py-4 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-medium text-muted-foreground">
+                        {t('Workspace management access', '工作空间管理权限')}
+                      </h2>
+                      <span className="text-xs text-muted-foreground">
+                        {approvedCapabilities.length}/{grant.capabilities?.length}
+                      </span>
+                    </div>
+                    {approvedCapabilities.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {approvedCapabilities.map(capability => (
+                          <Badge key={capability} variant="secondary" className="font-normal">
+                            {capabilityLabels[capability] ||
+                              t('Unrecognized permission — decline this request.', '无法识别的权限，请拒绝此请求。')}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          'All management permissions unchecked (discovery only).',
+                          '已取消全部管理权限（仅保留模型发现与读取）。',
+                        )}
+                      </p>
+                    )}
                   </div>
                 )}
 
+                {/* 4. Flush full-width Advanced options disclosure inside the panel */}
                 <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
                   <CollapsibleTrigger asChild>
-                    <Button type="button" variant="ghost" size="sm" className="-ml-2" aria-expanded={advancedOpen}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="h-auto w-full justify-between rounded-none px-6 py-3.5 text-sm font-medium text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+                      aria-expanded={advancedOpen}
+                    >
+                      <span>{advancedOpen ? t('Hide advanced options', '隐藏高级选项') : t('Advanced options', '高级选项')}</span>
                       <ChevronDown
-                        size={16}
-                        className={advancedOpen ? 'rotate-180 transition-transform' : 'transition-transform'}
+                        className={advancedOpen ? 'size-4 rotate-180 transition-transform' : 'size-4 transition-transform'}
+                        aria-hidden="true"
                       />
-                      {advancedOpen ? t('Hide advanced options', '隐藏高级选项') : t('Advanced options', '高级选项')}
                     </Button>
                   </CollapsibleTrigger>
-                  <CollapsibleContent className="mt-2 space-y-4 rounded-xl border border-border/80 bg-muted/25 p-5 text-sm">
+                  <CollapsibleContent className="space-y-5 border-t border-border/60 bg-muted/20 px-6 py-5 text-sm">
                     <div className="space-y-1">
-                      <h3 className="font-medium">{t('Requested task', '请求任务')}</h3>
-                      <p className="text-muted-foreground">
+                      <h3 className="text-xs font-medium text-muted-foreground">{t('Requested task', '请求任务')}</h3>
+                      <p className="text-sm text-foreground">
                         {grant.task || t('No task description was supplied by the client.', '客户端未提供任务说明。')}
                       </p>
                     </div>
                     {Boolean(grant.capabilities?.length) && (
-                      <div className="space-y-2">
-                        <h3 className="font-medium">{t('Additional management access', '额外管理权限')}</h3>
+                      <div className="space-y-2.5">
+                        <h3 className="text-xs font-medium text-muted-foreground">{t('Additional management access', '额外管理权限')}</h3>
                         <div className="space-y-2">
                           {grant.capabilities?.map(capability => {
                             const label =
@@ -1184,9 +1208,10 @@ export default function ConnectAgent() {
                             const checked = approvedCapabilities.includes(capability);
                             const id = `agent-capability-${capability.replace(/[^a-z0-9]/gi, '-')}`;
                             return (
-                              <div key={capability} className="flex items-center gap-2">
+                              <div key={capability} className="flex items-start gap-2.5">
                                 <Checkbox
                                   id={id}
+                                  className="mt-0.5"
                                   checked={checked}
                                   disabled={pending || !canApprove}
                                   onCheckedChange={value => {
@@ -1207,17 +1232,19 @@ export default function ConnectAgent() {
                       </div>
                     )}
                     {invocationAllowed && (
-                      <div className="space-y-2">
-                        <h3 className="font-medium">{t('Model interfaces', '模型接口')}</h3>
-                        <p className="text-xs text-muted-foreground">
-                          {t(
-                            'Unchecked interfaces are denied even when model calls are allowed.',
-                            '即使允许模型调用，未勾选的接口也会被拒绝。',
-                          )}
-                        </p>
-                        <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-2.5">
+                        <div className="space-y-1">
+                          <h3 className="text-xs font-medium text-muted-foreground">{t('Model interfaces', '模型接口')}</h3>
+                          <p className="text-xs text-muted-foreground">
+                            {t(
+                              'Unchecked interfaces are denied even when model calls are allowed.',
+                              '即使允许模型调用，未勾选的接口也会被拒绝。',
+                            )}
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           {ALL_PROTOCOLS.map(protocol => (
-                            <div key={protocol} className="flex items-center gap-2">
+                            <div key={protocol} className="flex items-center gap-2.5">
                               <Checkbox
                                 id={`agent-protocol-${protocol}`}
                                 checked={invocationProtocols.includes(protocol)}
@@ -1238,116 +1265,92 @@ export default function ConnectAgent() {
                     )}
                   </CollapsibleContent>
                 </Collapsible>
-              </div>
 
-              {/* Right column: Sticky effective scope summary, explicit blockers, consent & submit */}
-              <aside className="space-y-5 rounded-xl border border-border/80 bg-card/50 p-5 lg:sticky lg:top-8">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
-                  <h2 className="text-sm font-semibold">{t('Authorization summary', '授权概览')}</h2>
-                </div>
-
-                <dl className="space-y-3 text-sm">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <dt className="text-muted-foreground">{t('Agent client', 'Agent 客户端')}</dt>
-                    <dd className="text-right font-medium">{grant.client_name}</dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <dt className="text-muted-foreground">{t('Workspace', '工作空间')}</dt>
-                    <dd className="text-right font-medium">{workspace?.name || t('Not selected', '尚未选择')}</dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <dt className="text-muted-foreground">{t('Duration', '有效期')}</dt>
-                    <dd className="text-right font-medium">{t(selectedTtlOption.en, selectedTtlOption.zh)}</dd>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <dt className="text-muted-foreground">{t('Model calls', '模型调用')}</dt>
-                    <dd className="text-right font-medium">
-                      {!invocationAllowed
-                        ? t('Disabled', '已关闭')
-                        : modelScopeMode === 'all'
-                          ? t('All workspace models', '工作空间全部模型')
-                          : t(`${selectedModels.length} selected`, `已选 ${selectedModels.length} 个`)}
-                    </dd>
-                  </div>
-                </dl>
-
-                <p className="border-t border-border/60 pt-3 text-xs leading-relaxed text-muted-foreground">
-                  {t(
-                    'Scoped strictly to this workspace with no platform admin access. Model calls follow existing workspace and key spending limits.',
-                    '仅限当前工作空间，不包含平台管理或其他工作空间权限；模型调用受现有工作空间与密钥消费限额约束。',
-                  )}
-                </p>
-
-                {/* Never silently grey out consent/submit — list the exact blocker(s) right above the action controls */}
-                {blockers.length > 0 && (
-                  <Alert
-                    variant={blockers.every(b => b.id === 'loading-models') ? 'default' : 'destructive'}
-                    data-testid="connect-submit-blockers"
-                  >
-                    <AlertTriangle className="size-4" aria-hidden="true" />
-                    <AlertTitle>
-                      {blockers.every(b => b.id === 'loading-models')
-                        ? t('Preparing workspace…', '正在准备授权信息…')
-                        : t('Action needed before authorizing', '需先处理以下事项才能继续授权')}
-                    </AlertTitle>
-                    <AlertDescription className="space-y-3">
-                      {blockers.map(item => (
-                        <div key={item.id} className="space-y-2">
-                          <p>{item.message}</p>
-                          {item.actions && item.actions.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {item.actions.map(action =>
-                                action.href ? (
-                                  <Button
-                                    key={action.label}
-                                    asChild
-                                    size="sm"
-                                    variant={action.variant ?? 'outline'}
-                                    className={
-                                      action.variant === 'outline'
-                                        ? 'bg-background/90 text-foreground hover:bg-background'
-                                        : undefined
-                                    }
-                                  >
-                                    <Link
-                                      to={action.href}
-                                      target={action.external ? '_blank' : undefined}
-                                      rel={action.external ? 'noopener noreferrer' : undefined}
+                {/* 5. Unified blockers, security boundary, consent & action footer */}
+                <footer className="space-y-4 bg-muted/30 px-6 py-5">
+                  {blockers.length > 0 && (
+                    <Alert
+                      variant={blockers.every(b => b.id === 'loading-models') ? 'default' : 'destructive'}
+                      data-testid="connect-submit-blockers"
+                    >
+                      <AlertTriangle className="size-4" aria-hidden="true" />
+                      <AlertTitle>
+                        {blockers.every(b => b.id === 'loading-models')
+                          ? t('Preparing workspace…', '正在准备授权信息…')
+                          : t('Action needed before authorizing', '需先处理以下事项才能继续授权')}
+                      </AlertTitle>
+                      <AlertDescription className="space-y-3">
+                        {blockers.map(item => (
+                          <div key={item.id} data-testid={item.testId} className="space-y-2.5">
+                            <p>{item.message}</p>
+                            {item.actions && item.actions.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {item.actions.map(action =>
+                                  action.href ? (
+                                    <Button
+                                      key={action.label}
+                                      asChild
+                                      size="sm"
+                                      variant={action.variant ?? 'outline'}
+                                      className={
+                                        action.variant === 'outline'
+                                          ? 'bg-background/90 text-foreground hover:bg-background'
+                                          : undefined
+                                      }
                                     >
+                                      <Link
+                                        to={action.href}
+                                        target={action.external ? '_blank' : undefined}
+                                        rel={action.external ? 'noopener noreferrer' : undefined}
+                                      >
+                                        {action.icon === 'external' && (
+                                          <ExternalLink className="size-3.5" aria-hidden="true" />
+                                        )}
+                                        {action.label}
+                                      </Link>
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      key={action.label}
+                                      type="button"
+                                      size="sm"
+                                      variant={action.variant ?? 'outline'}
+                                      className={
+                                        action.variant === 'outline'
+                                          ? 'bg-background/90 text-foreground hover:bg-background'
+                                          : undefined
+                                      }
+                                      onClick={action.onClick}
+                                    >
+                                      {action.icon === 'refresh' && (
+                                        <RefreshCw className="size-3.5" aria-hidden="true" />
+                                      )}
                                       {action.label}
-                                      {action.external && <ArrowUpRight className="size-3.5" aria-hidden="true" />}
-                                    </Link>
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    key={action.label}
-                                    type="button"
-                                    size="sm"
-                                    variant={action.variant ?? 'outline'}
-                                    className={
-                                      action.variant === 'outline'
-                                        ? 'bg-background/90 text-foreground hover:bg-background'
-                                        : undefined
-                                    }
-                                    onClick={action.onClick}
-                                  >
-                                    {action.label}
-                                  </Button>
-                                ),
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </AlertDescription>
-                  </Alert>
-                )}
+                                    </Button>
+                                  ),
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
-                <div className="space-y-4 border-t border-border/60 pt-4">
+                  <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+                    <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                    <span>
+                      {t(
+                        'Scoped strictly to this workspace with no platform admin access. Model calls follow existing workspace and key spending limits.',
+                        '仅限当前工作空间，不包含平台管理或其他工作空间权限；模型调用受现有工作空间与密钥消费限额约束。',
+                      )}
+                    </span>
+                  </div>
+
                   <div className="flex items-start gap-3">
                     <Checkbox
                       id="agent-consent"
+                      className="mt-0.5"
                       checked={consent}
                       disabled={pending || approvalBlocked}
                       onCheckedChange={value => setConsent(value === true)}
@@ -1356,29 +1359,30 @@ export default function ConnectAgent() {
                       {t('I recognize this request and approve this access.', '我确认此请求由我发起，并批准上述访问。')}
                     </Label>
                   </div>
-                  <div className="flex flex-col gap-2 sm:flex-row lg:flex-col">
-                    <Button
-                      className="w-full"
-                      disabled={approvalBlocked || !consent || pending || Boolean(error)}
-                      onClick={() => void decide(true)}
-                    >
-                      {pending ? t('Saving…', '正在保存…') : t('Authorize agent', '授权 Agent')}
-                    </Button>
+
+                  <div className="flex flex-col-reverse gap-2.5 pt-1 sm:flex-row sm:items-center sm:justify-end">
                     <Button
                       variant="outline"
-                      className="w-full"
+                      className="w-full sm:w-auto sm:min-w-[104px]"
                       disabled={!canApprove || pending || Boolean(error)}
                       onClick={() => void decide(false)}
                     >
                       {t('Decline', '拒绝')}
                     </Button>
+                    <Button
+                      className="w-full sm:w-auto sm:min-w-[152px]"
+                      disabled={approvalBlocked || !consent || pending || Boolean(error)}
+                      onClick={() => void decide(true)}
+                    >
+                      {pending ? t('Saving…', '正在保存…') : t('Authorize agent', '授权 Agent')}
+                    </Button>
                   </div>
-                </div>
-              </aside>
-            </div>
-          </>
-        )}
-      </section>
+                </footer>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
     </main>
   );
 }

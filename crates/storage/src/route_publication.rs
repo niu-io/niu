@@ -151,6 +151,42 @@ impl Store {
         for (input, models) in seeds {
             changed |= Self::seed_vendor_in_tx(&mut tx, input, models).await?;
         }
+        // One-time backfill for legacy OpenAI-compatible Chat models imported
+        // before default-allow Chat capability semantics (niu-lb2h). Runs once
+        // inside the published routing-registry transaction so future explicit
+        // operator disable overrides are never overwritten on restart.
+        let backfill_inserted: Option<String> = sqlx::query_scalar(
+            "INSERT INTO registry_capability_backfills(name) \
+             VALUES('openai_chat_default_capabilities_v1') \
+             ON CONFLICT (name) DO NOTHING RETURNING name",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if backfill_inserted.is_some() {
+            let candidates: Vec<(String, String, Value)> = sqlx::query_as(
+                "SELECT vm.alias, vm.upstream_model, vm.capabilities \
+                 FROM vendor_models vm \
+                 JOIN vendors v ON v.id = vm.vendor_id \
+                 WHERE v.adapter IN ('openai', 'openrouter') \
+                 FOR UPDATE OF vm",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (alias, upstream, mut caps) in candidates {
+                if upgrade_legacy_openai_chat_capabilities(&alias, &upstream, &mut caps) {
+                    sqlx::query(
+                        "UPDATE vendor_models \
+                         SET capabilities = $2, revision = revision + 1, updated_at = now() \
+                         WHERE alias = $1",
+                    )
+                    .bind(&alias)
+                    .bind(caps)
+                    .execute(&mut *tx)
+                    .await?;
+                    changed = true;
+                }
+            }
+        }
         // Validate before either publication or an idempotent restart succeeds.
         // The pure compiler also validates required static credential references.
         let compiled = compiler.compile(Self::routing_registry_inputs_in_tx(&mut tx).await?)?;
@@ -267,4 +303,77 @@ impl Store {
             compiled: row.1,
         })
     }
+}
+
+/// Upgrade a legacy imported OpenAI-compatible Chat route whose capability flags
+/// defaulted to `false` when upstream `/v1/models` omitted `supported_parameters`
+/// (or declared `tools` / `response_format` / `structured_outputs`).
+/// Non-chat modalities, embeddings, and video routes are never modified.
+fn upgrade_legacy_openai_chat_capabilities(
+    alias: &str,
+    upstream_model: &str,
+    capabilities: &mut Value,
+) -> bool {
+    let Some(object) = capabilities.as_object_mut() else {
+        return false;
+    };
+    if object
+        .get("supports_embeddings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || object
+            .get("video_schema")
+            .is_some_and(|schema| !schema.is_null())
+        || niu_media::has_non_chat_modality_token(alias)
+        || niu_media::has_non_chat_modality_token(upstream_model)
+    {
+        return false;
+    }
+    let catalog = object.get("catalog");
+    let non_text_output = catalog
+        .and_then(|c| c.get("output_modalities"))
+        .and_then(Value::as_array)
+        .is_some_and(|modes| {
+            !modes.is_empty() && !modes.iter().any(|m| m.as_str() == Some("text"))
+        });
+    if non_text_output {
+        return false;
+    }
+    let declared_params = catalog
+        .and_then(|c| c.get("supported_parameters"))
+        .and_then(Value::as_array)
+        .filter(|params| !params.is_empty());
+    let (enable_tools, enable_structured) = match declared_params {
+        Some(params) => {
+            let has = |target: &str| {
+                params
+                    .iter()
+                    .any(|p| p.as_str().is_some_and(|v| v.eq_ignore_ascii_case(target)))
+            };
+            (
+                has("tools"),
+                has("structured_outputs") || has("response_format"),
+            )
+        }
+        None => (true, true),
+    };
+    let mut modified = false;
+    if enable_tools {
+        for key in ["supports_tool_calls", "supports_streaming_tool_calls"] {
+            if object.get(key).and_then(Value::as_bool) != Some(true) {
+                object.insert(key.into(), Value::Bool(true));
+                modified = true;
+            }
+        }
+    }
+    if enable_structured
+        && object
+            .get("supports_structured_output")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        object.insert("supports_structured_output".into(), Value::Bool(true));
+        modified = true;
+    }
+    modified
 }

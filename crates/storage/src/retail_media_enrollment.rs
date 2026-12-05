@@ -131,9 +131,31 @@ impl Store {
     ) -> Result<Option<Uuid>, StoreError> {
         validate_identity(dimensions, meter)?;
         let dimensions = serde_json::to_value(dimensions).map_err(|_| StoreError::InvalidPrice)?;
-        let explicit: Option<Option<Uuid>> = sqlx::query_scalar("SELECT price_id FROM retail_media_enrollments WHERE organization_id=$1 AND project_id=$2 AND dimensions=$3 AND meter=$4")
-            .bind(scope.organization_id).bind(scope.project_id).bind(&dimensions).bind(meter).fetch_optional(&mut **tx).await?;
-        if let Some(price) = explicit {
+        let explicit: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT e.price_id, \
+                    CASE \
+                      WHEN e.price_id IS NULL THEN TRUE \
+                      ELSE EXISTS ( \
+                        SELECT 1 FROM platform_retail_price_heads h \
+                        WHERE h.id = e.price_id \
+                          AND ( \
+                            NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                            OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency) \
+                          ) \
+                      ) \
+                    END \
+             FROM retail_media_enrollments e \
+             WHERE e.organization_id=$1 AND e.project_id=$2 AND e.dimensions=$3 AND e.meter=$4",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(&dimensions)
+        .bind(meter)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((price, currency_valid)) = explicit
+            && currency_valid
+        {
             return Ok(price);
         }
         Ok(sqlx::query_scalar("SELECT h.id FROM platform_retail_price_heads h JOIN platform_currency c ON c.singleton AND c.currency=h.currency WHERE h.rate_kind='media' AND h.dimensions=$1 AND h.meter=$2 AND h.current_revision IS NOT NULL")

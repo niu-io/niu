@@ -244,7 +244,8 @@ impl Store {
         Ok(rows.into_iter().collect())
     }
 
-    /// Procurement currency and base text rates from an active, qualified Provider offer.
+    /// Procurement currency and base text rates from an active, qualified Provider offer
+    /// aligned with the configured platform currency (when configured).
     pub async fn active_provider_offer_text_pricing(
         &self,
         alias: &str,
@@ -257,6 +258,11 @@ impl Store {
                AND r.rate_kind = 'text' \
                AND o.active \
                AND niu_supplier_model_route_available(o.model_alias) \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+               ) \
+             ORDER BY o.id \
              LIMIT 1",
         )
         .bind(alias)
