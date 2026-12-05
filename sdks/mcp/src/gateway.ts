@@ -1,4 +1,4 @@
-import { gatewayOriginBase, type CredentialHeaderMode } from "./config.js";
+import { gatewayOriginBase, type CredentialHeaderMode, type ToolsetGroup } from "./config.js";
 import type { ProfileManager } from "./profiles.js";
 
 export type GatewayHeaders = {
@@ -27,6 +27,8 @@ export type GatewayClient = {
   credentialHeader?: CredentialHeaderMode;
   logPayloads?: boolean;
   taskId?: string;
+  toolsets?: readonly ToolsetGroup[];
+  authError?: string;
   fetch: GatewayFetch;
   sleep?: (ms: number) => Promise<void>;
   prepareSigningSecret?: (baseURL: string, credential: string, subscription: string) => Promise<(secret: string) => Promise<string>>;
@@ -67,7 +69,8 @@ export type GatewayRequestOptions = {
   taskId?: string;
   idempotencyKey?: string;
   anthropicBeta?: string | string[];
-  basePrefix?: "v1" | "v1beta" | "catalog";
+  basePrefix?: "v1" | "v1beta" | "catalog" | "api";
+  skipAuth?: boolean;
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -134,6 +137,11 @@ export async function inspectKey(client: GatewayClient): Promise<unknown> {
   return data;
 }
 
+export async function getCredits(client: GatewayClient): Promise<unknown> {
+  const { data } = await requestJson(client, "GET", "/credits");
+  return data;
+}
+
 export async function listModels(client: GatewayClient): Promise<unknown> {
   const { data } = await requestJson(client, "GET", "/models");
   return data;
@@ -145,7 +153,10 @@ export async function listCatalogModels(client: GatewayClient): Promise<unknown>
 }
 
 export async function getPublicBranding(client: GatewayClient): Promise<unknown> {
-  const { data } = await requestJson(client, "GET", "/branding");
+  const { data } = await requestJson(client, "GET", "/public/branding", undefined, {
+    basePrefix: "api",
+    skipAuth: true,
+  });
   return data;
 }
 
@@ -500,11 +511,12 @@ export async function requestBinary(
 function resolveTargetUrl(
   baseURL: string,
   path: string,
-  basePrefix: "v1" | "v1beta" | "catalog",
+  basePrefix: "v1" | "v1beta" | "catalog" | "api",
 ): string {
   if (basePrefix === "v1") return `${baseURL}${path}`;
   const origin = gatewayOriginBase(baseURL);
   if (basePrefix === "v1beta") return `${origin}/v1beta${path}`;
+  if (basePrefix === "api") return `${origin}/api/v1${path}`;
   return `${origin}/catalog/v1${path}`;
 }
 
@@ -515,16 +527,18 @@ function buildHeaders(
   options: GatewayRequestOptions,
 ): Record<string, string> {
   const headers: Record<string, string> = {};
-  if (client.credentialHeader === "x-niu-api-key") {
-    headers["x-niu-api-key"] = client.apiKey;
-  } else {
-    headers.authorization = `Bearer ${client.apiKey}`;
+  if (!options.skipAuth) {
+    if (client.credentialHeader === "x-niu-api-key") {
+      headers["x-niu-api-key"] = client.apiKey;
+    } else {
+      headers.authorization = `Bearer ${client.apiKey}`;
+    }
   }
   headers.accept = accept;
   if (hasJsonBody) {
     headers["content-type"] = "application/json";
   }
-  if (client.keyId !== undefined) {
+  if (!options.skipAuth && client.keyId !== undefined) {
     headers["x-niu-key-id"] = client.keyId;
   }
   const logPayloads = options.logPayloads ?? client.logPayloads;

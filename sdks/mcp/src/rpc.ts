@@ -1,4 +1,4 @@
-import { callTool, toolDefinitions, type ToolResult } from "./tools.js";
+import { callTool, getToolDefinitions, type ToolResult } from "./tools.js";
 import { readResource, resourceDefinitions, resourceTemplates } from "./resources.js";
 import { getPrompt, promptDefinitions } from "./prompts.js";
 import type { GatewayClient } from "./gateway.js";
@@ -53,7 +53,7 @@ async function method(client: GatewayClient, name: string, params: unknown): Pro
   if (name === "completion/complete") {
     return { completion: { values: [], total: 0, hasMore: false } };
   }
-  if (name === "tools/list") return { tools: toolDefinitions };
+  if (name === "tools/list") return { tools: getToolDefinitions(client.toolsets) };
   if (name === "tools/call") return toolCall(client, params);
   if (name === "resources/list") return { resources: resourceDefinitions };
   if (name === "resources/templates/list") return { resourceTemplates };
@@ -81,7 +81,7 @@ function initialize(params: unknown): unknown {
     },
     serverInfo: { name: "niu", version: MCP_SERVER_VERSION },
     instructions:
-      "Use list_profiles and switch_profile to inspect or switch saved Niu environments (such as production and staging) without restarting MCP or copying API keys. Use inspect_key, list_models, and list_catalog_models to inspect workspace permissions, model capabilities, and customer pricing. Call create_chat_completion, compare_models, create_response, create_message, generate_content, or create_embeddings with an explicit model id. Use get_generation with attempt_id to inspect token breakdowns, latency phases, and customer charges. Use list_video_models, estimate_video, create_video_job, wait_for_video_job, and download_video_result for video workflows. Each model call is a billed Niu request; the server never chooses or substitutes a model.",
+      "Call connect_guide first if authentication is missing or uncertain (it works unauthenticated and prints exact `npx @niu-io/agent-connect login` / `niu-login` commands and project-local `--local` guidance). Use list_profiles and switch_profile to inspect or switch saved Niu environments without restarting MCP or copying API keys. Use inspect_key, get_credits, list_models, and list_catalog_models to inspect workspace permissions, balances, capabilities, and human-readable customer pricing. Call create_chat_completion or compare_models with explicit model ids, and use get_generation or list_recent_requests to inspect token breakdowns, latency phases, and customer charges. By default tools/list exposes the lean core toolset; set NIU_MCP_TOOLSETS=all (or --toolsets=core,video,media,evaluations,events,native_protocols,pools) to list Tier-2 tools. Each model call is a billed Niu request; the server never chooses or substitutes a model.",
   };
 }
 

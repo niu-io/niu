@@ -7,8 +7,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  ALL_TOOLSET_GROUPS,
+  coreToolDefinitions,
   dispatch,
+  formatNanosToDecimal,
+  getToolDefinitions,
   HOSTED_BASE_URL,
+  parseToolsets,
   promptDefinitions,
   resourceDefinitions,
   resourceTemplates,
@@ -649,14 +654,19 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
     },
   };
 
-  assert.equal(toolDefinitions.length, 55);
+  assert.equal(toolDefinitions.length, 57);
+  assert.ok(coreToolDefinitions.length <= 16, `expected <= 16 core tools, got ${coreToolDefinitions.length}`);
+  assert.equal(coreToolDefinitions.length, 14);
   assert.ok(toolDefinitions.some((tool) => tool.name === 'create_image'));
-  assert.equal(resourceDefinitions.length, 7);
+  assert.ok(coreToolDefinitions.some((tool) => tool.name === 'connect_guide'));
+  assert.ok(coreToolDefinitions.some((tool) => tool.name === 'get_credits'));
+  assert.equal(resourceDefinitions.length, 8);
+  assert.ok(resourceDefinitions.some((r) => r.uri === 'niu://credits'));
   assert.equal(resourceTemplates.length, 2);
   assert.equal(promptDefinitions.length, 4);
 
   const listedResources = JSON.parse(await dispatch(client, rpc('resources/list', {})));
-  assert.equal(listedResources.result.resources.length, 7);
+  assert.equal(listedResources.result.resources.length, 8);
 
   const readKey = JSON.parse(await dispatch(client, rpc('resources/read', { uri: 'niu://key' })));
   assert.equal(JSON.parse(readKey.result.contents[0].text).data.label, 'dev-key');
@@ -1026,6 +1036,395 @@ test('create_image posts to /images/generations, writes decoded binary when outp
   assert.equal(responses[1].result.content.length, 2);
   assert.equal(responses[1].result.content[1].type, 'image');
   assert.equal(responses[1].result.content[1].data, pngBytes.toString('base64'));
+});
+
+test('getPublicBranding / niu://branding hits /api/v1/public/branding via gatewayOriginBase without sending auth', async () => {
+  const seen = [];
+  const client = {
+    baseURL: 'https://niu.io/niu/v1',
+    apiKey: 'secret-key',
+    fetch: async (url, init) => {
+      seen.push({ url, method: init.method, headers: init.headers });
+      return json({
+        data: { revision: '3', settings: { display_name: 'Niu', default_appearance: 'system', light: {}, dark: {} } },
+      });
+    },
+  };
+  const resp = JSON.parse(await dispatch(client, rpc('resources/read', { uri: 'niu://branding' })));
+  assert.equal(resp.error, undefined);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, 'https://niu.io/niu/api/v1/public/branding');
+  assert.equal(seen[0].headers.authorization, undefined);
+  assert.equal(seen[0].headers['x-niu-api-key'], undefined);
+  assert.equal(JSON.parse(resp.result.contents[0].text).data.settings.display_name, 'Niu');
+});
+
+test('multimodal payloads >1 MiB pass cleanly across chat, compare, responses, messages, and generate_content', async () => {
+  const largeBase64 = 'A'.repeat(1_500_000);
+  const seen = [];
+  const client = {
+    baseURL: 'https://niu.io/v1',
+    apiKey: 'workspace-key',
+    fetch: async (url, init) => {
+      seen.push({ url, length: init.body.length });
+      return json({
+        id: 'ok',
+        model: 'vision-1',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'seen' }, finish_reason: 'stop' }],
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'seen' }] }],
+        content: [{ type: 'text', text: 'seen' }],
+        candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'seen' }] }, finishReason: 'STOP' }],
+        modelVersion: 'gemini-2.5',
+      });
+    },
+  };
+
+  for (const [name, args] of [
+    ['create_chat_completion', { model: 'vision-1', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${largeBase64}` } }] }] }],
+    ['compare_models', { models: ['vision-1'], messages: [{ role: 'user', content: largeBase64 }] }],
+    ['create_response', { model: 'vision-1', input: [{ role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${largeBase64}` }] }] }],
+    ['create_message', { model: 'claude-sonnet', max_tokens: 128, messages: [{ role: 'user', content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: largeBase64 } }] }] }],
+    ['generate_content', { model: 'gemini-2.5', contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: largeBase64 } }] }] }],
+  ]) {
+    const res = JSON.parse(await dispatch(client, rpc('tools/call', { name, arguments: args })));
+    assert.equal(res.result.isError, undefined, `${name} failed: ${JSON.stringify(res.result)}`);
+  }
+  assert.equal(seen.length, 5);
+  assert.ok(seen.every((entry) => entry.length > 1_500_000));
+});
+
+test('create_chat_completion and compare_models pass through OpenAI/OpenRouter fields and merge extra_body cleanly', async () => {
+  const bodies = [];
+  const headersSeen = [];
+  const client = {
+    baseURL: 'https://niu.io/v1',
+    apiKey: 'workspace-key',
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      headersSeen.push(init.headers);
+      return json({
+        id: 'chat_1',
+        model: JSON.parse(init.body).model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      });
+    },
+  };
+
+  const chatRes = JSON.parse(
+    await dispatch(
+      client,
+      rpc('tools/call', {
+        name: 'create_chat_completion',
+        arguments: {
+          model: 'openai/gpt-5',
+          messages: [{ role: 'user', content: 'Analyze' }],
+          reasoning_effort: 'high',
+          provider: { order: ['OpenAI'], allow_fallbacks: false },
+          transforms: ['middle-out'],
+          metadata: { env: 'prod' },
+          logprobs: true,
+          top_logprobs: 3,
+          n: 1,
+          modalities: ['text'],
+          plugins: [{ id: 'web', max_results: 3 }],
+          extra_body: { route: 'fallback', min_p: 0.05 },
+          log_payloads: false,
+          task_id: 'passthrough-test',
+        },
+      }),
+    ),
+  );
+  assert.equal(chatRes.result.isError, undefined, JSON.stringify(chatRes.result));
+  assert.equal(bodies[0].reasoning_effort, 'high');
+  assert.deepEqual(bodies[0].provider, { order: ['OpenAI'], allow_fallbacks: false });
+  assert.deepEqual(bodies[0].transforms, ['middle-out']);
+  assert.deepEqual(bodies[0].metadata, { env: 'prod' });
+  assert.equal(bodies[0].logprobs, true);
+  assert.equal(bodies[0].top_logprobs, 3);
+  assert.equal(bodies[0].n, 1);
+  assert.deepEqual(bodies[0].modalities, ['text']);
+  assert.deepEqual(bodies[0].plugins, [{ id: 'web', max_results: 3 }]);
+  assert.equal(bodies[0].route, 'fallback');
+  assert.equal(bodies[0].min_p, 0.05);
+  assert.equal(bodies[0].extra_body, undefined);
+  assert.equal(bodies[0].log_payloads, undefined);
+  assert.equal(bodies[0].task_id, undefined);
+  assert.equal(headersSeen[0]['x-niu-log-payloads'], 'false');
+  assert.equal(headersSeen[0]['x-niu-task-id'], 'passthrough-test');
+
+  const cmpRes = JSON.parse(
+    await dispatch(
+      client,
+      rpc('tools/call', {
+        name: 'compare_models',
+        arguments: {
+          models: ['openai/gpt-5'],
+          messages: [{ role: 'user', content: 'Compare' }],
+          provider: { sort: 'latency' },
+          extra_body: { transforms: ['middle-out'] },
+        },
+      }),
+    ),
+  );
+  assert.equal(cmpRes.result.isError, undefined);
+  assert.deepEqual(bodies[1].provider, { sort: 'latency' });
+  assert.deepEqual(bodies[1].transforms, ['middle-out']);
+
+  // Reject stream: true
+  const streamErr = JSON.parse(
+    await dispatch(
+      client,
+      rpc('tools/call', {
+        name: 'create_chat_completion',
+        arguments: { model: 'openai/gpt-5', messages: [{ role: 'user', content: 'hi' }], stream: true },
+      }),
+    ),
+  );
+  assert.equal(streamErr.result.isError, true);
+  assert.match(streamErr.result.content[0].text, /stream=true/);
+});
+
+test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and --toolsets opt into Tier-2 and all tools', async () => {
+  assert.deepEqual(parseToolsets(undefined), ['core']);
+  assert.deepEqual(parseToolsets(''), ['core']);
+  assert.deepEqual(parseToolsets('all'), [...ALL_TOOLSET_GROUPS]);
+  assert.deepEqual(parseToolsets('core,video'), ['core', 'video']);
+  assert.throws(() => parseToolsets('core,unknown_group'), /Unknown toolset/);
+
+  const defaultConfig = resolveConfig({ NIU_API_KEY: 'k', NIU_BASE_URL: 'https://niu.io/v1' }, []);
+  assert.deepEqual(defaultConfig.toolsets, ['core']);
+
+  const envAllConfig = resolveConfig(
+    { NIU_API_KEY: 'k', NIU_BASE_URL: 'https://niu.io/v1', NIU_MCP_TOOLSETS: 'all' },
+    [],
+  );
+  assert.deepEqual(envAllConfig.toolsets, [...ALL_TOOLSET_GROUPS]);
+
+  const cliOverrideConfig = resolveConfig(
+    { NIU_API_KEY: 'k', NIU_BASE_URL: 'https://niu.io/v1', NIU_MCP_TOOLSETS: 'core' },
+    ['--toolsets=all'],
+  );
+  assert.deepEqual(cliOverrideConfig.toolsets, [...ALL_TOOLSET_GROUPS]);
+
+  const cliSpaceConfig = resolveConfig(
+    { NIU_API_KEY: 'k', NIU_BASE_URL: 'https://niu.io/v1' },
+    ['--toolsets', 'core,video'],
+  );
+  assert.deepEqual(cliSpaceConfig.toolsets, ['core', 'video']);
+
+  // Default tools/list exposes only lean core set (14 tools <= 16)
+  const coreClient = {
+    baseURL: 'https://niu.io/v1',
+    apiKey: 'workspace-key',
+    fetch: async () => json({}),
+  };
+  const listedDefault = JSON.parse(await dispatch(coreClient, rpc('tools/list', {})));
+  const defaultNames = listedDefault.result.tools.map((t) => t.name);
+  assert.ok(defaultNames.length <= 16, `expected <= 16 tools by default, got ${defaultNames.length}`);
+  assert.equal(defaultNames.length, 14);
+  for (const required of [
+    'connect_guide',
+    'list_profiles',
+    'switch_profile',
+    'inspect_key',
+    'get_credits',
+    'list_models',
+    'list_catalog_models',
+    'create_chat_completion',
+    'compare_models',
+    'list_recent_requests',
+    'get_generation',
+    'list_pools',
+    'get_pool',
+    'set_pool',
+  ]) {
+    assert.ok(defaultNames.includes(required), `missing core tool ${required}`);
+  }
+  assert.equal(defaultNames.includes('create_video_job'), false);
+  assert.equal(defaultNames.includes('media_asset_groups'), false);
+  assert.equal(defaultNames.includes('list_evaluations'), false);
+  assert.equal(defaultNames.includes('list_event_subscriptions'), false);
+
+  // toolsets: all exposes full catalog (57 tools)
+  const allClient = { ...coreClient, toolsets: ALL_TOOLSET_GROUPS };
+  const listedAll = JSON.parse(await dispatch(allClient, rpc('tools/list', {})));
+  assert.equal(listedAll.result.tools.length, 57);
+  assert.equal(getToolDefinitions(['core', 'video']).length, 26);
+});
+
+test('get_credits, niu://credits, inspect_key, models, and generations provide human-readable pricing, balances, and charge labels', async () => {
+  assert.equal(formatNanosToDecimal('0'), '0.00');
+  assert.equal(formatNanosToDecimal('12500000000'), '12.50');
+  assert.equal(formatNanosToDecimal('1200'), '0.0000012');
+  assert.equal(formatNanosToDecimal('-500000000'), '-0.50');
+
+  const client = {
+    baseURL: 'https://niu.io/v1',
+    apiKey: 'workspace-key',
+    fetch: async (url) => {
+      if (url === 'https://niu.io/v1/credits') {
+        return json({
+          data: [
+            {
+              currency: 'USD',
+              balance_nanos: '12500000000',
+              reserved_nanos: '500000000',
+              available_nanos: '12000000000',
+              credit_limit_nanos: '0',
+              unlimited_credit: false,
+              warning_threshold_nanos: '1000000000',
+              low_balance: false,
+              posted_credit_exhausted: false,
+            },
+            {
+              currency: 'CNY',
+              balance_nanos: '0',
+              reserved_nanos: '0',
+              available_nanos: '0',
+              credit_limit_nanos: '0',
+              unlimited_credit: true,
+              warning_threshold_nanos: null,
+              low_balance: false,
+              posted_credit_exhausted: false,
+            },
+          ],
+        });
+      }
+      if (url === 'https://niu.io/v1/key') {
+        return json({
+          data: {
+            label: 'coding-agent-key',
+            workspace: 'main-ws',
+            organization: 'acme',
+            invocation_allowed: true,
+            allowed_models: ['openai/gpt-5', 'anthropic/claude-sonnet-4'],
+            spending_limits: [
+              { currency: 'USD', limit_nanos: '50000000000', committed_nanos: '2500000000', remaining_nanos: '47500000000' },
+            ],
+          },
+        });
+      }
+      if (url === 'https://niu.io/v1/models') {
+        return json({
+          object: 'list',
+          data: [
+            {
+              id: 'openai/gpt-5',
+              callable: true,
+              customer_pricing: {
+                currency: 'USD',
+                unit: 'nanounits_per_million_tokens',
+                prompt_rate: '2500000000',
+                completion_rate: '10000000000',
+                cached_prompt_rate: '250000000',
+                request_fee_nanos: '0',
+                minimum_charge_nanos: '0',
+              },
+            },
+            { id: 'anthropic/claude-sonnet-4', callable: true, customer_pricing: null },
+          ],
+        });
+      }
+      if (url === 'https://niu.io/catalog/v1/models') {
+        return json({
+          object: 'list',
+          data: [
+            {
+              id: 'openai/gpt-5',
+              customer_pricing: {
+                currency: 'USD',
+                unit: 'nanounits_per_million_tokens',
+                prompt_rate: '2500000000',
+                completion_rate: '10000000000',
+              },
+            },
+          ],
+        });
+      }
+      if (url === `https://niu.io/v1/generations/${SAMPLE_UUID}`) {
+        return json({
+          data: {
+            id: SAMPLE_UUID,
+            model: 'openai/gpt-5',
+            customer_charge: { status: 'owner_funded', currency: null, amount_nanos: null },
+          },
+        });
+      }
+      if (url.startsWith('https://niu.io/v1/generations')) {
+        return json({
+          data: [
+            {
+              id: SAMPLE_UUID,
+              model: 'openai/gpt-5',
+              customer_charge: { status: 'charged', currency: 'USD', amount_nanos: '1200' },
+            },
+            {
+              id: SAMPLE_UUID_2,
+              model: 'internal/local-llm',
+              customer_charge: { status: 'owner_funded', currency: null, amount_nanos: null },
+            },
+          ],
+          has_more: false,
+          next_after: null,
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  };
+
+  // get_credits tool
+  const creditsTool = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'get_credits', arguments: {} })));
+  assert.equal(creditsTool.result.isError, undefined);
+  const creditsData = JSON.parse(creditsTool.result.content[0].text).data;
+  assert.equal(creditsData[0].available_balance, '12.00');
+  assert.equal(creditsData[0].ledger_balance, '12.50');
+  assert.equal(creditsData[0].reserved_balance, '0.50');
+  assert.equal(creditsData[0].credit_limit, '0.00');
+  assert.equal(creditsData[0].available_nanos, '12000000000');
+  assert.equal(creditsData[1].credit_limit, 'unlimited');
+
+  // niu://credits resource
+  const creditsRes = JSON.parse(await dispatch(client, rpc('resources/read', { uri: 'niu://credits' })));
+  assert.equal(JSON.parse(creditsRes.result.contents[0].text).data[0].available_balance, '12.00');
+
+  // inspect_key includes summary + credits + human-readable spending limits
+  const keyResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'inspect_key', arguments: {} })));
+  const keyPayload = JSON.parse(keyResp.result.content[0].text);
+  assert.equal(keyPayload.data.label, 'coding-agent-key');
+  assert.equal(keyPayload.data.spending_limits[0].limit, '50.00');
+  assert.equal(keyPayload.data.spending_limits[0].remaining, '47.50');
+  assert.equal(keyPayload.summary.key_label, 'coding-agent-key');
+  assert.equal(keyPayload.summary.workspace, 'main-ws');
+  assert.equal(keyPayload.summary.organization, 'acme');
+  assert.equal(keyPayload.summary.currency, 'USD');
+  assert.equal(keyPayload.summary.balance, '12.00');
+  assert.equal(keyPayload.summary.callable_model_count, 2);
+
+  // list_models and list_catalog_models include prompt_per_million & completion_per_million
+  const modelsResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'list_models', arguments: {} })));
+  const gpt5Pricing = JSON.parse(modelsResp.result.content[0].text).data[0].customer_pricing;
+  assert.equal(gpt5Pricing.prompt_per_million, '2.50');
+  assert.equal(gpt5Pricing.completion_per_million, '10.00');
+  assert.equal(gpt5Pricing.cached_prompt_per_million, '0.25');
+  assert.equal(gpt5Pricing.prompt_rate, '2500000000');
+
+  const catalogResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'list_catalog_models', arguments: {} })));
+  const catalogPricing = JSON.parse(catalogResp.result.content[0].text).data[0].customer_pricing;
+  assert.equal(catalogPricing.prompt_per_million, '2.50');
+  assert.equal(catalogPricing.completion_per_million, '10.00');
+
+  // get_generation and list_recent_requests label owner_funded clearly and format decimals
+  const genResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'get_generation', arguments: { id: SAMPLE_UUID } })));
+  const ownerCharge = JSON.parse(genResp.result.content[0].text).data.customer_charge;
+  assert.equal(ownerCharge.status, 'owner_funded');
+  assert.equal(ownerCharge.amount, null);
+  assert.match(ownerCharge.display, /Owner-funded/i);
+
+  const recentResp = JSON.parse(await dispatch(client, rpc('tools/call', { name: 'list_recent_requests', arguments: { limit: 10 } })));
+  const recentItems = JSON.parse(recentResp.result.content[0].text).data;
+  assert.equal(recentItems[0].customer_charge.amount, '0.0000012');
+  assert.equal(recentItems[0].customer_charge.display, '0.0000012 USD');
+  assert.match(recentItems[1].customer_charge.display, /Owner-funded/i);
 });
 
 function rpc(method, params) {
