@@ -11,11 +11,22 @@ export type ProfileSummary = {
   legacy?: boolean;
 };
 
+export type ProfileSource =
+  | "env_api_key"
+  | "session"
+  | "env_profile"
+  | "project_local"
+  | "global_active"
+  | "legacy"
+  | "unauthenticated";
+
 export type ProfilesListResult = {
   mode: "profiles" | "static_api_key" | "hosted_pinned" | "base_url_pinned";
   switching_allowed: boolean;
   switching_blocked_reason: string | null;
   active_profile: string | null;
+  active_source?: ProfileSource;
+  project_profile_file?: string | null;
   active_origin: string | null;
   active_base_url: string | null;
   env_profile_override: string | null;
@@ -117,12 +128,15 @@ export function assertProfileName(raw: unknown): string {
 export async function listProfilesPayload(client: GatewayClient): Promise<ProfilesListResult> {
   if (!client.profileManager) {
     const origin = client.baseURL.replace(/\/v1\/?$/, "");
+    const authenticated = Boolean(client.apiKey && client.apiKey !== "not-connected" && !client.authError);
     return {
       mode: "static_api_key",
       switching_allowed: false,
       switching_blocked_reason:
-        "Profile management is unavailable in static client mode. Start niu-mcp without static NIU_API_KEY and connect environments using niu-login.",
+        "Profile management is unavailable in static client mode. Start niu-mcp without static NIU_API_KEY and connect environments using `npx @niu-io/agent-connect login` (or `niu-login`).",
       active_profile: null,
+      active_source: authenticated ? "env_api_key" : "unauthenticated",
+      project_profile_file: null,
       active_origin: origin || null,
       active_base_url: client.baseURL || null,
       env_profile_override: null,

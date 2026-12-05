@@ -142,15 +142,47 @@ export type MessagesRequest = {
 };
 /** Tool SSE requires the route's explicit supports_messages_streaming_tools opt-in. */
 export type MessagesStreamRequest = Omit<MessagesRequest, 'stream'>;
+export type MessagesStopReason =
+  | 'end_turn'
+  | 'max_tokens'
+  | 'stop_sequence'
+  | 'tool_use'
+  | 'refusal'
+  | 'pause_turn'
+  | 'model_context_window_exceeded'
+  | (string & {});
+
 export type MessagesResponse = {
   id: string; type: 'message'; role: 'assistant'; model: string;
   content: Array<{ type: 'text'; text: string } | MessagesThinkingBlock | MessagesRedactedThinkingBlock | MessagesToolUse>;
-  stop_reason: 'end_turn' | 'max_tokens' | 'stop_sequence' | 'tool_use';
+  stop_reason: MessagesStopReason;
   stop_sequence: string | null;
   /** Null categories do not establish zero usage or settled customer charges. */
   usage: { input_tokens: number | null; output_tokens: number | null;
     cache_creation_input_tokens: number | null; cache_read_input_tokens: number | null };
 };
+
+export type MessagesContentBlockDelta =
+  | { type: 'text_delta'; text: string }
+  | { type: 'input_json_delta'; partial_json: string }
+  | { type: 'thinking_delta'; thinking: string }
+  | { type: 'signature_delta'; signature: string }
+  | { type: string & {}; [key: string]: unknown };
+
+export type MessagesStreamEvent =
+  | { type: 'message_start'; message: MessagesResponse; [key: string]: unknown }
+  | { type: 'content_block_start'; index: number; content_block: MessagesContentBlock | Record<string, unknown>; [key: string]: unknown }
+  | { type: 'content_block_delta'; index: number; delta: MessagesContentBlockDelta; [key: string]: unknown }
+  | { type: 'content_block_stop'; index: number; [key: string]: unknown }
+  | {
+      type: 'message_delta';
+      delta: { stop_reason?: MessagesStopReason | null; stop_sequence?: string | null; [key: string]: unknown };
+      usage?: Partial<MessagesResponse['usage']> & { [key: string]: unknown };
+      [key: string]: unknown;
+    }
+  | { type: 'message_stop'; [key: string]: unknown }
+  | { type: 'ping'; [key: string]: unknown }
+  | { type: string & {}; [key: string]: unknown };
 
 export type ChatMessage = {
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
@@ -186,16 +218,66 @@ export type ChatToolCall = {
   function: { name: string; arguments: string };
 };
 
+export type ChatCompletionUsage = {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens?: number;
+  cost?: number;
+  prompt_tokens_details?: Record<string, unknown>;
+  completion_tokens_details?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
 export type ChatCompletionResponse = {
   id: string;
   object: string;
   model: string;
   choices: Array<{
     index: number;
-    message: ChatMessage & { tool_calls?: ChatToolCall[]; refusal?: string | null };
+    message: ChatMessage & {
+      tool_calls?: ChatToolCall[];
+      refusal?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      reasoning_details?: unknown[];
+    };
     finish_reason: string | null;
   }>;
-  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens?: number };
+  usage?: ChatCompletionUsage;
+};
+
+export type ChatCompletionChunkDelta = {
+  role?: ChatMessage['role'] | (string & {});
+  content?: string | null;
+  refusal?: string | null;
+  reasoning?: string | null;
+  reasoning_content?: string | null;
+  reasoning_details?: unknown[];
+  tool_calls?: Array<{
+    index: number;
+    id?: string;
+    type?: 'function';
+    function?: { name?: string; arguments?: string };
+  }>;
+  images?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+};
+
+export type ChatCompletionChunk = {
+  id?: string;
+  object?: 'chat.completion.chunk' | (string & {});
+  created?: number;
+  model?: string;
+  system_fingerprint?: string | null;
+  choices: Array<{
+    index?: number;
+    delta: ChatCompletionChunkDelta;
+    finish_reason?: string | null;
+    logprobs?: unknown;
+    [key: string]: unknown;
+  }>;
+  usage?: ChatCompletionUsage | null;
+  [key: string]: unknown;
 };
 
 export type AgentManagementCapability = 'pools:read' | 'pools:write' | 'events:read' | 'events:write' | 'evaluations:read' | 'evaluations:write';
@@ -278,9 +360,23 @@ export type GenerationView = {
   } | null;
 };
 
+export type ChatReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | (string & {});
+
 export type ChatCompletionRequest = {
   model: string;
   messages: ChatMessage[];
+  temperature?: number;
+  top_p?: number;
+  max_tokens?: number;
+  max_completion_tokens?: number;
+  stop?: string | string[];
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  seed?: number;
+  user?: string;
+  n?: number;
+  logprobs?: boolean;
+  top_logprobs?: number;
   tools?: ChatFunctionTool[];
   tool_choice?: ChatToolChoice;
   parallel_tool_calls?: boolean;
@@ -288,16 +384,23 @@ export type ChatCompletionRequest = {
   /** OpenRouter/OpenAI-compatible reasoning configuration. */
   reasoning?: {
     enabled?: boolean;
-    effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+    effort?: ChatReasoningEffort;
     max_tokens?: number;
     exclude?: boolean;
   };
-  reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  reasoning_effort?: ChatReasoningEffort;
   include_reasoning?: boolean;
   /** Requested output modalities (include 'image' on image-capable routes). */
-  modalities?: Array<'text' | 'image'>;
+  modalities?: Array<'text' | 'image' | (string & {})>;
   /** Optional OpenRouter-compatible image output sizing configuration. */
   image_config?: { aspect_ratio?: string; image_size?: string };
+  provider?: Record<string, unknown>;
+  transforms?: string[];
+  metadata?: Record<string, unknown>;
+  plugins?: Array<Record<string, unknown>>;
+  /** Optional OpenAI/OpenRouter-style extra request body fields merged into the outgoing JSON payload. */
+  extra_body?: Record<string, unknown>;
+  stream_options?: { include_usage?: boolean; [key: string]: unknown };
   stream?: false;
   [key: string]: unknown;
 };
@@ -308,11 +411,35 @@ export type ChatStreamRequest = Omit<ChatCompletionRequest, 'stream'> & {
   stream?: true;
 };
 
+export type ModelCustomerPricing = {
+  pricing_source?: 'workspace' | 'platform';
+  promotion_scope?: 'global' | 'customer' | null;
+  selected_at?: string;
+  price_version?: string;
+  currency?: string;
+  unit?: 'nanounits_per_million_tokens' | (string & {});
+  context_tiers?: ContextPriceTier[];
+  prompt_rate?: string;
+  completion_rate?: string;
+  cached_prompt_rate?: string | null;
+  reasoning_completion_rate?: string | null;
+  cache_write_prompt_rate?: string | null;
+  minimum_charge_nanos?: string;
+  request_fee_nanos?: string;
+  [key: string]: unknown;
+};
+
 export type Model = {
   id: string;
   object: 'model' | string;
+  created?: number;
   owned_by?: string;
-  customer_pricing?: { pricing_source?: 'workspace' | 'platform'; promotion_scope?: 'global' | 'customer' | null; selected_at?: string; price_version?: string; currency: string; unit: 'nanounits_per_million_tokens'; context_tiers?: ContextPriceTier[]; prompt_rate: string; completion_rate: string; cached_prompt_rate?: string | null; reasoning_completion_rate?: string | null; cache_write_prompt_rate?: string | null; minimum_charge_nanos?: string; request_fee_nanos?: string } | null;
+  callable?: boolean;
+  capabilities?: Record<string, unknown>;
+  context_length?: number | null;
+  max_output_tokens?: number | null;
+  customer_pricing?: ModelCustomerPricing | null;
+  customer_unit_pricing?: Record<string, unknown> | null;
 };
 
 export type ModelList = {
@@ -464,13 +591,38 @@ export type ResponsesResponse = {
   usage?: { input_tokens: number; output_tokens: number; total_tokens?: number };
 };
 
+export type ResponsesStreamEvent =
+  | { type: 'response.created'; response: ResponsesResponse; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.in_progress'; response: ResponsesResponse; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.completed'; response: ResponsesResponse; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.incomplete'; response: ResponsesResponse; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.output_item.added'; output_index: number; item: ResponsesMessage | ResponsesReasoning | ResponsesFunctionCall | Record<string, unknown>; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.output_item.done'; output_index: number; item: ResponsesMessage | ResponsesReasoning | ResponsesFunctionCall | Record<string, unknown>; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.content_part.added'; item_id?: string; output_index: number; content_index: number; part: ResponsesOutputText | Record<string, unknown>; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.content_part.done'; item_id?: string; output_index: number; content_index: number; part: ResponsesOutputText | Record<string, unknown>; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.output_text.delta'; item_id?: string; output_index: number; content_index: number; delta: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.output_text.done'; item_id?: string; output_index: number; content_index: number; text: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.refusal.delta'; item_id?: string; output_index: number; content_index: number; delta: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.refusal.done'; item_id?: string; output_index: number; content_index: number; refusal: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.function_call_arguments.delta'; item_id?: string; output_index: number; delta: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.function_call_arguments.done'; item_id?: string; output_index: number; arguments: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.reasoning_summary_text.delta'; item_id?: string; output_index: number; summary_index?: number; delta: string; sequence_number?: number; [key: string]: unknown }
+  | { type: 'response.reasoning_summary_text.done'; item_id?: string; output_index: number; summary_index?: number; text: string; sequence_number?: number; [key: string]: unknown }
+  | { type: string & {}; [key: string]: unknown };
+
+export const DEFAULT_BASE_URL = 'https://niu.io/v1';
+
 export type NiuClientOptions = {
-  apiKey: string;
+  /** Workspace API key. Falls back to process.env.NIU_API_KEY in Node when omitted. */
+  apiKey?: string;
   /** Optional workspace API key ID when apiKey is a console session token. Sends X-Niu-Key-Id. */
   keyId?: string;
   /** Defaults to Authorization: Bearer. Use x-niu-api-key to preserve a separate provider Authorization header. */
   credentialHeader?: NiuCredentialHeader;
+  /** Gateway base URL. Defaults to process.env.NIU_BASE_URL (in Node) or 'https://niu.io/v1'. */
   baseURL?: string;
+  /** Optional default per-request timeout in milliseconds. */
+  timeoutMs?: number;
   fetch?: typeof globalThis.fetch;
   defaultHeaders?: HeadersInit;
 };
@@ -1097,17 +1249,22 @@ export class NiuClient {
   /** Public branding projection; the regular client credential does not expand it. */
   async getPublicBranding(options?: RequestOptions): Promise<import('./admin.js').BrandingConfiguration> {
     const base = this.baseURL.endsWith('/v1') ? `${this.baseURL.slice(0, -3)}/api/v1` : this.baseURL;
-    const response = await this.requestFetch(`${base}/public/branding`, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-      signal: options?.signal,
-      redirect: 'error',
-    });
-    await notifyResponse(response, options ?? {});
-    if (!response.ok) {
-      throw NiuAPIError.fromResponse(response, await readPayload(response));
+    const { signal, cleanup } = resolveRequestSignal(options?.signal, options?.timeoutMs ?? this.timeoutMs);
+    try {
+      const response = await this.requestFetch(`${base}/public/branding`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal,
+        redirect: 'error',
+      });
+      await notifyResponse(response, options ?? {});
+      if (!response.ok) {
+        throw NiuAPIError.fromResponse(response, await readPayload(response));
+      }
+      return await readPayload(response) as import('./admin.js').BrandingConfiguration;
+    } finally {
+      cleanup();
     }
-    return await readPayload(response) as import('./admin.js').BrandingConfiguration;
   }
 
   /** Inspect the current API key's label, model grants, limits, and 60s usage window. */
@@ -1196,29 +1353,38 @@ export class NiuClient {
   readonly images: { generate: (request: ImageGenerationRequest, options?: RequestOptions) => Promise<ImageGenerationResponse> };
   readonly generateContent: (model: string, request: GenerateContentRequest, options?: RequestOptions) => Promise<GenerateContentResponse>;
   readonly streamGenerateContent: (model: string, request: GenerateContentRequest, options?: RequestOptions & { alt?: 'sse' }) => AsyncGenerator<GenerateContentResponse>;
-  readonly messages: { create: (request: MessagesRequest, options?: RequestOptions) => Promise<MessagesResponse>; stream: (request: MessagesStreamRequest, options?: RequestOptions) => AsyncGenerator<unknown> };
-  readonly responses: { create: (request: ResponsesRequest, options?: RequestOptions) => Promise<ResponsesResponse>; stream: (request: ResponsesRequest, options?: RequestOptions) => AsyncGenerator<unknown> };
+  readonly messages: { create: (request: MessagesRequest, options?: RequestOptions) => Promise<MessagesResponse>; stream: (request: MessagesStreamRequest, options?: RequestOptions) => AsyncGenerator<MessagesStreamEvent> };
+  readonly responses: { create: (request: ResponsesRequest, options?: RequestOptions) => Promise<ResponsesResponse>; stream: (request: ResponsesRequest, options?: RequestOptions) => AsyncGenerator<ResponsesStreamEvent> };
   readonly chat: {
     completions: (request: ChatCompletionRequest, options?: RequestOptions) => Promise<ChatCompletionResponse>;
-    stream: (request: ChatStreamRequest, options?: RequestOptions) => AsyncGenerator<unknown>;
+    stream: (request: ChatStreamRequest, options?: RequestOptions) => AsyncGenerator<ChatCompletionChunk>;
   };
 
   private readonly apiKey: string;
   private readonly keyId: string | undefined;
   private readonly credentialHeader: NiuCredentialHeader;
   private readonly baseURL: string;
+  private readonly timeoutMs: number | undefined;
   private readonly requestFetch: typeof globalThis.fetch;
   private readonly defaultHeaders: HeadersInit;
 
-  constructor(options: NiuClientOptions) {
-    if (!options.apiKey.trim()) throw new Error('apiKey is required');
+  constructor(options: NiuClientOptions = {}) {
+    const resolvedApiKey = options.apiKey !== undefined ? options.apiKey : readNodeEnv('NIU_API_KEY');
+    if (!resolvedApiKey || !resolvedApiKey.trim()) {
+      throw new Error('apiKey is required (pass options.apiKey or set NIU_API_KEY)');
+    }
     if (options.keyId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(options.keyId)) {
       throw new TypeError('keyId must be a canonical UUID');
     }
-    this.apiKey = options.apiKey;
+    if (options.timeoutMs !== undefined) {
+      assertValidTimeoutMs(options.timeoutMs);
+    }
+    const resolvedBaseURL = options.baseURL ?? readNodeEnv('NIU_BASE_URL') ?? DEFAULT_BASE_URL;
+    this.apiKey = resolvedApiKey;
     this.keyId = options.keyId;
     this.credentialHeader = options.credentialHeader ?? 'authorization';
-    this.baseURL = (options.baseURL ?? 'http://localhost:2555/v1').replace(/\/+$/, '');
+    this.baseURL = resolvedBaseURL.replace(/\/+$/, '');
+    this.timeoutMs = options.timeoutMs;
     this.requestFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.defaultHeaders = options.defaultHeaders ?? {};
 
@@ -1334,7 +1500,7 @@ export class NiuClient {
         if ((request as { stream?: boolean }).stream === true) {
           throw new Error('Use chat.stream() for streaming requests');
         }
-        return this.request('/chat/completions', request, requestOptions);
+        return this.request('/chat/completions', prepareChatBody(request), requestOptions);
       },
     };
   }
@@ -1347,16 +1513,21 @@ export class NiuClient {
     const sse = options.alt === 'sse';
     const path = `/models/${encodeURIComponent(model)}:streamGenerateContent${sse ? '?alt=sse' : ''}`;
     const accept = sse ? 'text/event-stream' : 'application/json';
-    const response = await this.send(path, request, options, accept, 'POST', true);
-    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-    if (!response.body || contentType !== accept) {
-      await response.body?.cancel();
-      throw new NiuStreamError('invalid_stream', `Expected a ${accept} stream response`, response);
-    }
-    if (sse) {
-      yield* parseGeminiSseStream(response, options.signal);
-    } else {
-      yield* parseGeminiJsonArrayStream(response, options.signal);
+    const { signal, cleanup } = resolveRequestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
+    try {
+      const response = await this.send(path, request, { ...options, signal, timeoutMs: undefined }, accept, 'POST', true);
+      const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+      if (!response.body || contentType !== accept) {
+        await response.body?.cancel();
+        throw new NiuStreamError('invalid_stream', `Expected a ${accept} stream response`, response);
+      }
+      if (sse) {
+        yield* parseGeminiSseStream(response, signal);
+      } else {
+        yield* parseGeminiJsonArrayStream(response, signal);
+      }
+    } finally {
+      cleanup();
     }
   }
 
@@ -1366,39 +1537,63 @@ export class NiuClient {
     options: RequestOptions = {},
     nativeGemini = false,
   ): Promise<T> {
-    const response = await this.send(path, body, options, 'application/json', body === undefined ? 'GET' : 'POST', nativeGemini);
-    return await readPayload(response) as T;
+    const { signal, cleanup } = resolveRequestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
+    try {
+      const response = await this.send(path, body, { ...options, signal, timeoutMs: undefined }, 'application/json', body === undefined ? 'GET' : 'POST', nativeGemini);
+      return await readPayload(response) as T;
+    } finally {
+      cleanup();
+    }
   }
 
-  private async *streamMessages(request: MessagesStreamRequest, options: RequestOptions = {}): AsyncGenerator<unknown> {
-    const response = await this.send('/messages', { ...request, stream: true }, options, 'text/event-stream');
-    if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream' || !response.body) {
-      await response.body?.cancel();
-      throw new NiuStreamError('invalid_stream', 'Expected an event-stream response', response);
+  private async *streamMessages(request: MessagesStreamRequest, options: RequestOptions = {}): AsyncGenerator<MessagesStreamEvent> {
+    const { signal, cleanup } = resolveRequestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
+    try {
+      const response = await this.send('/messages', { ...request, stream: true }, { ...options, signal, timeoutMs: undefined }, 'text/event-stream');
+      if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream' || !response.body) {
+        await response.body?.cancel();
+        throw new NiuStreamError('invalid_stream', 'Expected an event-stream response', response);
+      }
+      yield* parseChatStream<MessagesStreamEvent>(response, signal, 'messages');
+    } finally {
+      cleanup();
     }
-    yield* parseChatStream(response, options.signal, 'messages');
   }
 
-  private async *streamResponses(request: ResponsesRequest, options: RequestOptions = {}): AsyncGenerator<unknown> {
-    const response = await this.send('/responses', { ...request, stream: true }, options, 'text/event-stream');
-    if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream' || !response.body) {
-      await response.body?.cancel();
-      throw new NiuStreamError('invalid_stream', 'Expected an event-stream response', response);
+  private async *streamResponses(request: ResponsesRequest, options: RequestOptions = {}): AsyncGenerator<ResponsesStreamEvent> {
+    const { signal, cleanup } = resolveRequestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
+    try {
+      const response = await this.send('/responses', { ...request, stream: true }, { ...options, signal, timeoutMs: undefined }, 'text/event-stream');
+      if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream' || !response.body) {
+        await response.body?.cancel();
+        throw new NiuStreamError('invalid_stream', 'Expected an event-stream response', response);
+      }
+      yield* parseChatStream<ResponsesStreamEvent>(response, signal, 'responses');
+    } finally {
+      cleanup();
     }
-    yield* parseChatStream(response, options.signal, 'responses');
   }
 
-  private async *streamChat(request: ChatStreamRequest, options: RequestOptions = {}): AsyncGenerator<unknown> {
-    const response = await this.send('/chat/completions', {
-      ...request,
-      stream: true,
-      stream_options: { ...(request.stream_options as Record<string, unknown> ?? {}), include_usage: true },
-    }, options, 'text/event-stream');
-    if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream' || !response.body) {
-      await response.body?.cancel();
-      throw new NiuStreamError('invalid_stream', 'Expected an event-stream response', response);
+  private async *streamChat(request: ChatStreamRequest, options: RequestOptions = {}): AsyncGenerator<ChatCompletionChunk> {
+    const { signal, cleanup } = resolveRequestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
+    try {
+      const baseBody = prepareChatBody(request);
+      const streamBody: Record<string, unknown> = {
+        ...baseBody,
+        stream: true,
+        ...(request.stream_options !== undefined
+          ? { stream_options: request.stream_options }
+          : { stream_options: { include_usage: true } }),
+      };
+      const response = await this.send('/chat/completions', streamBody, { ...options, signal, timeoutMs: undefined }, 'text/event-stream');
+      if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream' || !response.body) {
+        await response.body?.cancel();
+        throw new NiuStreamError('invalid_stream', 'Expected an event-stream response', response);
+      }
+      yield* parseChatStream<ChatCompletionChunk>(response, signal);
+    } finally {
+      cleanup();
     }
-    yield* parseChatStream(response, options.signal);
   }
 
   private async send(path: string, body: unknown, options: RequestOptions & { idempotencyKey?: string }, accept: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = body === undefined ? 'GET' : 'POST', nativeGemini = false): Promise<Response> {
@@ -1455,18 +1650,23 @@ export class NiuClient {
       throw new TypeError('GenerateContent requires a client baseURL ending in /v1');
     }
     const base = nativeGemini ? this.baseURL.slice(0, -3) + '/v1beta' : this.baseURL;
-    const response = await this.requestFetch(`${base}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: options.signal,
-      redirect: 'error',
-    });
-    await notifyResponse(response, options ?? {});
-    if (!response.ok) {
-      throw NiuAPIError.fromResponse(response, await readPayload(response));
+    const { signal, cleanup } = resolveRequestSignal(options.signal, options.timeoutMs ?? this.timeoutMs);
+    try {
+      const response = await this.requestFetch(`${base}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+        redirect: 'error',
+      });
+      await notifyResponse(response, options ?? {});
+      if (!response.ok) {
+        throw NiuAPIError.fromResponse(response, await readPayload(response));
+      }
+      return response;
+    } finally {
+      cleanup();
     }
-    return response;
   }
 }
 
@@ -1495,6 +1695,8 @@ export type RequestOptions = {
    */
   routingContext?: WorkspaceRoutingContext;
   signal?: AbortSignal;
+  /** Optional request timeout in milliseconds; combined with signal when both are provided. */
+  timeoutMs?: number;
   /** Called once when response headers arrive, including streams and HTTP errors. Does not consume the body. */
   onResponse?: (metadata: ResponseMetadata) => void;
   /** Override payload retention for this request. Metadata collection is unaffected. */
@@ -1502,6 +1704,74 @@ export type RequestOptions = {
   /** Optional safe capability beta flag(s) forwarded via anthropic-beta on /v1/messages. */
   anthropicBeta?: string | string[];
 };
+
+const MAX_STREAM_EVENT_SIZE = 16 * 1024 * 1024;
+
+function readNodeEnv(name: string): string | undefined {
+  const g = globalThis as { process?: { env?: Record<string, string | undefined> } };
+  const value = g.process?.env?.[name];
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+}
+
+function assertValidTimeoutMs(timeoutMs: number): void {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new TypeError('timeoutMs must be a positive finite number');
+  }
+}
+
+function resolveRequestSignal(
+  signal?: AbortSignal,
+  timeoutMs?: number,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (timeoutMs === undefined) {
+    return { signal, cleanup: () => {} };
+  }
+  assertValidTimeoutMs(timeoutMs);
+  const controller = new AbortController();
+  const onAbort = () => {
+    controller.abort(signal?.reason);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return { signal: controller.signal, cleanup: () => {} };
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    const reason = typeof DOMException !== 'undefined'
+      ? new DOMException(`The operation timed out after ${timeoutMs}ms`, 'TimeoutError')
+      : Object.assign(new Error(`The operation timed out after ${timeoutMs}ms`), { name: 'TimeoutError' });
+    controller.abort(reason);
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+function prepareChatBody<T extends Record<string, unknown>>(request: T): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(request, 'extra_body') || request.extra_body === undefined) {
+    return request;
+  }
+  const { extra_body: extraBody, ...rest } = request;
+  if (extraBody === null || typeof extraBody !== 'object' || Array.isArray(extraBody)) {
+    throw new TypeError('extra_body must be a plain object when provided');
+  }
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(extraBody as Record<string, unknown>)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    merged[key] = value;
+  }
+  for (const [key, value] of Object.entries(rest)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    merged[key] = value;
+  }
+  return merged;
+}
 
 function errorMessage(body: unknown, status: number, fallback = `Niu API request failed with status ${status}`): string {
   if (typeof body === 'object' && body !== null) {
@@ -1548,7 +1818,7 @@ async function* parseGeminiSseStream(response: Response, signal?: AbortSignal): 
         if (skipLF) { skipLF = false; if (char === '\n') continue; }
         const point = char.codePointAt(0)!;
         eventSize += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-        if (eventSize > 262_144) throw new NiuStreamError('invalid_stream', 'SSE event exceeds client buffer limit', response, undefined, eventType);
+        if (eventSize > MAX_STREAM_EVENT_SIZE) throw new NiuStreamError('invalid_stream', 'SSE event exceeds client buffer limit', response, undefined, eventType);
         if (char !== '\r' && char !== '\n') { line += char; continue; }
         skipLF = char === '\r';
         if (line === '') {
@@ -1631,7 +1901,7 @@ async function* parseGeminiJsonArrayStream(response: Response, signal?: AbortSig
           throw new NiuStreamError('invalid_stream', 'Expected JSON object after comma', response);
         }
         if (state === 'in_obj') {
-          if (obj.length >= 262_144) throw new NiuStreamError('invalid_stream', 'GenerateContent chunk exceeds buffer limit', response);
+          if (obj.length >= MAX_STREAM_EVENT_SIZE) throw new NiuStreamError('invalid_stream', 'GenerateContent chunk exceeds buffer limit', response);
           obj += char;
           if (inString) {
             if (escape) escape = false;
@@ -1683,9 +1953,9 @@ async function* parseGeminiJsonArrayStream(response: Response, signal?: AbortSig
   }
 }
 
-async function* parseChatStream(response: Response, signal?: AbortSignal, protocol: 'chat' | 'responses' | 'messages' = 'chat'): AsyncGenerator<unknown> {
+async function* parseChatStream<T = unknown>(response: Response, signal?: AbortSignal, protocol: 'chat' | 'responses' | 'messages' = 'chat'): AsyncGenerator<T> {
   const responses = protocol === 'responses';
-  const maxEventSize = responses ? 16 * 1024 * 1024 : protocol === 'messages' ? 262_144 : 65_536;
+  const maxEventSize = MAX_STREAM_EVENT_SIZE;
   const reader = response.body!.getReader();
   const abort = () => { void reader.cancel(signal?.reason).catch(() => {}); };
   signal?.addEventListener('abort', abort, { once: true });
@@ -1736,7 +2006,7 @@ async function* parseChatStream(response: Response, signal?: AbortSignal, protoc
               const nested = 'response' in value ? value.response : undefined;
               throw new NiuStreamError('api', errorMessage(nested, response.status, 'Upstream response failed'), response, value, 'response.failed');
             }
-            yield value;
+            yield value as T;
             if (protocol === 'messages' && 'type' in value && value.type === 'message_stop') return;
             if (responses && 'type' in value && (value.type === 'response.completed' || value.type === 'response.incomplete')) return;
           }

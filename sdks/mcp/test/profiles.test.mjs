@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -312,6 +312,75 @@ test('strict boundaries refuse switching across --hosted, static NIU_API_KEY, mi
     }
   } finally {
     await openMcp.stop();
+    await new Promise((r) => staging.server.close(r));
+    await new Promise((r) => prod.server.close(r));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('project-local .niu-profile isolates MCP directory from global active profile without leaking across repos', async () => {
+  const staging = await startMockGateway(STAGING_TOKEN, 'Repo A Staging Key');
+  const prod = await startMockGateway(PROD_TOKEN, 'Global Prod Key');
+  const root = await mkdtemp(join(tmpdir(), 'niu-mcp-project-local-'));
+  const privateDir = join(root, 'niu');
+  const repoA = join(root, 'repo-a');
+  const repoANested = join(repoA, 'apps', 'api');
+  const repoB = join(root, 'repo-b');
+  await mkdir(privateDir, { mode: 0o700 });
+  await mkdir(repoANested, { recursive: true });
+  await mkdir(repoB, { recursive: true });
+  const credFile = await seedProfiles(privateDir, {
+    stagingOrigin: staging.origin,
+    prodOrigin: prod.origin,
+    active: 'production',
+  });
+  await writeFile(join(repoA, '.niu-profile'), 'staging\n', 'utf8');
+
+  const mcpA = startMcpProcess([], {
+    NIU_API_KEY: '',
+    NIU_BASE_URL: '',
+    NIU_PROFILE: '',
+    NIU_CREDENTIAL_FILE: credFile,
+  }, repoANested);
+  const mcpB = startMcpProcess([], {
+    NIU_API_KEY: '',
+    NIU_BASE_URL: '',
+    NIU_PROFILE: '',
+    NIU_CREDENTIAL_FILE: credFile,
+  }, repoB);
+
+  try {
+    // Repo A nested subdir resolves project-local 'staging'
+    const listedA = JSON.parse((await mcpA.rpc('tools/call', { name: 'list_profiles', arguments: {} })).result.content[0].text);
+    assert.equal(listedA.active_profile, 'staging');
+    assert.equal(listedA.active_source, 'project_local');
+    assert.equal(listedA.project_profile_file, join(await realpath(repoA), '.niu-profile'));
+
+    const keyA = JSON.parse((await mcpA.rpc('tools/call', { name: 'inspect_key', arguments: {} })).result.content[0].text);
+    assert.equal(keyA.data.label, 'Repo A Staging Key');
+    assert.equal(keyA.summary.active_profile, 'staging');
+    assert.equal(keyA.summary.profile_source, 'project_local');
+
+    // Repo B (no .niu-profile) uses global active 'production'
+    const keyB = JSON.parse((await mcpB.rpc('tools/call', { name: 'inspect_key', arguments: {} })).result.content[0].text);
+    assert.equal(keyB.data.label, 'Global Prod Key');
+    assert.equal(keyB.summary.active_profile, 'production');
+    assert.equal(keyB.summary.profile_source, 'global_active');
+
+    // Switching in-session in Repo A does not mutate global active-profile
+    const sw = JSON.parse((await mcpA.rpc('tools/call', { name: 'switch_profile', arguments: { profile: 'production' } })).result.content[0].text);
+    assert.equal(sw.switched, true);
+    assert.equal(sw.persisted, false);
+    assert.equal((await readFile(join(privateDir, 'active-profile'), 'utf8')).trim(), 'production');
+
+    // connect_guide in authenticated session reports workspace/key label and profile source
+    const guideA = JSON.parse((await mcpA.rpc('tools/call', { name: 'connect_guide', arguments: {} })).result.content[0].text);
+    assert.equal(guideA.authenticated, true);
+    assert.equal(guideA.key_label, 'Global Prod Key');
+    assert.equal(guideA.active_source, 'session');
+  } finally {
+    await mcpA.stop();
+    await mcpB.stop();
     await new Promise((r) => staging.server.close(r));
     await new Promise((r) => prod.server.close(r));
     await rm(root, { recursive: true, force: true });

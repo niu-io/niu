@@ -13,6 +13,57 @@ export function readHostedBaseURL(source: string): string {
 
 export type CredentialHeaderMode = "authorization" | "x-niu-api-key";
 
+export type ToolsetGroup =
+  | "core"
+  | "pools"
+  | "native_protocols"
+  | "video"
+  | "media"
+  | "evaluations"
+  | "events";
+
+export const ALL_TOOLSET_GROUPS: readonly ToolsetGroup[] = [
+  "core",
+  "pools",
+  "native_protocols",
+  "video",
+  "media",
+  "evaluations",
+  "events",
+] as const;
+
+export const DEFAULT_TOOLSETS: readonly ToolsetGroup[] = ["core"] as const;
+
+const VALID_TOOLSET_GROUPS = new Set<string>(ALL_TOOLSET_GROUPS);
+
+export function parseToolsets(spec: string | undefined): ToolsetGroup[] {
+  const trimmed = spec?.trim() ?? "";
+  if (trimmed === "") return [...DEFAULT_TOOLSETS];
+  const tokens = trimmed
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0);
+  if (tokens.length === 0) return [...DEFAULT_TOOLSETS];
+  if (tokens.includes("all") || tokens.includes("*")) {
+    return [...ALL_TOOLSET_GROUPS];
+  }
+  const seen = new Set<ToolsetGroup>();
+  const resolved: ToolsetGroup[] = [];
+  for (const token of tokens) {
+    if (!VALID_TOOLSET_GROUPS.has(token)) {
+      throw new Error(
+        `Unknown toolset "${token}". Valid toolsets: ${ALL_TOOLSET_GROUPS.join(", ")}, all`,
+      );
+    }
+    const group = token as ToolsetGroup;
+    if (!seen.has(group)) {
+      seen.add(group);
+      resolved.push(group);
+    }
+  }
+  return resolved;
+}
+
 export type McpConfig = {
   apiKey: string;
   baseURL: string;
@@ -21,6 +72,7 @@ export type McpConfig = {
   credentialHeader: CredentialHeaderMode;
   logPayloads?: boolean;
   taskId?: string;
+  toolsets: ToolsetGroup[];
 };
 
 export function resolveConfig(
@@ -28,10 +80,33 @@ export function resolveConfig(
   args: readonly string[],
   hostedBaseURL = HOSTED_BASE_URL,
 ): McpConfig {
-  const hosted = args.includes("--hosted");
-  if (args.some((arg) => arg !== "--hosted")) {
-    throw new Error("niu-mcp accepts only --hosted");
+  let hosted = false;
+  let cliToolsets: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--hosted") {
+      hosted = true;
+      continue;
+    }
+    if (arg.startsWith("--toolsets=")) {
+      cliToolsets = arg.slice("--toolsets=".length);
+      if (cliToolsets.trim() === "") {
+        throw new Error("--toolsets requires a comma-separated list of toolsets or 'all'");
+      }
+      continue;
+    }
+    if (arg === "--toolsets") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("--")) {
+        throw new Error("--toolsets requires a comma-separated list of toolsets or 'all'");
+      }
+      cliToolsets = next;
+      i += 1;
+      continue;
+    }
+    throw new Error(`Unknown option "${arg}". niu-mcp accepts only --hosted and --toolsets=<groups|all>`);
   }
+  const toolsets = parseToolsets(cliToolsets ?? env.NIU_MCP_TOOLSETS);
   const apiKey = env.NIU_API_KEY?.trim() ?? "";
   if (apiKey === "") throw new Error("NIU_API_KEY is required");
 
@@ -65,6 +140,7 @@ export function resolveConfig(
 
   const extra = {
     credentialHeader,
+    toolsets,
     ...(keyIdRaw !== "" ? { keyId: keyIdRaw } : {}),
     ...(logPayloads !== undefined ? { logPayloads } : {}),
     ...(taskIdRaw !== "" ? { taskId: taskIdRaw } : {}),

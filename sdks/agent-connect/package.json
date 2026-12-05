@@ -13,6 +13,7 @@
     }
   },
   "bin": {
+    "agent-connect": "./bin/niu-agent-connect.mjs",
     "niu-agent-connect": "./bin/niu-agent-connect.mjs",
     "niu-login": "./bin/niu-login.mjs",
     "niu-profile": "./bin/niu-profile.mjs"

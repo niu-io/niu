@@ -4,25 +4,42 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { aiderConnector, claudeCodeConnector, createAiderInvocation } from '../dist/index.js';
 import { ClaudeCollectionReceiver } from './claude-collection.mjs';
 import { claudeTelemetryEnvironment } from './claude-telemetry-env.mjs';
 
 const [agent, mode, ...rawArgs] = process.argv.slice(2);
 
+if (agent === 'login' || agent === 'profile') {
+  const script = fileURLToPath(
+    new URL(agent === 'login' ? './niu-login.mjs' : './niu-profile.mjs', import.meta.url),
+  );
+  const subArgs = process.argv.slice(3);
+  const exitCode = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...subArgs], { stdio: 'inherit' });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => resolve(signal ? 1 : (code ?? 1)));
+  });
+  process.exit(exitCode);
+}
+
 if (agent === 'list' || agent === '--help' || agent === '-h' || !agent) {
   process.stdout.write([
-    'Niu Agent Connect (prototype)',
+    'Niu Agent Connect',
     '',
-    'Supported connector work in this package:',
+    'Commands:',
+    '  login [--origin URL] [--profile NAME] [--local|--project] [--workspace SLUG]   Connect via browser /connect device flow',
+    '  profile [list|current|use <name>|remove <name>] [--local|--project] [--json]   Inspect or switch saved Niu profiles',
     '  aider route --gateway <https://niu.example/v1> --model <alias> [-- <aider arguments>]',
     '  claude collect --gateway <https://niu.example/v1> --organization <id> --workspace <id> [-- claude arguments]',
     '',
+    'Pass --local (or --project) with login or profile use to isolate credentials per repository via .niu-profile while keeping secret tokens privately in ~/.config/niu/profiles/ (0600).',
     'Route mode uses the selected workspace key and the provider account configured in Niu.',
     'It pins the Niu URL, key, and alias, and ignores Aider provider settings from repository config and .env files.',
     'Aider chat and input history stay in private per-user state outside the workspace.',
-    'Collection mode is a legacy pre-0.3 prototype targeting /admin/v1/.../executions (removed in Niu 0.3, where it returns HTTP 404).',
-    'For Niu 0.3 coding-agent integrations, use niu-login with @niu-io/mcp or the native agent plugin archives (https://niu.io/docs/install.md).',
+    'Collection mode is a legacy pre-0.3 prototype targeting /api/v1/.../executions (removed in Niu 0.3+, where it returns HTTP 404).',
+    'For Niu coding-agent integrations, run `npx @niu-io/agent-connect login` (or `niu-login`) with `@niu-io/mcp` (https://niu.io/docs/install.md).',
     'Prompt and tool content are disabled for the wrapped process. Neither mode records accepted task outcomes.',
     '',
   ].join('\n'));
@@ -35,7 +52,7 @@ if (agent === 'claude' && mode === 'collect') {
     return 2;
   });
 } else if (agent !== 'aider' || mode !== 'route') {
-  process.stderr.write('This connector version supports: aider route, claude collect\n');
+  process.stderr.write('This connector version supports: login, profile, aider route, claude collect\n');
   process.exit(2);
 } else {
   const separator = rawArgs.indexOf('--');

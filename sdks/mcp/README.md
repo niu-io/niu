@@ -17,17 +17,22 @@ Configure the agent to run `node` with the absolute path to the built checkout's
 
 ### Connect once and switch environments live (recommended)
 
-Configure `niu-mcp` without `--hosted`, `NIU_API_KEY`, or `NIU_BASE_URL` so it dynamically loads the active `niu-login` profile on every request:
+Configure `niu-mcp` without `--hosted`, `NIU_API_KEY`, or `NIU_BASE_URL` so it dynamically loads the active profile (precedence: `NIU_PROFILE` env → project-local `.niu-profile` / `.niu/profile` → global active profile) on every request:
 
 ```sh
 # Connect each environment once via browser /connect (no API key copy/paste)
-niu-login --origin https://niu.io --profile production
-niu-login --origin https://staging.example.com --profile staging
+npx @niu-io/agent-connect login --origin https://niu.io --profile production
+npx @niu-io/agent-connect login --origin https://staging.example.com --profile staging
+
+# Or isolate a repository without changing your global active profile
+npx @niu-io/agent-connect login --local --profile project-a --origin https://niu.io
 
 # Switch from CLI or live inside MCP via switch_profile (no MCP restart needed)
 niu-profile use staging
-niu-profile use production
+niu-profile use project-a --local
 ```
+
+If an agent starts before login, call `connect_guide` (works unauthenticated) for exact runnable login commands and browser `/connect` instructions.
 
 For a pinned hosted-only setup, add `--hosted` (which pins `https://niu.io/v1` in [`hosted/niu.io.json`](hosted/niu.io.json) and refuses other origins). A customer key is never stored in that file.
 
@@ -43,6 +48,7 @@ node /absolute/path/to/niu/sdks/mcp/bin/niu-mcp.mjs
 
 | Variable | Description |
 | --- | --- |
+| `NIU_MCP_TOOLSETS` | Comma-separated toolset groups exposed in `tools/list` (`core` by default — 14 tools; or `all`, or groups from `core,pools,native_protocols,video,media,evaluations,events`). Also configurable via `--toolsets=<groups\|all>` |
 | `NIU_CREDENTIAL_FILE` | Private (`0600`) credential path (default `~/.config/niu/credential.json`); named profiles are stored alongside it under `profiles/<name>.json` |
 | `NIU_PROFILE` | Pin a specific saved profile name (e.g. `production` or `staging`) for this MCP server instance without putting any API key in config |
 | `NIU_KEY_ID` | Canonical workspace key UUID (`X-Niu-Key-Id`) when `NIU_API_KEY` is a scoped console session token |
@@ -54,13 +60,17 @@ node /absolute/path/to/niu/sdks/mcp/bin/niu-mcp.mjs
 
 ## Exposed MCP capabilities
 
-### 1. Environment profiles, key introspection, model discovery & generation telemetry
-- `list_profiles`: List saved `niu-login` environment profiles (e.g. `production`, `staging`, `local`), their gateway origins, the active profile, and whether live switching is permitted. Never returns raw tokens.
-- `switch_profile`: Switch the active Niu environment profile live in this MCP session without restarting or copying API keys. Respects `--hosted`, `NIU_BASE_URL`, and static `NIU_API_KEY` boundaries. Never returns raw tokens.
-- `inspect_key` (`GET /v1/key`): Inspect the current key label, `allowed_models`, `expires_at_ms` (Unix milliseconds; null means no automatic expiration), `spending_limits` (with `remaining_nanos`), rate_limits (requests_per_minute, tokens_per_minute, max_concurrent_requests, active_requests), 60-second `usage_window` (requests, known_usage_requests, unknown_usage_requests, known_prompt_tokens, known_completion_tokens), and `allowed_cidrs`.
-- `list_models` (`GET /v1/models`): List models accessible to this workspace key and their published `customer_pricing`, with optional `search` and `priced_only` filters.
-- `list_catalog_models` (`GET /catalog/v1/models`): List public catalog models with customer metadata and supported protocol capabilities (`chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`).
-- `get_generation` (`GET /v1/generations/{id}`): Retrieve exact token breakdown (`prompt_tokens`, `completion_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `reasoning_output_tokens`), latency phases (`dispatch_ms`, `headers_ms`, `first_output_ms`, `total_ms`), `output_guardrail_outcome`, and settled `customer_charge` for an `attempt_id`.
+By default, `tools/list` exposes the lean **core** toolset (14 tools) to power the full connect-once → inspect credits/models → invoke/compare → configure routing → spot-check usage loop without bloating agent context (`connect_guide`, `list_profiles`, `switch_profile`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `create_chat_completion`, `compare_models`, `list_recent_requests`, `get_generation`, `list_pools`, `get_pool`, `set_pool`). Set `NIU_MCP_TOOLSETS=all` (or `--toolsets=all`, or specific groups such as `--toolsets=core,video,media`) to expose Tier-2 toolsets in `tools/list`.
+
+### 1. Onboarding, profiles, credits, key introspection, model discovery & generation telemetry
+- `connect_guide`: Works even when unauthenticated. Reports active auth/profile state and source (`env_api_key`, `env_profile`, `project_local`, `global_active`, `legacy`, `unauthenticated`), exact runnable login / `--local` commands, and `/connect` URL guidance.
+- `list_profiles`: List saved `niu-login` environment profiles (e.g. `production`, `staging`, `local`), their gateway origins, the active profile and source, and whether live switching is permitted. Never returns raw tokens.
+- `switch_profile`: Switch the active Niu environment profile live in this MCP session without restarting or copying API keys. Respects `--hosted`, `NIU_BASE_URL`, `NIU_PROFILE`, `.niu-profile`, and static `NIU_API_KEY` boundaries. Never returns raw tokens.
+- `inspect_key` (`GET /v1/key`): Inspect the current key label, active profile/balance/callable model summary (best-effort `/v1/credits` + `/v1/models`), `allowed_models`, `expires_at_ms`, `spending_limits` (human-readable decimals + exact `*_nanos`), `rate_limits`, 60-second `usage_window`, and `allowed_cidrs`.
+- `get_credits` (`GET /v1/credits`): Read organization credit balances, holds, and credit limits per currency with human-readable decimal strings (`available_balance`, `ledger_balance`, `reserved_balance`, `credit_limit`) alongside exact `*_nanos` fields.
+- `list_models` (`GET /v1/models`): List models accessible to this workspace key and their published `customer_pricing` (augmented with `prompt_per_million` / `completion_per_million` decimal strings alongside exact nanounits), with optional `search` and `priced_only` filters.
+- `list_catalog_models` (`GET /catalog/v1/models`): List public catalog models with customer metadata, human-readable pricing decimals alongside nanounits, and supported protocol capabilities.
+- `list_recent_requests` (`GET /v1/generations`) and `get_generation` (`GET /v1/generations/{id}`): Retrieve exact token breakdowns, latency phases, `output_guardrail_outcome`, and `customer_charge` with human-readable decimal amounts and explicit non-monetary labels (e.g. `Owner-funded`).
 
 ### Workspace routing policies
 
@@ -129,7 +139,7 @@ A targeted test returns queued evidence; inspect delivery acknowledgement separa
 - `media_image_ingestions` (`prepare_source`, `erase_source`, `list`, `prepare_consent`, `get_consent`, `revoke_consent`, `dispatch`, `get_readiness`, `refresh_readiness`)
 
 ### 5. MCP resources & prompts
-- **Resources**: `niu://profiles`, `niu://key`, `niu://models`, `niu://catalog/models`, `niu://video/models`, `niu://media/capabilities`, `niu://branding`, plus templates `niu://generations/{id}` and `niu://video/jobs/{id}`.
+- **Resources**: `niu://profiles`, `niu://key`, `niu://credits`, `niu://models`, `niu://catalog/models`, `niu://video/models`, `niu://media/capabilities`, `niu://branding`, plus templates `niu://generations/{id}` and `niu://video/jobs/{id}`.
 - **Prompts**: `consult_model`, `compare_models`, `check_key_budget`, and `generate_video_workflow`.
 
 See [Coding agents](../../apps/docs/src/content/docs/guides/mcp.mdx) for setup instructions.

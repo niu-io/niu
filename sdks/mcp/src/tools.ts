@@ -1,7 +1,24 @@
+import {
+  ALL_TOOLSET_GROUPS,
+  DEFAULT_TOOLSETS,
+  HOSTED_BASE_URL,
+  type ToolsetGroup,
+} from "./config.js";
 import { callEvaluationTool, evaluationToolDefinitions } from "./evaluations.js";
 import { callEventTool, eventToolDefinitions } from "./events.js";
+import {
+  augmentGenerationPayload,
+  augmentKeySpendingLimits,
+  augmentModelsPricing,
+  formatCreditsPayload,
+} from "./formatting.js";
 import { callPoolTool, poolToolDefinitions } from "./pools.js";
-import { callProfileTool, profileToolDefinitions } from "./profiles.js";
+import {
+  assertProfileName,
+  callProfileTool,
+  listProfilesPayload,
+  profileToolDefinitions,
+} from "./profiles.js";
 import {
   assertModelName,
   assertUuid,
@@ -15,6 +32,7 @@ import {
   estimateVideo,
   GatewayError,
   generateContent,
+  getCredits,
   getGeneration,
   getVideoJob,
   getVideoJobBilling,
@@ -45,7 +63,9 @@ export type ToolContentItem =
 export type ToolResult = { content: ToolContentItem[]; isError?: boolean };
 
 const MAX_ARGUMENTS = 1_000_000;
-const MAX_INLINE_IMAGE_ARGUMENTS = 13_000_000;
+const MAX_MULTIMODAL_ARGUMENTS = 20 * 1024 * 1024;
+const MAX_INLINE_IMAGE_ARGUMENTS = MAX_MULTIMODAL_ARGUMENTS;
+const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export async function callTool(
   client: GatewayClient,
@@ -66,24 +86,31 @@ export async function callTool(
       return text(JSON.stringify(await callProfileTool(client, name, raw)));
     }
     switch (name) {
+      case "connect_guide": {
+        return text(JSON.stringify(await handleConnectGuide(client, raw)));
+      }
       case "inspect_key": {
         rejectUnknownKeys(raw, [], "inspect_key");
-        return text(JSON.stringify(await inspectKey(client)));
+        return text(JSON.stringify(await handleInspectKey(client)));
+      }
+      case "get_credits": {
+        rejectUnknownKeys(raw, [], "get_credits");
+        return text(JSON.stringify(formatCreditsPayload(await getCredits(client))));
       }
       case "list_models": {
         const filter = parseListModelsArgs(raw);
         const result = await listModels(client);
-        return text(JSON.stringify(filterModelsResult(result, filter)));
+        return text(JSON.stringify(augmentModelsPricing(filterModelsResult(result, filter))));
       }
       case "list_catalog_models": {
         const filter = parseListCatalogModelsArgs(raw);
         const result = await listCatalogModels(client);
-        return text(JSON.stringify(filterCatalogModelsResult(result, filter)));
+        return text(JSON.stringify(augmentModelsPricing(filterCatalogModelsResult(result, filter))));
       }
       case "get_generation": {
         const input = parseObjectArgs(raw, ["id"], "get_generation");
         const id = assertUuid(input.id, "generation attempt UUID");
-        return text(JSON.stringify(await getGeneration(client, id)));
+        return text(JSON.stringify(augmentGenerationPayload(await getGeneration(client, id))));
       }
       case "list_recent_requests": {
         const input = parseObjectArgs(
@@ -93,13 +120,15 @@ export async function callTool(
         );
         return text(
           JSON.stringify(
-            await listGenerations(client, {
-              limit: input.limit === undefined ? undefined : Number(input.limit),
-              after: optionalString(input.after, "after"),
-              model: optionalString(input.model, "model"),
-              status: optionalString(input.status, "status"),
-              operation_id: optionalString(input.operation_id, "operation_id"),
-            }),
+            augmentGenerationPayload(
+              await listGenerations(client, {
+                limit: input.limit === undefined ? undefined : Number(input.limit),
+                after: optionalString(input.after, "after"),
+                model: optionalString(input.model, "model"),
+                status: optionalString(input.status, "status"),
+                operation_id: optionalString(input.operation_id, "operation_id"),
+              }),
+            ),
           ),
         );
       }
@@ -491,53 +520,303 @@ function filterCatalogModelsResult(
   return { ...record, data: filtered };
 }
 
-const CHAT_BODY_KEYS = [
-  "model",
-  "messages",
-  "temperature",
-  "top_p",
-  "max_tokens",
-  "max_completion_tokens",
-  "stop",
-  "presence_penalty",
-  "frequency_penalty",
-  "seed",
-  "user",
-  "response_format",
-  "reasoning",
-  "reasoning_effort",
-  "include_reasoning",
-  "modalities",
-  "image_config",
-  "tools",
-  "tool_choice",
-  "parallel_tool_calls",
-] as const;
+const CHAT_OPTION_KEYS = new Set(["log_payloads", "evaluation", "routing_context", "task_id"]);
 
-const CHAT_OPTION_KEYS = ["log_payloads", "evaluation", "routing_context", "task_id"] as const;
+function normalizeGuideOrigin(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("origin must be a valid http(s) URL");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("origin must use http or https");
+  }
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    throw new Error("origin must not contain credentials, query, or fragment");
+  }
+  const path = url.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+  return `${url.origin}${path}`;
+}
+
+function firstString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return null;
+}
+
+async function handleInspectKey(client: GatewayClient): Promise<unknown> {
+  const [rawKey, creditsOutcome, modelsOutcome, profilesOutcome] = await Promise.all([
+    inspectKey(client),
+    getCredits(client).catch(() => null),
+    listModels(client).catch(() => null),
+    listProfilesPayload(client).catch(() => null),
+  ]);
+
+  const rawRecord =
+    rawKey !== null && typeof rawKey === "object" && !Array.isArray(rawKey)
+      ? (rawKey as Record<string, unknown>)
+      : null;
+  const rawKeyData =
+    rawRecord && rawRecord.data !== undefined && rawRecord.data !== null && typeof rawRecord.data === "object"
+      ? (rawRecord.data as Record<string, unknown>)
+      : rawRecord;
+  const augmentedKeyData = augmentKeySpendingLimits(rawKeyData) as Record<string, unknown> | null;
+
+  let formattedCredits: Array<Record<string, unknown>> | null = null;
+  if (
+    creditsOutcome !== null &&
+    typeof creditsOutcome === "object" &&
+    !Array.isArray(creditsOutcome) &&
+    Array.isArray((creditsOutcome as { data?: unknown }).data)
+  ) {
+    const formatted = formatCreditsPayload(creditsOutcome) as { data: unknown[] };
+    const accounts = formatted.data.filter(
+      (item): item is Record<string, unknown> =>
+        item !== null &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        typeof (item as { currency?: unknown }).currency === "string",
+    );
+    if (accounts.length > 0 || formatted.data.length === 0) {
+      formattedCredits = accounts;
+    }
+  }
+
+  let callableModelCount: number | null = null;
+  if (
+    modelsOutcome !== null &&
+    typeof modelsOutcome === "object" &&
+    !Array.isArray(modelsOutcome) &&
+    Array.isArray((modelsOutcome as { data?: unknown }).data)
+  ) {
+    const models = (modelsOutcome as { data: unknown[] }).data;
+    callableModelCount = models.filter(
+      (item) =>
+        item !== null &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        (item as { callable?: unknown }).callable !== false,
+    ).length;
+  }
+
+  const primaryCredit = formattedCredits?.[0] ?? null;
+  const firstSpendingLimit =
+    augmentedKeyData && Array.isArray(augmentedKeyData.spending_limits)
+      ? (augmentedKeyData.spending_limits[0] as Record<string, unknown> | undefined)
+      : undefined;
+
+  const summary = {
+    active_profile: profilesOutcome?.active_profile ?? null,
+    profile_source: profilesOutcome?.active_source ?? null,
+    project_profile_file: profilesOutcome?.project_profile_file ?? null,
+    base_url: client.baseURL,
+    key_label: firstString(augmentedKeyData?.label, augmentedKeyData?.name),
+    workspace: firstString(
+      augmentedKeyData?.workspace,
+      augmentedKeyData?.workspace_slug,
+      augmentedKeyData?.project_slug,
+      augmentedKeyData?.project_id,
+    ),
+    organization: firstString(
+      augmentedKeyData?.organization,
+      augmentedKeyData?.organization_slug,
+      augmentedKeyData?.organization_id,
+    ),
+    currency: firstString(primaryCredit?.currency, firstSpendingLimit?.currency),
+    balance: firstString(primaryCredit?.available_balance),
+    callable_model_count: callableModelCount,
+  };
+
+  if (rawRecord && rawRecord.data !== undefined) {
+    return {
+      ...rawRecord,
+      data: augmentedKeyData,
+      credits: formattedCredits,
+      summary,
+    };
+  }
+  return {
+    data: augmentedKeyData,
+    credits: formattedCredits,
+    summary,
+  };
+}
+
+async function handleConnectGuide(client: GatewayClient, raw: unknown): Promise<unknown> {
+  const input = parseObjectArgs(raw, ["origin", "profile"], "connect_guide");
+  const requestedOrigin = optionalString(input.origin, "origin");
+  const requestedProfile =
+    input.profile === undefined ? undefined : assertProfileName(input.profile);
+
+  const profiles = await listProfilesPayload(client).catch(() => null);
+  const defaultOrigin = HOSTED_BASE_URL.replace(/\/v1$/, "");
+  const fallbackClientOrigin =
+    client.baseURL && client.baseURL !== "not-connected"
+      ? client.baseURL.replace(/\/v1\/?$/, "")
+      : defaultOrigin;
+  const targetOrigin = requestedOrigin
+    ? normalizeGuideOrigin(requestedOrigin)
+    : (profiles?.active_origin ?? fallbackClientOrigin ?? defaultOrigin);
+
+  const profileNameForCmd = requestedProfile ?? profiles?.active_profile ?? undefined;
+  const profileFlag = profileNameForCmd ? ` --profile ${profileNameForCmd}` : "";
+  const originFlag = targetOrigin !== defaultOrigin ? ` --origin ${targetOrigin}` : "";
+
+  let authenticated = false;
+  let authError: string | null = client.authError ?? null;
+  let keyLabel: string | null = null;
+  let workspace: string | null = null;
+  let organization: string | null = null;
+  let invocationAllowed: boolean | null = null;
+  let invocationProtocols: string[] | null = null;
+
+  const hasCredential =
+    !client.authError && Boolean(client.apiKey && client.apiKey.trim() !== "" && client.apiKey !== "not-connected");
+
+  if (hasCredential) {
+    try {
+      const keyResult = await inspectKey(client);
+      const data =
+        keyResult !== null && typeof keyResult === "object" && "data" in keyResult
+          ? ((keyResult as { data?: unknown }).data as Record<string, unknown> | null)
+          : (keyResult as Record<string, unknown> | null);
+      authenticated = true;
+      authError = null;
+      keyLabel = firstString(data?.label, data?.name);
+      workspace = firstString(
+        data?.workspace,
+        data?.workspace_slug,
+        data?.project_slug,
+        data?.project_id,
+      );
+      organization = firstString(
+        data?.organization,
+        data?.organization_slug,
+        data?.organization_id,
+      );
+      invocationAllowed =
+        typeof data?.invocation_allowed === "boolean" ? data.invocation_allowed : null;
+      invocationProtocols = Array.isArray(data?.invocation_protocols)
+        ? data.invocation_protocols.filter((v): v is string => typeof v === "string")
+        : null;
+    } catch (error) {
+      authenticated = false;
+      authError =
+        error instanceof GatewayError
+          ? error.formatForTool()
+          : error instanceof Error
+            ? error.message
+            : "Could not verify the active Niu credential.";
+    }
+  } else if (!authError) {
+    authError =
+      "Not authenticated. No Niu API key or saved connection profile is active for this directory.";
+  }
+
+  const activeToolsets =
+    client.toolsets && client.toolsets.length > 0 ? [...client.toolsets] : [...DEFAULT_TOOLSETS];
+
+  return {
+    authenticated,
+    auth_error: authError,
+    active_profile: profiles?.active_profile ?? null,
+    active_source: profiles?.active_source ?? (authenticated ? "env_api_key" : "unauthenticated"),
+    project_profile_file: profiles?.project_profile_file ?? null,
+    env_profile_override: profiles?.env_profile_override ?? null,
+    mode: profiles?.mode ?? "static_api_key",
+    origin: targetOrigin,
+    base_url: profiles?.active_base_url ?? `${targetOrigin}/v1`,
+    key_label: keyLabel,
+    workspace,
+    organization,
+    invocation_allowed: invocationAllowed,
+    invocation_protocols: invocationProtocols,
+    saved_profiles: profiles?.profiles ?? [],
+    commands: {
+      login: `npx @niu-io/agent-connect login${originFlag}${profileFlag}`,
+      login_installed: `niu-login${originFlag}${profileFlag}`,
+      login_project_local: `npx @niu-io/agent-connect login --local${originFlag}${profileFlag}`,
+      login_project_local_installed: `niu-login --local${originFlag}${profileFlag}`,
+      pin_existing_profile_locally: `npx @niu-io/agent-connect profile use ${profileNameForCmd ?? "<profile>"} --local`,
+      list_profiles: "npx @niu-io/agent-connect profile list",
+    },
+    browser_connect: {
+      url: `${targetOrigin}/connect`,
+      guidance: `Run the login command in a terminal to start Niu's browser device-authorization flow at ${targetOrigin}/connect and approve a dedicated, spending-capped workspace API key for this agent. Pass --local to isolate credentials per repository: it writes only the profile name to .niu-profile while storing the secret token privately (0600) in ~/.config/niu/profiles/.`,
+    },
+    toolsets: {
+      active: activeToolsets,
+      available_groups: [...ALL_TOOLSET_GROUPS, "all"],
+      enable_all_hint:
+        "Set NIU_MCP_TOOLSETS=all (or start niu-mcp with --toolsets=all) to expose video, media, evaluations, events, pools, and native protocol tools in tools/list.",
+    },
+  };
+}
+
+function mergeExtraBody(
+  target: Record<string, unknown>,
+  extraBody: unknown,
+  toolName: string,
+  reservedKeys: ReadonlySet<string>,
+): void {
+  if (extraBody === undefined) return;
+  if (extraBody === null || typeof extraBody !== "object" || Array.isArray(extraBody)) {
+    throw new Error(`${toolName} extra_body must be a plain object`);
+  }
+  for (const [key, value] of Object.entries(extraBody as Record<string, unknown>)) {
+    if (PROTO_KEYS.has(key)) {
+      throw new Error(`${toolName} extra_body cannot set ${key}`);
+    }
+    if (key === "stream" && value === true) {
+      throw new Error(`${toolName} does not support stream=true over MCP`);
+    }
+    if (reservedKeys.has(key) || CHAT_OPTION_KEYS.has(key) || key === "extra_body" || key === "stream") {
+      throw new Error(`${toolName} extra_body cannot override ${key}`);
+    }
+    target[key] = value;
+  }
+}
 
 function parseChatArgs(
   raw: unknown,
   toolName: string,
 ): { body: Record<string, unknown>; options: GatewayRequestOptions } {
-  enforceMaxArguments(raw, toolName);
+  enforceMaxArguments(raw, toolName, MAX_MULTIMODAL_ARGUMENTS);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${toolName} requires model and messages`);
   }
-  const input = rejectUnknownKeys(
-    raw,
-    [...CHAT_BODY_KEYS, ...CHAT_OPTION_KEYS],
-    toolName,
-  );
+  const input = raw as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (PROTO_KEYS.has(key)) {
+      throw new Error(`${toolName} does not accept ${key}`);
+    }
+  }
+  if (input.stream === true) {
+    throw new Error(`${toolName} does not support stream=true over MCP`);
+  }
   const model = assertModelName(input.model, "model");
   if (!Array.isArray(input.messages) || input.messages.length === 0) {
     throw new Error("messages are required");
   }
-  const body: Record<string, unknown> = { model, messages: input.messages };
-  for (const key of CHAT_BODY_KEYS) {
-    if (key === "model" || key === "messages") continue;
-    if (input[key] !== undefined) {
-      body[key] = input[key];
+  const body: Record<string, unknown> = {};
+  mergeExtraBody(body, input.extra_body, toolName, new Set(["model", "messages"]));
+  body.model = model;
+  body.messages = input.messages;
+  for (const [key, value] of Object.entries(input)) {
+    if (
+      key === "model" ||
+      key === "messages" ||
+      key === "extra_body" ||
+      key === "stream" ||
+      CHAT_OPTION_KEYS.has(key) ||
+      PROTO_KEYS.has(key)
+    ) {
+      continue;
+    }
+    if (value !== undefined) {
+      body[key] = value;
     }
   }
   const options: GatewayRequestOptions = {
@@ -550,29 +829,22 @@ function parseChatArgs(
 }
 
 async function runCompareModels(client: GatewayClient, raw: unknown): Promise<unknown> {
-  enforceMaxArguments(raw, "compare_models");
+  enforceMaxArguments(raw, "compare_models", MAX_MULTIMODAL_ARGUMENTS);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("compare_models requires models and messages");
   }
-  const input = rejectUnknownKeys(
-    raw,
-    [
-      "models",
-      "messages",
-      "temperature",
-      "top_p",
-      "max_tokens",
-      "max_completion_tokens",
-      "response_format",
-      "reasoning",
-      "reasoning_effort",
-      "log_payloads",
-      "evaluation",
-      "routing_context",
-      "task_id",
-    ],
-    "compare_models",
-  );
+  const input = raw as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (PROTO_KEYS.has(key)) {
+      throw new Error(`compare_models does not accept ${key}`);
+    }
+  }
+  if (input.stream === true) {
+    throw new Error("compare_models does not support stream=true over MCP");
+  }
+  if (input.model !== undefined) {
+    throw new Error("compare_models uses models (array) instead of model");
+  }
   if (!Array.isArray(input.models) || input.models.length === 0 || input.models.length > 5) {
     throw new Error("models must be an array of 1 to 5 model IDs");
   }
@@ -581,16 +853,27 @@ async function runCompareModels(client: GatewayClient, raw: unknown): Promise<un
     throw new Error("messages are required");
   }
   const sharedFields: Record<string, unknown> = {};
-  for (const key of [
-    "temperature",
-    "top_p",
-    "max_tokens",
-    "max_completion_tokens",
-    "response_format",
-    "reasoning",
-    "reasoning_effort",
-  ] as const) {
-    if (input[key] !== undefined) sharedFields[key] = input[key];
+  mergeExtraBody(
+    sharedFields,
+    input.extra_body,
+    "compare_models",
+    new Set(["model", "models", "messages"]),
+  );
+  for (const [key, value] of Object.entries(input)) {
+    if (
+      key === "models" ||
+      key === "model" ||
+      key === "messages" ||
+      key === "extra_body" ||
+      key === "stream" ||
+      CHAT_OPTION_KEYS.has(key) ||
+      PROTO_KEYS.has(key)
+    ) {
+      continue;
+    }
+    if (value !== undefined) {
+      sharedFields[key] = value;
+    }
   }
   const options: GatewayRequestOptions = {
     logPayloads: optionalBoolean(input.log_payloads, "log_payloads"),
@@ -693,6 +976,7 @@ function parseResponsesArgs(
       "task_id",
     ],
     "create_response",
+    MAX_MULTIMODAL_ARGUMENTS,
   );
   const model = assertModelName(input.model, "model");
   let responsesInput: string | unknown[];
@@ -802,6 +1086,7 @@ function parseMessagesArgs(
       "task_id",
     ],
     "create_message",
+    MAX_MULTIMODAL_ARGUMENTS,
   );
   const model = assertModelName(input.model, "model");
   if (typeof input.max_tokens !== "number" || !Number.isInteger(input.max_tokens) || input.max_tokens < 1) {
@@ -869,6 +1154,7 @@ function parseGenerateContentArgs(raw: unknown): {
       "task_id",
     ],
     "generate_content",
+    MAX_MULTIMODAL_ARGUMENTS,
   );
   const model = assertModelName(input.model, "model");
   if (!Array.isArray(input.contents) || input.contents.length === 0) {
@@ -1827,6 +2113,33 @@ const ROUTING_CONTEXT_SCHEMA = {
 } as const;
 
 export const toolDefinitions = [
+  {
+    name: "connect_guide",
+    title: "Niu connection & onboarding guide",
+    description:
+      "Inspect the current Niu authentication and profile state (works even when unauthenticated) and get exact runnable CLI commands (`npx @niu-io/agent-connect login` / `niu-login`), project-local `.niu-profile` isolation (`--local`), and browser `/connect` guidance for granting a dedicated spending-capped workspace API key.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        origin: {
+          type: "string",
+          description: "Optional target Niu gateway origin URL (defaults to active profile origin or https://niu.io).",
+        },
+        profile: {
+          type: "string",
+          pattern: "^[a-z0-9][a-z0-9._-]{0,39}$",
+          description: "Optional profile name to include in the generated login commands.",
+        },
+      },
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
   ...profileToolDefinitions,
   ...evaluationToolDefinitions,
   ...eventToolDefinitions,
@@ -1834,13 +2147,25 @@ export const toolDefinitions = [
   {
     name: "inspect_key",
     description:
-      "Inspect the current workspace API key: label, allowed_models, invocation_allowed (false blocks model calls independently of discovery and management), invocation_protocols (the exact approved model interfaces; an omitted or narrower list denies other interfaces), management_capabilities (explicit resource grants, not installation authority), expires_at_ms (Unix milliseconds; null means no automatic expiration), spending_limits (with remaining_nanos), rate_limits (requests_per_minute, tokens_per_minute, max_concurrent_requests, active_requests), 60-second usage_window, and allowed_cidrs. Never exposes the secret token or Provider procurement costs.",
+      "Inspect the current workspace API key along with active profile context, credit balance summary (best-effort /v1/credits), callable model count (best-effort /v1/models), label, allowed_models, invocation_allowed, invocation_protocols, management_capabilities, expires_at_ms, spending_limits (human-readable decimals + exact *_nanos), rate_limits, 60-second usage_window, and allowed_cidrs. Never exposes secret tokens or Provider procurement costs.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_credits",
+    description:
+      "Read customer-facing prepaid credit balances, holds, and credit limits per currency (GET /v1/credits) for the authenticated API key's organization, returning human-readable decimal strings (available_balance, ledger_balance, reserved_balance, credit_limit) alongside exact *_nanos fields.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
   {
     name: "list_models",
     description:
-      "List the models available to this workspace API key, including customer prices when Niu publishes them. Prices are customer charges. Provider cost and platform margin are not available. Model ownership identifies the Niu route, not upstream model authorship.",
+      "List the models available to this workspace API key, including customer prices when Niu publishes them (augmented with human-readable prompt_per_million / completion_per_million decimals alongside exact nanounits). Prices are customer charges; Provider cost and platform margin are not available.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1859,7 +2184,7 @@ export const toolDefinitions = [
   {
     name: "list_catalog_models",
     description:
-      "List public Niu catalog models along with customer metadata, standard customer pricing when applicable, and supported protocol capabilities (chat_completions, streaming, embeddings, messages, messages_streaming, generate_content, generate_content_streaming, responses). The owned_by field identifies the Niu route owner, not the upstream model developer.",
+      "List public Niu catalog models along with customer metadata, standard customer pricing (with human-readable prompt_per_million / completion_per_million decimals alongside nanounits), and supported protocol capabilities. The owned_by field identifies the Niu route owner, not the upstream model developer.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1889,7 +2214,7 @@ export const toolDefinitions = [
   {
     name: "get_generation",
     description:
-      "Retrieve token breakdown (prompt, completion, cached input, cache write, reasoning), phase latency timings, guardrail outcome, and customer charge for a generation attempt UUID (returned as attempt_id on inference calls).",
+      "Retrieve token breakdown (prompt, completion, cached input, cache write, reasoning), phase latency timings, guardrail outcome, and customer charge (including human-readable amount and display label alongside exact amount_nanos) for a generation attempt UUID.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1905,7 +2230,7 @@ export const toolDefinitions = [
   {
     name: "list_recent_requests",
     description:
-      "List recent generation attempts in the authenticated API key's workspace, with token usage, latency timings, execution status, failure diagnostics, and customer-facing charges. Filter by model, execution status, or operation_id to inspect retry chains.",
+      "List recent generation attempts in the authenticated API key's workspace, with token usage, latency timings, execution status, failure diagnostics, and human-readable customer charges alongside exact nanounits. Filter by model, execution status, or operation_id to inspect retry chains.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1939,10 +2264,10 @@ export const toolDefinitions = [
   {
     name: "create_chat_completion",
     description:
-      "Send an OpenAI-compatible chat completion to Niu using a model id returned by list_models. The model is required and is sent unchanged. Supports sampling controls, structured JSON response_format, reasoning budget, function tools, payload retention opt-out (log_payloads), and task correlation (task_id). Returns choices, usage, and attempt_id.",
+      "Send an OpenAI/OpenRouter-compatible chat completion to Niu using a model id returned by list_models. The model is required and is sent unchanged. Passes through OpenAI and OpenRouter parameters (sampling, response_format, reasoning/reasoning_effort, provider, transforms, metadata, logprobs, top_logprobs, n, modalities, plugins, tools, extra_body), plus Niu headers (log_payloads, evaluation, routing_context, task_id). Supports up to 20 MiB multimodal payloads.",
     inputSchema: {
       type: "object",
-      additionalProperties: false,
+      additionalProperties: true,
       required: ["model", "messages"],
       properties: {
         model: { type: "string", minLength: 1 },
@@ -1955,6 +2280,9 @@ export const toolDefinitions = [
         top_p: { type: "number" },
         max_tokens: { type: "integer", minimum: 1 },
         max_completion_tokens: { type: "integer", minimum: 1 },
+        n: { type: "integer", minimum: 1 },
+        logprobs: { type: "boolean" },
+        top_logprobs: { type: "integer", minimum: 0 },
         stop: {
           oneOf: [
             { type: "string" },
@@ -1976,7 +2304,7 @@ export const toolDefinitions = [
         },
         reasoning_effort: {
           type: "string",
-          enum: ["none", "minimal", "low", "medium", "high", "xhigh"],
+          description: "Reasoning effort level (e.g. 'none', 'minimal', 'low', 'medium', 'high', 'xhigh').",
         },
         include_reasoning: {
           type: "boolean",
@@ -1985,8 +2313,7 @@ export const toolDefinitions = [
         modalities: {
           type: "array",
           minItems: 1,
-          maxItems: 2,
-          items: { type: "string", enum: ["text", "image"] },
+          items: { type: "string" },
           description:
             "Requested output modalities, e.g. ['image', 'text'] on image-capable models.",
         },
@@ -1994,6 +2321,28 @@ export const toolDefinitions = [
           type: "object",
           description:
             "Optional OpenRouter-compatible image sizing hints: {aspect_ratio?: string, image_size?: string}.",
+        },
+        provider: {
+          type: "object",
+          description: "Optional OpenRouter-compatible provider routing preferences.",
+        },
+        transforms: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional OpenRouter-compatible prompt transforms.",
+        },
+        metadata: {
+          type: "object",
+          description: "Optional request metadata object.",
+        },
+        plugins: {
+          type: "array",
+          items: { type: "object" },
+          description: "Optional OpenRouter-compatible plugin specifications.",
+        },
+        extra_body: {
+          type: "object",
+          description: "Optional extra provider/OpenRouter body fields merged into the outgoing JSON request.",
         },
         tools: {
           type: "array",
@@ -2020,10 +2369,10 @@ export const toolDefinitions = [
   {
     name: "compare_models",
     description:
-      "Send the same chat messages concurrently to 1-5 explicit Niu models and return each model's completion, latency (duration_ms), usage, and attempt_id side-by-side. Every model is required to be explicitly listed; the server never chooses or substitutes a model.",
+      "Send the same chat messages concurrently to 1-5 explicit Niu models and return each model's completion, latency (duration_ms), usage, and attempt_id side-by-side. Every model is required to be explicitly listed; the server never chooses or substitutes a model. Passes through OpenAI/OpenRouter parameters and supports up to 20 MiB multimodal payloads.",
     inputSchema: {
       type: "object",
-      additionalProperties: false,
+      additionalProperties: true,
       required: ["models", "messages"],
       properties: {
         models: {
@@ -2044,7 +2393,8 @@ export const toolDefinitions = [
         max_completion_tokens: { type: "integer", minimum: 1 },
         response_format: { type: "object" },
         reasoning: { type: "object" },
-        reasoning_effort: { type: "string", enum: ["low", "medium", "high"] },
+        reasoning_effort: { type: "string" },
+        extra_body: { type: "object" },
         log_payloads: { type: "boolean" },
         evaluation: { type: "string", description: "Opt-in evaluation-slug@revision/sample binding. Requires evaluations:read and an exact protocol-bound input hash. Inference remains charged; discover existing attempts after an uncertain response." },
         routing_context: ROUTING_CONTEXT_SCHEMA,
@@ -2621,3 +2971,80 @@ export const toolDefinitions = [
     },
   },
 ] as const;
+
+export type ToolDefinition = (typeof toolDefinitions)[number];
+
+const TOOL_TOOLSETS: Readonly<Record<string, readonly ToolsetGroup[]>> = {
+  connect_guide: ["core"],
+  list_profiles: ["core"],
+  switch_profile: ["core"],
+  inspect_key: ["core"],
+  get_credits: ["core"],
+  list_models: ["core"],
+  list_catalog_models: ["core"],
+  create_chat_completion: ["core"],
+  compare_models: ["core"],
+  list_recent_requests: ["core"],
+  get_generation: ["core"],
+  list_pools: ["core", "pools"],
+  get_pool: ["core", "pools"],
+  set_pool: ["core", "pools"],
+  preview_pool: ["pools"],
+  get_pool_history: ["pools"],
+  get_pool_selections: ["pools"],
+  create_response: ["native_protocols"],
+  create_message: ["native_protocols"],
+  generate_content: ["native_protocols"],
+  create_embeddings: ["native_protocols"],
+  create_image: ["native_protocols", "media"],
+  list_video_models: ["video"],
+  estimate_video: ["video"],
+  create_video_job: ["video"],
+  list_video_jobs: ["video"],
+  get_video_job: ["video"],
+  refresh_video_job: ["video"],
+  wait_for_video_job: ["video"],
+  get_video_job_billing: ["video"],
+  get_video_job_diagnostics: ["video"],
+  get_video_job_results: ["video"],
+  download_video_result: ["video"],
+  delete_video_results: ["video"],
+  list_media_capabilities: ["media"],
+  media_asset_groups: ["media"],
+  media_assets: ["media"],
+  media_asset_operations: ["media"],
+  media_verification_sessions: ["media"],
+  media_image_ingestions: ["media"],
+  list_evaluations: ["evaluations"],
+  get_evaluation: ["evaluations"],
+  set_evaluation: ["evaluations"],
+  fingerprint_evaluation_request: ["evaluations"],
+  list_evaluation_attempts: ["evaluations"],
+  list_evaluation_runs: ["evaluations"],
+  record_evaluation_run: ["evaluations"],
+  get_evaluation_run: ["evaluations"],
+  compare_evaluation_runs: ["evaluations"],
+  list_event_subscriptions: ["events"],
+  get_event_subscription: ["events"],
+  set_event_subscription: ["events"],
+  get_workspace_incident: ["events"],
+  list_workspace_events: ["events"],
+  get_event_subscription_history: ["events"],
+  get_event_deliveries: ["events"],
+  test_event_subscription: ["events"],
+};
+
+export function getToolDefinitions(
+  toolsets?: readonly ToolsetGroup[],
+): readonly ToolDefinition[] {
+  const active = new Set<ToolsetGroup>(
+    toolsets && toolsets.length > 0 ? toolsets : DEFAULT_TOOLSETS,
+  );
+  return toolDefinitions.filter((tool) => {
+    const groups = TOOL_TOOLSETS[tool.name];
+    if (!groups) return active.has("core");
+    return groups.some((group) => active.has(group));
+  });
+}
+
+export const coreToolDefinitions: readonly ToolDefinition[] = getToolDefinitions(DEFAULT_TOOLSETS);

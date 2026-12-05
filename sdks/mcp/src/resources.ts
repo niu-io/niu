@@ -1,5 +1,11 @@
 import {
+  augmentGenerationPayload,
+  augmentModelsPricing,
+  formatCreditsPayload,
+} from "./formatting.js";
+import {
   assertUuid,
+  getCredits,
   getGeneration,
   getPublicBranding,
   getVideoJob,
@@ -27,6 +33,13 @@ export const resourceDefinitions = [
     name: "Workspace API Key & Limits",
     description:
       "Current workspace API key label, model grants, spending limits, rate/token/concurrency limits, 60-second usage window, and IP policy.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "niu://credits",
+    name: "Organization Credit Balances",
+    description:
+      "Customer-facing prepaid balances, holds, and credit limits per currency (human-readable decimal strings alongside exact *_nanos fields).",
     mimeType: "application/json",
   },
   {
@@ -92,11 +105,14 @@ export async function readResource(
   if (uri === "niu://key") {
     return jsonResource(uri, await inspectKey(client));
   }
+  if (uri === "niu://credits") {
+    return jsonResource(uri, formatCreditsPayload(await getCredits(client)));
+  }
   if (uri === "niu://models") {
-    return jsonResource(uri, await listModels(client));
+    return jsonResource(uri, augmentModelsPricing(await listModels(client)));
   }
   if (uri === "niu://catalog/models") {
-    return jsonResource(uri, await listCatalogModels(client));
+    return jsonResource(uri, augmentModelsPricing(await listCatalogModels(client)));
   }
   if (uri === "niu://video/models") {
     return jsonResource(uri, await listVideoModels(client));
@@ -109,7 +125,7 @@ export async function readResource(
   }
   if (uri.startsWith("niu://generations/")) {
     const id = assertUuid(uri.slice("niu://generations/".length), "generation attempt UUID");
-    return jsonResource(uri, await getGeneration(client, id));
+    return jsonResource(uri, augmentGenerationPayload(await getGeneration(client, id)));
   }
   if (uri.startsWith("niu://video/jobs/")) {
     const id = assertUuid(uri.slice("niu://video/jobs/".length), "video job UUID");
