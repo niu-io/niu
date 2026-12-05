@@ -1,93 +1,79 @@
-# Product focus: The Model Platform for Agents
+# Product Focus: The Model Platform for Agents
 
-Status: agreed product direction, updated 2026-10-31. The [agent-oriented principles](agent-oriented-principles.md) are the normative basis for subsequent product, integration, documentation and marketing refactoring. They supersede the October 30 Token Platform positioning and human-first onboarding assumptions. Implementation and release qualification remain separate; the [release matrix](../releases/first-release.md) still governs readiness.
+Status: active product charter, reconciled 2026-12-05 with [agent-oriented-principles.md](agent-oriented-principles.md) and [`AGENTS.md`](../../AGENTS.md). Implementation readiness and release promotion remain governed by the live release gate below and the [release matrix](../releases/first-release.md).
 
-## Audience and promise
+## Product North Star
+
+> **Simple on the surface, structurally sound and powerful underneath, built Agent-first: connect once via `/connect` and hand workspace configuration, model selection, routing, and usage over to your coding agent; humans only approve boundaries and spot-check status (via the agent or in the dashboard).**
+
+## Positioning and Promise
 
 **The Model Platform for Agents**
 
-Discover and evaluate models, configure routing, and manage performance and cost—all through your agent.
+Discover and compare models, configure routing, and manage performance and cost—all through your coding agent.
 
-Coding agents already aim to complete user tasks while improving value within the user's constraints. Niu provides the information and authorized management capabilities needed to pursue that objective. The agent owns task completion, model choices and quality/cost tradeoffs. Niu owns trustworthy resource information, configured policy execution, scoped controls and verifiable results; it does not guarantee optimal price/performance or task success.
+Coding agents already aim to complete user tasks while balancing quality, latency, reliability, and cost within the user's constraints. Niu supplies trustworthy model and pricing truth, faithful multi-protocol transport, authorized management controls, and verifiable billing/usage evidence. The agent owns task completion and quality/cost decisions; Niu never promises optimal value or task success, and never silently rewrites prompts or substitutes models.
 
-Model invocation is one part of model resource management. The target workflow includes discovering capabilities and customer prices, comparing task samples, configuring routing policies, managing access and budgets, retrieving request evidence and subscribing to relevant events. Each capability must have explicit authority, observable results and recovery behavior. This is a product direction, not a claim that all operations are exposed by the current MCP server.
+Dashboard surfaces prioritize clarity, boundary approval, and fast spot-checking—not manual form sprawl. Humans set goals and authority, approve `/connect` and spending/access boundaries, and spot-check status either through their agent or in the dashboard.
 
-MCP provides shared tools and resources. Native plugins or supported extensions for different coding agents should package connection setup, capability discovery, host-specific integration and review handoffs around the same contracts. They must not embed a universal optimization policy or silently reroute the coding agent's own inference. Native plugin availability and event delivery require their own verification.
+## Five Product Design Iron Laws
 
-People set goals and boundaries, grant authority and review consequential changes. They should need only a short orientation and an agent-led onboarding guide. Remaining documentation primarily serves coding agents, while model trials, saved results, request Logs and performance/cost tracking let people explore directly. See the [documentation contract](../development/agent-documentation.md).
+1. **Gateway Pass-Through Charter**: Niu is faithful transport plus accounting, never a content referee. No closed parameter/model/feature allowlists, no confiscation of paid upstream responses (`502`/`403` after dispatch), default-allow modern chat/reasoning/tool/structured-output capabilities, `>= 20 MiB` multimodal transport, and faithful upstream error passthrough.
+2. **Lightweight Hold + Post-Settlement Accounting**: Reserve estimated prompt tokens plus a bounded default output hold (never worst-case full context window). Release holds immediately on deterministic non-executing failures across all providers, auto-release on cancel/timeout via bounded TTL, and settle small output overruns as negative balance/arrears rather than blocking ordinary requests.
+3. **Callable-Model Truth & Open Public Discovery**: `callable: true` requires end-to-end readiness (active credential, enabled route, published pricing, and live smoke verification). Commercial `/catalog/v1/models` and `/models` are publicly browsable without login, exposing capabilities, context/output limits, and human-readable retail pricing.
+4. **Agent-First Ergonomics & Tier 1 / Tier 2 Scope Freeze**: Concentrate engineering on Tier 1 core reliability, gateway compatibility, billing honesty, and agent onboarding. Freeze Tier 2 against feature expansion and keep Tier 2 tools behind opt-in MCP toolset flags.
+5. **4-Client Real E2E Release Gate**: Live end-to-end verification with **Decken**, **Supen**, **unmodified Claude Code**, and **unmodified Codex CLI** is mandatory for promoting `release/*` to `main`. Empty-workspace static screenshots or unit tests alone never constitute release acceptance.
 
-Niu remains independently self-hostable. Preserve customer/Provider/platform authorization and commercial data boundaries. Customer prices and charges never expose procurement costs or platform margins. Missing measurements remain unknown, and published price comparisons require workload-specific evidence. General task orchestration, external tool execution and unrelated agent telemetry remain outside Niu.
+## Scope Tiers: Tier 1 Priority vs. Tier 2 Freeze
 
-The detailed sections below retain existing ownership and implementation constraints; they are not a new task priority order or a declaration of end-to-end agent capability. Refactoring must apply the principles above while preserving data and contracts. Navigation uses **Docs**; the product wordmark remains **Niu**, with approved Maple Mono SemiBold 600 lettering.
-
-## Product navigation and access
-
-Use one administrator-managed **Suppliers** section at `/admin/suppliers`, including OpenRouter setup. Preserve separate Supplier-member business routes and redirect legacy management URLs. Do not introduce separate Providers, Connections or Upstream Provider destinations. Technical provider and vendor contracts can remain internal compatibility names. **Models** is a global catalog at `/models`; workspaces own application API keys and their associated access and reporting, rather than the model catalog.
-
-A Supplier can supply models through one API key or multiple API keys. Each key has its own endpoint, adapter, enabled state and model mappings; a key can serve one or several models. Supplier identity, offers and settlements remain attached to the business rather than being duplicated for each credential. OpenRouter is one demo Supplier, not a required backend or a special Supplier type. Adding or rotating a key must preserve the other keys and their model mappings.
-
-Authentication is shared infrastructure. Protected routes restore and validate a session before rendering customer or Supplier content, redirect signed-out users to Login, preserve the requested destination and handle revocation and sign-out. Backend authorization enforces workspace and Supplier isolation independently of navigation. Ordinary user workflows must not depend on understanding installation-token or operator implementation terms.
-
-Workspace Guardrails are part of the current release scope, with the full staged requirements in F09 of the release matrix. They govern model/Provider eligibility and explicitly supported input/output inspection at Niu's API boundary. Mandatory child settings cannot weaken parent restrictions; required checks fail closed. Publish coverage, output buffering/window guarantees and detector data recipients. Preview, safe audit, revisioned activation/rollback and measured performance are acceptance requirements. External processing is opt-in: deployment authorizes the workspace, and an administrator reviews the recipient, region, retention, content scope and current configuration before consenting. Required matches or indeterminate checks stop before inference; unknown-cost services cannot silently become live checks. This does not authorize or govern tools executed outside Niu. Hard budget enforcement depends on the existing ledger, concurrent reservations and bounded liabilities; unsupported caps remain explicitly deferred.
-
-## Commercial model and Supplier qualification
-
-Owner-funded personal upstream-key use is separate from commercial model supply. The OpenRouter demo is intended for personal testing with the owner's saved API key, not resale, discounted supply or platform profit. Do not require invented resale evidence for this scenario, represent an upstream credential as an accepted supply agreement, or charge the user through a commercial Supplier offer merely to exercise the test connection. Personal-key routes need explicit ownership and access isolation and must remain separate from customer prepaid funds and commercial qualification. This does not waive qualification for actual hosted commercial supply.
-
-Hosted inference earns a margin between agreed Supplier rates and customer prices.
-
-Qualify each Supplier's right and ability to supply the advertised service, actual model and protocol behavior, data-handling terms, availability and agreed rates before publishing an offer. Keep commercial arrangements confidential; detailed procurement history is not a customer requirement. An enterprise subscription alone is not evidence of permission to resell access. Unverified access cannot be sold as qualified supply.
-
-Keep Supplier purchase prices, upstream expenses and platform margins within platform administration. Suppliers see their own agreed rates and settlements. Customer APIs, reports and exports expose customer charges only; missing customer prices must never fall back to procurement cost.
-
-Published comparisons identify the model, input/output/cache categories, currency, applicable conditions, baseline source and effective date. Claims against another service require current verified prices for the compared workload. Maintain a record of the offer and price revision used for billing. A discount is not evidence of equivalent service quality.
-
-## Customer payment model
-
-Niu uses prepaid account balance as the default customer payment model. Initial payment qualification targets Chinese company customers; this does not restrict the broader operator audience. Billing and Payments are separate sections in the global Settings dialog, alongside Account, Appearance and About. Workspace configuration belongs in each workspace’s Settings page; do not duplicate it in global Settings. Billing covers shared balances, transactions and low-balance warnings. Payments covers configured payment methods, top-ups and saved checkout recovery. About shows the published version and release date, license and useful product links; unversioned development builds must not invent release metadata. Use the Manus sidebar/content pattern and shared dialog radius; the avatar account menu opens this dialog. Keep the rail for product areas, including permission-gated Admin, rather than a separate personal Settings area. Keep direct Settings URLs and return to the originating product page on close. Company funds are shared across workspaces; workspaces retain usage attribution and spending/key limits, without separate billing configuration. Customers top up their billing account; verified funds increase its balance, and customer request charges deduct from it. Billing centers on balance, top-ups, consumption and low-balance warnings. Invoices or statements may document transactions but are not the mechanism that grants spending capacity. Credit cards are not a prerequisite. Initially support an EPay-compatible domestic gateway for Alipay/WeChat Pay and RMB top-ups (preferred candidate: 支付FM, using signed merchant channels), plus Stripe for eligible international merchants and payments. Show customer payment methods rather than gateway protocol names. Expose only configured, qualified merchant methods; country eligibility and settlement support depend on the actual merchant and gateway. Existing Zhifux support is a separate adapter until EPay compatibility is verified.
-
-The credit limit defaults to zero. An explicitly approved credit limit permits a negative balance down to that limit, supporting traditional credit terms through the same account ledger. Available spending capacity is balance plus approved credit limit, less outstanding reservations. Warn below a configurable balance threshold; stop new paid requests when available capacity is exhausted. Suspension affects paid inference, not sign-in, billing access or top-ups. Verified top-ups or an approved limit change restore access when capacity is positive. Existing request liabilities must still settle accurately; a settlement overrun is recorded rather than hidden or forgiven.
-
-## Product boundary
-
-| Responsibility | Niu | External applications and agent orchestration products |
+| Tier | Status | Scope |
 | --- | --- | --- |
-| Model resources | Discoverable model information, compatible inference APIs, authorized configuration, routing and access controls | Choose models and policies for task requirements within granted authority |
-| Consumption | Request/attempt usage, customer charges, timing, failures, available quota observations and their confidence | Decide what work is worth performing |
-| Execution | Model request transport, bounded request retries and explicit limits | Task planning, subagents, tools, environments and schedules |
-| Evaluation | Model comparison facilities, protocol/usage/performance evidence and explicit measurement limits | Judge task results and quality, latency, reliability and cost tradeoffs |
-| Events and correlation | Scoped resource events and delivery contracts as implemented; request references for reconciliation | Own response policies, host lifecycle, task meaning and outcomes |
+| **Tier 1** | **Active sole priority** | 4-protocol gateway (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini `v1beta`) + image generation; lightweight-hold billing, ledger, and spending limits; open public catalog (`/catalog/v1/models`, `/models`) with verified `callable: true` truth; `/connect` consent flow & lean default MCP server; core workspace, API key, Provider, and request Logs spot-check views. |
+| **Tier 2** | **Frozen (opt-in only)** | Video orchestration, Media Assets, Evaluations, Events, Auto Decider, Codex OAuth, and White-label theming. Preserve existing compatibility and security fixes only; no feature expansion; excluded from default MCP toolsets unless opted in via toolset flags. |
 
-External clients use the same public interfaces. Community builds require no private product. Preserve existing API and storage contracts unless a separate migration is approved; internal correlation identifiers are not customer-facing labels. Request retries must remain distinguishable from agent task retries.
+## Unified Credit-Governed Model (No Internal vs. Resale Split)
 
-## Activity, Logs, and request observability
+Every Niu deployment runs **one unified workflow**: `Providers -> Standard Pricing -> Customers/Organizations -> Workspaces -> Ledger/Billing`. Never split dashboard navigation, settings, billing, or Provider setup into separate `"Internal use"` and `"Resale"` modes:
 
-Activity summarizes model requests handled by Niu, including tokens and customer charges. Logs provide individual request diagnostics. Optional task/session metadata can correlate requests across a task within an authorized workspace; this is a view of requests recorded by Niu, not a complete agent execution.
+- **Self-use and internal postpaid teams** use **`unlimited_credit = true`** (`无限授信`), allowing continuous negative-balance arrears without requiring online payment-gateway setup while still honoring workspace and API key spending limits.
+- **External commercial customers** default to prepaid (**`unlimited_credit = false, credit_limit_nanos = 0`**) and may optionally receive an explicitly approved credit limit (`credit_limit_nanos > 0`).
+- **Non-spending configuration is never blocked**: Workspace setup (API keys, guardrails, limits, routing, billing reads, saved history) stays usable even before online checkout is configured; readiness checks gate only actual paid model invocation.
 
-Do not collect external LLM calls, agent tool logs, execution traces, or subscription usage imports. Full agent orchestration and observability belong to Supen. Existing stored observations are not automatically deleted when collection is removed.
+## Lightweight Hold + Post-Settlement Accounting
 
-## Explicit exclusions
+Prepaid accounts fund a shared organization balance across workspaces (credit cards are not a prerequisite; domestic EPay-compatible gateways and Stripe remain supported when configured and qualified). Workspace and API key spending limits apply uniformly across prepaid and `unlimited_credit` accounts.
 
-Niu does not own GitHub Issues, task execution, subagent creation, spare-time presets, acceptance reviews, task benchmarks or accepted-task efficiency. Existing historical code for these concepts is not a requirement to expand their product surface.
+- **Available capacity**: `balance + approved_credit_limit - outstanding_holds` (unbounded for `unlimited_credit = true` accounts, subject to workspace/key limits).
+- **Lightweight pre-dispatch hold**: Estimate prompt cost plus a bounded default output hold so ordinary requests against large-context models are never rejected by worst-case full-context holds.
+- **Immediate & bounded release**: Deterministically non-executing failures (4xx validation/auth/upstream rejections before execution across all providers) release holds immediately; cancelled or timed-out streams auto-release via bounded TTL.
+- **Post-settlement reconciliation**: Settle actual usage after completion. Small output overruns are recorded honestly as negative balance/arrears on the account ledger rather than hidden, forgiven silently, or used to cripple normal requests.
+- **Suspension scope**: Exhausted capacity stops new paid inference only—never sign-in, billing inspection, or top-ups.
 
-Subscription optimization, personal quota trading and pooling are outside this release. Prompt rewriting, context trimming and summarization are deferred. Coding-agent interception/rerouting requires separate compatibility and billing qualification . Do not silently substitute models, reasoning settings or paid billing sources under a cost-saving claim.
+## Product Navigation, Providers, and Public Catalog
 
-## Evidence of product value
+- **Providers (`/admin/providers`)**: Platform administrators manage upstream model supply under **Providers** (never `"Suppliers"` in product UI; legacy `supplier` identifiers stay internal/compatibility only). Provider detail exposes strictly two tabs—**Configuration** (`配置`: profile, default integration, API keys, model access/discount defaulting to All models at `100%`) and **Analytics** (`统计`: usage, payables, settlements)—with zero Provider member UI.
+- **Open Public Catalog (`/models`, `/catalog/v1/models`)**: Unauthenticated visitors browse commercial models, capabilities, context/output limits, and standard retail pricing directly without a login redirect, with a clear Sign-in / Try call to action. Authenticated workspaces preserve scoped `/workspaces/:workspace/models`.
+- **Workspaces & API Keys**: Use **workspace** consistently (never `"project"` in product UI). New API keys default to **Never** expiring (`ttl_seconds: null`, with explicit 7d/30d/90d/1y choices) and include tabbed copy-paste quickstarts (`cURL`, `OpenAI JS`, `OpenAI Python`, `Anthropic`, `Gemini`, `Claude Code`, `Codex`, `Cursor`).
+- **Global Settings & Admin**: Account, Appearance, Billing, Payments, and About live in the stable global Settings dialog; installation-wide Providers, Customers/Registrations, Standard Pricing, Authentication, Payments, and Platform Settings live under the additive Admin sidebar section. See [ui-consistency-standard.md](../ux/ui-consistency-standard.md).
+- **Commercial data boundaries**: Provider purchase prices, upstream expenses, and platform margins are strictly admin-only and never leak into customer UI, APIs, reports, or exports. Enforce boundaries in backend authorization and serialization.
+- **Brand & ownership**: Product name is **Niu** (`牛元` in Chinese; never `niu.io` as a brand name). Marketing lives in `niu-io/website`; Niu owns the catalog, dashboard, docs, and APIs under `niu.io` ([repository-ownership.md](../architecture/repository-ownership.md)).
 
-Measure operator activation through a real customer request and independently verified delivery and accounting artifacts. Evaluate continued customer use, qualified supply, measured capacity and latency, request reliability, billing and reconciliation accuracy, and the customer access and payment journey. Verify price differences only for specific offers and workloads; do not treat them as a substitute for the full operating experience. Consumption diagnostics should lead to a change the developer can inspect and test. Report usage and customer charges from requests handled by Niu.
+## Product Boundary
 
-## Workflow delivery requirements
+| Responsibility | Niu | External Applications & Coding Agents |
+| --- | --- | --- |
+| Model resources | Verified catalog truth (`callable: true`), 4-protocol pass-through APIs, authorized routing, and access controls | Choose models and policies for task requirements within granted authority |
+| Consumption & billing | Lightweight holds, post-settlement customer charges, latency, failures, and verifiable request Logs | Decide what work is worth performing and balance quality/cost tradeoffs |
+| Execution | Faithful multi-protocol transport, `>= 20 MiB` multimodal payloads, bounded retries, explicit limits | Task planning, subagents, tools, environments, and schedules |
+| Governance & review | `/connect` boundary approvals, workspace/key limits, guardrails, durable audit history | Own host lifecycle, prompt construction, and acceptance criteria |
 
-The [workflow delivery plan](workflow-delivery-plan.md) specifies the current implementation and UX acceptance checklist. Prioritize a coherent Supplier and customer-price journey, then useful consumption analysis and durable Chat. Workspace inference content defaults to bounded 24-hour retention with explicit opt-out. External agent telemetry is outside Niu’s product scope.
+Niu does not own external LLM telemetry, agent tool logs, subscription quota trading, prompt rewriting, or silent model substitution. External clients use the same public interfaces; community builds never depend on private source.
 
-## Platform administration
+## Verification & Evidence of Product Value
 
-Group installation-wide configuration under an administrator-only Admin rail area. Use sidebar sections for Suppliers, Authentication (OAuth providers), Payments (merchant/gateway configuration), and Branding & theme; use tabs for subordinate settings. Supplier management belongs here. Administration access is additive: administrators retain customer navigation and workflows alongside Admin; entering Admin does not switch them into an admin-only product shell. Commercial offer comparison and settlement management target platform administrators. Existing Supplier-member APIs and authorized routes remain compatibility surfaces; do not add new product entrances for them. Company Billing and Payments, account settings, personal appearance and About belong in a global Settings dialog, using the Manus sidebar/content pattern and shared dialog radius. Preserve direct Settings URLs and return to the originating product page on close.
+Product readiness is proven by real end-to-end traffic and reconciled ledger records—never by mock fixtures or empty-workspace screenshots:
 
-White labeling and platform theme defaults are deployment settings, distinct from a user’s light/dark preference. Preserve Niu branding and shared tokens as the default. Persist supported branding/theme settings in the backend, validate assets and theme values, and enforce administrator permissions and audit changes server-side. OAuth/payment secrets are server-only. Expose sections and controls only when their configuration lifecycle works; do not create placeholder administration pages.
-
-Within Branding & theme, use Branding and Theme tabs. Branding controls the deployment display name, logo and favicon. Theme controls validated shared color tokens and the default appearance, with preview and reset to Niu defaults. Apply saved settings consistently to login and dashboard surfaces at desktop and mobile widths; keep a user’s explicit appearance preference. Do not accept arbitrary CSS or executable branding assets.
-
-### Generations
-
-Generations is the shared customer area for Chat and Video sessions, with a sparkles navigation icon. Use one sidebar for saved Chat and Video sessions across accessible workspaces, with a single New generation action. Choose Video as a task category alongside Reasoning, Build and Writing in the new-generation content, without Chat / Video navigation tabs; keep the selected session title in the page header. Video inputs, results and diagnostics belong to the selected video session, not a separate product area. Do not require workspace selection to start: the selected API key supplies the permission, billing and limit scope. Preserve durable backend histories and workspace/key authorization for both types. `/generations` is canonical; existing `/chat` links redirect while preserving their query and fragment.
+1. **4-Client Live Gate**: Decken, Supen, unmodified Claude Code, and unmodified Codex CLI complete real multi-turn/tool/streaming workflows through Niu before promoting `release/*` to `main`.
+2. **Callable-Model Truth**: Every model marked `callable: true` in `/catalog/v1/models` and `/v1/models` passes live end-to-end smoke verification.
+3. **Accounting Accuracy**: Holds, immediate failure releases, TTL cleanups, and post-settlement charges reconcile cleanly with zero orphaned reservations.
+4. **Staging Hygiene**: Clean up all synthetic test orgs, workspaces, users, keys, and records after verification while preserving baseline providers, offers, prices, and prior ledgers.
