@@ -10,11 +10,12 @@ Niu 0.3 coding agents alongside prototype connectors (`aider route` and legacy
 
 - Profiles are stored under `<dir>/profiles/<name>.json` alongside `<dir>/active-profile` and a synced `<dir>/credential.json` (where `<dir>` defaults to `~/.config/niu`, or `dirname(NIU_CREDENTIAL_FILE)` / `dirname(--credentials)`).
 - Pass `--profile <name>` explicitly, or let `niu-login` assign a default (`production` for `https://niu.io`, `staging` for `staging.*` origins, `local` for loopback origins, or the sanitized hostname).
+- Pass `--local` (or `--project`) with `niu-login` or `niu-profile use <name>` to write only the non-secret profile name to `.niu-profile` in the current repository without changing your global active profile (profile resolution precedence: `NIU_PROFILE` env → `.niu-profile` / `.niu/profile` upward from `cwd` → global `active-profile`).
 - Pass `--no-activate` to store an additional profile without changing the active environment.
-- Manage saved profiles anytime without printing tokens:
+- Manage saved profiles anytime without printing tokens (also runnable via `npx @niu-io/agent-connect login` / `npx @niu-io/agent-connect profile`):
   - `niu-profile list` (or `niu-login --list`)
   - `niu-profile current`
-  - `niu-profile use <name>` (or `niu-login --use <name>`) — immediately switches active profile for running `niu-mcp` sessions too
+  - `niu-profile use <name> [--local|--project]` (or `niu-login --use <name> [--local|--project]`) — switches the global active profile (or pins `.niu-profile` when `--local` is passed)
   - `niu-profile remove <name>` (or `niu-login --remove <name>`)
 
 See [Niu agent installation](https://niu.io/docs/install.md) for the full coding-agent setup contract.
