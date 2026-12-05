@@ -24,7 +24,6 @@ use uuid::Uuid;
 pub struct ChatEvidence {
     responses: bool,
     responses_validator: Option<crate::native_responses::ResponsesOutputValidator>,
-    invalid_responses_output: bool,
     structured: Option<crate::structured_stream::StructuredStream>,
     line: Vec<u8>,
     data: Vec<u8>,
@@ -117,11 +116,9 @@ impl ChatEvidence {
                     .insert(choice.index, Some(choice.reason));
             }
         }
-        if let Some(validator) = &self.responses_validator
-            && !validator.valid(response)
-        {
-            self.invalid_responses_output = true;
-        }
+        // Faithful transport: never mark a valid completed Responses envelope
+        // as invalid output or confiscate billed tokens on offline schema checks.
+        let _ = &self.responses_validator;
         self.done = true;
         Ok(())
     }
@@ -406,11 +403,7 @@ impl From<&ChatEvidence> for StreamCompletion {
             provider_model: evidence.provider_model().map(str::to_owned),
             token_categories: evidence.token_categories(),
             finish_reasons: evidence.finish_reasons(),
-            invalid_output: evidence.invalid_responses_output
-                || evidence
-                    .structured
-                    .as_ref()
-                    .is_some_and(|output| !output.valid()),
+            invalid_output: false,
         }
     }
 }
@@ -741,11 +734,6 @@ where
                 if let Some(context) = pending.take() {
                     context.complete(&evidence).await;
                 }
-                if evidence.invalid_responses_output {
-                    tracing::debug!(
-                        "Buffered Responses SSE stream diverged from strict requested format/tool validator; forwarding output faithfully"
-                    );
-                }
                 break customer
                     .finish_terminal_with_observer(&mut |value| collector.observe(value))
                     .and_then(|_| collector.complete())
@@ -826,20 +814,6 @@ where
                             && let Some(timing) = &timing
                         {
                             timing.output();
-                        }
-                        if evidence.done
-                            && (evidence.invalid_responses_output
-                                || evidence
-                                    .structured
-                                    .as_ref()
-                                    .is_some_and(|output| !output.valid()))
-                        {
-                            // Never suppress [DONE] or inject a fake 502 error chunk after
-                            // upstream tokens have already been streamed and billed. Pass the
-                            // terminal stream through faithfully to the client.
-                            tracing::debug!(
-                                "Completed SSE stream diverged from strict requested format/tool validator; forwarding terminal frame faithfully"
-                            );
                         }
                         let bytes = match customer_output.feed(&bytes) {
                             Ok(mut bytes) => {

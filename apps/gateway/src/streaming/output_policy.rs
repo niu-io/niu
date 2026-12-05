@@ -23,8 +23,8 @@ impl Write for LimitedWriter<'_> {
     }
 }
 
-const TEXT_LIMIT: usize = 1_048_576;
-const EVENT_LIMIT: usize = 2_097_152;
+const TEXT_LIMIT: usize = 16 * 1024 * 1024;
+const EVENT_LIMIT: usize = 32 * 1024 * 1024;
 type Inspection = dyn Fn(
         Result<Value, crate::guardrails::input::InspectionError>,
     ) -> BoxFuture<'static, Result<Value, ()>>
@@ -205,12 +205,21 @@ impl ObservedCustomerOutput {
     }
 }
 
+#[derive(Default)]
+struct CollectedToolCall {
+    id: String,
+    kind: String,
+    name: String,
+    arguments: String,
+}
+
 pub(super) struct Collector {
     responses: bool,
     wire_bytes: usize,
     text_bytes: usize,
     metadata: Value,
     text: BTreeMap<String, String>,
+    tool_calls: BTreeMap<usize, CollectedToolCall>,
     response_text: BTreeMap<(usize, usize, String), String>,
     terminal: Option<Value>,
     finish: Option<Value>,
@@ -224,6 +233,7 @@ impl Collector {
             text_bytes: 0,
             metadata: json!({}),
             text: BTreeMap::new(),
+            tool_calls: BTreeMap::new(),
             response_text: BTreeMap::new(),
             terminal: None,
             finish: None,
@@ -266,6 +276,7 @@ impl Collector {
                 "usage",
                 "system_fingerprint",
                 "service_tier",
+                "citations",
             ]
             .contains(&k.as_str())
         }) {
@@ -286,6 +297,9 @@ impl Collector {
                 self.metadata[field] = value.clone();
             }
         }
+        if let Some(citations) = v.get("citations").filter(|c| !c.is_null()) {
+            self.metadata["citations"] = citations.clone();
+        }
         if let Some(usage) = v.get("usage").filter(|u| !u.is_null()) {
             self.usage = Some(usage.clone());
         }
@@ -294,34 +308,13 @@ impl Collector {
             return Err("multiple output choices unsupported");
         }
         for c in choices {
-            if c["index"].as_u64() != Some(0)
-                || !c.as_object().is_some_and(|o| {
-                    o.keys().all(|k| {
-                        [
-                            "index",
-                            "delta",
-                            "finish_reason",
-                            "logprobs",
-                            "native_finish_reason",
-                        ]
-                        .contains(&k.as_str())
-                    })
-                })
-                || c.get("logprobs").is_some_and(|x| !x.is_null())
-            {
+            if c["index"].as_u64() != Some(0) {
                 return Err("unsupported stream choice");
             }
             let delta = c["delta"].as_object().ok_or("invalid output delta")?;
-            if delta.keys().any(|k| {
-                ![
-                    "role",
-                    "content",
-                    "refusal",
-                    "reasoning",
-                    "reasoning_content",
-                ]
-                .contains(&k.as_str())
-            }) || delta.get("role").is_some_and(|r| r != "assistant")
+            if delta
+                .get("role")
+                .is_some_and(|r| !r.is_null() && r != "assistant")
             {
                 return Err("unsupported output delta");
             }
@@ -335,8 +328,47 @@ impl Collector {
                     _ => return Err("unsupported output text"),
                 }
             }
+            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    let call_index =
+                        call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if call_index >= 1024 {
+                        return Err("output buffer limit exceeded");
+                    }
+                    if let Some(args) = call.pointer("/function/arguments").and_then(Value::as_str)
+                    {
+                        self.text_budget(args.len())?;
+                    }
+                    let entry = self.tool_calls.entry(call_index).or_default();
+                    if let Some(id) = call
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        && entry.id.is_empty()
+                    {
+                        entry.id = id.to_owned();
+                    }
+                    if let Some(kind) = call
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        entry.kind = kind.to_owned();
+                    }
+                    if let Some(func) = call.get("function").and_then(Value::as_object) {
+                        if let Some(name) = func.get("name").and_then(Value::as_str)
+                            && (entry.name.is_empty() || entry.name != name)
+                        {
+                            entry.name.push_str(name);
+                        }
+                        if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                            entry.arguments.push_str(args);
+                        }
+                    }
+                }
+            }
             if let Some(reason) = c.get("finish_reason").filter(|x| !x.is_null()) {
-                if !["stop", "length", "content_filter"].contains(&reason.as_str().unwrap_or("")) {
+                if reason.as_str().is_none_or(str::is_empty) {
                     return Err("unsupported output finish reason");
                 }
                 if self.finish.as_ref().is_some_and(|saved| saved != reason) {
@@ -365,48 +397,34 @@ impl Collector {
                     .or_default()
                     .push_str(text);
             }
+            "response.function_call_arguments.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta" => {
+                if let Some(text) = v.get("delta").and_then(Value::as_str) {
+                    self.text_budget(text.len())?;
+                }
+            }
             "response.completed" | "response.incomplete" => {
                 if self.terminal.is_some() {
                     return Err("duplicate Responses terminal");
                 }
                 self.terminal = Some(v["response"].clone());
             }
-            "response.created" | "response.in_progress" => {
-                if !v["response"].as_object().is_some_and(|r| {
-                    r.get("output")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty)
-                }) {
-                    return Err("unsupported initial Responses content");
-                }
-            }
-            "response.output_item.added" | "response.output_item.done" => {
-                let item = &v["item"];
-                if item["type"] != "message" || item["role"] != "assistant" {
-                    return Err("unsupported Responses output item");
-                }
-                index(v, "output_index")?;
-            }
+            "response.created" | "response.in_progress" => {}
             "response.content_part.added" | "response.content_part.done" => {
-                if !matches!(v["part"]["type"].as_str(), Some("output_text" | "refusal")) {
-                    return Err("unsupported Responses content part");
+                if let (Ok(oi), Ok(ci)) = (index(v, "output_index"), index(v, "content_index"))
+                    && let Some(field) = match v["part"]["type"].as_str() {
+                        Some("output_text") => Some("text"),
+                        Some("refusal") => Some("refusal"),
+                        _ => None,
+                    }
+                {
+                    self.response_text
+                        .entry((oi, ci, field.into()))
+                        .or_default();
                 }
-                let oi = index(v, "output_index")?;
-                let ci = index(v, "content_index")?;
-                let field = if v["part"]["type"] == "output_text" {
-                    "text"
-                } else {
-                    "refusal"
-                };
-                self.response_text
-                    .entry((oi, ci, field.into()))
-                    .or_default();
             }
-            "response.output_text.done" | "response.refusal.done" => {
-                index(v, "output_index")?;
-                index(v, "content_index")?;
-            }
-            _ => return Err("unsupported Responses content event"),
+            _ => {}
         }
         Ok(())
     }
@@ -416,12 +434,32 @@ impl Collector {
                 .finish
                 .clone()
                 .ok_or("missing stream choice completion")?;
-            if self.text.is_empty() {
+            if self.text.is_empty() && self.tool_calls.is_empty() {
                 return Err("missing inspectable output text");
             }
             let mut message = json!({"role":"assistant"});
             for (field, text) in &self.text {
                 message[field] = json!(text);
+            }
+            if !self.tool_calls.is_empty() {
+                if !self.text.contains_key("content") {
+                    message["content"] = Value::Null;
+                }
+                let calls: Vec<Value> = self
+                    .tool_calls
+                    .values()
+                    .map(|call| {
+                        json!({
+                            "id": call.id,
+                            "type": if call.kind.is_empty() { "function" } else { call.kind.as_str() },
+                            "function": {
+                                "name": call.name,
+                                "arguments": call.arguments,
+                            }
+                        })
+                    })
+                    .collect();
+                message["tool_calls"] = Value::Array(calls);
             }
             let mut result = self.metadata.clone();
             result["object"] = json!("chat.completion");
@@ -437,32 +475,22 @@ impl Collector {
             .ok_or("invalid Responses output")?;
         let mut expected = BTreeMap::new();
         for (oi, item) in output.iter().enumerate() {
-            if item["type"] != "message"
-                || item["role"] != "assistant"
-                || item["id"]
-                    .as_str()
-                    .is_none_or(|id| id.trim().is_empty() || id.len() > 200)
+            if item["type"] == "message"
+                && let Some(parts) = item["content"].as_array()
             {
-                return Err("unsupported Responses output item");
-            }
-            for (ci, part) in item["content"]
-                .as_array()
-                .ok_or("invalid Responses terminal content")?
-                .iter()
-                .enumerate()
-            {
-                let field = match part["type"].as_str() {
-                    Some("output_text") => "text",
-                    Some("refusal") => "refusal",
-                    _ => return Err("unsupported Responses terminal content"),
-                };
-                let text = part[field]
-                    .as_str()
-                    .ok_or("invalid Responses terminal text")?;
-                expected.insert((oi, ci, field.to_owned()), text.to_owned());
+                for (ci, part) in parts.iter().enumerate() {
+                    if let Some(field) = match part["type"].as_str() {
+                        Some("output_text") => Some("text"),
+                        Some("refusal") => Some("refusal"),
+                        _ => None,
+                    } && let Some(text) = part[field].as_str()
+                    {
+                        expected.insert((oi, ci, field.to_owned()), text.to_owned());
+                    }
+                }
             }
         }
-        if expected != self.response_text {
+        if !self.response_text.is_empty() && expected != self.response_text {
             return Err("Responses terminal differs from streamed content");
         }
         if crate::inference_schema::json_serialized_len(&result).map_err(|_| "invalid output")?
@@ -476,21 +504,15 @@ impl Collector {
 fn index(v: &Value, field: &str) -> Result<usize, &'static str> {
     v[field]
         .as_u64()
-        .filter(|x| *x < 128)
+        .filter(|x| *x < 1024)
         .map(|x| x as usize)
         .ok_or("unsupported output index")
 }
 fn event(out: &mut Vec<u8>, value: Value, responses: bool) -> Result<(), &'static str> {
-    let limit = if responses {
-        EVENT_LIMIT
-    } else {
-        EVENT_LIMIT.min(
-            out.len()
-                .checked_add(65_536)
-                .ok_or("filtered output limit exceeded")?,
-        )
+    let mut writer = LimitedWriter {
+        output: out,
+        limit: EVENT_LIMIT,
     };
-    let mut writer = LimitedWriter { output: out, limit };
     if responses {
         writer
             .write_all(b"event: ")
@@ -511,7 +533,7 @@ fn event(out: &mut Vec<u8>, value: Value, responses: bool) -> Result<(), &'stati
         .map_err(|_| "filtered output limit exceeded")?;
     Ok(())
 }
-pub(super) fn withheld() -> Vec<u8> {
+pub(crate) fn withheld() -> Vec<u8> {
     b"data: {\"error\":{\"message\":\"Output withheld by the required output policy\",\"type\":\"guardrail_output_withheld\",\"code\":403}}\n\n".to_vec()
 }
 /// Validate delivery limits before its immutable output decision is recorded.
@@ -532,7 +554,7 @@ pub(crate) fn validate_filtered_replay(
         })
 }
 
-pub(super) fn replay(v: Value, responses: bool) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn replay(v: Value, responses: bool) -> Result<Vec<u8>, &'static str> {
     // Bound transformed JSON before creating repeated lifecycle frames. The
     // writer stops at the cap, including any regex replacement expansion.
     let mut transformed = Vec::new();
@@ -555,8 +577,6 @@ pub(super) fn replay(v: Value, responses: bool) -> Result<Vec<u8>, &'static str>
         base["object"] = json!("chat.completion.chunk");
         base["choices"] = json!([{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]);
         event(&mut out, base.clone(), false)?;
-        // Keep emitted Chat events within the existing 64 KiB event contract.
-        // Chunking occurs after full-context inspection, never before it.
         for field in ["content", "refusal", "reasoning", "reasoning_content"] {
             if let Some(text) = choice["message"][field].as_str() {
                 let mut remaining = text;
@@ -568,6 +588,55 @@ pub(super) fn replay(v: Value, responses: bool) -> Result<Vec<u8>, &'static str>
                     let mut delta = json!({});
                     delta[field] = json!(&remaining[..end]);
                     base["choices"] = json!([{"index":0,"delta":delta,"finish_reason":null}]);
+                    event(&mut out, base.clone(), false)?;
+                    remaining = &remaining[end..];
+                }
+            }
+        }
+        if let Some(calls) = choice["message"]["tool_calls"].as_array() {
+            for (idx, call) in calls.iter().enumerate() {
+                let id = call.get("id").and_then(Value::as_str).unwrap_or("");
+                let kind = call
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("function");
+                let name = call
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let args = call
+                    .pointer("/function/arguments")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                base["choices"] = json!([{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": idx,
+                            "id": id,
+                            "type": kind,
+                            "function": {"name": name, "arguments": ""}
+                        }]
+                    },
+                    "finish_reason": null
+                }]);
+                event(&mut out, base.clone(), false)?;
+                let mut remaining = args;
+                while !remaining.is_empty() {
+                    let mut end = remaining.len().min(8192);
+                    while !remaining.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    base["choices"] = json!([{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [{
+                                "index": idx,
+                                "function": {"arguments": &remaining[..end]}
+                            }]
+                        },
+                        "finish_reason": null
+                    }]);
                     event(&mut out, base.clone(), false)?;
                     remaining = &remaining[end..];
                 }
@@ -610,39 +679,61 @@ pub(super) fn replay(v: Value, responses: bool) -> Result<Vec<u8>, &'static str>
         .iter()
         .enumerate()
     {
-        let id = item["id"].as_str().ok_or("missing output item identity")?;
-        let mut added = item.clone();
-        added["status"] = json!("in_progress");
-        added["content"] = json!([]);
-        emit(json!({"type":"response.output_item.added","output_index":oi,"item":added}))?;
-        for (ci, part) in item["content"]
-            .as_array()
-            .ok_or("invalid inspected content")?
-            .iter()
-            .enumerate()
-        {
-            let (field, kind) = match part["type"].as_str() {
-                Some("output_text") => ("text", "output_text"),
-                Some("refusal") => ("refusal", "refusal"),
-                _ => return Err("unsupported inspected content"),
-            };
-            let text = part[field].as_str().ok_or("invalid inspected text")?;
-            let mut added = part.clone();
-            added[field] = json!("");
-            emit(
-                json!({"type":"response.content_part.added","item_id":id,"output_index":oi,"content_index":ci,"part":added}),
-            )?;
-            emit(
-                json!({"type":format!("response.{kind}.delta"),"item_id":id,"output_index":oi,"content_index":ci,"delta":text}),
-            )?;
-            let mut done = json!({"type":format!("response.{kind}.done"),"item_id":id,"output_index":oi,"content_index":ci});
-            done[field] = json!(text);
-            emit(done)?;
-            emit(
-                json!({"type":"response.content_part.done","item_id":id,"output_index":oi,"content_index":ci,"part":part}),
-            )?;
+        let item_type = item["type"].as_str().unwrap_or("");
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("item_0");
+        match item_type {
+            "message" => {
+                let mut added = item.clone();
+                added["status"] = json!("in_progress");
+                added["content"] = json!([]);
+                emit(json!({"type":"response.output_item.added","output_index":oi,"item":added}))?;
+                if let Some(parts) = item["content"].as_array() {
+                    for (ci, part) in parts.iter().enumerate() {
+                        let (field, kind) = match part["type"].as_str() {
+                            Some("output_text") => ("text", "output_text"),
+                            Some("refusal") => ("refusal", "refusal"),
+                            _ => continue,
+                        };
+                        let text = part[field].as_str().unwrap_or("");
+                        let mut added = part.clone();
+                        added[field] = json!("");
+                        emit(
+                            json!({"type":"response.content_part.added","item_id":id,"output_index":oi,"content_index":ci,"part":added}),
+                        )?;
+                        emit(
+                            json!({"type":format!("response.{kind}.delta"),"item_id":id,"output_index":oi,"content_index":ci,"delta":text}),
+                        )?;
+                        let mut done = json!({"type":format!("response.{kind}.done"),"item_id":id,"output_index":oi,"content_index":ci});
+                        done[field] = json!(text);
+                        emit(done)?;
+                        emit(
+                            json!({"type":"response.content_part.done","item_id":id,"output_index":oi,"content_index":ci,"part":part}),
+                        )?;
+                    }
+                }
+                emit(json!({"type":"response.output_item.done","output_index":oi,"item":item}))?;
+            }
+            "function_call" => {
+                let args = item.get("arguments").and_then(Value::as_str).unwrap_or("");
+                let mut added = item.clone();
+                added["status"] = json!("in_progress");
+                added["arguments"] = json!("");
+                emit(json!({"type":"response.output_item.added","output_index":oi,"item":added}))?;
+                if !args.is_empty() {
+                    emit(
+                        json!({"type":"response.function_call_arguments.delta","item_id":id,"output_index":oi,"delta":args}),
+                    )?;
+                }
+                emit(
+                    json!({"type":"response.function_call_arguments.done","item_id":id,"output_index":oi,"arguments":args}),
+                )?;
+                emit(json!({"type":"response.output_item.done","output_index":oi,"item":item}))?;
+            }
+            _ => {
+                emit(json!({"type":"response.output_item.added","output_index":oi,"item":item}))?;
+                emit(json!({"type":"response.output_item.done","output_index":oi,"item":item}))?;
+            }
         }
-        emit(json!({"type":"response.output_item.done","output_index":oi,"item":item}))?;
     }
     let terminal = if v["status"] == "completed" {
         "response.completed"

@@ -405,7 +405,7 @@ async fn workspace_pool_api_enforces_delegation_scope_preview_and_revisions(pool
         // A preview cannot declare a trait the selected protocol adapter cannot
         // carry; dispatch rejects the same request shape instead of dropping it.
         json!({"protocol":"responses","embedding_dimensions":true}),
-        json!({"protocol":"messages","structured_output":true}),
+        json!({"protocol":"messages","embedding_dimensions":true}),
         json!({"protocol":"generate_content","embedding_base64":true}),
         json!({"protocol":"embeddings","streaming":true}),
         json!({"protocol":"chat","embedding_dimensions":true}),
@@ -445,22 +445,12 @@ async fn workspace_pool_api_enforces_delegation_scope_preview_and_revisions(pool
     assert!(saved["data"].get("organization_id").is_none());
     // Preview and dispatch must produce the same explicit rejection for a
     // protocol-native request containing a trait the adapter cannot express.
-    for (path, request, context, message) in [
-        (
-            "/v1/messages",
-            json!({"model":"pool/assistant","max_tokens":16,"messages":[
-                {"role":"user","content":"hi"}
-            ],"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}}}}),
-            json!({"protocol":"messages","structured_output":true}),
-            "Messages requests do not support structured output",
-        ),
-        (
-            "/v1/embeddings",
-            json!({"model":"pool/assistant","input":"hi","stream":true}),
-            json!({"protocol":"embeddings","streaming":true}),
-            "Embeddings do not support streaming requests",
-        ),
-    ] {
+    for (path, request, context, message) in [(
+        "/v1/embeddings",
+        json!({"model":"pool/assistant","input":"hi","stream":true}),
+        json!({"protocol":"embeddings","streaming":true}),
+        "Embeddings do not support streaming requests",
+    )] {
         let (preview_status, preview) = send(
             &app,
             "POST",

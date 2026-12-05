@@ -12,11 +12,45 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use tower_http::compression::{CompressionLayer, predicate::NotForContentType};
+use tower_http::compression::{CompressionLayer, Predicate};
 
 use crate::{error::ApiError, state::AppState};
 
-use super::inference::{chat, embeddings, generate_content, images, messages, responses};
+use super::inference::{
+    chat, embeddings, generate_content, images, messages, messages_count_tokens, responses,
+};
+
+#[derive(Clone, Copy, Default)]
+struct CompressNonStreaming;
+
+impl Predicate for CompressNonStreaming {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        if response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        {
+            return false;
+        }
+        if response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(',')
+                    .any(|directive| directive.trim().eq_ignore_ascii_case("no-transform"))
+            })
+        {
+            return false;
+        }
+        true
+    }
+}
 
 async fn password_response_headers(request: axum::http::Request<Body>, next: Next) -> Response {
     let mut response = next.run(request).await;
@@ -1226,21 +1260,28 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     .route("/v1/video/jobs/{id}", get(super::inference::video::status))
     .route(
         "/v1beta/models/{*model_action}",
-        post(generate_content).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
+        post(generate_content).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
     )
     .route(
         "/v1/messages",
-        post(messages).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
+        post(messages).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+    )
+    .route(
+        "/v1/messages/count_tokens",
+        post(messages_count_tokens).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
     )
     .route(
         "/v1/chat/completions",
-        axum::routing::post(chat).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
+        axum::routing::post(chat).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
     )
     .route(
         "/v1/responses",
-        axum::routing::post(responses).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
+        axum::routing::post(responses).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
     )
-    .route("/v1/embeddings", axum::routing::post(embeddings))
+    .route(
+        "/v1/embeddings",
+        axum::routing::post(embeddings).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+    )
     .route("/v1/images/generations", axum::routing::post(images))
     .route(
         "/v1/decisions",
@@ -1755,12 +1796,14 @@ pub(crate) fn router(state: AppState) -> Router {
         crate::request_source::capture,
     ))
     .layer(middleware::from_fn(request_id_correlation))
-    .layer(CompressionLayer::new().compress_when(NotForContentType::const_new("text/event-stream")))
+    .layer(CompressionLayer::new().compress_when(CompressNonStreaming))
     .with_state(state)
 }
 
 async fn private_api_cache_control(request: axum::http::Request<Body>, next: Next) -> Response {
-    let path = request.uri().path();
+    let path = request.uri().path().to_owned();
+    let streaming_json_path =
+        path.starts_with("/v1beta/models/") && path.ends_with(":streamGenerateContent");
     let private = path == "/auth/callback"
         || path == "/api/v1"
         || path.starts_with("/api/v1/")
@@ -1774,9 +1817,23 @@ async fn private_api_cache_control(request: axum::http::Request<Body>, next: Nex
         || path.starts_with("/v1beta/");
     let mut response = next.run(request).await;
     if private {
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        let preserve_no_transform = streaming_json_path
+            || response
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    v.split(',')
+                        .any(|directive| directive.trim().eq_ignore_ascii_case("no-transform"))
+                });
+        response.headers_mut().insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static(if preserve_no_transform {
+                "no-store, no-transform"
+            } else {
+                "no-store"
+            }),
+        );
         response
             .headers_mut()
             .insert("referrer-policy", HeaderValue::from_static("no-referrer"));

@@ -903,7 +903,7 @@ async fn chat_as(
     };
     let mut requirements = chat_route_requirements(&body, stream)?;
     requirements.model.project_id = Some(principal.scope().project_id);
-    let selection = crate::web::workspace_pools::select_for_request(
+    let mut selection = crate::web::workspace_pools::select_for_request(
         &state,
         &principal,
         &mut public_model,
@@ -913,7 +913,11 @@ async fn chat_as(
         &headers,
     )
     .await?;
-    let result = super::retry::execute(
+    let fallbacks = selection
+        .as_ref()
+        .map(|s| s.fallback_candidates.clone())
+        .unwrap_or_default();
+    let (final_model, result) = super::retry::execute_with_extra_and_fallbacks(
         state.clone(),
         principal,
         headers,
@@ -922,8 +926,13 @@ async fn chat_as(
         crate::guardrails::input::Protocol::Chat,
         Some(requirements.model),
         true,
+        super::retry::ProtocolExtra::default(),
+        fallbacks,
     )
     .await;
+    if let Some(ref mut selection) = selection {
+        selection.selected_model = final_model;
+    }
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(&state, selection, result).await
     } else {

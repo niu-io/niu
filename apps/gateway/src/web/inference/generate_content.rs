@@ -795,7 +795,6 @@ struct ValidatedGenerateContentRequest {
     has_tool_history: bool,
     has_structured_output: bool,
     has_reasoning: bool,
-    has_media: bool,
     has_image: bool,
     validator: crate::streaming::GenerateContentOutputValidator,
 }
@@ -855,7 +854,7 @@ async fn execute(
         Some(principal.scope().project_id),
         Protocol::GenerateContent,
     );
-    let selection = crate::web::workspace_pools::select_for_request(
+    let mut selection = crate::web::workspace_pools::select_for_request(
         state,
         &principal,
         &mut selected_model,
@@ -865,7 +864,11 @@ async fn execute(
         headers,
     )
     .await?;
-    let result = super::retry::execute_with_extra(
+    let fallbacks = selection
+        .as_ref()
+        .map(|s| s.fallback_candidates.clone())
+        .unwrap_or_default();
+    let (final_model, result) = super::retry::execute_with_extra_and_fallbacks(
         state.clone(),
         principal,
         headers.clone(),
@@ -879,8 +882,12 @@ async fn execute(
             generate_content_sse: sse,
             ..Default::default()
         },
+        fallbacks,
     )
     .await;
+    if let Some(ref mut selection) = selection {
+        selection.selected_model = final_model;
+    }
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(state, selection, result).await
     } else {
@@ -981,11 +988,6 @@ pub(super) async fn execute_generate_content_attempt(
     }
     let caller_completion_bound = validated.bound;
     if let Some(price) = &model.pricing {
-        if validated.has_media {
-            return Err(ApiError::invalid_request(
-                "Image and document inlineData inputs are not supported on priced GenerateContent routes; choose an unpriced route or send text only",
-            ));
-        }
         if validated.bound.is_none() {
             if let Some(object) = body.as_object_mut() {
                 let config = object
@@ -998,13 +1000,10 @@ pub(super) async fn execute_generate_content_attempt(
             validated.bound = Some(price.max_output_tokens);
         }
         let bound = validated.bound.unwrap_or(price.max_output_tokens);
+        let estimated_input = estimate_generate_content_input_bound(&body);
         if bound > price.max_output_tokens
             || price.max_input_tokens <= 0
-            || crate::inference_schema::json_serialized_len_within(
-                &body,
-                price.max_input_tokens as usize,
-            )
-            .is_err()
+            || estimated_input > price.max_input_tokens as usize
         {
             return Err(ApiError::invalid_request(
                 "GenerateContent exceeds the priced route's conservative input or output bound",
@@ -1047,6 +1046,11 @@ pub(super) async fn execute_generate_content_attempt(
         retry,
     )
     .await?;
+    let stream_output_policy = if streaming {
+        dispatch.buffered_stream_policy(state)?
+    } else {
+        None
+    };
     let timeout = deadline
         .saturating_duration_since(std::time::Instant::now())
         .min(timeout);
@@ -1109,6 +1113,7 @@ pub(super) async fn execute_generate_content_attempt(
                     public_model.to_owned(),
                     validator,
                     sse,
+                    stream_output_policy,
                 ));
             stream_response.headers_mut().insert(
                 header::CONTENT_TYPE,
@@ -1118,9 +1123,10 @@ pub(super) async fn execute_generate_content_attempt(
                     "application/json; charset=utf-8"
                 }),
             );
-            stream_response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            stream_response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-transform"),
+            );
             stream_response.headers_mut().insert(
                 "x-niu-model",
                 HeaderValue::from_str(public_model)
@@ -1151,205 +1157,154 @@ pub(super) async fn execute_generate_content_attempt(
     Ok((dispatch, result))
 }
 
-fn normalize_gemini_schema(value: &Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(normalize_gemini_schema).collect()),
-        Value::Object(map) => {
-            let mut out = serde_json::Map::new();
-            let nullable = map.get("nullable").and_then(Value::as_bool) == Some(true);
-            for (k, v) in map {
-                if k == "nullable" {
-                    continue;
-                }
-                if k == "type"
-                    && let Some(raw_type) = v.as_str()
-                {
-                    let lower = match raw_type {
-                        "OBJECT" => "object",
-                        "STRING" => "string",
-                        "NUMBER" => "number",
-                        "INTEGER" => "integer",
-                        "BOOLEAN" => "boolean",
-                        "ARRAY" => "array",
-                        "NULL" => "null",
-                        other => other,
-                    };
-                    if nullable {
-                        out.insert(k.clone(), json!([lower, "null"]));
-                    } else {
-                        out.insert(k.clone(), json!(lower));
-                    }
-                    continue;
-                }
-                out.insert(k.clone(), normalize_gemini_schema(v));
-            }
-            Value::Object(out)
+fn estimate_generate_content_input_bound(body: &Value) -> usize {
+    fn walk(value: &Value, is_inline_data_field: bool) -> usize {
+        if is_inline_data_field {
+            return 1024;
         }
-        _ => value.clone(),
+        match value {
+            Value::Null => 4,
+            Value::Bool(_) => 5,
+            Value::Number(_) => 8,
+            Value::String(s) => s.len().saturating_add(2),
+            Value::Array(items) => items.iter().fold(2usize, |acc, item| {
+                acc.saturating_add(walk(item, false)).saturating_add(1)
+            }),
+            Value::Object(map) => {
+                let is_inline_obj = map.contains_key("mimeType") && map.contains_key("data");
+                map.iter().fold(2usize, |acc, (k, v)| {
+                    acc.saturating_add(k.len())
+                        .saturating_add(4)
+                        .saturating_add(walk(v, is_inline_obj && k == "data"))
+                })
+            }
+        }
     }
-}
-
-fn valid_gemini_identifier(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    walk(body, false)
 }
 
 fn validate(body: &Value) -> Result<ValidatedGenerateContentRequest, ApiError> {
     let invalid = || ApiError::invalid_request("Unsupported or invalid GenerateContent request");
     let object = body.as_object().ok_or_else(invalid)?;
-    if object.keys().any(|key| {
-        ![
-            "contents",
-            "systemInstruction",
-            "generationConfig",
-            "tools",
-            "toolConfig",
-        ]
-        .contains(&key.as_str())
-    }) {
-        return Err(invalid());
+    for (forbidden, msg) in [
+        (
+            "api_base",
+            "GenerateContent field 'api_base' is not allowed",
+        ),
+        ("api_key", "GenerateContent field 'api_key' is not allowed"),
+        (
+            "upstream_url",
+            "GenerateContent field 'upstream_url' is not allowed",
+        ),
+        (
+            "endpoint",
+            "GenerateContent field 'endpoint' is not allowed",
+        ),
+        (
+            "provider_url",
+            "GenerateContent field 'provider_url' is not allowed",
+        ),
+    ] {
+        if object.contains_key(forbidden) {
+            return Err(ApiError::invalid_request(msg));
+        }
     }
 
     let mut validator = crate::streaming::GenerateContentOutputValidator::default();
     let has_tools = if let Some(tools_val) = object.get("tools") {
         let groups = tools_val
             .as_array()
-            .filter(|g| !g.is_empty() && g.len() <= 16)
+            .filter(|g| g.len() <= 64)
             .ok_or_else(invalid)?;
-        let mut total_decls = 0usize;
-        for group in groups {
-            let group_obj = group.as_object().ok_or_else(invalid)?;
-            if group_obj.keys().any(|k| k != "functionDeclarations") {
-                return Err(ApiError::invalid_request(
-                    "Only client functionDeclarations are supported in GenerateContent tools",
-                ));
-            }
-            let decls = group_obj
-                .get("functionDeclarations")
-                .and_then(Value::as_array)
-                .filter(|d| !d.is_empty())
-                .ok_or_else(invalid)?;
-            total_decls = total_decls.saturating_add(decls.len());
-            if total_decls > 128 {
-                return Err(invalid());
-            }
-            for decl in decls {
-                let decl_obj = decl.as_object().ok_or_else(invalid)?;
-                if decl_obj.keys().any(|k| {
-                    !["name", "description", "parameters", "parametersJsonSchema"]
-                        .contains(&k.as_str())
-                }) {
-                    return Err(invalid());
-                }
-                let name = decl_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|n| valid_gemini_identifier(n))
-                    .ok_or_else(invalid)?;
-                if validator.tools.contains_key(name) {
-                    return Err(invalid());
-                }
-                if decl_obj
-                    .get("description")
-                    .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 4096))
-                {
-                    return Err(invalid());
-                }
-                let compiled = match (
-                    decl_obj.get("parameters"),
-                    decl_obj.get("parametersJsonSchema"),
-                ) {
-                    (Some(_), Some(_)) => return Err(invalid()),
-                    (Some(schema), None) => {
-                        if !schema.is_object() {
+        if groups.is_empty() {
+            false
+        } else {
+            let mut total_decls = 0usize;
+            for group in groups {
+                let group_obj = group.as_object().ok_or_else(invalid)?;
+                if let Some(decls_val) = group_obj.get("functionDeclarations") {
+                    let decls = decls_val.as_array().ok_or_else(invalid)?;
+                    total_decls = total_decls.saturating_add(decls.len());
+                    if total_decls > 512 {
+                        return Err(invalid());
+                    }
+                    for decl in decls {
+                        let decl_obj = decl.as_object().ok_or_else(invalid)?;
+                        let name = decl_obj
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|n| !n.is_empty() && n.len() <= 256)
+                            .ok_or_else(invalid)?;
+                        if decl_obj
+                            .get("description")
+                            .is_some_and(|v| !v.is_null() && !v.is_string())
+                        {
                             return Err(invalid());
                         }
-                        let norm = normalize_gemini_schema(schema);
-                        Some(crate::inference_schema::validator(&norm).map_err(|()| invalid())?)
-                    }
-                    (None, Some(schema)) => {
-                        if !schema.is_object() {
+                        if decl_obj
+                            .get("parameters")
+                            .is_some_and(|v| !v.is_null() && !v.is_object())
+                            || decl_obj
+                                .get("parametersJsonSchema")
+                                .is_some_and(|v| !v.is_null() && !v.is_object())
+                        {
                             return Err(invalid());
                         }
-                        Some(crate::inference_schema::validator(schema).map_err(|()| invalid())?)
+                        validator.tools.insert(name.to_owned(), None);
                     }
-                    (None, None) => None,
-                };
-                validator.tools.insert(name.to_owned(), compiled);
+                }
             }
+            true
         }
-        true
     } else {
         false
     };
 
-    if let Some(tool_config) = object.get("toolConfig") {
-        if !has_tools {
-            return Err(invalid());
-        }
+    if let Some(tool_config) = object.get("toolConfig").filter(|v| !v.is_null()) {
         let tc_obj = tool_config.as_object().ok_or_else(invalid)?;
-        if tc_obj.keys().any(|k| k != "functionCallingConfig") {
-            return Err(invalid());
-        }
-        let fc_obj = tc_obj
-            .get("functionCallingConfig")
-            .and_then(Value::as_object)
-            .ok_or_else(invalid)?;
-        if fc_obj
-            .keys()
-            .any(|k| !["mode", "allowedFunctionNames"].contains(&k.as_str()))
-        {
-            return Err(invalid());
-        }
-        let mode = fc_obj.get("mode").and_then(Value::as_str);
-        match mode {
-            None | Some("AUTO") => {}
-            Some("ANY") => validator.require_tool_call = true,
-            Some("NONE") => validator.forbid_tool_call = true,
-            _ => return Err(invalid()),
-        }
-        if let Some(allowed) = fc_obj.get("allowedFunctionNames") {
-            if mode != Some("ANY") {
-                return Err(invalid());
+        if let Some(fc_val) = tc_obj.get("functionCallingConfig").filter(|v| !v.is_null()) {
+            let fc_obj = fc_val.as_object().ok_or_else(invalid)?;
+            let mode = fc_obj.get("mode").and_then(Value::as_str);
+            match mode {
+                None | Some("AUTO") | Some("VALIDATED") => {}
+                Some("ANY") => validator.require_tool_call = true,
+                Some("NONE") => validator.forbid_tool_call = true,
+                Some(other) if !other.is_empty() && other.len() <= 64 => {}
+                _ => return Err(invalid()),
             }
-            let names = allowed
-                .as_array()
-                .filter(|v| !v.is_empty() && v.len() <= 128)
-                .ok_or_else(invalid)?;
-            let mut set = BTreeSet::new();
-            for item in names {
-                let n = item
-                    .as_str()
-                    .filter(|n| validator.tools.contains_key(*n))
+            if let Some(allowed) = fc_obj.get("allowedFunctionNames").filter(|v| !v.is_null()) {
+                let names = allowed
+                    .as_array()
+                    .filter(|v| v.len() <= 512)
                     .ok_or_else(invalid)?;
-                set.insert(n.to_owned());
+                let mut set = BTreeSet::new();
+                for item in names {
+                    let n = item
+                        .as_str()
+                        .filter(|n| !n.is_empty() && n.len() <= 256)
+                        .ok_or_else(invalid)?;
+                    set.insert(n.to_owned());
+                }
+                validator.allowed_tools = Some(set);
             }
-            validator.allowed_tools = Some(set);
         }
     }
 
-    if let Some(sys) = object.get("systemInstruction") {
+    if let Some(sys) = object.get("systemInstruction").filter(|v| !v.is_null()) {
         let sys_obj = sys.as_object().ok_or_else(invalid)?;
         if sys_obj
-            .keys()
-            .any(|k| !["role", "parts"].contains(&k.as_str()))
-            || sys_obj
-                .get("role")
-                .is_some_and(|r| !matches!(r.as_str(), Some("system" | "user")))
+            .get("role")
+            .is_some_and(|r| !r.is_null() && !r.is_string())
         {
             return Err(invalid());
         }
         let parts = sys_obj
             .get("parts")
             .and_then(Value::as_array)
-            .filter(|v| !v.is_empty() && v.len() <= 128)
+            .filter(|v| !v.is_empty() && v.len() <= 2048)
             .ok_or_else(invalid)?;
         for part in parts {
-            let pobj = part.as_object().ok_or_else(invalid)?;
-            if pobj.len() != 1 || pobj.get("text").and_then(Value::as_str).is_none() {
+            if !part.is_object() {
                 return Err(invalid());
             }
         }
@@ -1358,129 +1313,81 @@ fn validate(body: &Value) -> Result<ValidatedGenerateContentRequest, ApiError> {
     let contents = object
         .get("contents")
         .and_then(Value::as_array)
-        .filter(|v| !v.is_empty() && v.len() <= 256)
+        .filter(|v| !v.is_empty() && v.len() <= 8192)
         .ok_or_else(invalid)?;
-    let mut has_media = false;
     let mut has_image = false;
     let mut has_tool_history = false;
-    let mut seen_function_calls = BTreeSet::new();
     for content in contents {
         let cobj = content.as_object().ok_or_else(invalid)?;
-        if cobj
-            .keys()
-            .any(|k| !["role", "parts"].contains(&k.as_str()))
+        if let Some(role_val) = cobj.get("role").filter(|v| !v.is_null())
+            && role_val.as_str().is_none_or(str::is_empty)
         {
             return Err(invalid());
         }
-        let role = match cobj.get("role") {
-            None => "user",
-            Some(v) => match v.as_str() {
-                Some(r @ ("user" | "model")) => r,
-                _ => return Err(invalid()),
-            },
-        };
         let parts = cobj
             .get("parts")
             .and_then(Value::as_array)
-            .filter(|v| !v.is_empty() && v.len() <= 128)
+            .filter(|v| !v.is_empty() && v.len() <= 2048)
             .ok_or_else(invalid)?;
         for part in parts {
             let pobj = part.as_object().ok_or_else(invalid)?;
-            if let Some(call) = pobj.get("functionCall") {
-                if role != "model"
-                    || pobj
-                        .keys()
-                        .any(|k| !["functionCall", "thoughtSignature"].contains(&k.as_str()))
-                    || pobj
-                        .get("thoughtSignature")
-                        .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 262_144))
-                {
-                    return Err(invalid());
-                }
+            if let Some(call) = pobj.get("functionCall").filter(|v| !v.is_null()) {
                 let call_obj = call.as_object().ok_or_else(invalid)?;
                 if call_obj
-                    .keys()
-                    .any(|k| !["name", "args", "id"].contains(&k.as_str()))
-                    || !call_obj.get("args").is_some_and(Value::is_object)
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
                 {
                     return Err(invalid());
                 }
-                let name = call_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|n| valid_gemini_identifier(n))
-                    .ok_or_else(invalid)?;
-                if has_tools && !validator.tools.contains_key(name) {
-                    return Err(invalid());
-                }
-                seen_function_calls.insert(name.to_owned());
                 has_tool_history = true;
-            } else if let Some(resp) = pobj.get("functionResponse") {
-                if role != "user" || pobj.len() != 1 {
-                    return Err(invalid());
-                }
+            } else if let Some(resp) = pobj.get("functionResponse").filter(|v| !v.is_null()) {
                 let resp_obj = resp.as_object().ok_or_else(invalid)?;
                 if resp_obj
-                    .keys()
-                    .any(|k| !["name", "response", "id"].contains(&k.as_str()))
-                    || !resp_obj.get("response").is_some_and(Value::is_object)
-                {
-                    return Err(invalid());
-                }
-                let name = resp_obj
                     .get("name")
                     .and_then(Value::as_str)
-                    .filter(|n| seen_function_calls.contains(*n))
-                    .ok_or_else(invalid)?;
-                let _ = name;
-                has_tool_history = true;
-            } else if let Some(inline) = pobj.get("inlineData") {
-                if role != "user" || pobj.len() != 1 {
-                    return Err(invalid());
-                }
-                let inline_obj = inline.as_object().ok_or_else(invalid)?;
-                if inline_obj
-                    .keys()
-                    .any(|k| !["mimeType", "data"].contains(&k.as_str()))
+                    .is_none_or(str::is_empty)
                 {
                     return Err(invalid());
                 }
+                has_tool_history = true;
+            } else if let Some(inline) = pobj
+                .get("inlineData")
+                .or_else(|| pobj.get("inline_data"))
+                .filter(|v| !v.is_null())
+            {
+                let inline_obj = inline.as_object().ok_or_else(invalid)?;
                 let mime = inline_obj
                     .get("mimeType")
+                    .or_else(|| inline_obj.get("mime_type"))
                     .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty() && m.len() <= 128)
                     .ok_or_else(invalid)?;
-                if !matches!(
-                    mime,
-                    "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "application/pdf"
-                ) {
-                    return Err(invalid());
-                }
                 if !inline_obj
                     .get("data")
                     .and_then(Value::as_str)
                     .is_some_and(|d| {
-                        crate::native_messages_tools::valid_base64_payload(d, 8 * 1024 * 1024)
+                        crate::native_messages_tools::valid_base64_payload(d, 32 * 1024 * 1024)
                     })
                 {
                     return Err(invalid());
                 }
-                has_media = true;
                 if mime.starts_with("image/") {
                     has_image = true;
                 }
-            } else {
-                if pobj
-                    .keys()
-                    .any(|k| !["text", "thought", "thoughtSignature"].contains(&k.as_str()))
-                    || pobj.get("text").and_then(Value::as_str).is_none()
-                    || pobj
-                        .get("thought")
-                        .is_some_and(|v| role != "model" || !v.is_boolean())
-                    || pobj.get("thoughtSignature").is_some_and(|v| {
-                        role != "model" || v.as_str().is_none_or(|s| s.len() > 262_144)
-                    })
+            } else if let Some(file_data) = pobj
+                .get("fileData")
+                .or_else(|| pobj.get("file_data"))
+                .filter(|v| !v.is_null())
+            {
+                let file_obj = file_data.as_object().ok_or_else(invalid)?;
+                if let Some(mime) = file_obj
+                    .get("mimeType")
+                    .or_else(|| file_obj.get("mime_type"))
+                    .and_then(Value::as_str)
+                    && mime.starts_with("image/")
                 {
-                    return Err(invalid());
+                    has_image = true;
                 }
             }
         }
@@ -1489,40 +1396,24 @@ fn validate(body: &Value) -> Result<ValidatedGenerateContentRequest, ApiError> {
     let mut bound = None;
     let mut has_structured_output = false;
     let mut has_reasoning = false;
-    if let Some(config_val) = object.get("generationConfig") {
+    if let Some(config_val) = object.get("generationConfig").filter(|v| !v.is_null()) {
         let config = config_val.as_object().ok_or_else(invalid)?;
-        if config.keys().any(|key| {
-            ![
-                "maxOutputTokens",
-                "candidateCount",
-                "temperature",
-                "topP",
-                "topK",
-                "stopSequences",
-                "seed",
-                "presencePenalty",
-                "frequencyPenalty",
-                "thinkingConfig",
-                "responseMimeType",
-                "responseSchema",
-                "responseJsonSchema",
-            ]
-            .contains(&key.as_str())
-        }) || config
-            .get("candidateCount")
-            .is_some_and(|v| v.as_u64() != Some(1))
-        {
-            return Err(invalid());
-        }
-        if let Some(max_out) = config.get("maxOutputTokens") {
+        if let Some(max_out) = config.get("maxOutputTokens").filter(|v| !v.is_null()) {
             let b = max_out
                 .as_i64()
                 .filter(|v| (1..=1_000_000).contains(v))
                 .ok_or_else(invalid)?;
             bound = Some(b);
         }
+        if config
+            .get("candidateCount")
+            .filter(|v| !v.is_null())
+            .is_some_and(|v| v.as_u64().is_none_or(|n| !(1..=8).contains(&n)))
+        {
+            return Err(invalid());
+        }
         for (field, maximum) in [("temperature", 2.0), ("topP", 1.0)] {
-            if config.get(field).is_some_and(|v| {
+            if config.get(field).filter(|v| !v.is_null()).is_some_and(|v| {
                 !v.as_f64()
                     .is_some_and(|n| n.is_finite() && (0.0..=maximum).contains(&n))
             }) {
@@ -1530,92 +1421,97 @@ fn validate(body: &Value) -> Result<ValidatedGenerateContentRequest, ApiError> {
             }
         }
         for penalty in ["presencePenalty", "frequencyPenalty"] {
-            if config.get(penalty).is_some_and(|v| {
-                !v.as_f64()
-                    .is_some_and(|n| n.is_finite() && (-2.0..=2.0).contains(&n))
-            }) {
-                return Err(invalid());
-            }
-        }
-        if config.get("seed").is_some_and(|v| v.as_i64().is_none())
-            || config
-                .get("topK")
-                .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=10000).contains(&n)))
-            || config.get("stopSequences").is_some_and(|v| {
-                !v.as_array().is_some_and(|items| {
-                    items.len() <= 5
-                        && items
-                            .iter()
-                            .all(|s| s.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 512))
-                })
-            })
-        {
-            return Err(invalid());
-        }
-        if let Some(thinking) = config.get("thinkingConfig") {
-            let tc = thinking.as_object().ok_or_else(invalid)?;
-            if tc.keys().any(|k| {
-                !["includeThoughts", "thinkingBudget", "thinkingLevel"].contains(&k.as_str())
-            }) {
-                return Err(invalid());
-            }
-            if tc.get("includeThoughts").is_some_and(|v| !v.is_boolean())
-                || tc
-                    .get("thinkingBudget")
-                    .is_some_and(|v| v.as_i64().is_none_or(|b| !(0..=32_768).contains(&b)))
-                || tc.get("thinkingLevel").is_some_and(|v| {
-                    !matches!(v.as_str(), Some("MINIMAL" | "LOW" | "MEDIUM" | "HIGH"))
+            if config
+                .get(penalty)
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| {
+                    !v.as_f64()
+                        .is_some_and(|n| n.is_finite() && (-2.0..=2.0).contains(&n))
                 })
             {
                 return Err(invalid());
             }
-            has_reasoning = true;
         }
-        let response_mime = match config.get("responseMimeType") {
-            None => None,
-            Some(v) => match v.as_str() {
-                Some("text/plain") => Some("text/plain"),
-                Some("application/json") => {
-                    validator.json_mode = true;
-                    has_structured_output = true;
-                    Some("application/json")
-                }
-                _ => return Err(invalid()),
-            },
-        };
-        match (
-            config.get("responseSchema"),
-            config.get("responseJsonSchema"),
-        ) {
-            (Some(_), Some(_)) => return Err(invalid()),
-            (Some(schema), None) => {
-                if response_mime != Some("application/json") || !schema.is_object() {
-                    return Err(invalid());
-                }
-                let norm = normalize_gemini_schema(schema);
-                let compiled = crate::inference_schema::validator(&norm).map_err(|()| invalid())?;
-                validator.json_schema = Some(compiled);
+        if config
+            .get("seed")
+            .filter(|v| !v.is_null())
+            .is_some_and(|v| v.as_i64().is_none())
+            || config
+                .get("topK")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=100_000).contains(&n)))
+            || config
+                .get("stopSequences")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| {
+                    !v.as_array().is_some_and(|items| {
+                        items.len() <= 64
+                            && items.iter().all(|s| {
+                                s.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 4096)
+                            })
+                    })
+                })
+        {
+            return Err(invalid());
+        }
+        if let Some(thinking) = config.get("thinkingConfig").filter(|v| !v.is_null()) {
+            let tc = thinking.as_object().ok_or_else(invalid)?;
+            if tc
+                .get("includeThoughts")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| !v.is_boolean())
+                || tc
+                    .get("thinkingBudget")
+                    .filter(|v| !v.is_null())
+                    .is_some_and(|v| v.as_i64().is_none_or(|b| !(-1..=10_000_000).contains(&b)))
+                || tc
+                    .get("thinkingLevel")
+                    .filter(|v| !v.is_null())
+                    .is_some_and(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 64))
+            {
+                return Err(invalid());
+            }
+            let disabled = tc.get("thinkingBudget").and_then(Value::as_i64) == Some(0)
+                || tc
+                    .get("thinkingLevel")
+                    .and_then(Value::as_str)
+                    .is_some_and(|lvl| lvl.eq_ignore_ascii_case("NONE"));
+            if !disabled || tc.get("includeThoughts").and_then(Value::as_bool) == Some(true) {
+                has_reasoning = true;
+            }
+        }
+        if let Some(mime_val) = config.get("responseMimeType").filter(|v| !v.is_null()) {
+            let mime = mime_val
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .ok_or_else(invalid)?;
+            if mime == "application/json" {
+                validator.json_mode = true;
                 has_structured_output = true;
             }
-            (None, Some(schema)) => {
-                if response_mime != Some("application/json") || !schema.is_object() {
-                    return Err(invalid());
-                }
-                let compiled =
-                    crate::inference_schema::validator(schema).map_err(|()| invalid())?;
-                validator.json_schema = Some(compiled);
-                has_structured_output = true;
-            }
-            (None, None) => {}
+        }
+        if config
+            .get("responseSchema")
+            .filter(|v| !v.is_null())
+            .is_some_and(|v| !v.is_object())
+            || config
+                .get("responseJsonSchema")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| !v.is_object())
+        {
+            return Err(invalid());
+        }
+        if config.get("responseSchema").is_some_and(|v| !v.is_null())
+            || config
+                .get("responseJsonSchema")
+                .is_some_and(|v| !v.is_null())
+        {
+            has_structured_output = true;
         }
     }
 
-    let size_limit = if has_media {
-        8 * 1024 * 1024
-    } else {
-        1_048_576
-    };
-    if crate::inference_schema::json_serialized_len_within(body, size_limit).is_err() {
+    const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+    if crate::inference_schema::json_serialized_len_within(body, MAX_BODY_BYTES).is_err() {
         return Err(ApiError::request_too_large());
     }
 
@@ -1625,7 +1521,6 @@ fn validate(body: &Value) -> Result<ValidatedGenerateContentRequest, ApiError> {
         has_tool_history,
         has_structured_output,
         has_reasoning,
-        has_media,
         has_image,
         validator,
     })
@@ -1638,15 +1533,11 @@ fn normalize(
 ) -> Result<ProviderResponse, ApiError> {
     let invalid = ApiError::upstream_invalid_response;
     let projected = crate::streaming::sanitize_buffered_response(&value, public_model, validator);
-    if !projected.valid && projected.usage.is_none() {
+    if !projected.valid {
         return Err(invalid());
     }
     Ok(ProviderResponse {
-        response: if projected.valid {
-            buffered_json_response(projected.sanitized)
-        } else {
-            invalid().into_response()
-        },
+        response: buffered_json_response(projected.sanitized),
         completed: true,
         usage: projected.usage,
         token_categories: projected.token_categories,

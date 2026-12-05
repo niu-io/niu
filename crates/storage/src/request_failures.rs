@@ -120,7 +120,7 @@ impl Store {
         let safe_preexecution_failure = match failure.kind {
             UpstreamHttpError => matches!(
                 failure.upstream_http_status,
-                Some(400 | 401 | 402 | 403 | 404 | 405 | 413 | 422 | 429 | 502 | 503 | 529)
+                Some(400 | 401 | 402 | 403 | 404 | 405 | 413 | 422 | 429 | 502 | 503 | 504 | 529)
             ),
             UpstreamRegionUnavailable | UpstreamAccountRestricted | UpstreamConnectionError => true,
             UpstreamTimeout => failure.transport_phase == Some(RequestTransportPhase::Connection),

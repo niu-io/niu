@@ -548,20 +548,70 @@ impl AppState {
         headers: &HeaderMap,
         protocol: &str,
     ) -> Result<niu_storage::Principal, ApiError> {
-        let has_canonical_auth = headers.contains_key("x-niu-api-key")
-            || headers.contains_key("x-niu-key-id")
-            || headers.contains_key(axum::http::header::AUTHORIZATION);
-        let principal = if has_canonical_auth {
+        let has_explicit_niu_auth =
+            headers.contains_key("x-niu-api-key") || headers.contains_key("x-niu-key-id");
+        let native_header = match protocol {
+            "messages" => Some("x-api-key"),
+            "content" => Some("x-goog-api-key"),
+            _ => None,
+        };
+        let principal = if has_explicit_niu_auth {
             self.authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
-                .await?
-        } else if protocol == "messages" && headers.contains_key("x-api-key") {
-            self.authenticate_header_token(headers, "x-api-key").await?
-        } else if protocol == "content" && headers.contains_key("x-goog-api-key") {
-            self.authenticate_header_token(headers, "x-goog-api-key")
                 .await?
         } else {
-            self.authorize_api_headers_with_permission(headers, niu_storage::AdminPermission::Write)
-                .await?
+            let has_auth = headers.contains_key(axum::http::header::AUTHORIZATION);
+            let has_native = native_header.is_some_and(|name| headers.contains_key(name));
+            match (has_auth, has_native, native_header) {
+                (true, true, Some(native_name)) => {
+                    // Reject conflicting distinct credentials when both Authorization
+                    // and a protocol-native API key header are supplied without x-niu-api-key.
+                    let auth_values = headers
+                        .get_all(axum::http::header::AUTHORIZATION)
+                        .iter()
+                        .collect::<Vec<_>>();
+                    let native_values = headers.get_all(native_name).iter().collect::<Vec<_>>();
+                    if auth_values.len() != 1 || native_values.len() != 1 {
+                        return Err(ApiError::unauthorized());
+                    }
+                    let auth_token = auth_values[0]
+                        .to_str()
+                        .ok()
+                        .and_then(|v| v.strip_prefix("Bearer "))
+                        .ok_or_else(ApiError::unauthorized)?;
+                    let native_token = native_values[0]
+                        .to_str()
+                        .map_err(|_| ApiError::unauthorized())?;
+                    if native_token.is_empty()
+                        || native_token.trim() != native_token
+                        || auth_token != native_token
+                    {
+                        return Err(ApiError::unauthorized());
+                    }
+                    self.authorize_api_headers_with_permission(
+                        headers,
+                        niu_storage::AdminPermission::Write,
+                    )
+                    .await?
+                }
+                (false, true, Some(native_name)) => {
+                    self.authenticate_header_token(headers, native_name).await?
+                }
+                _ => {
+                    if headers
+                        .get_all(axum::http::header::AUTHORIZATION)
+                        .iter()
+                        .count()
+                        > 1
+                    {
+                        return Err(ApiError::unauthorized());
+                    }
+                    self.authorize_api_headers_with_permission(
+                        headers,
+                        niu_storage::AdminPermission::Write,
+                    )
+                    .await?
+                }
+            }
         };
         if !principal.invocation_allowed() {
             return Err(ApiError::from_store(

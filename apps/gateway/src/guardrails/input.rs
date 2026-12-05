@@ -153,9 +153,118 @@ pub enum InspectionError {
     UnsupportedContent,
 }
 
+const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PATHS: usize = 65_536;
+const MAX_JSON_WALK_DEPTH: usize = 32;
+
+fn escape_pointer_segment(segment: &str) -> String {
+    if segment.contains('~') || segment.contains('/') {
+        segment.replace('~', "~0").replace('/', "~1")
+    } else {
+        segment.to_owned()
+    }
+}
+
+fn push_path(paths: &mut Vec<String>, path: String) -> Result<(), InspectionError> {
+    if paths.len() >= MAX_PATHS {
+        return Err(InspectionError::ResourceLimit);
+    }
+    paths.push(path);
+    Ok(())
+}
+
+/// Recursively collect JSON pointer paths for every string leaf inside a JSON
+/// payload (such as tool-call arguments or function responses), preserving all
+/// non-string structure untouched.
+pub(crate) fn collect_json_string_leaves(
+    value: &serde_json::Value,
+    base_path: &str,
+    paths: &mut Vec<String>,
+    depth: usize,
+) -> Result<(), InspectionError> {
+    if depth > MAX_JSON_WALK_DEPTH {
+        return Err(InspectionError::ResourceLimit);
+    }
+    match value {
+        serde_json::Value::String(_) => push_path(paths, base_path.to_owned())?,
+        serde_json::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                collect_json_string_leaves(item, &format!("{base_path}/{idx}"), paths, depth + 1)?;
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, val) in map {
+                let escaped = escape_pointer_segment(key);
+                collect_json_string_leaves(
+                    val,
+                    &format!("{base_path}/{escaped}"),
+                    paths,
+                    depth + 1,
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn inspect_paths_cow<'a>(
+    body: &'a serde_json::Value,
+    paths: &[String],
+    rules: &[TextRule],
+) -> Result<std::borrow::Cow<'a, serde_json::Value>, InspectionError> {
+    if rules.len() > 32 || paths.len() > MAX_PATHS {
+        return Err(InspectionError::ResourceLimit);
+    }
+    let mut total = 0usize;
+    for path in paths {
+        let text = body
+            .pointer(path)
+            .and_then(serde_json::Value::as_str)
+            .ok_or(InspectionError::UnsupportedContent)?;
+        total = total
+            .checked_add(text.len())
+            .filter(|n| *n <= MAX_TEXT_BYTES)
+            .ok_or(InspectionError::ResourceLimit)?;
+        if rules
+            .iter()
+            .any(|rule| matches!(rule.action, Action::Block) && rule.expression.is_match(text))
+        {
+            return Err(InspectionError::Blocked);
+        }
+    }
+    let has_redact_rules = rules
+        .iter()
+        .any(|rule| matches!(rule.action, Action::Redact));
+    if !has_redact_rules || paths.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(body));
+    }
+    let mut output: Option<serde_json::Value> = None;
+    let mut transformed_bytes = 0usize;
+    for path in paths {
+        let original = body
+            .pointer(path)
+            .and_then(serde_json::Value::as_str)
+            .ok_or(InspectionError::UnsupportedContent)?;
+        let text = inspect_text(original, rules)?;
+        transformed_bytes = transformed_bytes
+            .checked_add(text.len())
+            .filter(|n| *n <= MAX_TEXT_BYTES)
+            .ok_or(InspectionError::ResourceLimit)?;
+        if text != original {
+            let owned = output.get_or_insert_with(|| body.clone());
+            *owned
+                .pointer_mut(path)
+                .ok_or(InspectionError::UnsupportedContent)? = serde_json::Value::String(text);
+        }
+    }
+    Ok(match output {
+        Some(owned) => std::borrow::Cow::Owned(owned),
+        None => std::borrow::Cow::Borrowed(body),
+    })
+}
+
 /// Textual message subset only. Returns a transformed clone; failures never mutate input.
-/// Use one inspection pass for all original system/message text. The temporary
-/// Chat-shaped document is local inspection input only, never an upstream body.
 /// Native cache metadata contains no inspectable text and is preserved verbatim.
 pub(crate) fn valid_message_cache_control(value: &serde_json::Value) -> bool {
     value.as_object().is_some_and(|object| {
@@ -169,117 +278,190 @@ pub(crate) fn valid_message_cache_control(value: &serde_json::Value) -> bool {
     })
 }
 
-/// Native text parts are inspected together, then written back to the native
-/// document. The temporary Chat shape is never sent to an upstream provider.
+fn collect_generate_content_paths(
+    body: &serde_json::Value,
+    paths: &mut Vec<String>,
+) -> Result<(), InspectionError> {
+    let invalid = || InspectionError::UnsupportedContent;
+    let _object = body.as_object().ok_or_else(invalid)?;
+    let contents = body
+        .get("contents")
+        .and_then(serde_json::Value::as_array)
+        .filter(|v| !v.is_empty() && v.len() <= 8192)
+        .ok_or_else(invalid)?;
+
+    let mut content_paths: Vec<String> = Vec::with_capacity(contents.len() + 1);
+    if body.get("systemInstruction").is_some_and(|v| !v.is_null()) {
+        content_paths.push("/systemInstruction".into());
+    }
+    for i in 0..contents.len() {
+        content_paths.push(format!("/contents/{i}"));
+    }
+
+    for path in content_paths {
+        let content = body.pointer(&path).ok_or_else(invalid)?;
+        let Some(parts) = content.get("parts").and_then(serde_json::Value::as_array) else {
+            return Err(invalid());
+        };
+        if parts.is_empty() || parts.len() > 2048 {
+            return Err(invalid());
+        }
+        for (i, part) in parts.iter().enumerate() {
+            let pobj = part.as_object().ok_or_else(invalid)?;
+            let part_base = format!("{path}/parts/{i}");
+            if pobj.get("text").is_some_and(serde_json::Value::is_string) {
+                push_path(paths, format!("{part_base}/text"))?;
+            }
+            if let Some(call) = pobj
+                .get("functionCall")
+                .and_then(serde_json::Value::as_object)
+                && let Some(args) = call.get("args")
+            {
+                collect_json_string_leaves(
+                    args,
+                    &format!("{part_base}/functionCall/args"),
+                    paths,
+                    0,
+                )?;
+            }
+            if let Some(resp) = pobj
+                .get("functionResponse")
+                .and_then(serde_json::Value::as_object)
+                && let Some(response_val) = resp.get("response")
+            {
+                collect_json_string_leaves(
+                    response_val,
+                    &format!("{part_base}/functionResponse/response"),
+                    paths,
+                    0,
+                )?;
+            }
+            if let Some(code) = pobj
+                .get("executableCode")
+                .and_then(serde_json::Value::as_object)
+                && code.get("code").is_some_and(serde_json::Value::is_string)
+            {
+                push_path(paths, format!("{part_base}/executableCode/code"))?;
+            }
+            if let Some(result) = pobj
+                .get("codeExecutionResult")
+                .and_then(serde_json::Value::as_object)
+                && result
+                    .get("output")
+                    .is_some_and(serde_json::Value::is_string)
+            {
+                push_path(paths, format!("{part_base}/codeExecutionResult/output"))?;
+            }
+            // Media parts (inlineData, fileData) and thoughtSignature metadata
+            // are preserved untouched without rejecting the request.
+        }
+    }
+    Ok(())
+}
+
+/// Native text, thinking, and tool fields are inspected together while
+/// preserving media (`inlineData`/`fileData`), `tools`, and `thinkingConfig`.
 fn inspect_generate_content(
     body: &serde_json::Value,
     rules: &[TextRule],
 ) -> Result<serde_json::Value, InspectionError> {
-    use serde_json::{Value, json};
-    let invalid = || InspectionError::UnsupportedContent;
-    let object = body.as_object().ok_or_else(invalid)?;
-    if object
-        .keys()
-        .any(|key| !["contents", "systemInstruction", "generationConfig"].contains(&key.as_str()))
-    {
-        return Err(invalid());
-    }
-    let contents = body["contents"]
-        .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 128)
-        .ok_or_else(invalid)?;
     let mut paths = Vec::new();
-    let mut content_paths: Vec<String> = (0..contents.len())
-        .map(|i| format!("/contents/{i}"))
-        .collect();
-    if body.get("systemInstruction").is_some() {
-        content_paths.insert(0, "/systemInstruction".into());
-    }
-    for path in content_paths {
-        let content = body.pointer(&path).ok_or_else(invalid)?;
-        if !content.as_object().is_some_and(|v| {
-            v.keys()
-                .all(|key| ["role", "parts"].contains(&key.as_str()))
-        }) || content.get("role").is_some_and(|role| {
-            role != "user" && role != "model" && !(path == "/systemInstruction" && role == "system")
-        }) {
+    collect_generate_content_paths(body, &mut paths)?;
+    inspect_paths_cow(body, &paths, rules).map(std::borrow::Cow::into_owned)
+}
+
+fn collect_messages_paths(
+    body: &serde_json::Value,
+    paths: &mut Vec<String>,
+) -> Result<(), InspectionError> {
+    let invalid = || InspectionError::UnsupportedContent;
+    let _object = body.as_object().ok_or_else(invalid)?;
+    if let Some(system) = body.get("system").filter(|v| !v.is_null()) {
+        if system.is_string() {
+            push_path(paths, "/system".into())?;
+        } else if let Some(parts) = system.as_array() {
+            for (idx, part) in parts.iter().enumerate() {
+                let pobj = part.as_object().ok_or_else(invalid)?;
+                if pobj.get("text").is_some_and(serde_json::Value::is_string) {
+                    push_path(paths, format!("/system/{idx}/text"))?;
+                }
+            }
+        } else {
             return Err(invalid());
         }
-        let parts = content["parts"]
-            .as_array()
-            .filter(|v| !v.is_empty() && v.len() <= 128)
-            .ok_or_else(invalid)?;
-        for (i, part) in parts.iter().enumerate() {
-            if !part.as_object().is_some_and(|v| v.len() == 1) || !part["text"].is_string() {
-                return Err(invalid());
+    }
+    let messages = body
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .filter(|m| !m.is_empty())
+        .ok_or_else(invalid)?;
+    for (msg_idx, message) in messages.iter().enumerate() {
+        let mobj = message.as_object().ok_or_else(invalid)?;
+        let content = mobj.get("content").ok_or_else(invalid)?;
+        if content.is_string() {
+            push_path(paths, format!("/messages/{msg_idx}/content"))?;
+        } else if let Some(blocks) = content.as_array() {
+            for (block_idx, block) in blocks.iter().enumerate() {
+                let bobj = block.as_object().ok_or_else(invalid)?;
+                let base = format!("/messages/{msg_idx}/content/{block_idx}");
+                match bobj.get("type").and_then(serde_json::Value::as_str) {
+                    Some("text") => {
+                        if bobj.get("text").is_some_and(serde_json::Value::is_string) {
+                            push_path(paths, format!("{base}/text"))?;
+                        }
+                    }
+                    Some("thinking") => {
+                        if bobj
+                            .get("thinking")
+                            .is_some_and(serde_json::Value::is_string)
+                        {
+                            push_path(paths, format!("{base}/thinking"))?;
+                        }
+                    }
+                    Some("tool_use") => {
+                        if let Some(input) = bobj.get("input") {
+                            collect_json_string_leaves(input, &format!("{base}/input"), paths, 0)?;
+                        }
+                    }
+                    Some("tool_result") => {
+                        if let Some(res_content) = bobj.get("content") {
+                            if res_content.is_string() {
+                                push_path(paths, format!("{base}/content"))?;
+                            } else if let Some(nested) = res_content.as_array() {
+                                for (nested_idx, item) in nested.iter().enumerate() {
+                                    if item.get("text").is_some_and(serde_json::Value::is_string) {
+                                        push_path(
+                                            paths,
+                                            format!("{base}/content/{nested_idx}/text"),
+                                        )?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // image, document, redacted_thinking, compaction, etc.:
+                    // inspect any top-level text field if present, otherwise preserve untouched.
+                    _ => {
+                        if bobj.get("text").is_some_and(serde_json::Value::is_string) {
+                            push_path(paths, format!("{base}/text"))?;
+                        }
+                    }
+                }
             }
-            paths.push(format!("{path}/parts/{i}/text"));
+        } else {
+            return Err(invalid());
         }
     }
-    let messages: Vec<Value> = paths
-        .iter()
-        .map(|path| Ok(json!({"role":"user","content":body.pointer(path).ok_or_else(invalid)?})))
-        .collect::<Result<Vec<_>, InspectionError>>()?;
-    let transformed = inspect_chat(&json!({"messages":messages}), rules)?;
-    let mut result = body.clone();
-    for (i, path) in paths.iter().enumerate() {
-        *result.pointer_mut(path).ok_or_else(invalid)? =
-            transformed["messages"][i]["content"].clone();
-    }
-    Ok(result)
+    Ok(())
 }
 
 pub fn inspect_messages(
     body: &serde_json::Value,
     rules: &[TextRule],
 ) -> Result<serde_json::Value, InspectionError> {
-    if body.get("tools").is_some()
-        || body.get("tool_choice").is_some()
-        || body.get("thinking").is_some_and(|thinking| {
-            thinking.get("type").and_then(serde_json::Value::as_str) != Some("disabled")
-        })
-    {
-        return Err(InspectionError::UnsupportedContent);
-    }
-    let mut inspected = body.clone();
-    let mut messages = body
-        .get("messages")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .ok_or(InspectionError::UnsupportedContent)?;
-    let has_system = body.get("system").is_some();
-    if let Some(system) = body.get("system") {
-        messages.insert(0, serde_json::json!({"role":"system","content":system}));
-    }
-    let mut cache_controls = Vec::new();
-    for (message_index, message) in messages.iter_mut().enumerate() {
-        if let Some(parts) = message["content"].as_array_mut() {
-            for (part_index, part) in parts.iter_mut().enumerate() {
-                if let Some(control) = part
-                    .as_object_mut()
-                    .and_then(|part| part.remove("cache_control"))
-                {
-                    if !valid_message_cache_control(&control) {
-                        return Err(InspectionError::UnsupportedContent);
-                    }
-                    cache_controls.push((message_index, part_index, control));
-                }
-            }
-        }
-    }
-    let mut normalized = inspect_chat(&serde_json::json!({"messages":messages}), rules)?;
-    for (message_index, part_index, control) in cache_controls {
-        normalized["messages"][message_index]["content"][part_index]["cache_control"] = control;
-    }
-    let mut messages = normalized["messages"]
-        .as_array()
-        .cloned()
-        .ok_or(InspectionError::UnsupportedContent)?;
-    if has_system {
-        inspected["system"] = messages.remove(0)["content"].clone();
-    }
-    inspected["messages"] = serde_json::Value::Array(messages);
-    Ok(inspected)
+    let mut paths = Vec::new();
+    collect_messages_paths(body, &mut paths)?;
+    inspect_paths_cow(body, &paths, rules).map(std::borrow::Cow::into_owned)
 }
 
 pub fn inspect_chat(
@@ -289,6 +471,106 @@ pub fn inspect_chat(
     inspect_chat_cow(body, rules).map(std::borrow::Cow::into_owned)
 }
 
+fn collect_chat_paths(
+    body: &serde_json::Value,
+    paths: &mut Vec<String>,
+) -> Result<(), InspectionError> {
+    let messages = body
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .filter(|messages| !messages.is_empty())
+        .ok_or(InspectionError::UnsupportedContent)?;
+    for (index, message) in messages.iter().enumerate() {
+        let mobj = message
+            .as_object()
+            .ok_or(InspectionError::UnsupportedContent)?;
+        let role = mobj
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(InspectionError::UnsupportedContent)?;
+        if ![
+            "system",
+            "developer",
+            "user",
+            "assistant",
+            "tool",
+            "function",
+        ]
+        .contains(&role)
+        {
+            return Err(InspectionError::UnsupportedContent);
+        }
+        let has_tool_calls = mobj
+            .get("tool_calls")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|calls| !calls.is_empty())
+            || mobj
+                .get("function_call")
+                .is_some_and(serde_json::Value::is_object);
+        let has_refusal = mobj
+            .get("refusal")
+            .is_some_and(serde_json::Value::is_string);
+        match mobj.get("content") {
+            Some(serde_json::Value::String(_)) => {
+                push_path(paths, format!("/messages/{index}/content"))?;
+            }
+            Some(serde_json::Value::Array(parts)) => {
+                for (part_index, part) in parts.iter().enumerate() {
+                    let pobj = part
+                        .as_object()
+                        .ok_or(InspectionError::UnsupportedContent)?;
+                    let base = format!("/messages/{index}/content/{part_index}");
+                    if pobj.get("text").is_some_and(serde_json::Value::is_string) {
+                        push_path(paths, format!("{base}/text"))?;
+                    }
+                    if pobj
+                        .get("thinking")
+                        .is_some_and(serde_json::Value::is_string)
+                    {
+                        push_path(paths, format!("{base}/thinking"))?;
+                    }
+                    if pobj
+                        .get("refusal")
+                        .is_some_and(serde_json::Value::is_string)
+                    {
+                        push_path(paths, format!("{base}/refusal"))?;
+                    }
+                    // image_url, input_image, image, document, input_audio, file, etc.
+                    // are preserved untouched without rejecting the request.
+                }
+            }
+            None | Some(serde_json::Value::Null)
+                if role == "assistant" || has_tool_calls || has_refusal => {}
+            _ => return Err(InspectionError::UnsupportedContent),
+        }
+        for field in ["refusal", "reasoning", "reasoning_content"] {
+            if mobj.get(field).is_some_and(serde_json::Value::is_string) {
+                push_path(paths, format!("/messages/{index}/{field}"))?;
+            }
+        }
+        if let Some(calls) = mobj.get("tool_calls").and_then(serde_json::Value::as_array) {
+            for (call_idx, call) in calls.iter().enumerate() {
+                if call
+                    .pointer("/function/arguments")
+                    .is_some_and(serde_json::Value::is_string)
+                {
+                    push_path(
+                        paths,
+                        format!("/messages/{index}/tool_calls/{call_idx}/function/arguments"),
+                    )?;
+                }
+            }
+        }
+        if message
+            .pointer("/function_call/arguments")
+            .is_some_and(serde_json::Value::is_string)
+        {
+            push_path(paths, format!("/messages/{index}/function_call/arguments"))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn inspect_chat_cow<'a>(
     body: &'a serde_json::Value,
     rules: &[TextRule],
@@ -296,215 +578,122 @@ pub fn inspect_chat_cow<'a>(
     if rules.len() > 32 {
         return Err(InspectionError::ResourceLimit);
     }
-    if body.get("tools").is_some() || body.get("functions").is_some() {
-        return Err(InspectionError::UnsupportedContent);
-    }
-    let messages = body
-        .get("messages")
-        .and_then(serde_json::Value::as_array)
-        .filter(|messages| !messages.is_empty())
-        .ok_or(InspectionError::UnsupportedContent)?;
     let mut paths = Vec::new();
-    let mut total = 0usize;
-    for (index, message) in messages.iter().enumerate() {
-        if !message.as_object().is_some_and(|object| {
-            object
-                .keys()
-                .all(|key| ["role", "content", "name", "tool_call_id"].contains(&key.as_str()))
-        }) {
-            return Err(InspectionError::UnsupportedContent);
-        }
-        let role = message
-            .get("role")
-            .and_then(serde_json::Value::as_str)
-            .ok_or(InspectionError::UnsupportedContent)?;
-        if !["system", "developer", "user", "assistant", "tool"].contains(&role)
-            || message.get("tool_calls").is_some()
-            || message.get("function_call").is_some()
-            || message.get("audio").is_some()
-            || message.get("refusal").is_some()
-        {
-            return Err(InspectionError::UnsupportedContent);
-        }
-        let content = message
-            .get("content")
-            .ok_or(InspectionError::UnsupportedContent)?;
-        if let Some(text) = content.as_str() {
-            total = total
-                .checked_add(text.len())
-                .ok_or(InspectionError::ResourceLimit)?;
-            paths.push(format!("/messages/{index}/content"));
-        } else if let Some(parts) = content.as_array() {
-            for (part_index, part) in parts.iter().enumerate() {
-                if !part.as_object().is_some_and(|object| {
-                    object
-                        .keys()
-                        .all(|key| ["type", "text", "cache_control"].contains(&key.as_str()))
-                }) {
-                    return Err(InspectionError::UnsupportedContent);
-                }
-                if part
-                    .get("cache_control")
-                    .is_some_and(|control| !valid_message_cache_control(control))
-                {
-                    return Err(InspectionError::UnsupportedContent);
-                }
-                if part.get("type").and_then(serde_json::Value::as_str) != Some("text") {
-                    return Err(InspectionError::UnsupportedContent);
-                }
-                let text = part
-                    .get("text")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or(InspectionError::UnsupportedContent)?;
-                total = total
-                    .checked_add(text.len())
-                    .ok_or(InspectionError::ResourceLimit)?;
-                paths.push(format!("/messages/{index}/content/{part_index}/text"));
-            }
-        } else {
-            return Err(InspectionError::UnsupportedContent);
-        }
-        if total > 1024 * 1024 || paths.len() > 4096 {
-            return Err(InspectionError::ResourceLimit);
-        }
-    }
-    // Evaluate every original field for denials before transforming any field.
-    for path in &paths {
-        let text = body
-            .pointer(path)
-            .and_then(serde_json::Value::as_str)
-            .ok_or(InspectionError::UnsupportedContent)?;
-        if rules
-            .iter()
-            .any(|rule| matches!(rule.action, Action::Block) && rule.expression.is_match(text))
-        {
-            return Err(InspectionError::Blocked);
-        }
-    }
-    let has_redact_rules = rules
-        .iter()
-        .any(|rule| matches!(rule.action, Action::Redact));
-    if !has_redact_rules {
-        return Ok(std::borrow::Cow::Borrowed(body));
-    }
-    let mut output: Option<serde_json::Value> = None;
-    let mut transformed_bytes = 0usize;
-    for path in paths {
-        let original = body
-            .pointer(&path)
-            .and_then(serde_json::Value::as_str)
-            .ok_or(InspectionError::UnsupportedContent)?;
-        let text = inspect_text(original, rules)?;
-        transformed_bytes = transformed_bytes
-            .checked_add(text.len())
-            .filter(|n| *n <= 1024 * 1024)
-            .ok_or(InspectionError::ResourceLimit)?;
-        if text != original {
-            let owned = output.get_or_insert_with(|| body.clone());
-            *owned
-                .pointer_mut(&path)
-                .ok_or(InspectionError::UnsupportedContent)? = serde_json::Value::String(text);
-        }
-    }
-    Ok(match output {
-        Some(owned) => std::borrow::Cow::Owned(owned),
-        None => std::borrow::Cow::Borrowed(body),
-    })
+    collect_chat_paths(body, &mut paths)?;
+    inspect_paths_cow(body, &paths, rules)
 }
 
-/// Self-contained Responses text only. Previous-response state, files and tools
-/// cannot be inspected here and must not silently bypass a required policy.
+fn collect_responses_paths(
+    body: &serde_json::Value,
+    paths: &mut Vec<String>,
+) -> Result<(), InspectionError> {
+    // Stateful server-side references cannot be inspected locally and remain fail-closed.
+    if ["previous_response_id", "conversation", "prompt"]
+        .iter()
+        .any(|key| body.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(InspectionError::UnsupportedContent);
+    }
+    match body.get("instructions") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(_)) => push_path(paths, "/instructions".into())?,
+        Some(_) => return Err(InspectionError::UnsupportedContent),
+    }
+    let input = body
+        .get("input")
+        .ok_or(InspectionError::UnsupportedContent)?;
+    if input.is_string() {
+        push_path(paths, "/input".into())?;
+    } else if let Some(items) = input.as_array().filter(|items| !items.is_empty()) {
+        for (idx, item) in items.iter().enumerate() {
+            let obj = item
+                .as_object()
+                .ok_or(InspectionError::UnsupportedContent)?;
+            let base = format!("/input/{idx}");
+            match obj.get("type").and_then(serde_json::Value::as_str) {
+                Some("function_call") => {
+                    if obj
+                        .get("arguments")
+                        .is_some_and(serde_json::Value::is_string)
+                    {
+                        push_path(paths, format!("{base}/arguments"))?;
+                    }
+                }
+                Some("function_call_output") => match obj.get("output") {
+                    Some(serde_json::Value::String(_)) => {
+                        push_path(paths, format!("{base}/output"))?;
+                    }
+                    Some(serde_json::Value::Array(parts)) => {
+                        for (part_idx, part) in parts.iter().enumerate() {
+                            if part.get("text").is_some_and(serde_json::Value::is_string) {
+                                push_path(paths, format!("{base}/output/{part_idx}/text"))?;
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                Some("reasoning") => {
+                    if let Some(summary) = obj.get("summary").and_then(serde_json::Value::as_array)
+                    {
+                        for (part_idx, part) in summary.iter().enumerate() {
+                            if part.get("text").is_some_and(serde_json::Value::is_string) {
+                                push_path(paths, format!("{base}/summary/{part_idx}/text"))?;
+                            }
+                        }
+                    }
+                    if let Some(content) = obj.get("content").and_then(serde_json::Value::as_array)
+                    {
+                        for (part_idx, part) in content.iter().enumerate() {
+                            if part.get("text").is_some_and(serde_json::Value::is_string) {
+                                push_path(paths, format!("{base}/content/{part_idx}/text"))?;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(content) = obj.get("content") {
+                        if content.is_string() {
+                            push_path(paths, format!("{base}/content"))?;
+                        } else if let Some(parts) = content.as_array() {
+                            for (part_idx, part) in parts.iter().enumerate() {
+                                if part.get("text").is_some_and(serde_json::Value::is_string) {
+                                    push_path(paths, format!("{base}/content/{part_idx}/text"))?;
+                                }
+                                if part
+                                    .get("refusal")
+                                    .is_some_and(serde_json::Value::is_string)
+                                {
+                                    push_path(paths, format!("{base}/content/{part_idx}/refusal"))?;
+                                }
+                                // input_image, input_file, input_audio preserved untouched.
+                            }
+                        }
+                    } else if obj.get("text").is_some_and(serde_json::Value::is_string) {
+                        push_path(paths, format!("{base}/text"))?;
+                    }
+                }
+            }
+        }
+    } else {
+        return Err(InspectionError::UnsupportedContent);
+    }
+    Ok(())
+}
+
+/// Self-contained Responses inspection. Inspects instructions, message text,
+/// reasoning text, tool calls, and tool outputs while preserving tools,
+/// vision/PDF inputs, and encrypted reasoning untouched. Stateful references
+/// (`previous_response_id`, `conversation`, `prompt`) remain fail-closed.
 pub fn inspect_responses(
     body: &serde_json::Value,
     rules: &[TextRule],
 ) -> Result<serde_json::Value, InspectionError> {
-    use serde_json::{Value, json};
     if rules.len() > 32 {
         return Err(InspectionError::ResourceLimit);
     }
-    if [
-        "tools",
-        "tool_choice",
-        "previous_response_id",
-        "conversation",
-        "prompt",
-    ]
-    .iter()
-    .any(|key| body.get(key).is_some())
-    {
-        return Err(InspectionError::UnsupportedContent);
-    }
-    let mut messages = Vec::new();
-    let instructions = match body.get("instructions") {
-        None => None,
-        Some(Value::String(text)) => {
-            messages.push(json!({"role":"developer","content":text}));
-            Some(0usize)
-        }
-        _ => return Err(InspectionError::UnsupportedContent),
-    };
-    let offset = messages.len();
-    let input = body
-        .get("input")
-        .ok_or(InspectionError::UnsupportedContent)?;
-    let plain = input.is_string();
-    if let Some(text) = input.as_str() {
-        messages.push(json!({"role":"user","content":text}));
-    } else if let Some(items) = input.as_array().filter(|items| !items.is_empty()) {
-        for item in items {
-            let object = item
-                .as_object()
-                .ok_or(InspectionError::UnsupportedContent)?;
-            if !object
-                .keys()
-                .all(|key| ["type", "role", "content"].contains(&key.as_str()))
-                || item.get("type").is_some_and(|kind| kind != "message")
-            {
-                return Err(InspectionError::UnsupportedContent);
-            }
-            let mut message = item.clone();
-            let Some(object) = message.as_object_mut() else {
-                return Err(InspectionError::UnsupportedContent);
-            };
-            object.remove("type");
-            if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) {
-                for part in parts {
-                    if part.get("type") != Some(&json!("input_text")) {
-                        return Err(InspectionError::UnsupportedContent);
-                    }
-                    part["type"] = json!("text");
-                }
-            }
-            messages.push(message);
-        }
-    } else {
-        return Err(InspectionError::UnsupportedContent);
-    }
-    let inspected = inspect_chat(&json!({"messages":messages}), rules)?;
-    let mut output = body.clone();
-    if let Some(index) = instructions {
-        output["instructions"] = inspected["messages"][index]["content"].clone();
-    }
-    if plain {
-        output["input"] = inspected["messages"][offset]["content"].clone();
-    } else {
-        let Some(items) = output["input"].as_array_mut() else {
-            return Err(InspectionError::UnsupportedContent);
-        };
-        for (index, item) in items.iter_mut().enumerate() {
-            let original_parts = item["content"].is_array();
-            item["content"] = inspected["messages"][offset + index]["content"].clone();
-            if original_parts {
-                let Some(parts) = item["content"].as_array_mut() else {
-                    return Err(InspectionError::UnsupportedContent);
-                };
-                for part in parts {
-                    part["type"] = json!("input_text");
-                }
-            }
-        }
-    }
-    Ok(output)
+    let mut paths = Vec::new();
+    collect_responses_paths(body, &mut paths)?;
+    inspect_paths_cow(body, &paths, rules).map(std::borrow::Cow::into_owned)
 }
 
 /// Text Embeddings inputs only. Encoded token IDs are not inspectable text.
@@ -512,43 +701,26 @@ pub fn inspect_embeddings(
     body: &serde_json::Value,
     rules: &[TextRule],
 ) -> Result<serde_json::Value, InspectionError> {
-    use serde_json::{Value, json};
     let input = body
         .get("input")
         .ok_or(InspectionError::UnsupportedContent)?;
-    let plain = input.is_string();
-    let texts: Vec<&str> = if let Some(text) = input.as_str() {
-        vec![text]
+    let mut paths = Vec::new();
+    if input.is_string() {
+        push_path(&mut paths, "/input".into())?;
     } else if let Some(items) = input
         .as_array()
         .filter(|items| !items.is_empty() && items.len() <= 4096)
     {
-        items
-            .iter()
-            .map(|item| item.as_str().ok_or(InspectionError::UnsupportedContent))
-            .collect::<Result<_, _>>()?
+        for (idx, item) in items.iter().enumerate() {
+            if !item.is_string() {
+                return Err(InspectionError::UnsupportedContent);
+            }
+            push_path(&mut paths, format!("/input/{idx}"))?;
+        }
     } else {
         return Err(InspectionError::UnsupportedContent);
-    };
-    let messages: Vec<_> = texts
-        .iter()
-        .map(|text| json!({"role":"user","content":text}))
-        .collect();
-    let inspected = inspect_chat(&json!({"messages":messages}), rules)?;
-    let mut output = body.clone();
-    output["input"] = if plain {
-        inspected["messages"][0]["content"].clone()
-    } else {
-        Value::Array(
-            inspected["messages"]
-                .as_array()
-                .ok_or(InspectionError::UnsupportedContent)?
-                .iter()
-                .map(|message| message["content"].clone())
-                .collect(),
-        )
-    };
-    Ok(output)
+    }
+    inspect_paths_cow(body, &paths, rules).map(std::borrow::Cow::into_owned)
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Deserialize, serde::Serialize)]
@@ -659,8 +831,7 @@ impl TextRule {
 }
 
 pub fn inspect_text(text: &str, rules: &[TextRule]) -> Result<String, InspectionError> {
-    const MAX_BYTES: usize = 1024 * 1024;
-    if text.len() > MAX_BYTES || rules.len() > 32 {
+    if text.len() > MAX_TEXT_BYTES || rules.len() > 32 {
         return Err(InspectionError::ResourceLimit);
     }
     // Block checks inspect originals: earlier redaction cannot hide a mandatory denial.
@@ -686,7 +857,7 @@ pub fn inspect_text(text: &str, rules: &[TextRule]) -> Result<String, Inspection
             if transformed
                 .len()
                 .checked_add(additional)
-                .is_none_or(|n| n > MAX_BYTES)
+                .is_none_or(|n| n > MAX_TEXT_BYTES)
             {
                 return Err(InspectionError::ResourceLimit);
             }
@@ -697,7 +868,7 @@ pub fn inspect_text(text: &str, rules: &[TextRule]) -> Result<String, Inspection
         if transformed
             .len()
             .checked_add(output.len() - offset)
-            .is_none_or(|n| n > MAX_BYTES)
+            .is_none_or(|n| n > MAX_TEXT_BYTES)
         {
             return Err(InspectionError::ResourceLimit);
         }
@@ -1065,12 +1236,12 @@ mod tests {
         assert!(TextRule::compile("(", Action::Block).is_err());
         assert!(TextRule::compile(&"a".repeat(4097), Action::Block).is_err());
         assert_eq!(
-            inspect_text(&"a".repeat(1024 * 1024 + 1), &[]),
+            inspect_text(&"a".repeat(MAX_TEXT_BYTES + 1), &[]),
             Err(InspectionError::ResourceLimit)
         );
         let rule = TextRule::compile("a", Action::Redact).unwrap();
         assert_eq!(
-            inspect_text(&"a".repeat(200_000), &[rule]),
+            inspect_text(&"a".repeat(2_000_000), &[rule]),
             Err(InspectionError::ResourceLimit)
         );
     }
@@ -1100,12 +1271,25 @@ mod tests {
             inspect_responses(&json!({"instructions":"secret","input":"benign"}), &rules),
             Err(InspectionError::Blocked)
         );
+        // Tools, function_call_output, and vision inputs succeed cleanly while still inspecting text.
+        assert!(inspect_responses(&json!({"input":"safe","tools":[]}), &rules).is_ok());
+        assert_eq!(
+            inspect_responses(
+                &json!({"input":[{"type":"function_call_output","output":"secret"}]}),
+                &rules
+            ),
+            Err(InspectionError::Blocked)
+        );
+        assert!(
+            inspect_responses(
+                &json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"},{"type":"input_text","text":"safe"}]}]}),
+                &rules
+            )
+            .is_ok()
+        );
         for body in [
             json!({"input":"safe","previous_response_id":"hidden"}),
             json!({"input":"safe","conversation":"hidden"}),
-            json!({"input":"safe","tools":[]}),
-            json!({"input":[{"type":"function_call_output","output":"secret"}]}),
-            json!({"input":[{"role":"user","content":[{"type":"input_image","image_url":"hidden"}]}]}),
             json!({"input":[],"instructions":"safe"}),
         ] {
             assert_eq!(
@@ -1150,7 +1334,7 @@ mod tests {
         }
         assert_eq!(
             inspect_embeddings(
-                &json!({"input":["x".repeat(600_000),"x".repeat(600_000)]}),
+                &json!({"input":["x".repeat(9_000_000),"x".repeat(9_000_000)]}),
                 &[]
             ),
             Err(InspectionError::ResourceLimit)
@@ -1158,9 +1342,17 @@ mod tests {
     }
 
     #[test]
-    fn chat_redaction_preserves_structure_and_rejects_uninspected_parts() {
+    fn chat_redaction_preserves_tools_vision_and_inspects_tool_arguments() {
         use serde_json::json;
-        let body = json!({"model":"secret-model","messages":[{"role":"system","content":"秘密"},{"role":"user","content":[{"type":"text","text":"hello 秘密"}]}]});
+        let body = json!({
+            "model":"secret-model",
+            "tools":[{"type":"function","function":{"name":"lookup"}}],
+            "messages":[
+                {"role":"system","content":"秘密"},
+                {"role":"user","content":[{"type":"text","text":"hello 秘密"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]},
+                {"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"秘密\"}"}}]}
+            ]
+        });
         let rule = TextRule::compile("秘密", Action::Redact).unwrap();
         let transformed = inspect_chat(&body, &[rule]).unwrap();
         assert_eq!(transformed["model"], "secret-model");
@@ -1168,17 +1360,98 @@ mod tests {
             transformed["messages"][1]["content"][0]["text"],
             "hello [REDACTED]"
         );
+        assert_eq!(
+            transformed["messages"][1]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,AAAA"
+        );
+        assert_eq!(
+            transformed["messages"][2]["tool_calls"][0]["function"]["arguments"],
+            "{\"q\":\"[REDACTED]\"}"
+        );
         assert_eq!(body["messages"][0]["content"], "秘密");
-        for message in [
-            json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"data:test"}}]}),
-            json!({"role":"assistant","content":"x","tool_calls":[]}),
-            json!({"role":"user","content":null}),
-        ] {
-            assert_eq!(
-                inspect_chat(&json!({"messages":[message]}), &[]),
-                Err(InspectionError::UnsupportedContent)
-            );
-        }
+        assert_eq!(
+            inspect_chat(&json!({"messages":[{"role":"user","content":null}]}), &[]),
+            Err(InspectionError::UnsupportedContent)
+        );
+    }
+
+    #[test]
+    fn all_protocols_allow_tools_thinking_and_vision_while_enforcing_secret_rules() {
+        use serde_json::json;
+        let redact = TextRule::compile("sk-secret-123", Action::Redact).unwrap();
+        let block = TextRule::compile("BLOCKME", Action::Block).unwrap();
+
+        // Messages (Claude Code style): tools + thinking + tool_use + tool_result + image/PDF
+        let msg = json!({
+            "system":[{"type":"text","text":"sys sk-secret-123","cache_control":{"type":"ephemeral"}}],
+            "tools":[{"name":"read_file","input_schema":{"type":"object"}}],
+            "thinking":{"type":"enabled","budget_tokens":4096},
+            "messages":[
+                {"role":"user","content":[
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},
+                    {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}},
+                    {"type":"text","text":"check sk-secret-123"}
+                ]},
+                {"role":"assistant","content":[
+                    {"type":"thinking","thinking":"plan sk-secret-123","signature":"sig1"},
+                    {"type":"redacted_thinking","data":"opaque"},
+                    {"type":"tool_use","id":"t1","name":"read_file","input":{"path":"/tmp/sk-secret-123"}}
+                ]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"found sk-secret-123"}]}
+                ]}
+            ]
+        });
+        let redacted = inspect_messages(&msg, &[redact]).unwrap();
+        assert_eq!(redacted["system"][0]["text"], "sys [REDACTED]");
+        assert_eq!(
+            redacted["messages"][0]["content"][2]["text"],
+            "check [REDACTED]"
+        );
+        assert_eq!(
+            redacted["messages"][1]["content"][0]["thinking"],
+            "plan [REDACTED]"
+        );
+        assert_eq!(redacted["messages"][1]["content"][1]["data"], "opaque");
+        assert_eq!(
+            redacted["messages"][1]["content"][2]["input"]["path"],
+            "/tmp/[REDACTED]"
+        );
+        assert_eq!(
+            redacted["messages"][2]["content"][0]["content"][0]["text"],
+            "found [REDACTED]"
+        );
+
+        let msg_blocked = json!({
+            "tools":[{"name":"read_file","input_schema":{"type":"object"}}],
+            "messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"BLOCKME"}}]}]
+        });
+        assert_eq!(
+            inspect_messages(&msg_blocked, &[block]),
+            Err(InspectionError::Blocked)
+        );
+
+        // GenerateContent: tools + thinkingConfig + inlineData + functionCall/functionResponse
+        let redact2 = TextRule::compile("sk-secret-123", Action::Redact).unwrap();
+        let gc = json!({
+            "tools":[{"functionDeclarations":[{"name":"lookup"}]}],
+            "generationConfig":{"thinkingConfig":{"thinkingBudget":-1,"includeThoughts":true}},
+            "contents":[
+                {"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAAA"}},{"text":"ask sk-secret-123"}]},
+                {"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"sk-secret-123"}},"thoughtSignature":"sig"}]},
+                {"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"out":"sk-secret-123"}}}]}
+            ]
+        });
+        let gc_out = inspect_generate_content(&gc, &[redact2]).unwrap();
+        assert_eq!(gc_out["contents"][0]["parts"][1]["text"], "ask [REDACTED]");
+        assert_eq!(
+            gc_out["contents"][1]["parts"][0]["functionCall"]["args"]["q"],
+            "[REDACTED]"
+        );
+        assert_eq!(
+            gc_out["contents"][2]["parts"][0]["functionResponse"]["response"]["out"],
+            "[REDACTED]"
+        );
     }
 }
 
@@ -1188,54 +1461,55 @@ pub fn detector_text(
     protocol: Protocol,
     body: &serde_json::Value,
 ) -> Result<String, InspectionError> {
-    let validated = CompiledInputPolicy::compile(&[])?.inspect_cow(protocol, body)?;
-    fn collect(value: &serde_json::Value, texts: &mut Vec<String>) {
-        match value {
-            serde_json::Value::String(text) => texts.push(text.clone()),
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    collect(item, texts);
-                }
+    if protocol == Protocol::VideoText {
+        let validated = CompiledInputPolicy::compile(&[])?.inspect_cow(protocol, body)?;
+        let mut texts = Vec::new();
+        for item in validated["content"]
+            .as_array()
+            .ok_or(InspectionError::UnsupportedContent)?
+        {
+            if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+                texts.push(text.to_owned());
             }
-            serde_json::Value::Object(object) => {
-                for key in ["content", "text"] {
-                    if let Some(value) = object.get(key) {
-                        collect(value, texts);
-                    }
-                }
-            }
-            _ => (),
         }
+        let text = texts.join("\n");
+        if text.len() > 65_536 {
+            return Err(InspectionError::ResourceLimit);
+        }
+        return Ok(text);
     }
-    let mut texts = Vec::new();
+    let mut paths = Vec::new();
     match protocol {
-        Protocol::Chat => collect(&validated["messages"], &mut texts),
-        Protocol::Messages => {
-            collect(&validated["system"], &mut texts);
-            collect(&validated["messages"], &mut texts);
-        }
-        Protocol::GenerateContent => {
-            collect(&validated["systemInstruction"]["parts"], &mut texts);
-            if let Some(contents) = validated["contents"].as_array() {
-                for content in contents {
-                    collect(&content["parts"], &mut texts);
-                }
-            }
-        }
-        Protocol::Responses => {
-            if let Some(instructions) = validated.get("instructions") {
-                collect(instructions, &mut texts);
-            }
-            collect(&validated["input"], &mut texts);
-        }
-        Protocol::Embeddings => collect(&validated["input"], &mut texts),
-        Protocol::VideoText => {
-            for item in validated["content"]
+        Protocol::Chat => collect_chat_paths(body, &mut paths)?,
+        Protocol::Messages => collect_messages_paths(body, &mut paths)?,
+        Protocol::GenerateContent => collect_generate_content_paths(body, &mut paths)?,
+        Protocol::Responses => collect_responses_paths(body, &mut paths)?,
+        Protocol::Embeddings => {
+            let input = body
+                .get("input")
+                .ok_or(InspectionError::UnsupportedContent)?;
+            if input.is_string() {
+                push_path(&mut paths, "/input".into())?;
+            } else if let Some(items) = input
                 .as_array()
-                .ok_or(InspectionError::UnsupportedContent)?
+                .filter(|items| !items.is_empty() && items.len() <= 4096)
             {
-                collect(&item["text"], &mut texts);
+                for (idx, item) in items.iter().enumerate() {
+                    if !item.is_string() {
+                        return Err(InspectionError::UnsupportedContent);
+                    }
+                    push_path(&mut paths, format!("/input/{idx}"))?;
+                }
+            } else {
+                return Err(InspectionError::UnsupportedContent);
             }
+        }
+        Protocol::VideoText => unreachable!(),
+    }
+    let mut texts = Vec::with_capacity(paths.len());
+    for path in &paths {
+        if let Some(text) = body.pointer(path).and_then(serde_json::Value::as_str) {
+            texts.push(text);
         }
     }
     let text = texts.join("\n");
@@ -1260,9 +1534,10 @@ mod detector_extraction_tests {
         assert_eq!(
             detector_text(
                 Protocol::Chat,
-                &json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com"}}]}]})
-            ),
-            Err(InspectionError::UnsupportedContent)
+                &json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com"}},{"type":"text","text":"caption"}]}]})
+            )
+            .unwrap(),
+            "caption"
         );
         assert_eq!(
             detector_text(
