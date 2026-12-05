@@ -390,7 +390,9 @@ pub(super) async fn inspect_request_input_with_image_requirements(
     allow_image_requirements: bool,
 ) -> Result<niu_storage::GuardrailSnapshot, ApiError> {
     if allow_image_requirements && protocol != crate::guardrails::input::Protocol::VideoText {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "Image guardrail requirements are only supported on video text admission requests",
+        ));
     }
     let scope = principal.scope();
     let mut snapshot = state
@@ -398,7 +400,11 @@ pub(super) async fn inspect_request_input_with_image_requirements(
         .guardrail_snapshot(scope, principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace inference",
+            )
+        })?;
     let mut rules = Vec::new();
     let mut detectors = Vec::new();
     let mut output_rule_count = 0usize;
@@ -543,7 +549,9 @@ pub(super) async fn inspect_request_input_with_image_requirements(
     }
     if !detectors.is_empty() {
         if detectors.len() > 8 {
-            return Err(ApiError::forbidden());
+            return Err(ApiError::permission_denied_message(
+                "This workspace guardrail configuration exceeds the supported detector limit",
+            ));
         }
         let text = crate::guardrails::input::detector_text(protocol, body);
         let evaluated = futures_util::future::join_all(detectors.iter().map(|binding| {
@@ -857,8 +865,11 @@ pub(super) async fn begin_retry_attempt(
         let Some(policy) = policy.as_ref() else {
             continue;
         };
-        let policy =
-            parse_cached_policy_draft(cache_key, policy).map_err(|_| ApiError::forbidden())?;
+        let policy = parse_cached_policy_draft(cache_key, policy).map_err(|_| {
+            ApiError::permission_denied_message(
+                "This workspace guardrail policy could not be evaluated for this API key",
+            )
+        })?;
         if let Some(output) = &policy.output {
             match output.mode {
                 crate::guardrails::OutputMode::BufferedFull => {
@@ -1074,6 +1085,7 @@ pub(super) async fn begin_retry_attempt(
         output_observe_rules,
         protocol,
         scope,
+        key_id: principal.key_id(),
         operation,
         attempt,
         priced: model.pricing.is_some(),
@@ -1372,7 +1384,8 @@ async fn inspect_complete_output(
             .await;
         }
         if dispatch.output_rules.is_empty() {
-            return materialize_json_response(parts, original);
+            parts.extensions.insert(BufferedJsonOutput(original));
+            return Response::from_parts(parts, axum::body::Body::empty());
         }
         return match inspect_required_output(
             state,
@@ -1385,7 +1398,10 @@ async fn inspect_complete_output(
         )
         .await
         {
-            Ok(value) => materialize_json_response(parts, value),
+            Ok(value) => {
+                parts.extensions.insert(BufferedJsonOutput(value));
+                Response::from_parts(parts, axum::body::Body::empty())
+            }
             Err(()) => ApiError::guardrail_output_withheld().into_response(),
         };
     }
@@ -1427,7 +1443,10 @@ async fn inspect_complete_output(
     )
     .await
     {
-        Ok(value) => materialize_json_response(parts, value),
+        Ok(value) => {
+            parts.extensions.insert(BufferedJsonOutput(value));
+            Response::from_parts(parts, axum::body::Body::empty())
+        }
         Err(()) => ApiError::guardrail_output_withheld().into_response(),
     }
 }
@@ -1526,6 +1545,72 @@ async fn inspect_required_output(
     inspected.map(|(value, _)| value).map_err(|_| ())
 }
 
+fn extract_completion_id(value: &Value) -> Option<String> {
+    let raw = value
+        .get("id")
+        .or_else(|| value.get("responseId"))
+        .and_then(Value::as_str)?
+        .trim();
+    (!raw.is_empty() && raw.len() <= 200 && raw.bytes().all(|byte| byte.is_ascii_graphic()))
+        .then(|| raw.to_owned())
+}
+
+pub(super) async fn apply_key_rate_limit_headers(
+    state: &AppState,
+    scope: niu_storage::TenantScope,
+    key_id: Uuid,
+    headers: &mut HeaderMap,
+) {
+    let Ok(Ok(Some(snapshot))) = tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        state.store.key_rate_limit_snapshot(scope, key_id),
+    )
+    .await
+    else {
+        return;
+    };
+    if let Some(limit) = snapshot.requests_per_minute
+        && let Ok(val) = HeaderValue::from_str(&limit.to_string())
+    {
+        headers.insert("x-ratelimit-limit-requests", val);
+    }
+    if let Some(remaining) = snapshot.remaining_requests
+        && let Ok(val) = HeaderValue::from_str(&remaining.to_string())
+    {
+        headers.insert("x-ratelimit-remaining-requests", val);
+    }
+    if let Some(reset) = snapshot.reset_requests_seconds
+        && let Ok(val) = HeaderValue::from_str(&format!("{reset}s"))
+    {
+        headers.insert("x-ratelimit-reset-requests", val);
+    }
+    if let Some(limit) = snapshot.tokens_per_minute
+        && let Ok(val) = HeaderValue::from_str(&limit.to_string())
+    {
+        headers.insert("x-ratelimit-limit-tokens", val);
+    }
+    if let Some(remaining) = snapshot.remaining_tokens
+        && let Ok(val) = HeaderValue::from_str(&remaining.to_string())
+    {
+        headers.insert("x-ratelimit-remaining-tokens", val);
+    }
+    if let Some(reset) = snapshot.reset_tokens_seconds
+        && let Ok(val) = HeaderValue::from_str(&format!("{reset}s"))
+    {
+        headers.insert("x-ratelimit-reset-tokens", val);
+    }
+    if let Some(limit) = snapshot.max_concurrent_requests
+        && let Ok(val) = HeaderValue::from_str(&limit.to_string())
+    {
+        headers.insert("x-ratelimit-limit-concurrency", val);
+    }
+    if let Some(remaining) = snapshot.remaining_concurrency
+        && let Ok(val) = HeaderValue::from_str(&remaining.to_string())
+    {
+        headers.insert("x-ratelimit-remaining-concurrency", val);
+    }
+}
+
 pub(super) async fn finalize_response(
     state: &AppState,
     mut dispatch: DispatchContext,
@@ -1535,18 +1620,18 @@ pub(super) async fn finalize_response(
         Ok(mut result) if result.completed => {
             if !dispatch.output_rules.is_empty() || !dispatch.output_observe_rules.is_empty() {
                 result.response = inspect_complete_output(state, &dispatch, result.response).await;
-            } else if let Some(BufferedJsonOutput(value)) = result
+            }
+            let mut buffered_value = result
                 .response
                 .extensions_mut()
                 .remove::<BufferedJsonOutput>()
-            {
-                let (parts, _) = result.response.into_parts();
-                result.response = materialize_json_response(parts, value);
-            }
+                .map(|BufferedJsonOutput(value)| value);
+            let completion_id = buffered_value.as_ref().and_then(extract_completion_id);
             if let Some(mut guard) = dispatch.pending_cancellation.take() {
                 guard.disarmed = true;
             }
             let gateway_writes = state.gateway_writes.clone();
+            let store = state.store.clone();
             let scope = dispatch.scope;
             let attempt_id = dispatch.attempt;
             let priced = dispatch.priced;
@@ -1592,8 +1677,40 @@ pub(super) async fn finalize_response(
                             "unpriced completion writer is unavailable; the durable request remains unresolved"
                         );
                     }
+                    if let Some(cid) = completion_id
+                        && store
+                            .save_attempt_completion_id(scope, attempt_id, &cid)
+                            .await
+                            .is_err()
+                    {
+                        tracing::warn!(
+                            attempt_id = %attempt_id,
+                            "completion id metadata could not be saved"
+                        );
+                    }
                 })
                 .await;
+            if priced
+                && let Ok(Ok(Some(charge))) = tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    state.store.settled_customer_charge(scope, attempt_id),
+                )
+                .await
+            {
+                if let Some(value) = buffered_value.as_mut() {
+                    crate::customer_response::inject_customer_cost(value, charge.amount_nanos);
+                }
+                if let Ok(currency) = HeaderValue::from_str(&charge.currency) {
+                    result
+                        .response
+                        .headers_mut()
+                        .insert("x-niu-billing-currency", currency);
+                }
+            }
+            if let Some(value) = buffered_value {
+                let (parts, _) = result.response.into_parts();
+                result.response = materialize_json_response(parts, value);
+            }
             result.response
         }
         Ok(mut result) => {
@@ -1607,6 +1724,19 @@ pub(super) async fn finalize_response(
             }
             if let Some(mut guard) = dispatch.pending_cancellation.take() {
                 guard.disarmed = true;
+            }
+            if dispatch.priced
+                && let Ok(Ok(Some(tariff))) = tokio::time::timeout(
+                    std::time::Duration::from_millis(150),
+                    state.store.attempt_customer_tariff(dispatch.attempt),
+                )
+                .await
+                && let Ok(currency) = HeaderValue::from_str(&tariff.currency)
+            {
+                result
+                    .response
+                    .headers_mut()
+                    .insert("x-niu-billing-currency", currency);
             }
             result.response
         }
@@ -1652,8 +1782,18 @@ pub(super) async fn finalize_response(
         response.headers_mut().insert("x-niu-operation-id", value);
     }
     if let Ok(value) = HeaderValue::from_str(&dispatch.attempt.to_string()) {
-        response.headers_mut().insert("x-niu-attempt-id", value);
+        response
+            .headers_mut()
+            .insert("x-niu-attempt-id", value.clone());
+        response.headers_mut().insert("x-niu-generation-id", value);
     }
+    apply_key_rate_limit_headers(
+        state,
+        dispatch.scope,
+        dispatch.key_id,
+        response.headers_mut(),
+    )
+    .await;
     response
 }
 
@@ -1709,6 +1849,7 @@ pub(super) struct DispatchContext {
     protocol: crate::guardrails::input::Protocol,
     retained_input: Option<Value>,
     pub(super) scope: niu_storage::TenantScope,
+    pub(super) key_id: Uuid,
     pub(super) operation: Uuid,
     pub(super) attempt: Uuid,
     pub(super) priced: bool,

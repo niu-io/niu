@@ -25,12 +25,15 @@ pub enum EndpointError {
 }
 
 /// Validated independent endpoint budgets. Resolution occurs before HTTP send;
-/// `overall` bounds the HTTP request, not the combined factory-and-send duration.
+/// `overall` bounds a non-streaming HTTP request, while `read` bounds per-chunk
+/// idle socket reads (including first-byte wait) so active streams can run
+/// beyond a fixed wall-clock cap while stalled streams fail fast.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EndpointTimeouts {
-    overall: Duration,
+    overall: Option<Duration>,
     connect: Duration,
     resolution: Duration,
+    read: Option<Duration>,
 }
 impl EndpointTimeouts {
     pub fn new(
@@ -47,12 +50,43 @@ impl EndpointTimeouts {
             return Err(EndpointError::InvalidTimeout);
         }
         Ok(Self {
-            overall,
+            overall: Some(overall),
             connect,
             resolution,
+            read: None,
         })
     }
+    /// Streaming budget without a hard total wall-clock cap: DNS resolution,
+    /// TCP/TLS connection, and per-chunk idle socket reads remain bounded.
+    pub fn new_streaming(
+        connect: Duration,
+        resolution: Duration,
+        read: Duration,
+    ) -> Result<Self, EndpointError> {
+        if connect.is_zero() || resolution.is_zero() || read.is_zero() {
+            return Err(EndpointError::InvalidTimeout);
+        }
+        Ok(Self {
+            overall: None,
+            connect,
+            resolution,
+            read: Some(read),
+        })
+    }
+    pub fn with_read_timeout(mut self, read: Duration) -> Result<Self, EndpointError> {
+        if read.is_zero() {
+            return Err(EndpointError::InvalidTimeout);
+        }
+        self.read = Some(read);
+        Ok(self)
+    }
     pub const fn overall(self) -> Duration {
+        match self.overall {
+            Some(duration) => duration,
+            None => Duration::ZERO,
+        }
+    }
+    pub const fn overall_timeout(self) -> Option<Duration> {
         self.overall
     }
     pub const fn connect(self) -> Duration {
@@ -60,6 +94,9 @@ impl EndpointTimeouts {
     }
     pub const fn resolution(self) -> Duration {
         self.resolution
+    }
+    pub const fn read(self) -> Option<Duration> {
+        self.read
     }
     fn legacy(overall: Duration) -> Result<Self, EndpointError> {
         let component = overall.min(Duration::from_secs(3));
@@ -72,8 +109,9 @@ struct ClientKey {
     scheme: String,
     host: String,
     port: u16,
-    timeout_nanos: u128,
+    timeout_nanos: Option<u128>,
     connect_timeout_nanos: u128,
+    read_timeout_nanos: Option<u128>,
 }
 
 struct Endpoint {
@@ -431,8 +469,9 @@ fn parse_endpoint_with_policy(
             scheme: url.scheme().to_owned(),
             host: normalized_host.to_ascii_lowercase(),
             port,
-            timeout_nanos: timeouts.overall.as_nanos(),
+            timeout_nanos: timeouts.overall.map(|d| d.as_nanos()),
             connect_timeout_nanos: timeouts.connect.as_nanos(),
+            read_timeout_nanos: timeouts.read.map(|d| d.as_nanos()),
         },
         host: normalized_host.to_owned(),
         port,
@@ -487,7 +526,6 @@ fn build_client_with_addresses(
 ) -> Result<reqwest::Client, EndpointError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(timeouts.connect)
-        .timeout(timeouts.overall)
         // A recorded dispatch must not silently become multiple HTTP requests.
         // Retry/failover belongs to the caller's durable attempt lifecycle,
         // including for protocol-level nacks that reqwest retries by default.
@@ -497,6 +535,12 @@ fn build_client_with_addresses(
         // different machine and bypass that boundary.
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
+    if let Some(overall) = timeouts.overall {
+        builder = builder.timeout(overall);
+    }
+    if let Some(read) = timeouts.read {
+        builder = builder.read_timeout(read);
+    }
     if endpoint.literal.is_none() {
         builder = builder.resolve_to_addrs(&endpoint.host, addresses);
     }
@@ -828,5 +872,117 @@ mod tests {
             Err(EndpointError::InvalidUrl)
         );
         assert!(validate_public_endpoint_url("https://api.openai.com/v1").is_ok());
+    }
+
+    #[tokio::test]
+    async fn streaming_client_survives_beyond_read_timeout_while_active_and_fails_fast_when_stalled()
+     {
+        use axum::body::Body;
+        use std::convert::Infallible;
+
+        let app = axum::Router::new()
+            .route(
+                "/active",
+                get(|| async {
+                    let stream = async_stream_chunks(vec![
+                        (Duration::from_millis(0), "chunk-1\n"),
+                        (Duration::from_millis(120), "chunk-2\n"),
+                        (Duration::from_millis(120), "chunk-3\n"),
+                        (Duration::from_millis(120), "chunk-4\n"),
+                        (Duration::from_millis(120), "chunk-5\n"),
+                    ]);
+                    Body::from_stream(stream)
+                }),
+            )
+            .route(
+                "/stalled",
+                get(|| async {
+                    let stream = async_stream_chunks(vec![
+                        (Duration::from_millis(0), "first\n"),
+                        (Duration::from_millis(700), "too-late\n"),
+                    ]);
+                    Body::from_stream(stream)
+                }),
+            );
+
+        fn async_stream_chunks(
+            items: Vec<(Duration, &'static str)>,
+        ) -> impl futures_util::Stream<Item = Result<&'static str, Infallible>> {
+            futures_util::stream::unfold(items.into_iter(), |mut iter| async move {
+                let (delay, text) = iter.next()?;
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                Some((Ok(text), iter))
+            })
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let pool = ClientPool::default();
+        let endpoint = format!("http://{address}/v1/chat/completions");
+
+        // Active stream runs ~480ms (> 280ms read_timeout) with 120ms chunk cadence: must succeed!
+        let stream_timeouts = EndpointTimeouts::new_streaming(
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Duration::from_millis(280),
+        )
+        .unwrap();
+        let stream_client = pool
+            .client_for_endpoint_with_timeouts(&endpoint, stream_timeouts)
+            .await
+            .unwrap();
+        let active_body = stream_client
+            .get(format!("http://{address}/active"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(active_body, "chunk-1\nchunk-2\nchunk-3\nchunk-4\nchunk-5\n");
+
+        // Stalled stream pauses 700ms (> 280ms read_timeout): must fail fast with timeout!
+        let stalled_resp = stream_client
+            .get(format!("http://{address}/stalled"))
+            .send()
+            .await
+            .unwrap();
+        let stalled_err = stalled_resp.text().await.unwrap_err();
+        assert!(
+            stalled_err.is_timeout(),
+            "expected read timeout on stalled stream, got {stalled_err}"
+        );
+
+        // Non-streaming client with overall=280ms still enforces total wall-clock cap on /active.
+        let bounded_timeouts = EndpointTimeouts::new(
+            Duration::from_millis(280),
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let bounded_client = pool
+            .client_for_endpoint_with_timeouts(&endpoint, bounded_timeouts)
+            .await
+            .unwrap();
+        let bounded_result = match bounded_client
+            .get(format!("http://{address}/active"))
+            .send()
+            .await
+        {
+            Ok(resp) => resp.text().await,
+            Err(err) => Err(err),
+        };
+        assert!(
+            bounded_result.unwrap_err().is_timeout(),
+            "non-streaming client must still enforce overall wall-clock deadline"
+        );
+
+        server.abort();
     }
 }

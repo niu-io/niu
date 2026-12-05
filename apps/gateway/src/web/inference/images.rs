@@ -427,7 +427,7 @@ pub(in crate::web) async fn images(
             .pricing
             .as_ref()
             .map(|price| price.max_output_tokens.max(1));
-        let dispatch = begin_attempt(
+        let dispatch = match begin_attempt(
             &state,
             &principal,
             AttemptRequest {
@@ -444,7 +444,22 @@ pub(in crate::web) async fn images(
                 protocol: crate::guardrails::input::Protocol::Chat,
             },
         )
-        .await?;
+        .await
+        {
+            Ok(dispatch) => dispatch,
+            Err(error) if error.is_key_rate_limited() => {
+                let mut response = axum::response::IntoResponse::into_response(error);
+                super::common::apply_key_rate_limit_headers(
+                    &state,
+                    principal.scope(),
+                    principal.key_id(),
+                    response.headers_mut(),
+                )
+                .await;
+                return Ok(response);
+            }
+            Err(error) => return Err(error),
+        };
 
         let execution = ImageExecution {
             public_model: &public_model,

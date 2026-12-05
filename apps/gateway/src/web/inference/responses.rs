@@ -927,11 +927,19 @@ pub(super) async fn execute_responses_attempt(
     let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
     let endpoint = format!("{}/responses", base.trim_end_matches('/'));
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
-    let client = tokio::time::timeout(
-        timeout,
-        crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
-    )
-    .await
+    let client = if streaming {
+        tokio::time::timeout(
+            timeout,
+            crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint),
+        )
+        .await
+    } else {
+        tokio::time::timeout(
+            timeout,
+            crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
+        )
+        .await
+    }
     .map_err(|_| ApiError::upstream())?
     .map_err(ApiError::from_endpoint)?;
     let dispatch = begin_retry_attempt(
@@ -1015,25 +1023,21 @@ async fn execute_responses(
     strip_server_control_fields(object);
 
     let usage_attempt = state.usage.begin();
-    let upstream = client
-        .post(endpoint)
-        .bearer_auth(api_key)
-        .header(
-            header::ACCEPT,
-            if streaming {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        )
-        .timeout(timeout)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| {
-            state.failures.fetch_add(1, Ordering::Relaxed);
-            ApiError::upstream_transport(&error)
-        })?;
+    let mut upstream_request = client.post(endpoint).bearer_auth(api_key).header(
+        header::ACCEPT,
+        if streaming {
+            "text/event-stream"
+        } else {
+            "application/json"
+        },
+    );
+    if !streaming {
+        upstream_request = upstream_request.timeout(timeout);
+    }
+    let upstream = upstream_request.json(&body).send().await.map_err(|error| {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        ApiError::upstream_transport(&error)
+    })?;
     retain_openrouter_reference(
         state,
         dispatch.scope,

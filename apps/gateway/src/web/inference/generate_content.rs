@@ -1023,9 +1023,12 @@ pub(super) async fn execute_generate_content_attempt(
             model.upstream_model
         )
     };
-    let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout)
-        .await
-        .map_err(ApiError::from_endpoint)?;
+    let client = if streaming {
+        crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint).await
+    } else {
+        crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout).await
+    }
+    .map_err(ApiError::from_endpoint)?;
     let task_id = request_task_id(headers)?;
     let dispatch = begin_retry_attempt(
         state,
@@ -1054,7 +1057,6 @@ pub(super) async fn execute_generate_content_attempt(
     let result = async {
         let mut request = client
             .post(endpoint)
-            .timeout(timeout)
             .header("x-goog-api-key", &resolved.api_key)
             .header(
                 header::ACCEPT,
@@ -1064,6 +1066,9 @@ pub(super) async fn execute_generate_content_attempt(
                     "application/json"
                 },
             );
+        if !streaming {
+            request = request.timeout(timeout);
+        }
         if sse {
             request = request.query(&[("alt", "sse")]);
         }

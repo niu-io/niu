@@ -255,7 +255,9 @@ mod workspace_creation;
 pub use workspace_creation::{WorkspaceCreationKey, WorkspaceCreationLimit};
 mod bank_details;
 mod billing;
-pub use billing::{CustomerCategoryRates, CustomerTariffPublication};
+pub use billing::{
+    AttemptCustomerTariff, CustomerCategoryRates, CustomerTariffPublication, SettledCustomerCharge,
+};
 mod customer_balance_grants;
 mod prepared_customer_balance_grants;
 pub use customer_balance_grants::{CustomerBalanceGrantPolicy, CustomerBalanceGrantPublication};
@@ -298,7 +300,9 @@ mod vendor_request_rate;
 mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};
 mod keys;
-pub use keys::{KeyMetadataUpdate, KeySpendingLimitUpdate, UnifiedKeyPoliciesInput};
+pub use keys::{
+    KeyMetadataUpdate, KeyRateLimitSnapshot, KeySpendingLimitUpdate, UnifiedKeyPoliciesInput,
+};
 mod media_liability_qualifications;
 mod media_pricing;
 pub use media_liability_qualifications::{

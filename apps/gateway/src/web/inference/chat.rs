@@ -981,9 +981,10 @@ pub(super) async fn execute_chat_attempt(
     if let Some(price) = &model.pricing {
         if (body.get("reasoning").is_some() || body.get("reasoning_effort").is_some())
             && !protocol.is_openai_compatible()
+            && !matches!(model.provider.as_str(), "anthropic" | "bedrock")
         {
             return Err(ApiError::unsupported_message(
-                "Explicit reasoning controls on priced Chat routes require an OpenAI-compatible protocol",
+                "Explicit reasoning controls on priced Chat routes require an OpenAI-compatible, Anthropic, or Bedrock protocol",
             ));
         }
         validate_priced_request(&mut body, price)?;
@@ -991,21 +992,21 @@ pub(super) async fn execute_chat_attempt(
     if protocol.is_openai_compatible() {
         super::priced_chat::normalize_openai_compatible_chat_request(&mut body, model);
     }
-    let native_optional_params = if protocol.is_openai_compatible() {
-        None
+    let (native_optional_params, use_extended_native) = if protocol.is_openai_compatible() {
+        (None, false)
     } else {
         let optional_params = map_native_chat_params(&body, &model.provider)?;
-        if chat_completions_decline_reason(
+        let declined = chat_completions_decline_reason(
             &model.upstream_model,
             Some(&model.provider),
             messages.clone(),
             &optional_params,
         )
-        .is_some()
-        {
+        .is_some();
+        if declined && !matches!(model.provider.as_str(), "anthropic" | "bedrock") {
             return Err(ApiError::unsupported());
         }
-        Some(optional_params)
+        (Some(optional_params), declined)
     };
     let api_key = resolved.api_key;
     let task_id = request_task_id(headers)?;
@@ -1013,15 +1014,34 @@ pub(super) async fn execute_chat_attempt(
     let upstream_client = if protocol.is_openai_compatible() {
         let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
         let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
-        Some(
+        let client_future = if stream {
+            tokio::time::timeout(
+                timeout,
+                crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint),
+            )
+            .await
+        } else {
             tokio::time::timeout(
                 timeout,
                 crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
             )
             .await
-            .map_err(|_| ApiError::upstream())?
-            .map_err(ApiError::from_endpoint)?,
+        };
+        Some(
+            client_future
+                .map_err(|_| ApiError::upstream())?
+                .map_err(ApiError::from_endpoint)?,
         )
+    } else if use_extended_native {
+        let endpoint = super::native_chat::native_endpoint_url(model)?;
+        let client = tokio::time::timeout(
+            timeout,
+            crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
+        )
+        .await
+        .map_err(|_| ApiError::upstream())?
+        .map_err(ApiError::from_endpoint)?;
+        Some(client)
     } else {
         if let Some(base) = model.endpoint_base() {
             tokio::time::timeout(
@@ -1153,6 +1173,27 @@ async fn execute_chat(
     }
 
     let optional_params = native_optional_params.ok_or_else(ApiError::unsupported)?;
+
+    if chat_completions_decline_reason(
+        &model.upstream_model,
+        Some(&model.provider),
+        messages.clone(),
+        &optional_params,
+    )
+    .is_some()
+    {
+        return super::native_chat::execute_native_chat(
+            state,
+            public_model,
+            model,
+            &api_key,
+            &messages,
+            optional_params,
+            timeout,
+            upstream_client.ok_or_else(ApiError::unavailable)?,
+        )
+        .await;
+    }
 
     // The native adapter normalizes absent usage fields to zero. Require a
     // positive total prompt token count whose text + cache breakdown sums to
@@ -1494,7 +1535,7 @@ async fn stream_openai_compatible(
         api_key,
         mut body,
         route_requirements,
-        timeout,
+        timeout: _,
         upstream_client,
         scope,
         attempt,
@@ -1538,11 +1579,13 @@ async fn stream_openai_compatible(
         _ => None,
     };
     let structured = structured.map(|output| output.with_tools(&body));
+    // Active streams rely on the streaming client's connect + per-chunk idle
+    // read timeout instead of a total wall-clock cap that would abort healthy
+    // long-running generations mid-stream.
     let upstream = upstream_client
         .post(endpoint)
         .bearer_auth(api_key)
         .header(header::ACCEPT, "text/event-stream")
-        .timeout(timeout)
         .json(&body)
         .send()
         .await
@@ -1621,86 +1664,7 @@ fn map_native_chat_params(
     body: &Value,
     provider: &str,
 ) -> Result<serde_json::Map<String, Value>, ApiError> {
-    let mappings: &[(&str, &str)] = match provider {
-        "anthropic" => &[
-            ("max_tokens", "max_tokens"),
-            ("temperature", "temperature"),
-            ("top_p", "top_p"),
-            ("stop", "stop_sequences"),
-        ],
-        "bedrock" => &[
-            ("max_tokens", "maxTokens"),
-            ("temperature", "temperature"),
-            ("top_p", "topP"),
-            ("stop", "stopSequences"),
-        ],
-        _ => return Err(ApiError::unsupported()),
-    };
-    let mut params = body
-        .as_object()
-        .cloned()
-        .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
-    for field in ["model", "messages", "stream", "stream_options"] {
-        params.remove(field);
-    }
-    strip_server_control_fields(&mut params);
-
-    let mut mapped = serde_json::Map::new();
-    for (name, value) in params {
-        let target = mappings
-            .iter()
-            .find_map(|(source, target)| (*source == name).then_some(*target))
-            .ok_or_else(ApiError::unsupported)?;
-        let value = match name.as_str() {
-            "max_tokens"
-                if value
-                    .as_u64()
-                    .is_some_and(|tokens| (1..=1_000_000).contains(&tokens)) =>
-            {
-                value
-            }
-            "temperature"
-                if value
-                    .as_f64()
-                    .is_some_and(|temperature| (0.0..=1.0).contains(&temperature)) =>
-            {
-                value
-            }
-            "top_p"
-                if value
-                    .as_f64()
-                    .is_some_and(|top_p| (0.0..=1.0).contains(&top_p)) =>
-            {
-                value
-            }
-            "stop" => {
-                let stops = match value {
-                    Value::String(stop) if !stop.is_empty() && stop.len() <= 1000 => {
-                        vec![Value::String(stop)]
-                    }
-                    Value::Array(stops)
-                        if !stops.is_empty()
-                            && stops.len() <= 4
-                            && stops.iter().all(|stop| {
-                                stop.as_str()
-                                    .is_some_and(|stop| !stop.is_empty() && stop.len() <= 1000)
-                            }) =>
-                    {
-                        stops
-                    }
-                    _ => return Err(ApiError::invalid_request("stop is invalid for this route")),
-                };
-                Value::Array(stops)
-            }
-            _ => {
-                return Err(ApiError::invalid_request(
-                    "A native chat parameter is invalid",
-                ));
-            }
-        };
-        mapped.insert(target.to_owned(), value);
-    }
-    Ok(mapped)
+    super::native_chat::map_native_chat_params(body, provider)
 }
 
 #[cfg(test)]
@@ -2205,30 +2169,101 @@ mod native_effort_tests {
     }
 
     #[test]
-    fn native_routes_reject_effort_parameters_instead_of_dropping_them() {
+    fn native_routes_map_extended_parameters_and_reject_unknown_parameters() {
         for provider in ["anthropic", "bedrock"] {
-            for parameter in [
-                json!({"reasoning_effort":"low"}),
-                json!({"reasoning":{"effort":"high"}}),
-                json!({"thinking":{"type":"enabled","budget_tokens":1024}}),
-            ] {
-                let mut body = json!({"model":"explicit-model","messages":[{
-                    "role":"user","content":"test"}],"max_tokens":32});
-                body.as_object_mut()
-                    .unwrap()
-                    .extend(parameter.as_object().unwrap().clone());
-                assert!(
-                    map_native_chat_params(&body, provider).is_err(),
-                    "unsupported effort must not be silently removed for {provider}"
+            let rich = json!({
+                "model": "explicit-model",
+                "messages": [{"role": "user", "content": "test"}],
+                "max_completion_tokens": 512,
+                "reasoning": {"effort": "high"},
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "description": "Look up a fact",
+                        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}
+                    }
+                }],
+                "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+                    }
+                },
+                "seed": 42,
+                "user": "agent-user-1"
+            });
+            let mapped = map_native_chat_params(&rich, provider).expect("rich params must map");
+            if provider == "anthropic" {
+                assert_eq!(mapped["max_tokens"], 512);
+                assert_eq!(
+                    mapped["thinking"],
+                    json!({"type": "enabled", "budget_tokens": 16384})
                 );
+                assert_eq!(mapped["tools"][0]["name"], "lookup");
+                assert_eq!(
+                    mapped["tool_choice"],
+                    json!({"type": "tool", "name": "lookup"})
+                );
+                assert_eq!(mapped["output_config"]["format"]["type"], "json_schema");
+                assert_eq!(mapped["metadata"]["user_id"], "agent-user-1");
+            } else {
+                assert_eq!(mapped["maxTokens"], 512);
+                assert_eq!(
+                    mapped["additionalModelRequestFields"]["thinking"],
+                    json!({"type": "enabled", "budget_tokens": 16384})
+                );
+                assert_eq!(
+                    mapped["toolConfig"]["tools"][0]["toolSpec"]["name"],
+                    "lookup"
+                );
+                assert_eq!(
+                    mapped["toolConfig"]["toolChoice"],
+                    json!({"tool": {"name": "lookup"}})
+                );
+                assert_eq!(mapped["outputConfig"]["textFormat"]["type"], "json_schema");
             }
+            assert!(!mapped.contains_key("seed"));
+
+            let disabled = map_native_chat_params(
+                &json!({
+                    "model": "explicit-model",
+                    "messages": [{"role": "user", "content": "test"}],
+                    "reasoning": {"enabled": false}
+                }),
+                provider,
+            )
+            .expect("reasoning disable must map");
+            if provider == "anthropic" {
+                assert_eq!(disabled["thinking"], json!({"type": "disabled"}));
+            } else {
+                assert!(!disabled.contains_key("additionalModelRequestFields"));
+            }
+
+            // Unknown or unsupported parameters must still be rejected, never silently dropped.
             assert!(
                 map_native_chat_params(
-                    &json!({"model":"explicit-model",
-                "messages":[{"role":"user","content":"test"}],"max_tokens":32}),
+                    &json!({
+                        "model": "explicit-model",
+                        "messages": [{"role": "user", "content": "test"}],
+                        "logit_bias": {"1": 10}
+                    }),
                     provider
                 )
-                .is_ok()
+                .is_err()
+            );
+            assert!(
+                map_native_chat_params(
+                    &json!({
+                        "model": "explicit-model",
+                        "messages": [{"role": "user", "content": "test"}],
+                        "reasoning_effort": "bogus"
+                    }),
+                    provider
+                )
+                .is_err()
             );
         }
     }

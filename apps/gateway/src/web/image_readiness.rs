@@ -96,7 +96,11 @@ where
         .guardrail_snapshot(principal.scope(), principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace image readiness checks",
+            )
+        })?;
     let claimed = state
         .store
         .claim_ingested_image_readiness(&principal, &snapshot, consent, read_id)

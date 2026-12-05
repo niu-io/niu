@@ -3,13 +3,59 @@ use serde_json::Value;
 
 pub(crate) const MAX_STRUCTURED_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Responses terminal events repeat the complete response, unlike Chat deltas.
-pub(crate) fn sse_event_limit(responses: bool) -> usize {
-    if responses {
-        MAX_STRUCTURED_RESPONSE_BYTES
+/// Both Chat and Responses SSE frames use a 16 MiB per-event inspection bound
+/// so large single deltas (reasoning blocks, tool-call payloads, or Responses
+/// terminal snapshots) never abort healthy streams while memory remains bounded.
+pub(crate) fn sse_event_limit(_responses: bool) -> usize {
+    MAX_STRUCTURED_RESPONSE_BYTES
+}
+
+/// Format an exact integer nanounit amount (1e-9 currency units) as a clean
+/// decimal string without trailing fractional zeros (e.g. `1_500_000` -> `"0.0015"`,
+/// `2_000_000_000` -> `"2"`, `0` -> `"0"`). Never loses precision or rounds
+/// non-zero positive values to zero.
+pub fn format_nanos_decimal(nanos: i64) -> String {
+    const NANOS_PER_UNIT: u64 = 1_000_000_000;
+    let negative = nanos < 0;
+    let absolute = nanos.unsigned_abs();
+    let whole = absolute / NANOS_PER_UNIT;
+    let remainder = absolute % NANOS_PER_UNIT;
+    let sign = if negative { "-" } else { "" };
+    if remainder == 0 {
+        format!("{sign}{whole}")
     } else {
-        65_536
+        let frac = format!("{remainder:09}");
+        let trimmed = frac.trim_end_matches('0');
+        format!("{sign}{whole}.{trimmed}")
     }
+}
+
+/// Convert an exact integer nanounit amount into an exact JSON decimal number.
+pub fn nanos_to_json_number(nanos: i64) -> Value {
+    let text = format_nanos_decimal(nanos);
+    serde_json::from_str::<Value>(&text)
+        .unwrap_or_else(|_| Value::from((nanos as f64) / 1_000_000_000.0))
+}
+
+/// Inject Niu's own customer-billed charge into `usage.cost` (or `response.usage.cost`
+/// for Responses SSE terminal envelopes). Callers MUST run `sanitize(value)` first so
+/// upstream supplier costs can never leak; this function also sanitizes defensively.
+pub fn inject_customer_cost(value: &mut Value, amount_nanos: i64) -> bool {
+    sanitize(value);
+    let cost_value = nanos_to_json_number(amount_nanos);
+    if let Some(usage) = value.get_mut("usage").and_then(Value::as_object_mut) {
+        usage.insert("cost".to_owned(), cost_value);
+        return true;
+    }
+    if let Some(usage) = value
+        .get_mut("response")
+        .and_then(|resp| resp.get_mut("usage"))
+        .and_then(Value::as_object_mut)
+    {
+        usage.insert("cost".to_owned(), cost_value);
+        return true;
+    }
+    false
 }
 
 /// Token counts remain provider evidence. Provider prices are never customer charges.
@@ -137,6 +183,7 @@ pub struct CustomerSse {
     suppress_chat_terminal: bool,
     responses: bool,
     public_model: Option<String>,
+    customer_tariff: Option<niu_storage::AttemptCustomerTariff>,
     pending: Vec<u8>,
     boundary: EventBoundary,
     started: bool,
@@ -149,6 +196,19 @@ impl CustomerSse {
             public_model,
             ..Default::default()
         }
+    }
+    pub fn with_customer_tariff(
+        mut self,
+        customer_tariff: Option<niu_storage::AttemptCustomerTariff>,
+    ) -> Self {
+        self.customer_tariff = customer_tariff;
+        self
+    }
+    pub fn set_customer_tariff(
+        &mut self,
+        customer_tariff: Option<niu_storage::AttemptCustomerTariff>,
+    ) {
+        self.customer_tariff = customer_tariff;
     }
     /// Preserve final sanitized usage but withhold a successful Chat terminator.
     pub fn suppress_chat_terminal(&mut self) {
@@ -243,6 +303,57 @@ impl CustomerSse {
             {
                 response.insert("model".into(), Value::String(model.clone()));
                 changed = true;
+            }
+            if let Some(tariff) = &self.customer_tariff {
+                let computed_nanos = if !self.responses {
+                    value
+                        .get("usage")
+                        .filter(|u| u.is_object())
+                        .and_then(|usage| {
+                            let prompt = usage.get("prompt_tokens")?.as_u64()?;
+                            let completion = usage.get("completion_tokens")?.as_u64()?;
+                            if prompt > i64::MAX as u64 || completion > i64::MAX as u64 {
+                                return None;
+                            }
+                            if usage.get("total_tokens").is_some_and(|reported| {
+                                prompt.checked_add(completion) != reported.as_u64()
+                            }) {
+                                return None;
+                            }
+                            let categories = niu_storage::RequestTokenCategories::from_openai_usage(
+                                usage,
+                                (prompt, completion),
+                            );
+                            tariff.compute_charge_nanos(prompt, completion, categories)
+                        })
+                } else if terminal_response {
+                    value
+                        .pointer("/response/usage")
+                        .filter(|u| u.is_object())
+                        .and_then(|usage| {
+                            let input = usage.get("input_tokens")?.as_u64()?;
+                            let output = usage.get("output_tokens")?.as_u64()?;
+                            if input > i64::MAX as u64 || output > i64::MAX as u64 {
+                                return None;
+                            }
+                            if usage.get("total_tokens").is_some_and(|reported| {
+                                input.checked_add(output) != reported.as_u64()
+                            }) {
+                                return None;
+                            }
+                            let categories =
+                                niu_storage::RequestTokenCategories::from_responses_usage(
+                                    usage,
+                                    (input, output),
+                                );
+                            tariff.compute_charge_nanos(input, output, categories)
+                        })
+                } else {
+                    None
+                };
+                if let Some(amount_nanos) = computed_nanos {
+                    changed |= inject_customer_cost(&mut value, amount_nanos);
+                }
             }
             if let Err(err) = observer(&value) {
                 if terminal_response {
@@ -524,5 +635,79 @@ mod tests {
         }
         let keepalive = b": keepalive\n\nevent: ping\ndata:\n\n";
         assert_eq!(CustomerSse::default().feed(keepalive).unwrap(), keepalive);
+    }
+
+    #[test]
+    fn format_nanos_decimal_preserves_exact_precision_without_trailing_zeros() {
+        assert_eq!(format_nanos_decimal(0), "0");
+        assert_eq!(format_nanos_decimal(1), "0.000000001");
+        assert_eq!(format_nanos_decimal(1_500_000), "0.0015");
+        assert_eq!(format_nanos_decimal(1_000_000_000), "1");
+        assert_eq!(format_nanos_decimal(2_050_000_000), "2.05");
+        assert_eq!(format_nanos_decimal(-250_000_000), "-0.25");
+    }
+
+    #[test]
+    fn injects_customer_cost_after_stripping_supplier_wholesale_cost_in_json_and_sse() {
+        // Non-streaming JSON: upstream cost 0.999 must be stripped and replaced with Niu customer charge 0.0015.
+        let mut response = json!({
+            "id": "chatcmpl-test",
+            "choices": [{"message": {"content": "hello"}}],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 500,
+                "cost": 0.999,
+                "cost_details": {"upstream_inference_cost": 0.42},
+                "is_byok": false
+            }
+        });
+        assert!(inject_customer_cost(&mut response, 1_500_000));
+        assert!(response["usage"].get("cost_details").is_none());
+        assert!(response["usage"].get("is_byok").is_none());
+        assert_eq!(response["usage"]["cost"].to_string(), "0.0015");
+
+        // Streaming Chat SSE: upstream supplier cost stripped, customer tariff charge injected.
+        let tariff = niu_storage::AttemptCustomerTariff {
+            currency: "USD".into(),
+            // $2/M prompt, $4/M completion => 1000 prompt = 2_000_000 nanos, 500 completion = 2_000_000 nanos => 4_000_000 nanos = 0.004
+            prompt_rate: 2_000_000_000,
+            completion_rate: 4_000_000_000,
+            cached_prompt_rate: None,
+            reasoning_completion_rate: None,
+            cache_write_prompt_rate: None,
+            context_tiers: vec![],
+            minimum_charge_nanos: 0,
+            request_fee_nanos: 0,
+        };
+        let mut sse = CustomerSse::with_protocol(false, None).with_customer_tariff(Some(tariff));
+        let wire = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":500,\"total_tokens\":1500,\"cost\":0.999,\"cost_details\":{\"upstream_inference_cost\":0.33},\"is_byok\":false}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let out = String::from_utf8(sse.feed(wire.as_bytes()).unwrap()).unwrap();
+        assert!(!out.contains("0.999"));
+        assert!(!out.contains("upstream_inference_cost"));
+        assert!(!out.contains("cost_details"));
+        assert!(!out.contains("is_byok"));
+        assert!(
+            out.contains("\"cost\":0.004"),
+            "expected customer cost in SSE frame: {out}"
+        );
+    }
+
+    #[test]
+    fn chat_sse_accepts_large_frames_above_64kib_and_rejects_above_16mib() {
+        let large_ok = format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\ndata: [DONE]\n\n",
+            "A".repeat(120_000)
+        );
+        let mut sse = CustomerSse::default();
+        let out = sse.feed(large_ok.as_bytes()).unwrap();
+        assert_eq!(out.len(), large_ok.len());
+
+        let oversized = vec![b'x'; MAX_STRUCTURED_RESPONSE_BYTES + 1];
+        let mut sse_too_large = CustomerSse::default();
+        assert!(sse_too_large.feed(&oversized).is_err());
     }
 }

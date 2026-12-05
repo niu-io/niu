@@ -68,7 +68,7 @@ pub fn valid_agent_client_name(client_name: &str) -> Option<&str> {
 
 /// Validates requested or approved agent management capabilities.
 pub fn valid_agent_capabilities(capabilities: &[String]) -> bool {
-    capabilities.len() <= 6
+    capabilities.len() <= 7
         && capabilities.iter().all(|value| {
             matches!(
                 value.as_str(),
@@ -78,6 +78,7 @@ pub fn valid_agent_capabilities(capabilities: &[String]) -> bool {
                     | "events:write"
                     | "evaluations:read"
                     | "evaluations:write"
+                    | "activity:read"
             )
         })
         && capabilities

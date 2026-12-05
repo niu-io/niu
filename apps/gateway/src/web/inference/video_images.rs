@@ -13,14 +13,24 @@ fn requirements(snapshot: &GuardrailSnapshot) -> Result<BTreeMap<String, Consent
         .flatten()
     {
         let policy = serde_json::from_value::<crate::guardrails::PolicyDraft>(stored.clone())
-            .map_err(|_| ApiError::forbidden())?;
-        policy.validate_shape().map_err(|_| ApiError::forbidden())?;
+            .map_err(|_| {
+                ApiError::permission_denied_message(
+                    "This workspace guardrail policy could not be evaluated for this API key",
+                )
+            })?;
+        policy.validate_shape().map_err(|_| {
+            ApiError::permission_denied_message(
+                "This workspace guardrail policy could not be evaluated for this API key",
+            )
+        })?;
         for binding in policy.image_detectors {
             let consent = binding.consent();
             if bindings.get(&binding.detector).is_some_and(|previous| {
                 previous.configuration_fingerprint != consent.configuration_fingerprint
             }) {
-                return Err(ApiError::forbidden());
+                return Err(ApiError::permission_denied_message(
+                    "Conflicting workspace and API key image detector policies prevent processing this request",
+                ));
             }
             bindings.insert(binding.detector, consent);
         }
@@ -102,7 +112,11 @@ pub(in crate::web) async fn inspect<'a>(
     }
     let references: Vec<(usize, &str)> = body["content"]
         .as_array()
-        .ok_or_else(ApiError::forbidden)?
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "Image inspection requires a valid request content array",
+            )
+        })?
         .iter()
         .enumerate()
         .filter(|(_, item)| item["type"] == "image_url")
@@ -129,13 +143,16 @@ pub(in crate::web) async fn inspect<'a>(
     // Validate every binding before disclosing any image to any detector.
     let mut batches = BTreeMap::new();
     for name in bindings.keys() {
-        let runtime = state
-            .image_detectors
-            .get(name)
-            .ok_or_else(ApiError::forbidden)?;
-        let batch = runtime
-            .reserve_inline(references.len())
-            .map_err(|_| ApiError::forbidden())?;
+        let runtime = state.image_detectors.get(name).ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "A required workspace image detector is unavailable for this API key",
+            )
+        })?;
+        let batch = runtime.reserve_inline(references.len()).map_err(|_| {
+            ApiError::permission_denied_message(
+                "Image inspection capacity or policy limits prevent processing this request",
+            )
+        })?;
         batches.insert(name, batch);
     }
     let mut images = Vec::new();
@@ -146,14 +163,19 @@ pub(in crate::web) async fn inspect<'a>(
                 .authorize_image_inspection(principal, snapshot)
                 .await
                 .map_err(ApiError::from_store)?;
-            let runtime = state
-                .image_detectors
-                .get(name)
-                .ok_or_else(ApiError::forbidden)?;
+            let runtime = state.image_detectors.get(name).ok_or_else(|| {
+                ApiError::permission_denied_message(
+                    "A required workspace image detector is unavailable for this API key",
+                )
+            })?;
             let started = std::time::Instant::now();
             let approval = match batches
                 .get_mut(name)
-                .ok_or_else(ApiError::forbidden)?
+                .ok_or_else(|| {
+                    ApiError::permission_denied_message(
+                        "A required workspace image detector is unavailable for this API key",
+                    )
+                })?
                 .inspect(&workspace, consent, reference)
                 .await
             {
@@ -179,14 +201,22 @@ pub(in crate::web) async fn inspect<'a>(
                         )
                         .await
                         .map_err(ApiError::from_store)?;
-                    return Err(ApiError::forbidden());
+                    return Err(ApiError::permission_denied_message(
+                        "The request was blocked by workspace image guardrail policy",
+                    ));
                 }
             };
             let exact = approval
                 .inline_reference_str(reference.len())
-                .map_err(|_| ApiError::forbidden())?;
+                .map_err(|_| {
+                    ApiError::permission_denied_message(
+                        "The inspected image reference did not match workspace guardrail approval",
+                    )
+                })?;
             if exact != reference {
-                return Err(ApiError::forbidden());
+                return Err(ApiError::permission_denied_message(
+                    "The inspected image reference did not match workspace guardrail approval",
+                ));
             }
             let receipt = state
                 .store

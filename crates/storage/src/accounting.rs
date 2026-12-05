@@ -28,6 +28,7 @@ pub struct CostEntry {
 pub struct GatewayActivityEntry {
     pub attempt_id: Uuid,
     pub reference: String,
+    pub completion_id: Option<String>,
     pub operation_id: Uuid,
     pub retry: Option<serde_json::Value>,
     pub api_key_id: Option<Uuid>,
@@ -114,6 +115,7 @@ pub struct GatewayActivityFilter {
     pub pending_settlement: bool,
     pub search: Option<String>,
     pub operation_id: Option<Uuid>,
+    pub task_id: Option<String>,
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
     pub model_alias: Option<String>,
@@ -317,6 +319,9 @@ fn push_activity_scope_and_filters<'a>(
     if let Some(operation_id) = filter.operation_id {
         query.push(" AND a.operation_id = ").push_bind(operation_id);
     }
+    if let Some(task_id) = filter.task_id.as_deref() {
+        query.push(" AND o.task_id = ").push_bind(task_id);
+    }
     if let Some(from_ms) = filter.from_ms {
         query
             .push(" AND a.created_at >= to_timestamp(")
@@ -464,6 +469,78 @@ impl Store {
             .fetch_optional(&self.pool).await?)
     }
 
+    /// Persist the customer-visible response completion identifier (`chatcmpl-...`,
+    /// `resp_...`, `msg_...`, etc.) once on an attempt for OpenAI/OpenRouter lookup parity.
+    pub async fn save_attempt_completion_id(
+        &self,
+        scope: TenantScope,
+        attempt: Uuid,
+        completion_id: &str,
+    ) -> Result<(), StoreError> {
+        let trimmed = completion_id.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE attempts \
+             SET completion_id = $4 \
+             WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND completion_id IS NULL",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt)
+        .bind(trimmed)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn gateway_request_by_id_or_completion_id(
+        &self,
+        scope: TenantScope,
+        identifier: &str,
+        api_key_id: Option<Uuid>,
+    ) -> Result<Option<GatewayActivityEntry>, StoreError> {
+        let trimmed = identifier.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
+            return Ok(None);
+        }
+        let filter = GatewayActivityFilter {
+            api_key_id,
+            ..Default::default()
+        };
+        if let Ok(attempt) = Uuid::parse_str(trimmed) {
+            return Ok(self
+                .gateway_activity_selection(scope, None, 1, &filter, Some(attempt))
+                .await?
+                .into_iter()
+                .next());
+        }
+        let attempt_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id \
+             FROM attempts \
+             WHERE organization_id = $1 AND project_id = $2 \
+               AND (completion_id = $3 OR public_reference = $3) \
+               AND ($4::uuid IS NULL OR api_key_id = $4) \
+             ORDER BY created_at DESC, id DESC \
+             LIMIT 1",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(trimmed)
+        .bind(api_key_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        match attempt_id {
+            Some(id) => Ok(self
+                .gateway_activity_selection(scope, None, 1, &filter, Some(id))
+                .await?
+                .into_iter()
+                .next()),
+            None => Ok(None),
+        }
+    }
+
     pub async fn gateway_request(
         &self,
         scope: TenantScope,
@@ -534,7 +611,7 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
         let mut query = QueryBuilder::new(
-            "SELECT a.id AS attempt_id, a.public_reference AS reference, a.operation_id, (SELECT jsonb_build_object('ordinal',r.ordinal,'predecessor_attempt_id',r.predecessor_id,'maximum_attempts',p.maximum_attempts,'policy_revision',p.policy_revision) FROM gateway_retry_attempts r JOIN gateway_retry_policies p ON p.operation_id=r.operation_id WHERE r.attempt_id=a.id) AS retry, a.api_key_id, k.name AS key_name, o.task_id, task.evidence AS task_evidence, CASE WHEN EXISTS(SELECT 1 FROM media_recovery_routes media WHERE media.organization_id=a.organization_id AND media.project_id=a.project_id AND media.attempt_id=a.id) THEN 'video' ELSE 'inference' END AS request_kind, o.model_alias AS model, a.provider_model, \
+            "SELECT a.id AS attempt_id, a.public_reference AS reference, a.completion_id, a.operation_id, (SELECT jsonb_build_object('ordinal',r.ordinal,'predecessor_attempt_id',r.predecessor_id,'maximum_attempts',p.maximum_attempts,'policy_revision',p.policy_revision) FROM gateway_retry_attempts r JOIN gateway_retry_policies p ON p.operation_id=r.operation_id WHERE r.attempt_id=a.id) AS retry, a.api_key_id, k.name AS key_name, o.task_id, task.evidence AS task_evidence, CASE WHEN EXISTS(SELECT 1 FROM media_recovery_routes media WHERE media.organization_id=a.organization_id AND media.project_id=a.project_id AND media.attempt_id=a.id) THEN 'video' ELSE 'inference' END AS request_kind, o.model_alias AS model, a.provider_model, \
              to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, \
              CASE WHEN a.dispatched_at IS NULL THEN NULL ELSE to_char(a.dispatched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END AS dispatched_at, \
              CASE WHEN a.completed_at IS NULL THEN NULL ELSE to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END AS completed_at, \

@@ -75,7 +75,11 @@ pub(crate) async fn prepare(
         .guardrail_snapshot(principal.scope(), principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace image ingestion",
+            )
+        })?;
     let inserted = state
         .store
         .consent_asset_image_ingestion(
@@ -250,7 +254,11 @@ where
         .guardrail_snapshot(principal.scope(), principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace image ingestion",
+            )
+        })?;
     let detectors: Vec<_> = state
         .image_detectors
         .iter()

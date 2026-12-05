@@ -1652,3 +1652,59 @@ pub async fn compare(
             .ok_or_else(ApiError::not_found)?,
     ))
 }
+
+/// ```openapi
+/// {"path":"/api/v1/workspaces/{workspace}/events/{slug}","method":"delete","operation":{"x-niu-implementation":"implemented","operationId":"deleteWorkspaceReviewEventSubscription","summary":"Review: Delete a workspace event subscription","description":"Deletes an active workspace event subscription under a member session with Write permission (Owner or Admin) or installation administrator, cancelling pending deliveries and freeing its workspace quota slot.","security":[{"bearerAuth":[]}],"parameters":[{"name":"workspace","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},{"name":"slug","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z0-9]+(?:-[a-z0-9]+)*$","maxLength":80}},{"name":"revision","in":"query","required":false,"schema":{"type":"integer","minimum":1}}],"responses":{"204":{"description":"Subscription deleted"},"400":{"description":"Invalid slug or revision"},"401":{"description":"Authentication required"},"403":{"description":"Write permission required"},"404":{"description":"Scoped subscription not found"},"409":{"description":"Expected revision conflict"}}}}
+/// ```
+pub async fn delete_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((workspace, name)): Path<(Uuid, String)>,
+    Query(query): Query<Version>,
+) -> Result<StatusCode, ApiError> {
+    let (_, scope) = crate::admin::workspace_aliases::authorize_workspace(
+        &state,
+        &headers,
+        workspace,
+        AdminPermission::Write,
+    )
+    .await?;
+    slug(&name)?;
+    let deleted = state
+        .store
+        .delete_event_subscription_for_scope(scope, &name, query.revision)
+        .await
+        .map_err(ApiError::from_store)?;
+    if !deleted {
+        return Err(ApiError::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// ```openapi
+/// {"path":"/api/v1/workspaces/{workspace}/evaluations/{slug}","method":"delete","operation":{"x-niu-implementation":"implemented","operationId":"deleteWorkspaceReviewEvaluation","summary":"Review: Delete a workspace evaluation definition","description":"Deletes an active workspace evaluation definition under a member session with Write permission (Owner or Admin) or installation administrator.","security":[{"bearerAuth":[]}],"parameters":[{"name":"workspace","in":"path","required":true,"schema":{"type":"string","format":"uuid"}},{"name":"slug","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z0-9]+(?:-[a-z0-9]+)*$","maxLength":80}},{"name":"revision","in":"query","required":false,"schema":{"type":"integer","minimum":1}}],"responses":{"204":{"description":"Evaluation deleted"},"400":{"description":"Invalid slug or revision"},"401":{"description":"Authentication required"},"403":{"description":"Write permission required"},"404":{"description":"Scoped evaluation not found"},"409":{"description":"Expected revision conflict"}}}}
+/// ```
+pub async fn delete_evaluation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((workspace, name)): Path<(Uuid, String)>,
+    Query(query): Query<Version>,
+) -> Result<StatusCode, ApiError> {
+    let (_, scope) = crate::admin::workspace_aliases::authorize_workspace(
+        &state,
+        &headers,
+        workspace,
+        AdminPermission::Write,
+    )
+    .await?;
+    slug(&name)?;
+    let deleted = state
+        .store
+        .delete_evaluation_definition_for_scope(scope, &name, query.revision)
+        .await
+        .map_err(ApiError::from_store)?;
+    if !deleted {
+        return Err(ApiError::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

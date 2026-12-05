@@ -11,30 +11,106 @@ use niu_storage::{
     CustomerPriceEvaluation, CustomerPriceStrategy, CustomerTextSellingPrice, RoutePoolCandidate,
     TenantScope, evaluate_customer_price_selection,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One workspace's comparable customer price surface for routing.
 pub(super) struct WorkspaceCustomerPrices {
     pub billing_mode: String,
     pub prices: BTreeMap<String, CustomerTextSellingPrice>,
+    pub unit_prices: BTreeMap<String, CustomerTextSellingPrice>,
+    pub owner_funded_models: BTreeSet<String>,
+}
+
+pub(super) enum DeciderPrice<'a> {
+    OwnerFunded,
+    Tariff(&'a CustomerTextSellingPrice),
+}
+
+impl WorkspaceCustomerPrices {
+    /// Resolve the customer-facing spend tariff for an Auto routing decider
+    /// model. Supports owner-funded/internal free models (0 spend), currency
+    /// tariffs matching `decider_currency`, and credits-mode unit text tariffs.
+    pub(super) fn decider_price(
+        &self,
+        model: &str,
+        decider_currency: &str,
+    ) -> Option<DeciderPrice<'_>> {
+        if self.owner_funded_models.contains(model) {
+            return Some(DeciderPrice::OwnerFunded);
+        }
+        if self.billing_mode == "currency" {
+            let price = self.prices.get(model)?;
+            if price.currency == decider_currency && price.unit == niu_storage::CUSTOMER_PRICE_UNIT
+            {
+                return Some(DeciderPrice::Tariff(price));
+            }
+            return None;
+        }
+        if self.billing_mode == "credits" {
+            return self.unit_prices.get(model).map(DeciderPrice::Tariff);
+        }
+        None
+    }
+}
+
+fn parse_unit_text_price(value: &serde_json::Value) -> Option<CustomerTextSellingPrice> {
+    let prompt_rate = value.get("prompt_rate")?.as_str()?;
+    let completion_rate = value.get("completion_rate")?.as_str()?;
+    let unit_name = value
+        .get("unit_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("CREDITS");
+    let minimum_charge = value
+        .get("minimum_charge_atoms")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("0");
+    let request_fee = value
+        .get("request_fee_atoms")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("0");
+    let context_tiers = value
+        .get("context_tiers")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let normalized = serde_json::json!({
+        "currency": unit_name,
+        "unit": niu_storage::CUSTOMER_PRICE_UNIT,
+        "prompt_rate": prompt_rate,
+        "completion_rate": completion_rate,
+        "minimum_charge_nanos": minimum_charge,
+        "request_fee_nanos": request_fee,
+        "context_tiers": context_tiers,
+    });
+    CustomerTextSellingPrice::from_value(&normalized).ok()
 }
 
 /// Load current customer selling prices for one workspace.
 ///
 /// Credits-denominated plans expose unit prices rather than currency prices.
-/// This strategy version supports only `nanounits_per_million_tokens` selling
-/// prices, so a credits installation yields no comparable prices and routing
-/// explicitly falls back instead of comparing atoms as currency.
+/// Price-aware candidate ranking continues to require currency prices, while
+/// Auto decider spend checks can also evaluate credits unit tariffs and
+/// owner-funded/internal routes.
 pub(super) async fn load_workspace_customer_prices(
     state: &AppState,
     scope: TenantScope,
 ) -> Result<WorkspaceCustomerPrices, ApiError> {
-    let (billing_mode, _unit_prices) = state
+    let (billing_mode, raw_unit_prices) = state
         .store
         .customer_unit_model_prices()
         .await
         .map_err(ApiError::from_store)?;
     let mut prices = BTreeMap::new();
+    let mut unit_prices = BTreeMap::new();
+    let mut owner_funded_models = BTreeSet::new();
+    let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
+    for route in state
+        .store
+        .accessible_vendor_routes(scope.organization_id, allow_internal)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        owner_funded_models.insert(route.model.alias);
+    }
     if billing_mode == "currency" {
         let raw = state
             .store
@@ -50,19 +126,23 @@ pub(super) async fn load_workspace_customer_prices(
         }
         // Owner-funded personal routes have no Niu customer selling price even
         // when an older workspace tariff row still exists.
-        let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
-        for route in state
-            .store
-            .accessible_vendor_routes(scope.organization_id, allow_internal)
-            .await
-            .map_err(ApiError::from_store)?
-        {
-            prices.remove(&route.model.alias);
+        for alias in &owner_funded_models {
+            prices.remove(alias);
+        }
+    } else if billing_mode == "credits" {
+        for (alias, value) in raw_unit_prices {
+            if !owner_funded_models.contains(&alias)
+                && let Some(price) = parse_unit_text_price(&value)
+            {
+                unit_prices.insert(alias, price);
+            }
         }
     }
     Ok(WorkspaceCustomerPrices {
         billing_mode,
         prices,
+        unit_prices,
+        owner_funded_models,
     })
 }
 
@@ -111,6 +191,8 @@ mod tests {
                 .into_iter()
                 .map(|(alias, price)| (alias.into(), price))
                 .collect(),
+            unit_prices: BTreeMap::new(),
+            owner_funded_models: BTreeSet::new(),
         }
     }
 

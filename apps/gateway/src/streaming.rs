@@ -42,6 +42,7 @@ pub struct ChatEvidence {
     ambiguous_categories: bool,
     provider_model: Option<String>,
     conflicting_provider_model: bool,
+    completion_id: Option<String>,
     finish_choices: BTreeMap<u32, Option<niu_storage::RequestFinishReason>>,
     ambiguous_finish: bool,
 }
@@ -111,6 +112,13 @@ impl ChatEvidence {
             .map(str::trim)
             .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
             .map(str::to_owned);
+        if self.completion_id.is_none() {
+            self.completion_id = response["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+                .map(str::to_owned);
+        }
         if let Some(choices) = niu_storage::RequestChoiceFinish::from_responses_response(response) {
             for choice in choices {
                 self.finish_choices
@@ -222,6 +230,10 @@ impl ChatEvidence {
         }
     }
 
+    pub fn completion_id(&self) -> Option<&str> {
+        self.completion_id.as_deref()
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
         for &byte in bytes {
             if self.done {
@@ -311,6 +323,15 @@ impl ChatEvidence {
             }
             if !value.is_object() || value.get("error").is_some() {
                 return Err("invalid upstream chat event");
+            }
+            if self.completion_id.is_none()
+                && let Some(id) = value
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+            {
+                self.completion_id = Some(id.to_owned());
             }
             if let Some(reported) = value.get("model") {
                 match reported.as_str().map(str::trim).filter(|model| {
@@ -422,15 +443,34 @@ impl StreamAttempt {
     /// (after `PendingStreamAttempt::take()` has already consumed the drop guard),
     /// the database write runs to completion instead of being cancelled mid-flight.
     async fn complete(self, observation: impl Into<StreamCompletion>) {
-        self.complete_observation(observation.into()).await;
+        self.complete_with_completion_id(observation, None).await;
     }
 
-    async fn complete_observation(self, observation: StreamCompletion) {
+    async fn complete_with_completion_id(
+        self,
+        observation: impl Into<StreamCompletion>,
+        completion_id: Option<String>,
+    ) {
+        self.complete_observation(observation.into(), completion_id)
+            .await;
+    }
+
+    async fn complete_observation(
+        self,
+        observation: StreamCompletion,
+        completion_id: Option<String>,
+    ) {
         let writes = self.diagnostic_writes.clone();
-        let _ = writes.spawn(self.persist_observation(observation)).await;
+        let _ = writes
+            .spawn(self.persist_observation(observation, completion_id))
+            .await;
     }
 
-    async fn persist_observation(self, observation: StreamCompletion) {
+    async fn persist_observation(
+        self,
+        observation: StreamCompletion,
+        completion_id: Option<String>,
+    ) {
         let StreamCompletion {
             usage,
             provider_model,
@@ -438,6 +478,15 @@ impl StreamAttempt {
             finish_reasons,
             invalid_output,
         } = observation;
+        if let Some(cid) = completion_id.as_deref()
+            && self
+                .store
+                .save_attempt_completion_id(self.scope, self.id, cid)
+                .await
+                .is_err()
+        {
+            tracing::warn!(attempt_id = %self.id, "stream completion_id could not be saved");
+        }
         let result = if self.priced {
             self.gateway_writes
                 .complete_priced(crate::admission::PricedGatewayCompletion {
@@ -639,8 +688,18 @@ where
             responses_validator,
             ..Default::default()
         };
+        let customer_tariff = match pending.0.as_ref() {
+            Some(ctx) if ctx.priced => ctx
+                .store
+                .attempt_customer_tariff(ctx.id)
+                .await
+                .ok()
+                .flatten(),
+            _ => None,
+        };
         let mut customer =
-            crate::customer_response::CustomerSse::with_protocol(responses, public_model);
+            crate::customer_response::CustomerSse::with_protocol(responses, public_model)
+                .with_customer_tariff(customer_tariff);
         let mut collector = output_policy::Collector::new(responses);
         let mut invalid_responses_output = false;
         let complete = loop {
@@ -697,7 +756,12 @@ where
                 // content cannot be inspected. Earlier interruption is unknown.
                 if let Some(context) = pending.take() {
                     if evidence.done {
-                        context.complete(&evidence).await;
+                        context
+                            .complete_with_completion_id(
+                                &evidence,
+                                evidence.completion_id().map(str::to_owned),
+                            )
+                            .await;
                     } else {
                         persist_stream_failure(
                             context,
@@ -715,7 +779,12 @@ where
             }
             if evidence.done {
                 if let Some(context) = pending.take() {
-                    context.complete(&evidence).await;
+                    context
+                        .complete_with_completion_id(
+                            &evidence,
+                            evidence.completion_id().map(str::to_owned),
+                        )
+                        .await;
                 }
                 if evidence.invalid_responses_output {
                     invalid_responses_output = true;
@@ -781,13 +850,38 @@ where
         ),
         PendingStreamAttempt(Some(attempt)),
         false,
+        false,
     );
     let timing = crate::request_timings::current();
     let stream = futures_util::stream::unfold(
         (state, timing),
-        |((mut upstream, mut evidence, mut customer_output, mut attempt, stopped), timing)| async move {
+        |(
+            (
+                mut upstream,
+                mut evidence,
+                mut customer_output,
+                mut attempt,
+                stopped,
+                mut tariff_loaded,
+            ),
+            timing,
+        )| async move {
             if stopped {
                 return None;
+            }
+            if !tariff_loaded {
+                tariff_loaded = true;
+                if let Some(ctx) = attempt.0.as_ref()
+                    && ctx.priced
+                {
+                    let tariff = ctx
+                        .store
+                        .attempt_customer_tariff(ctx.id)
+                        .await
+                        .ok()
+                        .flatten();
+                    customer_output.set_customer_tariff(tariff);
+                }
             }
             let item = upstream.next().await;
             let mut stopped = false;
@@ -812,7 +906,12 @@ where
                                     .is_some_and(|output| !output.valid()))
                         {
                             if let Some(context) = attempt.take() {
-                                context.complete(&evidence).await;
+                                context
+                                    .complete_with_completion_id(
+                                        &evidence,
+                                        evidence.completion_id().map(str::to_owned),
+                                    )
+                                    .await;
                             }
                             customer_output.finish_observation();
                             customer_output.suppress_chat_terminal();
@@ -823,7 +922,17 @@ where
                             }).map_err(io::Error::other);
                             return Some((
                                 output,
-                                ((upstream, evidence, customer_output, attempt, true), timing),
+                                (
+                                    (
+                                        upstream,
+                                        evidence,
+                                        customer_output,
+                                        attempt,
+                                        true,
+                                        tariff_loaded,
+                                    ),
+                                    timing,
+                                ),
                             ));
                         }
                         let bytes = match customer_output.feed(&bytes) {
@@ -844,6 +953,7 @@ where
                                                         customer_output,
                                                         attempt,
                                                         true,
+                                                        tariff_loaded,
                                                     ),
                                                     timing,
                                                 ),
@@ -859,14 +969,29 @@ where
                                 }
                                 return Some((
                                     Err(io::Error::other(reason)),
-                                    ((upstream, evidence, customer_output, attempt, true), timing),
+                                    (
+                                        (
+                                            upstream,
+                                            evidence,
+                                            customer_output,
+                                            attempt,
+                                            true,
+                                            tariff_loaded,
+                                        ),
+                                        timing,
+                                    ),
                                 ));
                             }
                         };
                         if evidence.done {
                             stopped = true;
                             if let Some(context) = attempt.take() {
-                                context.complete(&evidence).await;
+                                context
+                                    .complete_with_completion_id(
+                                        &evidence,
+                                        evidence.completion_id().map(str::to_owned),
+                                    )
+                                    .await;
                             }
                             customer_output.finish_observation();
                             Ok(bytes)
@@ -899,7 +1024,14 @@ where
             Some((
                 output,
                 (
-                    (upstream, evidence, customer_output, attempt, stopped),
+                    (
+                        upstream,
+                        evidence,
+                        customer_output,
+                        attempt,
+                        stopped,
+                        tariff_loaded,
+                    ),
                     timing,
                 ),
             ))

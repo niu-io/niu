@@ -1121,9 +1121,12 @@ pub(super) async fn execute_messages_attempt(
             .ok_or_else(ApiError::unavailable)?
             .trim_end_matches('/')
     );
-    let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout)
-        .await
-        .map_err(ApiError::from_endpoint)?;
+    let client = if streaming {
+        crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint).await
+    } else {
+        crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout).await
+    }
+    .map_err(ApiError::from_endpoint)?;
     let task_id = request_task_id(headers)?;
     let dispatch = begin_retry_attempt(
         state,
@@ -1148,9 +1151,8 @@ pub(super) async fn execute_messages_attempt(
         .saturating_duration_since(std::time::Instant::now())
         .min(timeout);
     body["model"] = json!(model.upstream_model);
-    let request = client
+    let mut request = client
         .post(endpoint)
-        .timeout(timeout)
         .header("anthropic-version", "2023-06-01")
         .header(
             "accept",
@@ -1160,6 +1162,9 @@ pub(super) async fn execute_messages_attempt(
                 "application/json"
             },
         );
+    if !streaming {
+        request = request.timeout(timeout);
+    }
     let request = if let Some(betas) = forward_betas {
         request.header("anthropic-beta", betas)
     } else {
