@@ -202,6 +202,7 @@ pub(crate) fn terminal_responses_response(response: &Value) -> bool {
 
 pub struct ValidatedResponsesRequest {
     pub input_bytes: usize,
+    #[cfg(test)]
     pub max_output_tokens: Option<i64>,
     pub has_vision: bool,
     pub has_tools: bool,
@@ -905,6 +906,7 @@ pub(crate) fn validate(
 
     Ok(ValidatedResponsesRequest {
         input_bytes,
+        #[cfg(test)]
         max_output_tokens,
         has_vision,
         has_tools,

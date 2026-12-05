@@ -492,23 +492,45 @@ impl StreamAttempt {
 }
 
 /// Once completion or an explicit upstream failure takes the context, dropping
-/// the body must not create a competing classification. A remaining context
-/// means delivery was cancelled before that evidence was handled, not that the
-/// Provider did no work. Its durable execution and financial holds stay intact.
-struct PendingStreamAttempt(Option<StreamAttempt>);
+/// the body must not create a competing classification. If partial provider
+/// usage was already observed before client disconnect, settle those observed
+/// tokens; otherwise record `ResponseStreamCancelled` so the unused reservation
+/// releases promptly without permanently freezing customer balance.
+struct PendingStreamAttempt {
+    attempt: Option<StreamAttempt>,
+    observed: Option<StreamCompletion>,
+}
 impl PendingStreamAttempt {
+    fn new(attempt: StreamAttempt) -> Self {
+        Self {
+            attempt: Some(attempt),
+            observed: None,
+        }
+    }
+
     fn take(&mut self) -> Option<StreamAttempt> {
-        self.0.take()
+        self.observed = None;
+        self.attempt.take()
+    }
+
+    fn record_partial_usage(&mut self, observation: StreamCompletion) {
+        if observation.usage.is_some() {
+            self.observed = Some(observation);
+        }
     }
 }
 impl Drop for PendingStreamAttempt {
     fn drop(&mut self) {
-        if let Some(context) = self.take() {
+        if let Some(context) = self.attempt.take() {
             let writes = context.diagnostic_writes.clone();
-            writes.spawn(persist_stream_failure_inner(
-                context,
-                niu_storage::RequestFailureKind::ResponseStreamCancelled,
-            ));
+            if let Some(observation) = self.observed.take() {
+                writes.spawn(context.persist_observation(observation));
+            } else {
+                writes.spawn(persist_stream_failure_inner(
+                    context,
+                    niu_storage::RequestFailureKind::ResponseStreamCancelled,
+                ));
+            }
         }
     }
 }
@@ -630,7 +652,7 @@ where
             false,
         )
     });
-    let mut pending = PendingStreamAttempt(Some(attempt));
+    let mut pending = PendingStreamAttempt::new(attempt);
     let timing = crate::request_timings::current();
     Body::from_stream(futures_util::stream::once(async move {
         let mut upstream = Box::pin(upstream);
@@ -680,6 +702,9 @@ where
                     .await;
                 }
                 return Err(io::Error::other(reason));
+            }
+            if evidence.usage().is_some() {
+                pending.record_partial_usage(StreamCompletion::from(&evidence));
             }
             if evidence.has_output
                 && let Some(timing) = &timing
@@ -774,7 +799,7 @@ where
             observation,
             observation_tracker,
         ),
-        PendingStreamAttempt(Some(attempt)),
+        PendingStreamAttempt::new(attempt),
         false,
     );
     let timing = crate::request_timings::current();
@@ -794,6 +819,9 @@ where
                         Err(io::Error::other(reason))
                     }
                     Ok(()) => {
+                        if evidence.usage().is_some() {
+                            attempt.record_partial_usage(StreamCompletion::from(&evidence));
+                        }
                         if evidence.has_output
                             && let Some(timing) = &timing
                         {

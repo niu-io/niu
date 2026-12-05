@@ -978,6 +978,11 @@ pub(super) async fn execute_chat_attempt(
         ));
     }
     let route_requirements = validate_chat_capabilities_with_requirements(&body, model, stream)?;
+    let caller_completion_bound = body
+        .get("max_completion_tokens")
+        .filter(|v| !v.is_null())
+        .or_else(|| body.get("max_tokens").filter(|v| !v.is_null()))
+        .and_then(Value::as_i64);
     if let Some(price) = &model.pricing {
         if (body.get("reasoning").is_some() || body.get("reasoning_effort").is_some())
             && !protocol.is_openai_compatible()
@@ -1044,12 +1049,9 @@ pub(super) async fn execute_chat_attempt(
             personal_route: resolved.personal_route.as_ref(),
             public_model,
             model,
-            // Priced validation has already checked or inserted this limit.
-            // Reserve the forwarded bound, not the route's larger default.
-            completion_bound: body
-                .get("max_completion_tokens")
-                .or_else(|| body.get("max_tokens"))
-                .and_then(Value::as_i64),
+            // Reserve only the caller's explicit output limit (if provided); when
+            // omitted, begin_retry_attempt applies the bounded default completion cap.
+            completion_bound: caller_completion_bound,
             task_id: task_id.as_deref(),
             snapshot: inspected_snapshot,
             request_body: &body,

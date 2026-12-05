@@ -21,6 +21,8 @@ pub(super) mod video_workspace_assets;
 pub(super) use chat::{chat, model_supports_image_output_for_alias};
 #[cfg(test)]
 pub(super) use chat::{valid_chat_completion_features, validate_chat_capabilities};
+#[cfg(test)]
+pub(super) use common::{estimate_completion_tokens, estimate_prompt_tokens};
 pub(super) use embeddings::embeddings;
 #[cfg(test)]
 pub(super) use embeddings::validate_embedding_request;

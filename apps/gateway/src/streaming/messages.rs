@@ -569,7 +569,7 @@ where
     let state = (
         Box::pin(upstream),
         Messages::new(public_model, tools),
-        PendingStreamAttempt(Some(attempt)),
+        PendingStreamAttempt::new(attempt),
         false,
         crate::request_timings::current(),
     );
@@ -592,6 +592,11 @@ where
             };
             let (bytes, stopped) = match result {
                 Ok(bytes) => {
+                    if !evidence.done {
+                        let mut partial = evidence.completion();
+                        partial.finish_reasons = None;
+                        attempt.record_partial_usage(partial);
+                    }
                     if evidence.has_output
                         && let Some(timing) = &timing
                     {

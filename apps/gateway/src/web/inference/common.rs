@@ -730,136 +730,148 @@ pub(super) struct AttemptRequest<'a> {
     pub protocol: crate::guardrails::input::Protocol,
 }
 
-fn request_token_bound(body: &Value, protocol: &crate::guardrails::input::Protocol) -> Option<i64> {
+pub(crate) const DEFAULT_RESERVATION_COMPLETION_BOUND: i64 = 4_096;
+const TOKENS_PER_MEDIA_ITEM: i64 = 2_000;
+const PROMPT_SAFETY_MARGIN_TOKENS: i64 = 16;
+
+fn walk_prompt_value(value: &Value, text_bytes: &mut usize, media_items: &mut usize) {
+    match value {
+        Value::Null | Value::Bool(_) => {}
+        Value::Number(_) => {
+            *text_bytes = text_bytes.saturating_add(3);
+        }
+        Value::String(s) => {
+            *text_bytes = text_bytes.saturating_add(s.len());
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk_prompt_value(item, text_bytes, media_items);
+            }
+        }
+        Value::Object(map) => {
+            if matches!(
+                map.get("type").and_then(Value::as_str),
+                Some(
+                    "image_url"
+                        | "input_image"
+                        | "input_file"
+                        | "input_audio"
+                        | "image"
+                        | "document"
+                )
+            ) {
+                *media_items = media_items.saturating_add(1);
+                return;
+            }
+            if map.contains_key("inlineData") || map.contains_key("fileData") {
+                *media_items = media_items.saturating_add(1);
+                for (key, child) in map {
+                    if key != "inlineData" && key != "fileData" {
+                        *text_bytes = text_bytes.saturating_add(key.len());
+                        walk_prompt_value(child, text_bytes, media_items);
+                    }
+                }
+                return;
+            }
+            for (key, child) in map {
+                *text_bytes = text_bytes.saturating_add(key.len());
+                walk_prompt_value(child, text_bytes, media_items);
+            }
+        }
+    }
+}
+
+fn collect_prompt_footprint(
+    body: &Value,
+    protocol: crate::guardrails::input::Protocol,
+    text_bytes: &mut usize,
+    media_items: &mut usize,
+) {
     use crate::guardrails::input::Protocol;
-    let output = match protocol {
-        Protocol::VideoText => return None,
-        Protocol::Messages => {
-            let messages = body.get("messages")?.as_array()?;
-            if messages.iter().any(|message| {
-                message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts.iter().any(|part| {
-                            let kind = part.get("type").and_then(Value::as_str);
-                            matches!(kind, Some("image" | "document"))
-                                || (kind == Some("tool_result")
-                                    && part.get("content").and_then(Value::as_array).is_some_and(
-                                        |nested| {
-                                            nested.iter().any(|item| {
-                                                matches!(
-                                                    item.get("type").and_then(Value::as_str),
-                                                    Some("image" | "document")
-                                                )
-                                            })
-                                        },
-                                    ))
-                        })
-                    })
-            }) {
-                return None;
-            }
-            body.get("max_tokens")?.as_i64()?
-        }
-        Protocol::GenerateContent => {
-            let has_inline_data = body
-                .get("contents")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .chain(body.get("systemInstruction"))
-                .any(|content| {
-                    content
-                        .get("parts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|parts| {
-                            parts.iter().any(|part| part.get("inlineData").is_some())
-                        })
-                });
-            if has_inline_data {
-                return None;
-            }
-            body.pointer("/generationConfig/maxOutputTokens")?
-                .as_i64()?
-        }
-        Protocol::Chat => {
-            let unsupported_modalities = body
-                .get("modalities")
-                .filter(|value| !value.is_null())
-                .is_some_and(|value| {
-                    value.as_array().is_none_or(|items| {
-                        items.is_empty()
-                            || !items
-                                .iter()
-                                .all(|item| matches!(item.as_str(), Some("text" | "image")))
-                    })
-                });
-            if body
-                .get("n")
-                .is_some_and(|n| !n.is_null() && n.as_u64() != Some(1))
-                || ["functions", "function_call", "audio"]
-                    .iter()
-                    .any(|field| body.get(*field).is_some_and(|v| !v.is_null()))
-                || unsupported_modalities
-                || body
-                    .get("messages")?
-                    .as_array()?
-                    .iter()
-                    .any(|message| !super::priced_chat::text_message(message))
-                || (body.get("max_tokens").is_some_and(|v| !v.is_null())
-                    && body
-                        .get("max_completion_tokens")
-                        .is_some_and(|v| !v.is_null()))
-            {
-                return None;
-            }
-            body.get("max_completion_tokens")
-                .filter(|v| !v.is_null())
-                .or_else(|| body.get("max_tokens").filter(|v| !v.is_null()))?
-                .as_i64()?
-        }
-        Protocol::Responses => {
-            let input = body.get("input")?;
-            if input.is_string() {
-                if input.as_str().is_none_or(str::is_empty) {
-                    return None;
-                }
-            } else {
-                let items = input.as_array().filter(|items| !items.is_empty())?;
-                let has_vision = items.iter().any(|item| {
-                    item.get("content")
-                        .and_then(Value::as_array)
-                        .is_some_and(|parts| {
-                            parts.iter().any(|part| {
-                                part.get("type").and_then(Value::as_str) == Some("input_image")
-                            })
-                        })
-                });
-                if has_vision {
-                    return None;
-                }
-            }
-            body.get("max_output_tokens")?.as_i64()?
-        }
-        Protocol::Embeddings => {
-            let input = body.get("input")?;
-            if !input.is_string()
-                && !input
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string))
-            {
-                return None;
-            }
-            0
+    let fields: &[&str] = match protocol {
+        Protocol::Chat => &["messages", "tools", "tool_choice", "response_format"],
+        Protocol::Responses => &["input", "instructions", "tools", "tool_choice", "text"],
+        Protocol::Messages => &["system", "messages", "tools", "tool_choice"],
+        Protocol::GenerateContent => &["systemInstruction", "contents", "tools", "toolConfig"],
+        Protocol::Embeddings => &["input"],
+        Protocol::VideoText => {
+            walk_prompt_value(body, text_bytes, media_items);
+            return;
         }
     };
-    if !(0..=1_000_000).contains(&output) {
-        return None;
+    let Some(object) = body.as_object() else {
+        walk_prompt_value(body, text_bytes, media_items);
+        return;
+    };
+    for field in fields {
+        if let Some(value) = object.get(*field) {
+            walk_prompt_value(value, text_bytes, media_items);
+        }
     }
-    i64::try_from(crate::inference_schema::json_serialized_len(body).ok()?)
-        .ok()?
-        .checked_add(output)
+}
+
+/// Estimate prompt tokens from actual request text bytes and media attachments
+/// instead of reserving the model's entire maximum context window. Base64 image
+/// and document payloads are priced using a bounded per-item allowance rather
+/// than raw byte length.
+pub(crate) fn estimate_prompt_tokens(
+    body: &Value,
+    protocol: crate::guardrails::input::Protocol,
+    max_input_tokens: Option<i64>,
+) -> i64 {
+    let mut text_bytes = 0usize;
+    let mut media_items = 0usize;
+    collect_prompt_footprint(body, protocol, &mut text_bytes, &mut media_items);
+    let text_tokens = i64::try_from(text_bytes.div_ceil(3)).unwrap_or(i64::MAX);
+    let media_tokens = i64::try_from(media_items)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(TOKENS_PER_MEDIA_ITEM);
+    let estimated = text_tokens
+        .saturating_add(media_tokens)
+        .saturating_add(PROMPT_SAFETY_MARGIN_TOKENS)
+        .max(1);
+    match max_input_tokens {
+        Some(limit) if limit > 0 => estimated.clamp(1, limit),
+        Some(0) => 0,
+        _ => estimated.min(1_000_000),
+    }
+}
+
+/// Estimate bounded completion tokens for balance reservation and TPM admission.
+/// When callers omit `max_tokens` / `max_completion_tokens` / `max_output_tokens`,
+/// reserve a bounded default (`min(max_output_tokens, 4_096)`) rather than the
+/// model's entire maximum output window (e.g. 128k).
+pub(crate) fn estimate_completion_tokens(
+    body: &Value,
+    protocol: crate::guardrails::input::Protocol,
+    caller_completion_bound: Option<i64>,
+    max_output_tokens: Option<i64>,
+) -> i64 {
+    if protocol == crate::guardrails::input::Protocol::Embeddings {
+        return 0;
+    }
+    let default_cap = match max_output_tokens {
+        Some(limit) if limit > 0 => limit.min(DEFAULT_RESERVATION_COMPLETION_BOUND),
+        Some(0) => 0,
+        _ => DEFAULT_RESERVATION_COMPLETION_BOUND,
+    };
+    let per_choice = match caller_completion_bound.filter(|&v| v > 0) {
+        Some(explicit) => match max_output_tokens {
+            Some(limit) if limit > 0 => explicit.min(limit),
+            Some(0) => 0,
+            _ => explicit.min(1_000_000),
+        },
+        None => default_cap,
+    };
+    let choices = if protocol == crate::guardrails::input::Protocol::Chat {
+        body.get("n")
+            .and_then(Value::as_i64)
+            .filter(|&n| n > 1)
+            .map_or(1, |n| n.min(16))
+    } else {
+        1
+    };
+    per_choice.saturating_mul(choices)
 }
 
 pub(super) async fn begin_attempt(
@@ -897,28 +909,25 @@ pub(super) async fn begin_retry_attempt(
         ));
     }
     let evaluation = request_evaluation_binding(headers, protocol, request_body)?;
-    let (token_bound, token_bound_estimator) = if protocol
-        == crate::guardrails::input::Protocol::Chat
-        && super::priced_chat::has_image_input(request_body)
-        && model.pricing.is_some()
-    {
-        // Image URLs and compressed bytes do not bound image tokens. Reserve the
-        // same operator-attested input ceiling used for monetary admission.
-        let bound = model.pricing.as_ref().and_then(|price| {
-            price
-                .max_input_tokens
-                .checked_add(completion_bound.unwrap_or(price.max_output_tokens))
-        });
-        (
-            bound,
-            niu_storage::TokenBoundEstimator::RouteInputLimitPlusOutput,
-        )
-    } else {
-        (
-            request_token_bound(request_body, &protocol),
-            niu_storage::TokenBoundEstimator::SerializedUtf8PlusOutput,
-        )
-    };
+    let max_input = model.pricing.as_ref().map(|price| price.max_input_tokens);
+    let max_output = model.pricing.as_ref().map(|price| price.max_output_tokens);
+    let estimated_prompt = estimate_prompt_tokens(request_body, protocol, max_input);
+    let reserved_completion =
+        estimate_completion_tokens(request_body, protocol, completion_bound, max_output);
+    let (token_bound, token_bound_estimator) =
+        if protocol == crate::guardrails::input::Protocol::VideoText {
+            (
+                None,
+                niu_storage::TokenBoundEstimator::SerializedUtf8PlusOutput,
+            )
+        } else {
+            (
+                estimated_prompt
+                    .checked_add(reserved_completion)
+                    .filter(|&total| total > 0),
+                niu_storage::TokenBoundEstimator::EstimatedPromptPlusOutput,
+            )
+        };
     let scope = principal.scope();
     let retained_input = [&snapshot.workspace_policy, &snapshot.key_policy]
         .into_iter()
@@ -1080,8 +1089,8 @@ pub(super) async fn begin_retry_attempt(
                     price_revision_id: price_id,
                     resource_id: public_model.to_owned(),
                     offer_revision: revision.clone(),
-                    prompt_bound: price.max_input_tokens,
-                    completion_bound: completion_bound.unwrap_or(price.max_output_tokens),
+                    prompt_bound: estimated_prompt,
+                    completion_bound: reserved_completion,
                     token_usage: niu_storage::GatewayTokenUsageCapabilities {
                         cached_input: !matches!(
                             protocol,

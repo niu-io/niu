@@ -70,7 +70,7 @@ async fn account_restriction_is_durable_without_claiming_nonexecution(pool: PgPo
         saved,
         (
             "upstream_account_restricted".into(),
-            "may_have_executed".into()
+            "confirmed_not_executed".into()
         )
     );
     let observations: i64 =
@@ -607,8 +607,8 @@ async fn recovery_requires_current_connection_and_model_revisions(pool: PgPool) 
     .unwrap();
     assert_eq!(incident_count, 1);
 
-    // Existing billing and execution-uncertainty semantics stay unchanged: the
-    // restriction remains may_have_executed and no reservation or charge appears.
+    // Deterministic HTTP 403 account restriction confirms nonexecution while
+    // leaving usage unknown and creating no reservations or charges.
     let failure_attempt: (String, String) =
         sqlx::query_as("SELECT execution,usage_confidence FROM attempts WHERE id=$1")
             .bind(failed)
@@ -617,7 +617,7 @@ async fn recovery_requires_current_connection_and_model_revisions(pool: PgPool) 
             .unwrap();
     assert_eq!(
         failure_attempt,
-        ("may_have_executed".into(), "unknown".into())
+        ("confirmed_not_executed".into(), "unknown".into())
     );
     let failure_kind: String =
         sqlx::query_scalar("SELECT kind FROM request_failures WHERE attempt_id=$1")
@@ -966,7 +966,7 @@ async fn newer_failure_or_incident_requires_later_current_success(pool: PgPool) 
             Some(final_success)
         );
 
-        // Billing and upstream execution classification remain untouched.
+        // Deterministic HTTP 403 restrictions confirm nonexecution without fabricating usage.
         for failure in [first_failure, newer_failure, third_failure] {
             let execution: (String, String) =
                 sqlx::query_as("SELECT execution,usage_confidence FROM attempts WHERE id=$1")
@@ -976,8 +976,8 @@ async fn newer_failure_or_incident_requires_later_current_success(pool: PgPool) 
                     .unwrap();
             assert_eq!(
                 execution,
-                ("may_have_executed".into(), "unknown".into()),
-                "incident resolution must not infer nonexecution"
+                ("confirmed_not_executed".into(), "unknown".into()),
+                "deterministic HTTP 403 account restriction confirms nonexecution"
             );
         }
         let reservations: i64 = sqlx::query_scalar(

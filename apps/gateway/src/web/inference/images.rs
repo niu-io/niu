@@ -423,10 +423,7 @@ pub(in crate::web) async fn images(
         let task_id = request_task_id(&headers)?;
         state.requests.fetch_add(1, Ordering::Relaxed);
 
-        let completion_bound = model
-            .pricing
-            .as_ref()
-            .map(|price| price.max_output_tokens.max(1));
+        let completion_bound = None;
         let dispatch = begin_attempt(
             &state,
             &principal,

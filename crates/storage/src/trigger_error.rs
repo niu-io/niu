@@ -131,6 +131,21 @@ pub const TRIGGER_ERROR_CODES: &[TriggerErrorCode] = &[
 /// errors that use the generic `23514` SQLSTATE and need their name to classify.
 pub const TRIGGER_CONSTRAINTS: &[TriggerConstraint] = &[
     TriggerConstraint {
+        name: "account_registration_identity",
+        error: || StoreError::Conflict,
+        meaning: "registration request identity cannot change",
+    },
+    TriggerConstraint {
+        name: "account_registration_immutable",
+        error: || StoreError::Conflict,
+        meaning: "completed registration requests are immutable",
+    },
+    TriggerConstraint {
+        name: "account_registration_transition",
+        error: || StoreError::Conflict,
+        meaning: "invalid registration state transition",
+    },
+    TriggerConstraint {
         name: "customer_account_posted_balance_guard",
         error: || StoreError::Conflict,
         meaning: "posted balance may only be changed by the ledger",

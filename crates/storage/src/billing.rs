@@ -331,7 +331,7 @@ SELECT jsonb_build_object(
         let safe: bool = if unlimited_credit {
             true
         } else {
-            sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM customer_balance_reservations WHERE account_id=$1 AND released_at IS NULL) OR COALESCE((SELECT posted_balance_nanos FROM customer_balance_accounts WHERE id=$1),0)+$2-niu_customer_account_outstanding($1)>=0")
+            sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM customer_balance_reservations WHERE account_id=$1 AND released_at IS NULL AND NOT niu_text_reservation_expired_or_cancelled(attempt_id, created_at, clock_timestamp())) OR COALESCE((SELECT posted_balance_nanos FROM customer_balance_accounts WHERE id=$1),0)+$2-niu_customer_account_outstanding($1)>=0")
                 .bind(account)
                 .bind(credit_limit_nanos)
                 .fetch_one(&mut *tx)
@@ -440,7 +440,18 @@ SELECT jsonb_build_object(
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
         let state: String = sqlx::query_scalar("SELECT execution FROM attempts WHERE id=$1 AND organization_id=$2 AND project_id=$3 FOR UPDATE")
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_one(&mut **tx).await?;
-        if !matches!(state.as_str(), "not_sent" | "confirmed_not_executed") {
+        let releasable = matches!(state.as_str(), "not_sent" | "confirmed_not_executed")
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS( \
+                     SELECT 1 FROM customer_balance_reservations r \
+                     WHERE r.attempt_id=$1 \
+                       AND niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, clock_timestamp()) \
+                 )",
+            )
+            .bind(attempt)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !releasable {
             return Err(StoreError::Unresolved);
         }
         sqlx::query("UPDATE customer_balance_reservations SET released_at=now() WHERE attempt_id=$1 AND released_at IS NULL")
