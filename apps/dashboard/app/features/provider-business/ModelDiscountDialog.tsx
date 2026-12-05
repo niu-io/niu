@@ -1,5 +1,7 @@
-import { useRef, useState, type FormEvent } from 'react';
-import { IconExternalLink, IconSparkles } from '@tabler/icons-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { IconAlertTriangle, IconExternalLink, IconSparkles } from '@tabler/icons-react';
+import type { RetailPriceRecord } from '@niu-io/sdk/admin';
+import { findBelowCostDimensions, floorSellingScheduleToPurchase } from '@/features/retail-pricing/schedule-floor';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -50,6 +52,7 @@ export function ModelDiscountDialog({
   initialStandardReasoningNanos,
   initialDiscountPercent,
   hasExistingCustomerPrice,
+  existingRetail,
   enabling,
   busy,
   error,
@@ -70,6 +73,7 @@ export function ModelDiscountDialog({
   initialStandardReasoningNanos?: string | null;
   initialDiscountPercent?: number | null;
   hasExistingCustomerPrice: boolean;
+  existingRetail?: RetailPriceRecord | null;
   enabling: boolean;
   busy: boolean;
   error: string;
@@ -101,6 +105,7 @@ export function ModelDiscountDialog({
       : '100',
   );
   const [updateCustomerPrice, setUpdateCustomerPrice] = useState(!hasExistingCustomerPrice);
+  const [userToggledUpdateCustomer, setUserToggledUpdateCustomer] = useState(false);
   const [validationError, setValidationError] = useState('');
 
   const inputNanos = parsePer1MAmountToNanos(standardInput);
@@ -122,6 +127,46 @@ export function ModelDiscountDialog({
   const purchaseCached = cachedNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(cachedNanos, discountPercent) : null;
   const purchaseCacheWrite = cacheWriteNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(cacheWriteNanos, discountPercent) : null;
   const purchaseReasoning = reasoningNanos !== null && discountPercent !== null && previewValid ? applyDiscountNanos(reasoningNanos, discountPercent) : null;
+
+  const flooredSelling =
+    previewValid && inputNanos && outputNanos && purchaseInput && purchaseOutput
+      ? floorSellingScheduleToPurchase(
+          {
+            prompt_rate: inputNanos,
+            completion_rate: outputNanos,
+            cached_prompt_rate: cachedNanos,
+            cache_write_prompt_rate: cacheWriteNanos,
+            reasoning_completion_rate: reasoningNanos,
+          },
+          {
+            prompt_rate: purchaseInput,
+            completion_rate: purchaseOutput,
+            cached_prompt_rate: purchaseCached,
+            cache_write_prompt_rate: purchaseCacheWrite,
+            reasoning_completion_rate: purchaseReasoning,
+          },
+        )
+      : null;
+
+  const existingBelowNewPurchase =
+    hasExistingCustomerPrice &&
+    existingRetail?.schedule.kind === 'text' &&
+    existingRetail.currency === currency &&
+    purchaseInput !== null &&
+    purchaseOutput !== null &&
+    findBelowCostDimensions(existingRetail.schedule, {
+      prompt_rate: purchaseInput,
+      completion_rate: purchaseOutput,
+      cached_prompt_rate: purchaseCached,
+      cache_write_prompt_rate: purchaseCacheWrite,
+      reasoning_completion_rate: purchaseReasoning,
+    }).length > 0;
+
+  useEffect(() => {
+    if (existingBelowNewPurchase && !userToggledUpdateCustomer) {
+      setUpdateCustomerPrice(true);
+    }
+  }, [existingBelowNewPurchase, userToggledUpdateCustomer]);
 
   function applyOfficialReference() {
     if (!officialReference) return;
@@ -357,8 +402,8 @@ export function ModelDiscountDialog({
                     : uiT('Customer selling price', '客户售价')}
                 </span>
                 <strong className="tabular-nums text-foreground">
-                  {updateCustomerPrice
-                    ? `${formatPer1MShort(inputNanos, currency)} / ${formatPer1MShort(outputNanos, currency)} ${uiT('per 1M', '/ 1M')}`
+                  {updateCustomerPrice && flooredSelling
+                    ? `${formatPer1MShort(flooredSelling.prompt_rate, currency)} / ${formatPer1MShort(flooredSelling.completion_rate, currency)} ${uiT('per 1M', '/ 1M')}`
                     : uiT('Keep existing price in Pricing', '保持客户定价页现有售价')}
                 </strong>
               </div>
@@ -371,15 +416,30 @@ export function ModelDiscountDialog({
                 id="update-customer-selling-price"
                 checked={updateCustomerPrice}
                 disabled={busy}
-                onCheckedChange={value => setUpdateCustomerPrice(value === true)}
+                onCheckedChange={value => {
+                  setUserToggledUpdateCustomer(true);
+                  setUpdateCustomerPrice(value === true);
+                }}
               />
               <span>
                 {uiT(
-                  'Also update platform customer selling price to this upstream standard price',
-                  '同时将平台客户售价更新为此上游标准价',
+                  'Also update platform customer selling price to at least this purchase cost',
+                  '同时将平台客户标准售价更新为不低于此采购成本',
                 )}
               </span>
             </Label>
+          )}
+
+          {existingBelowNewPurchase && !updateCustomerPrice && (
+            <Alert variant="destructive">
+              <IconAlertTriangle size={16} aria-hidden="true" />
+              <AlertDescription className="text-xs">
+                {uiT(
+                  'The existing customer selling price is lower than this new purchase quote. Keep the checkbox above enabled to avoid selling below cost.',
+                  '现有客户标准售价低于新的采购报价。建议勾选上方选项同步更新客户售价，避免低于采购成本销售。',
+                )}
+              </AlertDescription>
+            </Alert>
           )}
 
           {(validationError || error) && (

@@ -83,6 +83,20 @@ Location: **query**. Optional. Optional customer account kind filter: personal o
 }
 ```
 
+### readiness
+
+Location: **query**. Optional. Optional customer service readiness filter: ready or blocked.
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "ready",
+    "blocked"
+  ]
+}
+```
+
 ## Request body
 
 No request body is declared.
@@ -213,6 +227,38 @@ Content type: `application/json`.
                 "minimum": 0
               }
             }
+          },
+          "service_readiness": {
+            "type": "object",
+            "description": "Live inference service readiness for this customer account, matching the payment readiness admission predicate.",
+            "required": [
+              "ready",
+              "reason",
+              "has_funding_arrangement",
+              "online_checkout_ready"
+            ],
+            "properties": {
+              "ready": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "currency_required",
+                  "payment_setup_required",
+                  null
+                ]
+              },
+              "has_funding_arrangement": {
+                "type": "boolean"
+              },
+              "online_checkout_ready": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }
@@ -223,6 +269,35 @@ Content type: `application/json`.
         "null"
       ],
       "format": "uuid"
+    },
+    "readiness_summary": {
+      "type": "object",
+      "description": "Installation-wide customer readiness summary across all customer accounts.",
+      "required": [
+        "operating_mode",
+        "currency_configured",
+        "online_checkout_ready",
+        "blocked_customer_count"
+      ],
+      "properties": {
+        "operating_mode": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "resale"
+          ]
+        },
+        "currency_configured": {
+          "type": "boolean"
+        },
+        "online_checkout_ready": {
+          "type": "boolean"
+        },
+        "blocked_customer_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     }
   }
 }

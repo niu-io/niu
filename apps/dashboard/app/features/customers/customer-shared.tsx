@@ -8,7 +8,7 @@ import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features
 import { amountFromNanos, amountToNanos, formatUnitAmountText, money } from '@/lib/money';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import type { CustomerBalance, IssuedCustomerBalanceGrant, PlatformCustomerCreditSummary, PreparedCustomerBalanceGrant } from '@niu-io/sdk/admin';
+import type { CustomerBalance, IssuedCustomerBalanceGrant, PlatformCustomerCreditSummary, PlatformCustomerReadinessSummary, PlatformCustomerServiceReadiness, PreparedCustomerBalanceGrant } from '@niu-io/sdk/admin';
 
 const PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
 
@@ -56,6 +56,7 @@ export type Company = {
   recent_transactions?: CompanyTransactionSummary[];
   accounts: CustomerBalance[];
   credits?: PlatformCustomerCreditSummary | null;
+  service_readiness?: PlatformCustomerServiceReadiness;
 };
 
 export function isPersonalCustomer(company: Pick<Company, 'account_kind' | 'organization_name'>): boolean {
@@ -78,7 +79,11 @@ export function customerDisplayName(
   return raw || uiT('Unnamed company');
 }
 
-export type AccountPage = { data: Company[]; next_after: string | null };
+export type AccountPage = {
+  data: Company[];
+  next_after: string | null;
+  readiness_summary?: PlatformCustomerReadinessSummary;
+};
 export type Editor = {
   kind: 'topup' | 'credit' | 'grant' | 'history' | 'correction' | 'units';
   company: Company;

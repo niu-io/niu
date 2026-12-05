@@ -915,11 +915,24 @@ export type CustomerBalance = {
 export type PlatformCustomerCreditSummary = {
   name: string; display_precision: number; available: string; additional_units: number;
 };
+export type PlatformCustomerServiceReadiness = {
+  ready: boolean;
+  reason: 'currency_required' | 'payment_setup_required' | null;
+  has_funding_arrangement: boolean;
+  online_checkout_ready: boolean;
+};
+export type PlatformCustomerReadinessSummary = {
+  operating_mode: 'internal' | 'resale';
+  currency_configured: boolean;
+  online_checkout_ready: boolean;
+  blocked_customer_count: number;
+};
 /** Platform account discovery row; credits is null when no Credits lots exist. */
 export type PlatformCustomerAccount = {
   organization_id: string; organization_name: string;
   slug?: string;
   accounts: CustomerBalance[]; credits: PlatformCustomerCreditSummary | null;
+  service_readiness?: PlatformCustomerServiceReadiness;
 };
 export type CustomerTopupInput = {
   /** Required in Credits mode; forbidden for a new currency-mode checkout. */
@@ -2866,13 +2879,16 @@ export class NiuAdminClient {
 
   /** Shared company funds require organization-wide owner/admin authorization. */
   /** Platform-only named company accounts. Does not grant ordinary tenant access or create funds. */
-  listPlatformCustomerAccounts(page: { after?: string; limit?: number } = {}, options?: RequestOptions): Promise<{ data: PlatformCustomerAccount[]; next_after: string | null }> {
+  listPlatformCustomerAccounts(page: { after?: string; limit?: number; q?: string; kind?: 'personal' | 'organization'; readiness?: 'ready' | 'blocked' } = {}, options?: RequestOptions): Promise<{ data: PlatformCustomerAccount[]; next_after: string | null; readiness_summary?: PlatformCustomerReadinessSummary }> {
     const query = new URLSearchParams();
     if (page.after !== undefined) query.set('after', uuid(page.after));
     if (page.limit !== undefined) {
       if (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 100) throw new TypeError('Choose a page size from 1 to 100');
       query.set('limit', String(page.limit));
     }
+    if (page.q !== undefined && page.q.trim()) query.set('q', page.q.trim());
+    if (page.kind !== undefined) query.set('kind', page.kind);
+    if (page.readiness !== undefined) query.set('readiness', page.readiness);
     return this.request(`/admin/customers${query.size ? '?' + query : ''}`, undefined, options);
   }
 

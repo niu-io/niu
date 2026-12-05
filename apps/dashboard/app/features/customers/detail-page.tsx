@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
-import { IconArrowLeft, IconBuilding, IconCreditCard, IconDots, IconPlus, IconRefresh, IconSettings } from '@tabler/icons-react';
+import { IconAlertTriangle, IconArrowLeft, IconBuilding, IconCreditCard, IconDots, IconPlus, IconRefresh, IconSettings } from '@tabler/icons-react';
 import { NiuAdminClient, type CustomerBalance } from '@niu-io/sdk/admin';
 import PageHeader from '@/components/PageHeader';
 import { TableSkeleton } from '@/components/PageSkeletons';
@@ -293,6 +293,75 @@ export function CustomerDetail({
       />
 
       {notice && <p role="status" className="text-sm text-foreground">{uiT(notice)}</p>}
+      {currentCompany.service_readiness && !currentCompany.service_readiness.ready && (
+        <Alert variant="destructive" data-testid="customer-blocked-alert">
+          <IconAlertTriangle size={16} aria-hidden="true" />
+          <AlertTitle>
+            {currentCompany.service_readiness.reason === 'currency_required'
+              ? uiT('Platform currency is not configured — this customer cannot call models', '平台币种尚未配置，该客户当前无法调用模型')
+              : uiT('This customer account cannot call models yet', '此客户账号当前无法调用模型')}
+          </AlertTitle>
+          <AlertDescription className="space-y-3">
+            <p>
+              {currentCompany.service_readiness.reason === 'currency_required'
+                ? uiT(
+                    'Configure the platform currency in Platform Settings before arranging funding or enabling model requests.',
+                    '请先在平台设置中配置平台计费币种，再为客户入账或开启模型调用。',
+                  )
+                : uiT(
+                    'Online checkout is not enabled and this customer has no balance, noncash grant, or credit limit yet. They can create API keys, but every model call will return 503 until you record a top-up, issue a grant, or set a credit limit.',
+                    '当前未启用在线充值，且该客户尚未入账、未发放赠金也未设置信用额度。客户虽然可以创建 API 密钥，但在您为其充值、发放赠金或设置信用额度前，所有模型调用都会返回 503。',
+                  )}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {currentCompany.service_readiness.reason !== 'currency_required' && (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canTransactPrimary}
+                    onClick={event => openEditorFrom('topup', primaryAccount, event.currentTarget)}
+                  >
+                    {uiT('Top up balance', '立即充值')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="bg-background/90 text-foreground hover:bg-background"
+                    disabled={!canTransactPrimary}
+                    onClick={event => openEditorFrom('grant', primaryAccount, event.currentTarget)}
+                  >
+                    {uiT('Grant noncash balance', '发放赠金')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="bg-background/90 text-foreground hover:bg-background"
+                    disabled={!canTransactPrimary}
+                    onClick={event => openEditorFrom('credit', primaryAccount, event.currentTarget)}
+                  >
+                    {uiT('Set credit limit', '设置信用额度')}
+                  </Button>
+                </>
+              )}
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="bg-background/90 text-foreground hover:bg-background"
+              >
+                <Link to="/admin/settings?tab=payments">
+                  {currentCompany.service_readiness.reason === 'currency_required'
+                    ? uiT('Configure platform currency', '配置平台币种')
+                    : uiT('Payment settings', '配置在线支付')}
+                </Link>
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
       {error && (
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">

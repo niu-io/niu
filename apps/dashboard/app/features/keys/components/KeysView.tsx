@@ -31,6 +31,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Textarea } from '@/components/ui/textarea';
 import { ListRowsSkeleton } from '@/components/PageSkeletons';
 import PageHeader from '@/components/PageHeader';
+import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import { useDashboardContext, type Model } from '@/shell/dashboard-context';
 import { amountToNanos, formatUnitAtoms, money } from '@/lib/money';
 import { cachedKeyGet, formatMaskedKey, keyRequest, keyStatus, keyLastUsed, peekCachedKeyGet, workspaceKeyPagePath, workspaceKeyPath, workspacePath, type KeyStatusFilter, type ProjectKey, type IssuedProjectKey } from '../api';
@@ -495,6 +496,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
 
   return <div className="keys-page">
     <PageHeader title={uiT("Keys")} action={<>{workspace && <Button ref={refreshButtonRef} type="button" variant="ghost" size="icon-sm" aria-label={uiT("Refresh keys")} title={uiT("Refresh")} disabled={isPending} onClick={() => void reload()}><RefreshCw size={16} className={isPending ? 'animate-spin' : undefined} /></Button>}{canIssue && !showCreateInEmptyState && <Button size="sm" aria-label={uiT("New key")} title={uiT("New key")} onClick={event => {dialogReturnFocus.current=event.currentTarget;openCreate();}}><Plus size={16} aria-hidden="true" /><span>{uiT("New key")}</span></Button>}</>} />
+    {workspace && <WorkspaceFundingBanner organizationId={workspace.organization_id} />}
     {activeNotice && (() => {
       const noticeError = 'error' in activeNotice ? activeNotice.error : '';
       const pendingAction = 'pending' in activeNotice ? activeNotice.pending.action : null;

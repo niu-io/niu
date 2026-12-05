@@ -534,7 +534,7 @@ SELECT jsonb_build_object(
         after: Option<Uuid>,
         limit: i64,
     ) -> Result<(Vec<PlatformCompanyRecord>, Option<Uuid>), StoreError> {
-        Self::platform_company_page_filtered_in_tx(snapshot, after, limit, None, None).await
+        Self::platform_company_page_filtered_in_tx(snapshot, after, limit, None, None, None).await
     }
 
     pub(crate) async fn platform_company_page_filtered_in_tx(
@@ -543,6 +543,7 @@ SELECT jsonb_build_object(
         limit: i64,
         query: Option<&str>,
         account_kind: Option<&str>,
+        funding_filter: Option<(bool, &str)>,
     ) -> Result<(Vec<PlatformCompanyRecord>, Option<Uuid>), StoreError> {
         if !(1..=100).contains(&limit) {
             return Err(StoreError::InvalidPrice);
@@ -575,6 +576,10 @@ SELECT jsonb_build_object(
                 return Err(StoreError::Conflict);
             }
         }
+        let (funding_required, funding_currency) = match funding_filter {
+            Some((has_funding, currency)) => (Some(has_funding), Some(currency)),
+            None => (None, None),
+        };
         let mut companies: Vec<PlatformCompanyRecord> = sqlx::query_as(
             "SELECT o.id, o.name, o.slug, o.account_kind, to_jsonb(o.created_at) #>> '{}' AS created_at \
              FROM organizations o \
@@ -592,6 +597,28 @@ SELECT jsonb_build_object(
                      AND ao.revoked_at IS NULL \
                      AND (ao.name ILIKE $3 ESCAPE '\\' OR mpc.email ILIKE $3 ESCAPE '\\') \
                  )) \
+               AND ($5::boolean IS NULL OR ( \
+                 EXISTS( \
+                   SELECT 1 FROM customer_balance_accounts a \
+                   WHERE a.organization_id = o.id \
+                     AND a.currency = $6 \
+                     AND ( \
+                       a.unlimited_credit \
+                       OR a.credit_limit_nanos > 0 \
+                       OR EXISTS(SELECT 1 FROM customer_balance_entries e WHERE e.account_id = a.id AND e.kind = 'funding') \
+                       OR EXISTS( \
+                         SELECT 1 FROM customer_balance_grants g \
+                         WHERE g.account_id = a.id \
+                           AND NOT EXISTS(SELECT 1 FROM customer_balance_grant_corrections c WHERE c.grant_id = g.id) \
+                       ) \
+                     ) \
+                 ) OR EXISTS( \
+                   SELECT 1 \
+                   FROM customer_unit_configuration c \
+                   JOIN customer_unit_lots l ON l.organization_id = o.id \
+                   WHERE c.singleton AND c.billing_mode = 'credits' \
+                 ) \
+               ) = $5) \
              ORDER BY o.id \
              LIMIT $4",
         )
@@ -599,6 +626,8 @@ SELECT jsonb_build_object(
         .bind(account_kind)
         .bind(search_pattern)
         .bind(limit + 1)
+        .bind(funding_required)
+        .bind(funding_currency)
         .fetch_all(&mut **snapshot)
         .await?;
         let more = companies.len() > limit as usize;
@@ -619,6 +648,7 @@ SELECT jsonb_build_object(
         limit: i64,
         query: Option<&str>,
         account_kind: Option<&str>,
+        funding_filter: Option<(bool, &str)>,
     ) -> Result<Value, StoreError> {
         if !(1..=100).contains(&limit) {
             return Err(StoreError::InvalidPrice);
@@ -630,6 +660,7 @@ SELECT jsonb_build_object(
             limit,
             query,
             account_kind,
+            funding_filter,
         )
         .await?;
         let ids: Vec<Uuid> = companies.iter().map(|company| company.id).collect();

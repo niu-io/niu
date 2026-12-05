@@ -383,6 +383,7 @@ export function ProviderPolicyDialogs({
           initialStandardReasoningNanos={singleDiscountRow.stdReasoningOutputNanos}
           initialDiscountPercent={singleDiscountRow.discountPercent ?? defaultDiscountPercent}
           hasExistingCustomerPrice={Boolean(singleDiscountRow.retail)}
+          existingRetail={singleDiscountRow.retail}
           enabling={!singleDiscountRow.isActive}
           busy={busy}
           error={discountError}
