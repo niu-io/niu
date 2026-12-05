@@ -29,6 +29,7 @@ Options:
   --base-url <url>      Gateway origin or /v1 base URL (default: env NIU_BASE_URL)
   --api-key <key>       Workspace API key (default: env NIU_API_KEY)
   --model <id>          Explicit chat model ID for deep 7-journey conformance suite
+  --image-model <id>    Optional explicit image-capable model ID to verify image generation
   --smoke-all           Smoke-test every callable chat model returned by GET /v1/models
   --max-models <n>      Limit number of models probed in --smoke-all (0 = unlimited)
   --timeout-ms <ms>     Per-request timeout in milliseconds (default: 45000)
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     baseUrl: process.env.NIU_BASE_URL ?? '',
     apiKey: process.env.NIU_API_KEY ?? '',
     model: process.env.NIU_TEST_MODEL ?? '',
+    imageModel: process.env.NIU_IMAGE_MODEL ?? '',
     smokeAll: false,
     maxModels: 0,
     timeoutMs: 45_000,
@@ -61,6 +63,8 @@ function parseArgs(argv) {
       opts.apiKey = argv[++i] ?? '';
     } else if (arg === '--model') {
       opts.model = argv[++i] ?? '';
+    } else if (arg === '--image-model') {
+      opts.imageModel = argv[++i] ?? '';
     } else if (arg === '--smoke-all') {
       opts.smokeAll = true;
     } else if (arg === '--max-models') {
@@ -575,7 +579,36 @@ async function main() {
     await runDropInJourneys(opts, selectedModel, recorder);
   }
 
-  // Step 3: Optional --smoke-all callable-model truth sweep
+  // Step 3: Optional image generation verification (auto-detected if an image-capable model is in /v1/models or --image-model is set)
+  const imageModel =
+    opts.imageModel ||
+    models.find((m) => m?.capabilities?.image_generation === true)?.id ||
+    '';
+  if (imageModel) {
+    const imgRes = await apiRequest(opts, '/images/generations', {
+      method: 'POST',
+      body: {
+        model: imageModel,
+        prompt: 'A single red circle centered on a white background.',
+        size: '1024x1024',
+        n: 1,
+      },
+    });
+    const hasImage =
+      imgRes.status === 200 &&
+      Array.isArray(imgRes.json?.data) &&
+      imgRes.json.data.length > 0 &&
+      (Boolean(imgRes.json.data[0]?.b64_json) || Boolean(imgRes.json.data[0]?.url));
+    if (hasImage && !hasAdminLeak(imgRes.raw)) {
+      recorder.record('images.generations', 'PASS', `model=${imageModel}`, imgRes.durationMs);
+    } else {
+      recorder.record('images.generations', 'FAIL', `HTTP ${imgRes.status}: ${imgRes.raw.slice(0, 240)}`, imgRes.durationMs);
+    }
+  } else {
+    recorder.record('images.generations', 'SKIP', 'no image-capable model available or specified');
+  }
+
+  // Step 4: Optional --smoke-all callable-model truth sweep
   if (opts.smokeAll) {
     await runSmokeAllCallable(opts, models, recorder);
   }

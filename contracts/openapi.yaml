@@ -973,6 +973,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1decisions'
   /v1/embeddings:
     $ref: './generated/handler-operations.json#/paths/~1v1~1embeddings'
+  /v1/images/generations:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1images~1generations'
   /v1beta/models/{model_action}:
     $ref: './generated/handler-operations.json#/paths/~1v1beta~1models~1{model_action}'
   /v1/messages:
@@ -2536,6 +2538,7 @@ components:
           description: Current configured preview support, from the same visible registry snapshot. A Video-only route overrides stale catalog text metadata. Null Chat support means unknown legacy metadata, not support. Key grants, current policy, funding and upstream availability are checked separately at execution.
           properties:
             chat: { type: [boolean, 'null'] }
+            image: { type: boolean }
             video: { type: boolean }
 
         id: { type: string, description: Public model alias. }

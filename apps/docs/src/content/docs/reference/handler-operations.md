@@ -36039,6 +36039,133 @@ HTTP 404: Saved Video task missing or actor-private
 
 HTTP 503: Saved diagnostics unavailable
 
+## Generate images with an OpenAI-compatible or OpenRouter image model
+
+`POST /v1/images/generations`
+
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+
+Implementation: `implemented`. Operation: `createImageGeneration`.
+
+### Supported scope
+
+Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`x-niu-log-payloads` (header, optional)
+
+Request and sanitized customer response content is retained until 24 hours after the original request creation time by default. Send false (case-insensitive) to disable capture for this request; true or an omitted header retains content. Invalid values or repeated headers are rejected before inference.
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "true",
+    "false"
+  ],
+  "default": "true"
+}
+```
+
+`X-Niu-Task-ID` (header, optional)
+
+Optional opaque task correlation key. Requests with the same value can be grouped in workspace activity. Niu stores the value as metadata and does not forward it to the provider.
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 200,
+  "pattern": "^[!-~]{1,200}$"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ImageGenerationRequest"
+}
+```
+
+### Responses
+
+HTTP 200: Generated image payload(s) sanitized of upstream commercial metadata, with public model alias and optional reported usage.
+
+Response header: `x-niu-attempt-id`.
+
+Niu attempt UUID, available once an attempt has been dispatched.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+Response header: `x-niu-operation-id`.
+
+Niu operation UUID grouping the request execution.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ImageGenerationResponse"
+}
+```
+
+HTTP 400: Invalid request body, unsupported field, or out-of-range parameter.
+
+HTTP 401: Missing or invalid gateway credentials.
+
+HTTP 402: Insufficient balance or configured spending limit exceeded.
+
+HTTP 403: Source IP, credential scope, or enforced Guardrails policy denies the request.
+
+HTTP 404: Model alias does not exist or is unavailable to this key.
+
+HTTP 409: Admission conflict before dispatch.
+
+HTTP 413: Request body exceeds 1 MiB.
+
+HTTP 422: Invalid JSON or unsupported token admission/pricing requirements.
+
+HTTP 429: API key request, concurrency, or token rate limit exceeded.
+
+HTTP 501: The selected model route does not declare image generation capability or uses an unsupported protocol.
+
+HTTP 502: Provider request failed or returned an invalid image payload.
+
+HTTP 503: Durable storage or configured route unavailable.
+
 ## Create a native Message, optionally streamed
 
 `POST /v1/messages`
@@ -42636,13 +42763,17 @@ Content type: `application/json`.
             "additionalProperties": false,
             "required": [
               "tool_calls",
-              "streaming_tool_calls"
+              "streaming_tool_calls",
+              "image_generation"
             ],
             "properties": {
               "tool_calls": {
                 "type": "boolean"
               },
               "streaming_tool_calls": {
+                "type": "boolean"
+              },
+              "image_generation": {
                 "type": "boolean"
               }
             }
@@ -48451,6 +48582,47 @@ Local `#/components/schemas/…` references resolve to these definitions.
       ],
       "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
     },
+    "modalities": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image"
+        ]
+      },
+      "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+    },
+    "image_config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "aspect_ratio": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+        },
+        "image_size": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+        }
+      },
+      "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
+    },
     "max_tokens": {
       "type": [
         "integer",
@@ -51341,6 +51513,184 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "task",
     "intent"
   ]
+}
+```
+
+### ImageGenerationRequest
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "model",
+    "prompt"
+  ],
+  "properties": {
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32000
+    },
+    "n": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "maximum": 4
+    },
+    "size": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions (for example '1024x1024' or '1536x1024')."
+    },
+    "aspect_ratio": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Optional positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+    },
+    "quality": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "auto",
+        "standard",
+        "hd",
+        null
+      ]
+    },
+    "style": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "vivid",
+        "natural",
+        null
+      ]
+    },
+    "response_format": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "b64_json",
+        "url",
+        null
+      ]
+    },
+    "output_format": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "png",
+        "jpeg",
+        "webp",
+        null
+      ]
+    },
+    "background": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "transparent",
+        "opaque",
+        "auto",
+        null
+      ]
+    },
+    "user": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "store": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "const": false
+    }
+  }
+}
+```
+
+### ImageGenerationResponse
+
+```json
+{
+  "type": "object",
+  "required": [
+    "created",
+    "data"
+  ],
+  "properties": {
+    "created": {
+      "type": "integer"
+    },
+    "model": {
+      "type": "string"
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "b64_json": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "revised_prompt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
 }
 ```
 

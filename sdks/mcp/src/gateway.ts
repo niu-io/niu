@@ -240,6 +240,14 @@ export async function createEmbeddings(
   return requestJson(client, "POST", "/embeddings", body, options);
 }
 
+export async function createImage(
+  client: GatewayClient,
+  body: Record<string, unknown>,
+  options?: GatewayRequestOptions,
+): Promise<GatewayResult> {
+  return requestJson(client, "POST", "/images/generations", body, options);
+}
+
 export async function listVideoModels(client: GatewayClient): Promise<unknown> {
   const { data } = await requestJson(client, "GET", "/video/models");
   return data;

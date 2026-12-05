@@ -41,6 +41,8 @@ pub(super) fn validate_priced_request(
         "provider",
         "transforms",
         "route",
+        "modalities",
+        "image_config",
     ];
     const NULLABLE_OPTIONAL: &[&str] = &[
         "stream_options",
@@ -68,6 +70,8 @@ pub(super) fn validate_priced_request(
         "provider",
         "transforms",
         "route",
+        "modalities",
+        "image_config",
     ];
     for key in NULLABLE_OPTIONAL {
         if object.get(*key).is_some_and(Value::is_null) {
@@ -225,6 +229,7 @@ pub(super) fn validate_priced_request(
             "route must be a non-empty string",
         ));
     }
+    validate_chat_image_output_options(object)?;
     if object.contains_key("reasoning") && object.contains_key("reasoning_effort") {
         return Err(ApiError::invalid_request(
             "Specify either reasoning or reasoning_effort, not both",
@@ -338,6 +343,101 @@ fn normalize_reasoning_zero_budget(object: &mut serde_json::Map<String, Value>) 
         opts.remove("max_tokens");
         opts.insert("enabled".into(), Value::Bool(false));
     }
+}
+
+pub(super) fn requests_image_output(body: &Value) -> bool {
+    body.get("image_config").is_some_and(|v| !v.is_null())
+        || body
+            .get("modalities")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("image")))
+}
+
+pub(super) fn validate_aspect_ratio(value: &str) -> bool {
+    let Some((w, h)) = value.split_once(':') else {
+        return false;
+    };
+    !w.is_empty()
+        && !h.is_empty()
+        && w.len() <= 3
+        && h.len() <= 3
+        && w.bytes().all(|b| b.is_ascii_digit())
+        && h.bytes().all(|b| b.is_ascii_digit())
+        && w.parse::<u16>().is_ok_and(|n| n > 0)
+        && h.parse::<u16>().is_ok_and(|n| n > 0)
+}
+
+pub(super) fn validate_image_size(value: &str) -> bool {
+    if matches!(value, "0.5K" | "1K" | "2K" | "4K" | "auto") {
+        return true;
+    }
+    let Some((w, h)) = value.split_once('x') else {
+        return false;
+    };
+    !w.is_empty()
+        && !h.is_empty()
+        && w.len() <= 4
+        && h.len() <= 4
+        && w.bytes().all(|b| b.is_ascii_digit())
+        && h.bytes().all(|b| b.is_ascii_digit())
+        && w.parse::<u16>().is_ok_and(|n| (64..=8192).contains(&n))
+        && h.parse::<u16>().is_ok_and(|n| (64..=8192).contains(&n))
+}
+
+pub(super) fn validate_chat_image_output_options(
+    object: &serde_json::Map<String, Value>,
+) -> Result<(), ApiError> {
+    if let Some(modalities) = object.get("modalities").filter(|v| !v.is_null()) {
+        let items = modalities.as_array().ok_or_else(|| {
+            ApiError::invalid_request("modalities must be an array of 'text' and/or 'image'")
+        })?;
+        if items.is_empty() || items.len() > 2 {
+            return Err(ApiError::invalid_request(
+                "modalities must contain 1 or 2 items from ['text', 'image']",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for item in items {
+            let Some(kind) = item.as_str() else {
+                return Err(ApiError::invalid_request(
+                    "modalities entries must be strings ('text' or 'image')",
+                ));
+            };
+            if !matches!(kind, "text" | "image") || !seen.insert(kind) {
+                return Err(ApiError::invalid_request(
+                    "modalities supports unique values from ['text', 'image']",
+                ));
+            }
+        }
+    }
+    if let Some(config) = object.get("image_config").filter(|v| !v.is_null()) {
+        let cfg = config
+            .as_object()
+            .ok_or_else(|| ApiError::invalid_request("image_config must be a JSON object"))?;
+        if cfg
+            .keys()
+            .any(|k| !["aspect_ratio", "image_size"].contains(&k.as_str()))
+        {
+            return Err(ApiError::invalid_request(
+                "image_config only accepts aspect_ratio and image_size",
+            ));
+        }
+        if let Some(ar) = cfg.get("aspect_ratio").filter(|v| !v.is_null())
+            && !ar.as_str().is_some_and(validate_aspect_ratio)
+        {
+            return Err(ApiError::invalid_request(
+                "image_config.aspect_ratio must be a positive W:H ratio such as '16:9' or '1:1'",
+            ));
+        }
+        if let Some(size) = cfg.get("image_size").filter(|v| !v.is_null())
+            && !size.as_str().is_some_and(validate_image_size)
+        {
+            return Err(ApiError::invalid_request(
+                "image_config.image_size must be '0.5K', '1K', '2K', '4K', or WxH dimensions",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_valid_reasoning_effort(value: &Value) -> bool {

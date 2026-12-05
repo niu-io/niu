@@ -142,12 +142,13 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 - `get_event_deliveries` & `test_event_subscription` — Inspect delivery attempts (`GET /v1/events/{slug}/deliveries`) or send a targeted synthetic verification event (`POST /v1/events/{slug}/test`). See the [resource event contract](/docs/events.md).
 
 ### Multi-protocol inference & model comparison
-- `create_chat_completion` — Calls `POST /v1/chat/completions` with `model` and `messages`, plus optional sampling controls (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed`), structured output (`response_format`), `reasoning` / `reasoning_effort`, client function `tools` / `tool_choice`, `log_payloads`, and `task_id`. Returns `choices`, `usage`, and `attempt_id`.
+- `create_chat_completion` — Calls `POST /v1/chat/completions` with `model` and `messages`, plus optional sampling controls (`temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `seed`), structured output (`response_format`), `reasoning` / `reasoning_effort` / `include_reasoning`, image output (`modalities`, `image_config`), client function `tools` / `tool_choice`, `log_payloads`, and `task_id`. Returns `choices`, `usage`, and `attempt_id`.
 - `compare_models` — Sends the same chat messages concurrently to 1–5 explicit `models` and returns each model's completion, `duration_ms`, `usage`, and `attempt_id` side-by-side.
 - `create_response` — Calls `POST /v1/responses` (`model`, `input`, optional `instructions`, `max_output_tokens`, `temperature`, `top_p`, `metadata`, `user`) and extracts `output_text`.
 - `create_message` — Calls `POST /v1/messages` (`model`, `max_tokens`, `messages`, optional `system`, `temperature`, `top_p`, `stop_sequences`, `tools`, `tool_choice`).
 - `generate_content` — Calls `POST /v1beta/models/{model}:generateContent` (`model`, `contents`, `generationConfig`, optional `systemInstruction`).
 - `create_embeddings` — Calls `POST /v1/embeddings` (`model`, `input`, optional `encoding_format`, `dimensions`, `user`).
+- `create_image` — Calls `POST /v1/images/generations` (`model`, `prompt`, optional `n`, `size`, `aspect_ratio`, `quality`, `style`, `response_format`, `output_format`, `background`, `output_path`, `include_base64_image`). Supports both OpenRouter chat-image models (bridged transparently) and direct OpenAI-compatible image routes, with optional local file saving via `output_path`.
 
 ### Video generation & lifecycle
 - `list_video_models` — Reads `GET /v1/video/models` for configured video models, input bounds, control schemas, output dimensions, and meters (`video_tokens` or `seconds`).
@@ -310,12 +311,13 @@ pnpm --dir sdks/mcp build
 - `get_event_deliveries` 与 `test_event_subscription` — 检查投递尝试记录（`GET /v1/events/{slug}/deliveries`）或发送定向合成测试事件（`POST /v1/events/{slug}/test`）。详见[资源事件规范](/docs/events.md)。
 
 ### 多协议推理与多模型对比
-- `create_chat_completion` — 调用 `POST /v1/chat/completions`，传入 `model` 和 `messages`，并支持可选的采样参数（`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`seed`）、结构化输出（`response_format`）、推理控制（`reasoning` / `reasoning_effort`）、客户端函数工具（`tools` / `tool_choice`）、`log_payloads` 以及 `task_id`。返回 `choices`、`usage` 和 `attempt_id`。
+- `create_chat_completion` — 调用 `POST /v1/chat/completions`，传入 `model` 和 `messages`，并支持可选的采样参数（`temperature`、`top_p`、`max_tokens`、`max_completion_tokens`、`stop`、`seed`）、结构化输出（`response_format`）、推理控制（`reasoning` / `reasoning_effort` / `include_reasoning`）、图像输出（`modalities` / `image_config`）、客户端函数工具（`tools` / `tool_choice`）、`log_payloads` 以及 `task_id`。返回 `choices`、`usage` 和 `attempt_id`。
 - `compare_models` — 将相同的对话消息并发发送给 1–5 个显式指定的 `models`，并排返回每个模型的补全结果、`duration_ms`、`usage` 和 `attempt_id`。
 - `create_response` — 调用 `POST /v1/responses`（`model`、`input`，以及可选的 `instructions`、`max_output_tokens`、`temperature`、`top_p`、`metadata`、`user`）并提取 `output_text`。
 - `create_message` — 调用 `POST /v1/messages`（`model`、`max_tokens`、`messages`，以及可选的 `system`、`temperature`、`top_p`、`stop_sequences`、`tools`、`tool_choice`）。
 - `generate_content` — 调用 `POST /v1beta/models/{model}:generateContent`（`model`、`contents`、`generationConfig`，以及可选的 `systemInstruction`）。
 - `create_embeddings` — 调用 `POST /v1/embeddings`（`model`、`input`，以及可选的 `encoding_format`、`dimensions`、`user`）。
+- `create_image` — 调用 `POST /v1/images/generations`（`model`、`prompt`，以及可选的 `n`、`size`、`aspect_ratio`、`quality`、`style`、`response_format`、`output_format`、`background`、`output_path`、`include_base64_image`），兼容 OpenRouter 对话出图模型（透明桥接）与原生 OpenAI 图像路由，并支持通过 `output_path` 将图像直接落盘。
 
 ### 视频生成与生命周期管理
 - `list_video_models` — 读取 `GET /v1/video/models`，获取已配置的视频模型、输入边界、控制参数模式（schema）、输出尺寸及计费维度（`video_tokens` 或 `seconds`）。

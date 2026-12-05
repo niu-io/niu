@@ -7,6 +7,7 @@ import {
   assertUuid,
   createChatCompletion,
   createEmbeddings,
+  createImage,
   createMessage,
   createResponse,
   createVideoJob,
@@ -129,6 +130,9 @@ export async function callTool(
         const { body, options } = parseEmbeddingsArgs(raw);
         const { data, meta } = await createEmbeddings(client, body, options);
         return text(JSON.stringify(attachMeta(data, meta)));
+      }
+      case "create_image": {
+        return await handleCreateImage(client, raw);
       }
       case "list_video_models": {
         rejectUnknownKeys(raw, [], "list_video_models");
@@ -501,6 +505,9 @@ const CHAT_BODY_KEYS = [
   "response_format",
   "reasoning",
   "reasoning_effort",
+  "include_reasoning",
+  "modalities",
+  "image_config",
   "tools",
   "tool_choice",
   "parallel_tool_calls",
@@ -1097,6 +1104,114 @@ function validateOutputPath(outputPath: string): string {
   return outputPath;
 }
 
+async function handleCreateImage(client: GatewayClient, raw: unknown): Promise<ToolResult> {
+  const input = parseObjectArgs(
+    raw,
+    [
+      "model",
+      "prompt",
+      "n",
+      "size",
+      "aspect_ratio",
+      "quality",
+      "style",
+      "response_format",
+      "output_format",
+      "background",
+      "user",
+      "output_path",
+      "include_base64_image",
+      "log_payloads",
+      "task_id",
+    ],
+    "create_image",
+  );
+  const model = assertModelName(input.model, "model");
+  const prompt = optionalString(input.prompt, "prompt");
+  if (!prompt || !prompt.trim()) {
+    throw new Error("prompt is required");
+  }
+  const rawOutputPath = optionalString(input.output_path, "output_path");
+  const outputPath = rawOutputPath === undefined ? undefined : validateOutputPath(rawOutputPath);
+  const includeBase64Image =
+    optionalBoolean(input.include_base64_image, "include_base64_image") ?? !outputPath;
+
+  const body: Record<string, unknown> = { model, prompt };
+  for (const key of [
+    "n",
+    "size",
+    "aspect_ratio",
+    "quality",
+    "style",
+    "response_format",
+    "output_format",
+    "background",
+    "user",
+  ] as const) {
+    if (input[key] !== undefined) body[key] = input[key];
+  }
+  const options: GatewayRequestOptions = {
+    logPayloads: optionalBoolean(input.log_payloads, "log_payloads"),
+    taskId: optionalString(input.task_id, "task_id"),
+  };
+  const { data, meta } = await createImage(client, body, options);
+  const record =
+    data !== null && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  const items = Array.isArray(record.data) ? record.data : [];
+  const mimeFromFormat =
+    input.output_format === "jpeg"
+      ? "image/jpeg"
+      : input.output_format === "webp"
+        ? "image/webp"
+        : "image/png";
+
+  const summarizedItems: Array<Record<string, unknown>> = [];
+  const imageBlocks: ToolContentItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const entry =
+      items[i] !== null && typeof items[i] === "object"
+        ? (items[i] as Record<string, unknown>)
+        : {};
+    const b64 = typeof entry.b64_json === "string" ? entry.b64_json : undefined;
+    const url = typeof entry.url === "string" ? entry.url : undefined;
+    const revisedPrompt =
+      typeof entry.revised_prompt === "string" ? entry.revised_prompt : undefined;
+    let savedTo: string | undefined;
+    let byteLength: number | undefined;
+    if (b64) {
+      const bytes = base64ToBytes(b64);
+      byteLength = bytes.byteLength;
+      if (outputPath && i === 0) {
+        if (!client.writeBinaryFile) {
+          throw new Error("Local file writing is not configured on this MCP client");
+        }
+        savedTo = await client.writeBinaryFile(outputPath, bytes);
+      }
+      if (includeBase64Image) {
+        imageBlocks.push({ type: "image", data: b64, mimeType: mimeFromFormat });
+      }
+    }
+    summarizedItems.push({
+      index: i,
+      ...(url ? { url } : {}),
+      ...(byteLength !== undefined ? { bytes: byteLength } : {}),
+      ...(savedTo ? { saved_to: savedTo } : {}),
+      ...(revisedPrompt ? { revised_prompt: revisedPrompt } : {}),
+    });
+  }
+
+  const summary = attachMeta(
+    {
+      model: typeof record.model === "string" ? record.model : model,
+      created: typeof record.created === "number" ? record.created : null,
+      images: summarizedItems,
+      usage: record.usage ?? null,
+    },
+    meta,
+  );
+  return { content: [{ type: "text", text: JSON.stringify(summary) }, ...imageBlocks] };
+}
+
 async function handleDownloadVideoResult(
   client: GatewayClient,
   raw: unknown,
@@ -1164,6 +1279,15 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 function mediaQuery(input: {
@@ -1754,6 +1878,7 @@ export const toolDefinitions = [
             "generate_content",
             "generate_content_streaming",
             "responses",
+            "image_generation",
           ],
           description: "Optional protocol capability filter.",
         },
@@ -1845,11 +1970,29 @@ export const toolDefinitions = [
         },
         reasoning: {
           type: "object",
-          description: "Reasoning token configuration: {max_tokens: number, exclude?: boolean}.",
+          description:
+            "Reasoning token configuration: {enabled?: boolean, effort?: 'none'|'minimal'|'low'|'medium'|'high'|'xhigh', max_tokens?: number, exclude?: boolean}.",
         },
         reasoning_effort: {
           type: "string",
-          enum: ["low", "medium", "high"],
+          enum: ["none", "minimal", "low", "medium", "high", "xhigh"],
+        },
+        include_reasoning: {
+          type: "boolean",
+          description: "OpenRouter-compatible flag controlling whether reasoning tokens are included.",
+        },
+        modalities: {
+          type: "array",
+          minItems: 1,
+          maxItems: 2,
+          items: { type: "string", enum: ["text", "image"] },
+          description:
+            "Requested output modalities, e.g. ['image', 'text'] on image-capable models.",
+        },
+        image_config: {
+          type: "object",
+          description:
+            "Optional OpenRouter-compatible image sizing hints: {aspect_ratio?: string, image_size?: string}.",
         },
         tools: {
           type: "array",
@@ -2059,6 +2202,48 @@ export const toolDefinitions = [
         log_payloads: { type: "boolean" },
         evaluation: { type: "string", description: "Opt-in evaluation-slug@revision/sample binding. Requires evaluations:read and an exact protocol-bound input hash. Inference remains charged; discover existing attempts after an uncertain response." },
         routing_context: ROUTING_CONTEXT_SCHEMA,
+        task_id: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "create_image",
+    description:
+      "Generate an image via Niu's OpenAI-compatible /v1/images/generations endpoint using an explicit image-capable model ID from list_models (with capabilities.image_generation === true). Supports both OpenRouter chat-image models (transparently bridged) and direct OpenAI-compatible image routes. Pass output_path to save decoded image bytes to disk cleanly without bloating context.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["model", "prompt"],
+      properties: {
+        model: { type: "string", minLength: 1 },
+        prompt: { type: "string", minLength: 1, maxLength: 32000 },
+        n: { type: "integer", minimum: 1, maximum: 4 },
+        size: {
+          type: "string",
+          description: "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions such as '1024x1024'.",
+        },
+        aspect_ratio: {
+          type: "string",
+          description: "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'.",
+        },
+        quality: {
+          type: "string",
+          enum: ["low", "medium", "high", "auto", "standard", "hd"],
+        },
+        style: { type: "string", enum: ["vivid", "natural"] },
+        response_format: { type: "string", enum: ["b64_json", "url"] },
+        output_format: { type: "string", enum: ["png", "jpeg", "webp"] },
+        background: { type: "string", enum: ["transparent", "opaque", "auto"] },
+        user: { type: "string", maxLength: 512 },
+        output_path: {
+          type: "string",
+          description: "Optional local file path to save the first generated image bytes cleanly.",
+        },
+        include_base64_image: {
+          type: "boolean",
+          description: "Include an inline MCP image content block (defaults to true unless output_path is set).",
+        },
+        log_payloads: { type: "boolean" },
         task_id: { type: "string" },
       },
     },

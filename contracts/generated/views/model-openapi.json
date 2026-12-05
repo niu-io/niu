@@ -48,6 +48,10 @@
       "description": "Embedding requests and supported response encodings."
     },
     {
+      "name": "Image generation",
+      "description": "OpenAI-compatible image generation via /v1/images/generations and OpenRouter chat image output."
+    },
+    {
       "name": "Video generation",
       "description": "Discover video models, estimate a request, submit a job, and retrieve its status and results."
     },
@@ -101,6 +105,7 @@
         "Responses",
         "Messages and GenerateContent",
         "Embeddings",
+        "Image generation",
         "Video generation"
       ]
     },
@@ -7557,13 +7562,17 @@
                             "additionalProperties": false,
                             "required": [
                               "tool_calls",
-                              "streaming_tool_calls"
+                              "streaming_tool_calls",
+                              "image_generation"
                             ],
                             "properties": {
                               "tool_calls": {
                                 "type": "boolean"
                               },
                               "streaming_tool_calls": {
+                                "type": "boolean"
+                              },
+                              "image_generation": {
                                 "type": "boolean"
                               }
                             }
@@ -8435,6 +8444,137 @@
         "x-niu-implementation": "implemented",
         "tags": [
           "Embeddings"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "inference",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/v1/images/generations": {
+      "post": {
+        "operationId": "createImageGeneration",
+        "summary": "Generate images with an OpenAI-compatible or OpenRouter image model",
+        "description": "Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "x-niu-log-payloads",
+            "in": "header",
+            "required": false,
+            "description": "Request and sanitized customer response content is retained until 24 hours after the original request creation time by default. Send false (case-insensitive) to disable capture for this request; true or an omitted header retains content. Invalid values or repeated headers are rejected before inference.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "true"
+            }
+          },
+          {
+            "name": "X-Niu-Task-ID",
+            "in": "header",
+            "required": false,
+            "description": "Optional opaque task correlation key. Requests with the same value can be grouped in workspace activity. Niu stores the value as metadata and does not forward it to the provider.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[!-~]{1,200}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageGenerationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Generated image payload(s) sanitized of upstream commercial metadata, with public model alias and optional reported usage.",
+            "headers": {
+              "x-niu-attempt-id": {
+                "description": "Niu attempt UUID, available once an attempt has been dispatched.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "x-niu-operation-id": {
+                "description": "Niu operation UUID grouping the request execution.",
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageGenerationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body, unsupported field, or out-of-range parameter."
+          },
+          "401": {
+            "description": "Missing or invalid gateway credentials."
+          },
+          "402": {
+            "description": "Insufficient balance or configured spending limit exceeded."
+          },
+          "403": {
+            "description": "Source IP, credential scope, or enforced Guardrails policy denies the request."
+          },
+          "404": {
+            "description": "Model alias does not exist or is unavailable to this key."
+          },
+          "409": {
+            "description": "Admission conflict before dispatch."
+          },
+          "413": {
+            "description": "Request body exceeds 1 MiB."
+          },
+          "422": {
+            "description": "Invalid JSON or unsupported token admission/pricing requirements."
+          },
+          "429": {
+            "description": "API key request, concurrency, or token rate limit exceeded."
+          },
+          "501": {
+            "description": "The selected model route does not declare image generation capability or uses an unsupported protocol."
+          },
+          "502": {
+            "description": "Provider request failed or returned an invalid image payload."
+          },
+          "503": {
+            "description": "Durable storage or configured route unavailable."
+          }
+        },
+        "x-niu-status": "Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.",
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Image generation"
         ],
         "x-niu-authority": {
           "audience": "model",
@@ -16126,6 +16266,47 @@
             ],
             "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
           },
+          "modalities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "text",
+                "image"
+              ]
+            },
+            "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+          },
+          "image_config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "aspect_ratio": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+              },
+              "image_size": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+              }
+            },
+            "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
+          },
           "max_tokens": {
             "type": [
               "integer",
@@ -16280,6 +16461,174 @@
           "model",
           "choices"
         ]
+      },
+      "ImageGenerationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "prompt"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          },
+          "n": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 4
+          },
+          "size": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions (for example '1024x1024' or '1536x1024')."
+          },
+          "aspect_ratio": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+          },
+          "quality": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "auto",
+              "standard",
+              "hd",
+              null
+            ]
+          },
+          "style": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "vivid",
+              "natural",
+              null
+            ]
+          },
+          "response_format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "b64_json",
+              "url",
+              null
+            ]
+          },
+          "output_format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "png",
+              "jpeg",
+              "webp",
+              null
+            ]
+          },
+          "background": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "transparent",
+              "opaque",
+              "auto",
+              null
+            ]
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 512
+          },
+          "store": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "const": false
+          }
+        }
+      },
+      "ImageGenerationResponse": {
+        "type": "object",
+        "required": [
+          "created",
+          "data"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "b64_json": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "revised_prompt": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "input_tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "output_tokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total_tokens": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
       },
       "WorkspaceEvent": {
         "type": "object",

@@ -375,6 +375,47 @@ Location: **header**. Optional. Optional bounded JSON task context for an explic
       ],
       "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
     },
+    "modalities": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image"
+        ]
+      },
+      "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+    },
+    "image_config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "aspect_ratio": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+        },
+        "image_size": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+        }
+      },
+      "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
+    },
     "max_tokens": {
       "type": [
         "integer",

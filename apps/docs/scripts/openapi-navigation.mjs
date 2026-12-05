@@ -11,6 +11,7 @@ const groups = [
     ['Responses', 'Responses API requests.', '^/v1/responses$'],
     ['Messages and GenerateContent', 'Native protocol compatibility. Read each operation’s supported subset.', '^/(?:v1/messages|v1beta/)'],
     ['Embeddings', 'Embedding requests and supported response encodings.', '^/v1/embeddings$'],
+    ['Image generation', 'OpenAI-compatible image generation via /v1/images/generations and OpenRouter chat image output.', '^/v1/images/generations$'],
     ['Video generation', 'Discover video models, estimate a request, submit a job, and retrieve its status and results.', '/video/(?:models|estimate|jobs)'],
   ]],
   ['Providers and routing', [

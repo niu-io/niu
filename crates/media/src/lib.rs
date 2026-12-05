@@ -783,6 +783,40 @@ impl ValidatedVideoRequest {
     }
 }
 
+/// Recognize identifiers with an explicit image-generation model token when
+/// catalog `output_modalities` metadata is absent.
+pub fn has_image_generation_modality_token(identifier: &str) -> bool {
+    let lower = identifier.to_ascii_lowercase();
+    if lower.contains("gpt-image")
+        || lower.contains("gpt-5-image")
+        || lower.contains("dall-e")
+        || lower.contains("image-preview")
+        || lower.contains("image-generation")
+        || lower.contains("qwen-image")
+        || lower.contains("gemini-2.5-flash-image")
+        || lower.contains("gemini-2.0-flash-exp-image")
+        || lower.contains("gemini-3-pro-image")
+    {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .any(|token| {
+            matches!(
+                token,
+                "seedream"
+                    | "flux"
+                    | "imagen"
+                    | "kolors"
+                    | "dalle"
+                    | "ideogram"
+                    | "recraft"
+                    | "cogview"
+            )
+        })
+}
+
 /// Recognize identifiers with an explicit non-chat modality when catalog metadata is absent.
 pub fn has_non_chat_modality_token(identifier: &str) -> bool {
     identifier

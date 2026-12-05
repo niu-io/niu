@@ -16,7 +16,7 @@ use tower_http::compression::{CompressionLayer, predicate::NotForContentType};
 
 use crate::{error::ApiError, state::AppState};
 
-use super::inference::{chat, embeddings, generate_content, messages, responses};
+use super::inference::{chat, embeddings, generate_content, images, messages, responses};
 
 async fn password_response_headers(request: axum::http::Request<Body>, next: Next) -> Response {
     let mut response = next.run(request).await;
@@ -1238,6 +1238,7 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
         axum::routing::post(responses).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
     )
     .route("/v1/embeddings", axum::routing::post(embeddings))
+    .route("/v1/images/generations", axum::routing::post(images))
     .route(
         "/v1/decisions",
         post(super::decisions::create).layer(DefaultBodyLimit::max(64 * 1024)),
@@ -2002,10 +2003,11 @@ async fn enterprise_ready(
 ///                       "capabilities": {
 ///                         "type": "object",
 ///                         "additionalProperties": false,
-///                         "required": ["tool_calls", "streaming_tool_calls"],
+///                         "required": ["tool_calls", "streaming_tool_calls", "image_generation"],
 ///                         "properties": {
 ///                           "tool_calls": {"type": "boolean"},
-///                           "streaming_tool_calls": {"type": "boolean"}
+///                           "streaming_tool_calls": {"type": "boolean"},
+///                           "image_generation": {"type": "boolean"}
 ///                         }
 ///                       }
 ///                     }
@@ -2294,7 +2296,7 @@ async fn public_models(
                 "object": "model",
                 "owned_by": "niu",
                 "callable": true,
-                "capabilities": chat_tool_capabilities(route),
+                "capabilities": chat_tool_capabilities(model, route),
                 "customer_pricing": customer_pricing,
                 "customer_unit_pricing": customer_unit_pricing
             }))
@@ -2303,13 +2305,15 @@ async fn public_models(
     Ok(Json(json!({"object": "list", "data": data})))
 }
 
-fn chat_tool_capabilities(model: &crate::config::ModelConfig) -> Value {
+fn chat_tool_capabilities(alias: &str, model: &crate::config::ModelConfig) -> Value {
     let tools = model.protocol().is_openai_compatible()
         && model.protocol().supports_chat_completions()
         && model.supports_tool_calls;
+    let image_generation = super::inference::model_supports_image_output_for_alias(alias, model);
     json!({
         "tool_calls": tools,
-        "streaming_tool_calls": tools && model.protocol().supports_streaming() && model.supports_streaming_tool_calls
+        "streaming_tool_calls": tools && model.protocol().supports_streaming() && model.supports_streaming_tool_calls,
+        "image_generation": image_generation
     })
 }
 
@@ -3351,7 +3355,7 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
             } else {
                 None
             };
-            let tools = chat_tool_capabilities(model);
+            let tools = chat_tool_capabilities(name, model);
             Some(json!({
                 "id": name,
                 "object": "model",
@@ -3369,6 +3373,7 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
                     "streaming": model.protocol().supports_streaming(),
                     "tool_calls": tools["tool_calls"],
                     "streaming_tool_calls": tools["streaming_tool_calls"],
+                    "image_generation": tools["image_generation"],
                     "embeddings": model.supports_embeddings,
                     "messages": model.supports_messages,
                     "messages_streaming": model.supports_messages_streaming,
@@ -3433,7 +3438,9 @@ fn configured_generation_capabilities(
     } else {
         Some(true)
     };
-    json!({"chat":chat,"video":video.unwrap_or(false)})
+    let image =
+        video.is_none() && super::inference::model_supports_image_output_for_alias(alias, model);
+    json!({"chat":chat,"image":image,"video":video.unwrap_or(false)})
 }
 
 async fn admin_models(
@@ -3621,7 +3628,8 @@ async fn admin_models(
                 "supports_messages_streaming_tools": model.supports_messages_streaming_tools,
                 "supports_generate_content": model.supports_generate_content,
                 "supports_generate_content_streaming": model.supports_generate_content_streaming,
-                "supports_responses": model.supports_responses
+                "supports_responses": model.supports_responses,
+                "image_generation": video_configuration.is_none() && super::inference::model_supports_image_output_for_alias(name, model)
             });
             if authorization.is_installation() {
                 Some(json!({

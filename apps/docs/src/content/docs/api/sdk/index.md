@@ -181,6 +181,8 @@ The reference is emitted from the TypeScript SDK source, including inferred retu
 - [GuardrailPreview](/docs/api/sdk/guardrailpreview/)
 - [ImageDetectorPreviewInput](/docs/api/sdk/imagedetectorpreviewinput/)
 - [ImageDetectorPreviewResult](/docs/api/sdk/imagedetectorpreviewresult/)
+- [ImageGenerationRequest](/docs/api/sdk/imagegenerationrequest/)
+- [ImageGenerationResponse](/docs/api/sdk/imagegenerationresponse/)
 - [ImageIngestionConsentInput](/docs/api/sdk/imageingestionconsentinput/)
 - [ImageIngestionConsentStatus](/docs/api/sdk/imageingestionconsentstatus/)
 - [ImageReadinessObservation](/docs/api/sdk/imagereadinessobservation/)
