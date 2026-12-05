@@ -162,14 +162,14 @@ No path, query, or header parameters are declared.
     "timeout_ms": {
       "type": "integer",
       "minimum": 50,
-      "maximum": 5000,
-      "default": 2000
+      "maximum": 30000,
+      "default": 5000
     },
     "max_output_tokens": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 1024,
-      "default": 128
+      "maximum": 2048,
+      "default": 256
     }
   }
 }

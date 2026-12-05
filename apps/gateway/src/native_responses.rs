@@ -683,6 +683,7 @@ pub(crate) fn validate(
         _ => serialized_len,
     };
 
+    #[allow(unused_assignments)]
     let mut max_output_tokens = match object.get("max_output_tokens").filter(|v| !v.is_null()) {
         None => None,
         Some(value) => Some(

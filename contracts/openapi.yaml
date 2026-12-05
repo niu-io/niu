@@ -959,6 +959,8 @@ paths:
           description: At least one required Enterprise module is unavailable or incompatible.
   /v1/models:
     $ref: './generated/handler-operations.json#/paths/~1v1~1models'
+  /v1/models/{id}:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1models~1{id}'
   /catalog/v1/models:
     get:
       operationId: listPublicCatalogModels
@@ -2508,6 +2510,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1generations'
   /v1/generations/{id}:
     $ref: './generated/handler-operations.json#/paths/~1v1~1generations~1{id}'
+  /v1/generation:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1generation'
   /v1/media/capabilities:
     $ref: './generated/handler-operations.json#/paths/~1v1~1media~1capabilities'
   /v1/video/jobs/{id}/results/{kind}/refresh:

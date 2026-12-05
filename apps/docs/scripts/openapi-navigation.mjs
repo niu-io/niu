@@ -5,7 +5,7 @@ const groups = [
     ['Workspace resource events', 'Delegated subscriptions, signed notifications, event reconciliation and delivery evidence.', '^/v1/(?:events|incidents)(?:/|$)'],
     ['Evaluations', 'Attributed task judgments, verified inputs, customer-charge evidence and matched comparisons.', '^/v1/evaluations(?:/|$)'],
     ['Workspace model routing', 'Customer-owned model policies and execution selections. Explicit delegated capabilities are required; these are separate from platform supply routing.', '^/v1/routing(?:/|$)'],
-    ['Model discovery', 'Discover models and their published capabilities.', '^/(?:v1/models|catalog/v1/models|api/v1/models)$'],
+    ['Model discovery', 'Discover models and their published capabilities.', '^/(?:v1/models(?:/[^/]+)?|catalog/v1/models|api/v1/models)$'],
     ['Chat completions', 'OpenAI-compatible Chat requests, including dashboard-key invocation.', '/chat/completions$'],
     ['Structured decisions', 'Explicit System 1 decisions validated against a closed caller schema. Separate from Chat generation and Auto path selection.', '^/v1/decisions$'],
     ['Responses', 'Responses API requests.', '^/v1/responses$'],
@@ -25,7 +25,7 @@ const groups = [
     ['Registration review', 'Limited Preview account registration policy and platform administrator approval queue.', '^/api/v1/admin/registrations?(?:/|$)'],
     ['Authentication', 'Initial installation setup, sign-in configuration, Limited Preview registration submission, browser sessions, profile, password and appearance. Credential requirements differ by operation.', '^/api/v1/(?:auth/|session(?:/|$)|setup$|public/config$)'],
     ['Users and sessions', 'User identities, roles, sessions and authentication events.', '^/api/v1/(?:members|admin/members)(?:/|$)'],
-    ['API keys', 'Workspace inference keys, key self-introspection, rotation, grants, access policies and limits.', '(?:^/v1/key$|/keys/requests/[^/]+$|/keys(?:/[^/]+)?(?:/(?:rotate|token-rate-limit|token-usage-window|spending-limit|units/limit|ip-policy|request-rate-limit|concurrency-limit|capacity|guardrail)(?:/.*)?)?$)'],
+    ['API keys', 'Workspace inference keys, key self-introspection, rotation, grants, access policies and limits.', '(?:^/v1/(?:auth/)?key$|/keys/requests/[^/]+$|/keys(?:/[^/]+)?(?:/(?:rotate|token-rate-limit|token-usage-window|spending-limit|units/limit|ip-policy|request-rate-limit|concurrency-limit|capacity|guardrail)(?:/.*)?)?$)'],
   ]],
   ['Workspaces and content', [
     ['Workspace incidents', 'Active incidents observed in the authorized workspace.', '^/api/v1/workspaces/[^/]+/incidents$'],
@@ -38,7 +38,7 @@ const groups = [
     ['Image ingestion', 'Image sources, inspection, ingestion and readiness reads.', '^/v1/media/(?:image-|sources/)'],
   ]],
   ['Usage and billing', [
-    ['Request logs and usage', 'Generation lookups, request history, exports, diagnostics, timing and captured usage reconciliation.', '(?:^/v1/generations(?:/|$)|/(?:requests|metrics)(?:/|$))'],
+    ['Request logs and usage', 'Generation lookups, request history, exports, diagnostics, timing and captured usage reconciliation.', '(?:^/v1/generations?(?:/|$)|/(?:requests|metrics)(?:/|$))'],
     ['Guardrails', 'Policy configuration, previews, history, key bindings and recorded denials.', '/guardrail'],
     ['Financial reports', 'Financial summaries and Provider commercial positions. These are privileged reports, not customer account lifecycle APIs.', '^/api/v1/admin/finance/(?:summary|position)$'],
     ['Customer balances', 'Company currency balances, limits, reservations, credit, adjustments and transaction history. Amounts are customer-facing, not Provider costs.', '(?:^/(?:api/)?v1/credits$|^/api/v1/admin/customers(?:/[^/]+)?$|/billing/(?:accounts|balance|transactions|entries|reservations|charge-reconciliation|funding)|/spending-limit)'],
@@ -67,19 +67,19 @@ export function deriveOperationAuthority(path, method, operation) {
     };
   }
   if (/^\/v1\/evaluations(?:\/|$)/.test(path)) {
-    return { audience: 'model', principals: ['workspace_api_key'], required_capability: method === 'put' || (method === 'post' && path.endsWith('/runs')) ? 'evaluations:write' : 'evaluations:read', scope: 'workspace' };
+    return { audience: 'model', principals: ['workspace_api_key'], required_capability: ['put','delete'].includes(method) || (method === 'post' && path.endsWith('/runs')) ? 'evaluations:write' : 'evaluations:read', scope: 'workspace' };
   }
   if (/^\/v1\/(?:events|incidents)(?:\/|$)/.test(path)) {
-    return { audience: 'model', principals: ['workspace_api_key'], required_capability: ['put','post'].includes(method) ? 'events:write' : 'events:read', scope: 'workspace' };
+    return { audience: 'model', principals: ['workspace_api_key'], required_capability: ['put','post','delete'].includes(method) ? 'events:write' : 'events:read', scope: 'workspace' };
   }
   if (/^\/v1\/routing(?:\/|$)/.test(path)) {
-    return { audience: 'model', principals: ['workspace_api_key'], required_capability: method === 'put' ? 'pools:write' : 'pools:read', scope: 'workspace' };
+    return { audience: 'model', principals: ['workspace_api_key'], required_capability: ['put','delete'].includes(method) ? 'pools:write' : 'pools:read', scope: 'workspace' };
   }
   if (/^\/(?:v1|v1beta)(?:\/|$)/.test(path)) {
     return {
       audience: 'model',
       principals: ['workspace_api_key', 'console_key_selection'],
-      required_capability: path === '/v1/key' || path === '/v1/generations' || path.startsWith('/v1/generations/') || !isMutation ? 'read' : 'inference',
+      required_capability: path === '/v1/key' || path === '/v1/auth/key' || path === '/v1/generation' || path === '/v1/generations' || path.startsWith('/v1/generations/') || !isMutation ? 'read' : 'inference',
       scope: 'workspace',
     };
   }

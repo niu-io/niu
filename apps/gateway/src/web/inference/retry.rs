@@ -19,31 +19,6 @@ pub(crate) struct ProtocolExtra {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn execute(
-    state: AppState,
-    principal: niu_storage::Principal,
-    headers: HeaderMap,
-    body: Value,
-    public_model: String,
-    protocol: crate::guardrails::input::Protocol,
-    requirements: Option<crate::config::ModelRequirements>,
-    allow_transport_retry: bool,
-) -> Result<Response, ApiError> {
-    execute_with_extra(
-        state,
-        principal,
-        headers,
-        body,
-        public_model,
-        protocol,
-        requirements,
-        allow_transport_retry,
-        ProtocolExtra::default(),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_with_extra(
     state: AppState,
     principal: niu_storage::Principal,

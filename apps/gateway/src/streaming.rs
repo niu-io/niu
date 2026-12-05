@@ -566,7 +566,7 @@ impl Drop for PendingStreamAttempt {
         if let Some(context) = self.attempt.take() {
             let writes = context.diagnostic_writes.clone();
             if let Some(observation) = self.observed.take() {
-                writes.spawn(context.persist_observation(observation));
+                writes.spawn(context.persist_observation(observation, None));
             } else {
                 writes.spawn(persist_stream_failure_inner(
                     context,
@@ -703,7 +703,7 @@ where
             responses_validator,
             ..Default::default()
         };
-        let customer_tariff = match pending.0.as_ref() {
+        let customer_tariff = match pending.attempt.as_ref() {
             Some(ctx) if ctx.priced => ctx
                 .store
                 .attempt_customer_tariff(ctx.id)
@@ -879,7 +879,7 @@ where
             }
             if !tariff_loaded {
                 tariff_loaded = true;
-                if let Some(ctx) = attempt.0.as_ref()
+                if let Some(ctx) = attempt.attempt.as_ref()
                     && ctx.priced
                 {
                     let tariff = ctx

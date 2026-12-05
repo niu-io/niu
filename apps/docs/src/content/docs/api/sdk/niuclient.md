@@ -12,7 +12,7 @@ description: "Generated TypeScript declaration for NiuClient"
 ### constructor
 
 ```typescript
-constructor(options: NiuClientOptions);
+constructor(options?: NiuClientOptions);
 ```
 
 ### listEvaluations
@@ -524,7 +524,7 @@ readonly streamGenerateContent: (model: string, request: GenerateContentRequest,
 ```typescript
 readonly messages: {
     create: (request: MessagesRequest, options?: RequestOptions) => Promise<MessagesResponse>;
-    stream: (request: MessagesStreamRequest, options?: RequestOptions) => AsyncGenerator<unknown>;
+    stream: (request: MessagesStreamRequest, options?: RequestOptions) => AsyncGenerator<MessagesStreamEvent>;
 };
 ```
 
@@ -533,7 +533,7 @@ readonly messages: {
 ```typescript
 readonly responses: {
     create: (request: ResponsesRequest, options?: RequestOptions) => Promise<ResponsesResponse>;
-    stream: (request: ResponsesRequest, options?: RequestOptions) => AsyncGenerator<unknown>;
+    stream: (request: ResponsesRequest, options?: RequestOptions) => AsyncGenerator<ResponsesStreamEvent>;
 };
 ```
 
@@ -542,6 +542,6 @@ readonly responses: {
 ```typescript
 readonly chat: {
     completions: (request: ChatCompletionRequest, options?: RequestOptions) => Promise<ChatCompletionResponse>;
-    stream: (request: ChatStreamRequest, options?: RequestOptions) => AsyncGenerator<unknown>;
+    stream: (request: ChatStreamRequest, options?: RequestOptions) => AsyncGenerator<ChatCompletionChunk>;
 };
 ```

@@ -11,6 +11,18 @@ description: "Generated TypeScript declaration for ChatCompletionRequest"
 export type ChatCompletionRequest = {
     model: string;
     messages: ChatMessage[];
+    temperature?: number;
+    top_p?: number;
+    max_tokens?: number;
+    max_completion_tokens?: number;
+    stop?: string | string[];
+    presence_penalty?: number;
+    frequency_penalty?: number;
+    seed?: number;
+    user?: string;
+    n?: number;
+    logprobs?: boolean;
+    top_logprobs?: number;
     tools?: ChatFunctionTool[];
     tool_choice?: ChatToolChoice;
     parallel_tool_calls?: boolean;
@@ -18,18 +30,28 @@ export type ChatCompletionRequest = {
     /** OpenRouter/OpenAI-compatible reasoning configuration. */
     reasoning?: {
         enabled?: boolean;
-        effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+        effort?: ChatReasoningEffort;
         max_tokens?: number;
         exclude?: boolean;
     };
-    reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+    reasoning_effort?: ChatReasoningEffort;
     include_reasoning?: boolean;
     /** Requested output modalities (include 'image' on image-capable routes). */
-    modalities?: Array<'text' | 'image'>;
+    modalities?: Array<'text' | 'image' | (string & {})>;
     /** Optional OpenRouter-compatible image output sizing configuration. */
     image_config?: {
         aspect_ratio?: string;
         image_size?: string;
+    };
+    provider?: Record<string, unknown>;
+    transforms?: string[];
+    metadata?: Record<string, unknown>;
+    plugins?: Array<Record<string, unknown>>;
+    /** Optional OpenAI/OpenRouter-style extra request body fields merged into the outgoing JSON payload. */
+    extra_body?: Record<string, unknown>;
+    stream_options?: {
+        include_usage?: boolean;
+        [key: string]: unknown;
     };
     stream?: false;
     [key: string]: unknown;

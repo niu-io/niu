@@ -11,22 +11,13 @@ description: "Generated TypeScript declaration for Model"
 export type Model = {
     id: string;
     object: 'model' | string;
+    created?: number;
     owned_by?: string;
-    customer_pricing?: {
-        pricing_source?: 'workspace' | 'platform';
-        promotion_scope?: 'global' | 'customer' | null;
-        selected_at?: string;
-        price_version?: string;
-        currency: string;
-        unit: 'nanounits_per_million_tokens';
-        context_tiers?: ContextPriceTier[];
-        prompt_rate: string;
-        completion_rate: string;
-        cached_prompt_rate?: string | null;
-        reasoning_completion_rate?: string | null;
-        cache_write_prompt_rate?: string | null;
-        minimum_charge_nanos?: string;
-        request_fee_nanos?: string;
-    } | null;
+    callable?: boolean;
+    capabilities?: Record<string, unknown>;
+    context_length?: number | null;
+    max_output_tokens?: number | null;
+    customer_pricing?: ModelCustomerPricing | null;
+    customer_unit_pricing?: Record<string, unknown> | null;
 };
 ```

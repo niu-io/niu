@@ -31712,14 +31712,14 @@ Content type: `application/json`.
     "timeout_ms": {
       "type": "integer",
       "minimum": 50,
-      "maximum": 5000,
-      "default": 2000
+      "maximum": 30000,
+      "default": 5000
     },
     "max_output_tokens": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 1024,
-      "default": 128
+      "maximum": 2048,
+      "default": 256
     }
   }
 }
@@ -42805,6 +42805,47 @@ HTTP 403: Current credential access policy denies the request.
 
 HTTP 503: Storage or route configuration unavailable.
 
+## Retrieve one accessible model by ID
+
+`GET /v1/models/{id}`
+
+Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.
+
+Implementation: `implemented`. Operation: `getModel`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Single OpenAI-compatible model object
+
+HTTP 401: Authentication required
+
+HTTP 404: Model not found or not granted
+
 ## Inspect the current workspace API key
 
 `GET /v1/key`
@@ -43550,6 +43591,49 @@ Content type: `application/json`.
 HTTP 401: Missing, revoked, expired or invalid key.
 
 HTTP 404: Generation not found in workspace.
+
+## Get generation usage and customer charge by query parameter id
+
+`GET /v1/generation`
+
+OpenRouter-compatible alias for GET /v1/generations/{id}. Accepts either the Niu attempt UUID or the returned completion ID (chatcmpl-..., resp_..., msg_...) scoped to the caller's API key (or workspace when activity:read is granted).
+
+Implementation: `implemented`. Operation: `getGenerationByQuery`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (query, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Generation telemetry and customer charge
+
+HTTP 400: Invalid generation id
+
+HTTP 401: Authentication required
+
+HTTP 404: Generation not found
 
 ## List saved workspace materials
 
@@ -45496,6 +45580,64 @@ HTTP 404: Scoped definition or run not found
 
 HTTP 409: Revision or immutable submission conflict
 
+## Delete a workspace evaluation definition
+
+`DELETE /v1/evaluations/{slug}`
+
+Requires a current workspace API key with evaluations:write. Tombstones the evaluation definition out of active workspace listings and records an audit history entry.
+
+Implementation: `implemented`. Operation: `deleteEvaluation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Evaluation deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Invalid, expired or revoked key
+
+HTTP 403: evaluations:write capability required
+
+HTTP 404: Evaluation not found
+
+HTTP 409: Expected revision conflict
+
 ## List workspace event subscriptions
 
 `GET /v1/events`
@@ -46066,6 +46208,64 @@ HTTP 404: Scoped subscription not found
 HTTP 409: Revision, quota or cursor conflict
 
 HTTP 503: Required encryption or storage unavailable
+
+## Delete a workspace event subscription
+
+`DELETE /v1/events/{slug}`
+
+Requires a current workspace API key with events:write. Tombstones the subscription out of the active workspace quota (freeing one of the 32 subscription slots), cancels pending/sending deliveries, and records a deletion revision in subscription history.
+
+Implementation: `implemented`. Operation: `deleteEventSubscription`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Subscription deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Invalid, expired or revoked key
+
+HTTP 403: events:write capability required
+
+HTTP 404: Subscription not found
+
+HTTP 409: Expected revision conflict
 
 ## Reconcile an incident event in the current workspace
 
@@ -48091,6 +48291,134 @@ HTTP 403: Current delegated capability required
 HTTP 404: Scoped definition or run not found
 
 HTTP 409: Revision or immutable submission conflict
+
+## Review: Delete a workspace event subscription
+
+`DELETE /api/v1/workspaces/{workspace}/events/{slug}`
+
+Deletes an active workspace event subscription under a member session with Write permission (Owner or Admin) or installation administrator, cancelling pending deliveries and freeing its workspace quota slot.
+
+Implementation: `implemented`. Operation: `deleteWorkspaceReviewEventSubscription`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Subscription deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Write permission required
+
+HTTP 404: Scoped subscription not found
+
+HTTP 409: Expected revision conflict
+
+## Review: Delete a workspace evaluation definition
+
+`DELETE /api/v1/workspaces/{workspace}/evaluations/{slug}`
+
+Deletes an active workspace evaluation definition under a member session with Write permission (Owner or Admin) or installation administrator.
+
+Implementation: `implemented`. Operation: `deleteWorkspaceReviewEvaluation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Evaluation deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Write permission required
+
+HTTP 404: Scoped evaluation not found
+
+HTTP 409: Expected revision conflict
 
 ## Shared schemas
 

@@ -18,6 +18,8 @@ export type RequestOptions = {
      */
     routingContext?: WorkspaceRoutingContext;
     signal?: AbortSignal;
+    /** Optional request timeout in milliseconds; combined with signal when both are provided. */
+    timeoutMs?: number;
     /** Called once when response headers arrive, including streams and HTTP errors. Does not consume the body. */
     onResponse?: (metadata: ResponseMetadata) => void;
     /** Override payload retention for this request. Metadata collection is unaffected. */

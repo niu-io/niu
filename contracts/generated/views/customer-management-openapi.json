@@ -822,6 +822,79 @@
           "required_capability": "read",
           "scope": "workspace"
         }
+      },
+      "delete": {
+        "x-niu-implementation": "implemented",
+        "operationId": "deleteWorkspaceReviewEventSubscription",
+        "summary": "Review: Delete a workspace event subscription",
+        "description": "Deletes an active workspace event subscription under a member session with Write permission (Owner or Admin) or installation administrator, cancelling pending deliveries and freeing its workspace quota slot.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Subscription deleted"
+          },
+          "400": {
+            "description": "Invalid slug or revision"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Write permission required"
+          },
+          "404": {
+            "description": "Scoped subscription not found"
+          },
+          "409": {
+            "description": "Expected revision conflict"
+          }
+        },
+        "tags": [
+          "Agent management review"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
       }
     },
     "/api/v1/workspaces/{workspace}/events/{slug}/deliveries": {
@@ -1083,6 +1156,79 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "workspace"
+        }
+      },
+      "delete": {
+        "x-niu-implementation": "implemented",
+        "operationId": "deleteWorkspaceReviewEvaluation",
+        "summary": "Review: Delete a workspace evaluation definition",
+        "description": "Deletes an active workspace evaluation definition under a member session with Write permission (Owner or Admin) or installation administrator.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Evaluation deleted"
+          },
+          "400": {
+            "description": "Invalid slug or revision"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Write permission required"
+          },
+          "404": {
+            "description": "Scoped evaluation not found"
+          },
+          "409": {
+            "description": "Expected revision conflict"
+          }
+        },
+        "tags": [
+          "Agent management review"
+        ],
+        "x-niu-authority": {
+          "audience": "customer-management",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
           "scope": "workspace"
         }
       }

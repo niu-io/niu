@@ -667,13 +667,13 @@ async fn cors_preflight_rate_limit_headers_auth_key_and_decompression_parity(poo
         .unwrap();
     assert_eq!(gzip_ok.status(), StatusCode::OK);
 
-    // 1.5 MiB of repeating 'x' compresses to <32 KiB but exceeds 1 MiB DefaultBodyLimit
+    // 34 MiB of repeating 'x' compresses to <64 KiB but exceeds 32 MiB DefaultBodyLimit
     let bomb_plain = format!(
         "{{\"model\":\"fast\",\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
-        "x".repeat(1_500_000)
+        "x".repeat(34_000_000)
     );
     let compressed_bomb = gzip_bytes(bomb_plain.as_bytes());
-    assert!(compressed_bomb.len() < 32 * 1024);
+    assert!(compressed_bomb.len() < 64 * 1024);
     let gzip_bomb = app
         .clone()
         .oneshot(

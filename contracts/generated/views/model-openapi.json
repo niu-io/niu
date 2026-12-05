@@ -373,6 +373,72 @@
           "required_capability": "evaluations:write",
           "scope": "workspace"
         }
+      },
+      "delete": {
+        "operationId": "deleteEvaluation",
+        "summary": "Delete a workspace evaluation definition",
+        "description": "Requires a current workspace API key with evaluations:write. Tombstones the evaluation definition out of active workspace listings and records an audit history entry.",
+        "x-niu-implementation": "implemented",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Evaluation deleted"
+          },
+          "400": {
+            "description": "Invalid slug or revision"
+          },
+          "401": {
+            "description": "Invalid, expired or revoked key"
+          },
+          "403": {
+            "description": "evaluations:write capability required"
+          },
+          "404": {
+            "description": "Evaluation not found"
+          },
+          "409": {
+            "description": "Expected revision conflict"
+          }
+        },
+        "tags": [
+          "Evaluations"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key"
+          ],
+          "required_capability": "evaluations:write",
+          "scope": "workspace"
+        }
       }
     },
     "/v1/evaluations/fingerprint": {
@@ -7624,6 +7690,55 @@
         }
       }
     },
+    "/v1/models/{id}": {
+      "get": {
+        "operationId": "getModel",
+        "summary": "Retrieve one accessible model by ID",
+        "description": "Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Single OpenAI-compatible model object"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Model not found or not granted"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Model discovery"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
     "/catalog/v1/models": {
       "get": {
         "operationId": "listPublicCatalogModels",
@@ -8098,14 +8213,14 @@
                   "timeout_ms": {
                     "type": "integer",
                     "minimum": 50,
-                    "maximum": 5000,
-                    "default": 2000
+                    "maximum": 30000,
+                    "default": 5000
                   },
                   "max_output_tokens": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 1024,
-                    "default": 128
+                    "maximum": 2048,
+                    "default": 256
                   }
                 }
               }
@@ -11626,6 +11741,72 @@
           "required_capability": "events:write",
           "scope": "workspace"
         }
+      },
+      "delete": {
+        "operationId": "deleteEventSubscription",
+        "summary": "Delete a workspace event subscription",
+        "description": "Requires a current workspace API key with events:write. Tombstones the subscription out of the active workspace quota (freeing one of the 32 subscription slots), cancels pending/sending deliveries, and records a deletion revision in subscription history.",
+        "x-niu-implementation": "implemented",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "maxLength": 80
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Subscription deleted"
+          },
+          "400": {
+            "description": "Invalid slug or revision"
+          },
+          "401": {
+            "description": "Invalid, expired or revoked key"
+          },
+          "403": {
+            "description": "events:write capability required"
+          },
+          "404": {
+            "description": "Subscription not found"
+          },
+          "409": {
+            "description": "Expected revision conflict"
+          }
+        },
+        "tags": [
+          "Workspace resource events"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key"
+          ],
+          "required_capability": "events:write",
+          "scope": "workspace"
+        }
       }
     },
     "/v1/events/{slug}/history": {
@@ -13209,6 +13390,58 @@
           },
           "404": {
             "description": "Generation not found in workspace."
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Request logs and usage"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/v1/generation": {
+      "get": {
+        "operationId": "getGenerationByQuery",
+        "summary": "Get generation usage and customer charge by query parameter id",
+        "description": "OpenRouter-compatible alias for GET /v1/generations/{id}. Accepts either the Niu attempt UUID or the returned completion ID (chatcmpl-..., resp_..., msg_...) scoped to the caller's API key (or workspace when activity:read is granted).",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Generation telemetry and customer charge"
+          },
+          "400": {
+            "description": "Invalid generation id"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Generation not found"
           }
         },
         "x-niu-implementation": "implemented",
