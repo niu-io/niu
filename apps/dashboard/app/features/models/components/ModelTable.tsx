@@ -6,7 +6,6 @@ import '../models.css';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { IconCpu as Boxes } from "@tabler/icons-react";
 import { IconArrowLeft as ArrowLeft } from "@tabler/icons-react";
-import { IconCheck as Check } from "@tabler/icons-react";
 import { IconChevronDown as ChevronDown } from "@tabler/icons-react";
 import { IconCopy as Clipboard } from "@tabler/icons-react";
 import { IconKey as KeyRound } from "@tabler/icons-react";
@@ -29,6 +28,7 @@ import { capabilityGroups, capabilityValues, emptyCapabilities, matchesCapabilit
 import { Label } from '@/components/ui/label';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from '@/components/ui/empty';
 import { QuickKeyDialog, useQuickKeyProvisioner } from '@/features/generations/QuickKeyDialog';
+import ConnectQuickStart from '@/features/keys/components/ConnectQuickStart';
 import type { CustomerPricing, CustomerUnitPricing, CustomerTokenRates, Model } from '@/shell/dashboard-context';
 
 function ModelFilterButton({ activeCount = 0 }: { activeCount?: number }) {
@@ -113,10 +113,10 @@ function modelTrialLabels(model: Model, uiT: (en: string, zh?: string) => string
   };
 }
 
-function requestExample(baseUrl: string, model: Model) {
+export function requestExample(baseUrl: string, model: Model) {
   const body = isVideoModel(model)
-    ? {model:model.id,prompt:'A calm mountain lake at sunrise'}
-    : {model:model.id,messages:[{role:'user',content:'Hello'}],max_tokens:64};
+    ? { model: model.id, content: [{ type: 'text', text: 'A calm mountain lake at sunrise' }] }
+    : { model: model.id, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 64 };
   return [
     `curl "${baseUrl}${isVideoModel(model) ? '/video/jobs' : '/chat/completions'}"`,
     '  -H "Authorization: Bearer $NIU_API_KEY"',
@@ -359,21 +359,14 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     setPendingTry(null);
     navigate(target);
   }
-  const [copyFeedback, setCopyFeedback] = useState<{model:string; error:string; copied:boolean} | null>(null);
   const [modelIdFeedback, setModelIdFeedback] = useState<{model:string; copied:boolean} | null>(null);
   const modelIdCopyRevision = useRef(0);
   const modelIdCopyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copyRevision = useRef(0);
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    copyRevision.current += 1;
     modelIdCopyRevision.current += 1;
-    setCopyFeedback(null);
     setModelIdFeedback(null);
-    return () => {copyRevision.current += 1;modelIdCopyRevision.current += 1;if (copyTimer.current) clearTimeout(copyTimer.current);if (modelIdCopyTimer.current) clearTimeout(modelIdCopyTimer.current);};
+    return () => {modelIdCopyRevision.current += 1;if (modelIdCopyTimer.current) clearTimeout(modelIdCopyTimer.current);};
   }, [selectedId]);
-  const copyError = copyFeedback?.model === selectedId ? copyFeedback.error : '';
-  const copied = copyFeedback?.model === selectedId && copyFeedback.copied;
 
   const filtered = useMemo(() => {
     const value = query.trim().toLowerCase();
@@ -428,24 +421,6 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
   }, [selectedId, selected?.catalog?.description, showOriginalDescription]);
   const baseUrl = apiBaseUrl();
 
-  async function copyExample() {
-    if (!selected) return;
-    const revision=++copyRevision.current;
-    if (copyTimer.current) clearTimeout(copyTimer.current);
-    setCopyFeedback(null);
-    try {
-      await navigator.clipboard.writeText(requestExample(baseUrl, selected));
-      if (copyRevision.current !== revision) return;
-      setCopyFeedback({model:selected.id,error:'',copied:true});
-      copyTimer.current=window.setTimeout(() => {
-        if (copyRevision.current===revision) setCopyFeedback(null);
-      }, 1600);
-    } catch {
-      if (copyRevision.current !== revision) return;
-      setCopyFeedback({model:selected.id,error:'Select and copy the example below; clipboard access is unavailable.',copied:false});
-    }
-  }
-
   async function copyModelId() {
     if (!selected) return;
     const revision = ++modelIdCopyRevision.current;
@@ -464,7 +439,33 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
     }
   }
 
-  if (models.length === 0) return <>{header}<Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Boxes size={20} /></EmptyMedia><EmptyTitle>{uiT("No model routes yet")}</EmptyTitle><EmptyDescription>{Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)) ? uiT("Connect a Provider with your API key to import its models.") : workspace ? uiT("No models are enabled for this workspace yet. Ask an administrator to connect a Provider or grant model access to this workspace.") : uiT("Ask a platform administrator to connect a Provider and import its models.")}</EmptyDescription></EmptyHeader>{Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)) && <EmptyContent><Button asChild><Link to="/admin/providers">{uiT("Connect a provider")}</Link></Button></EmptyContent>}</Empty></>;
+  if (models.length === 0) {
+    if (publicMode) {
+      return (
+        <>
+          {header}
+          <Empty className="models-empty">
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><Boxes size={20} /></EmptyMedia>
+              <EmptyTitle>{uiT("No published models yet", "暂无公开模型")}</EmptyTitle>
+              <EmptyDescription>
+                {uiT(
+                  "Published models will appear here once configured. Sign in to view your workspace models.",
+                  "模型发布后将在此展示，您也可以登录查看所属工作空间的模型。",
+                )}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button asChild>
+                <Link to="/login?returnTo=%2Fmodels">{uiT("Sign in", "登录")}</Link>
+              </Button>
+            </EmptyContent>
+          </Empty>
+        </>
+      );
+    }
+    return <>{header}<Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Boxes size={20} /></EmptyMedia><EmptyTitle>{uiT("No model routes yet")}</EmptyTitle><EmptyDescription>{Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)) ? uiT("Connect a Provider with your API key to import its models.") : workspace ? uiT("No models are enabled for this workspace yet. Ask an administrator to connect a Provider or grant model access to this workspace.") : uiT("Ask a platform administrator to connect a Provider and import its models.")}</EmptyDescription></EmptyHeader>{Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)) && <EmptyContent><Button asChild><Link to="/admin/providers">{uiT("Connect a provider")}</Link></Button></EmptyContent>}</Empty></>;
+  }
 
   return <div className="models-catalog w-full">
     {selectedId ? null : <div className="models-browse">
@@ -539,6 +540,9 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             const contextText = model.catalog?.context_length != null
               ? `${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(model.catalog.context_length)} ${uiT("context")}`
               : null;
+            const maxOutputText = model.catalog?.max_completion_tokens != null
+              ? `${new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(model.catalog.max_completion_tokens)} ${uiT("max output", "最大输出")}`
+              : null;
             const tags = modelCapabilityTags(model);
             const uncallable = isUncallable(model);
             const issues = readinessIssues(model);
@@ -577,6 +581,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
                   {!uncallable && model.billing_source !== 'own_api_key' && !!media?.length && <Link className="underline underline-offset-2" to={detailHref}>{media.length === 1 ? <MediaUnitRate tariff={media[0]} /> : uiT("Media rates")}</Link>}
                   {!uncallable && model.billing_source !== 'own_api_key' && requestCharges(price).map(charge => <span key={charge.label}>{uiT(charge.label)} · {charge.amount}</span>)}
                   {contextText && <span>{contextText}</span>}
+                  {maxOutputText && <span>{maxOutputText}</span>}
                 </div>
 
                 <div className="models-card-meta">
@@ -704,10 +709,20 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             <Button asChild variant="outline"><Link to={`${workspacePath}/keys/new`}>{uiT("Create an API key")}<KeyRound size={15} /></Link></Button>
           )}
         </div>
-        {hasGenerationOutput(selected) && <><div className="model-route-example-heading"><strong>{isVideoModel(selected) ? uiT("Generate a video with this model") : uiT("Run a chat completion with this model")}</strong><Button type="button" variant="ghost" size="sm" onClick={() => void copyExample()}><Clipboard size={14} />{copied ? <><Check size={14} />{uiT("Copied")}</> : uiT("Copy")}</Button></div>
-        {copyError && <p role="alert" className="error-text">{uiT(copyError)}</p>}
-        <pre className="model-route-example"><code>{requestExample(baseUrl, selected)}</code></pre>
-        <p className="model-route-example-note">{uiT("Set")}{" "}<code>NIU_API_KEY</code>{" "}{uiT("and run this request. The selected model ID is already filled in; a successful call generates output and may incur charges.")}</p></>}
+        {hasGenerationOutput(selected) && (
+          <>
+            <ConnectQuickStart
+              key={selected.id}
+              baseUrl={baseUrl}
+              model={selected.id}
+              kind={isVideoModel(selected) ? 'video' : 'chat'}
+              defaultTab="curl"
+              preferExactModel
+              title={isVideoModel(selected) ? uiT("Generate a video with this model") : uiT("Run a chat completion with this model")}
+            />
+            <p className="model-route-example-note">{uiT("Set")}{" "}<code>NIU_API_KEY</code>{" "}{uiT("and run this request. The selected model ID is already filled in; a successful call generates output and may incur charges.")}</p>
+          </>
+        )}
       </>}
       {!publicMode && <Link className="model-activity-link" to={`${workspacePath}/executions?modelAlias=${encodeURIComponent(selected.id)}`}>{uiT("View requests for this model")}</Link>}
     </aside> : selectedId ? <Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Boxes aria-hidden="true"/></EmptyMedia><EmptyTitle><DetailHeading>{uiT("Model unavailable")}</DetailHeading></EmptyTitle><EmptyDescription>{uiT("This model is no longer in the catalog.")}</EmptyDescription></EmptyHeader><EmptyContent><Button asChild variant="outline"><Link to={catalogPath + catalogSearch}>{uiT("Browse models")}</Link></Button></EmptyContent></Empty> : null}

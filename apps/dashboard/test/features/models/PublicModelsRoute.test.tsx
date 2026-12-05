@@ -28,8 +28,10 @@ const SAMPLE_CATALOG_MODELS = [
       name: 'GPT-5',
       description: 'Flagship reasoning model',
       context_length: 256000,
+      max_completion_tokens: 32000,
       input_modalities: ['text'],
       output_modalities: ['text'],
+      supported_parameters: ['tools', 'reasoning_effort'],
     },
     capabilities: {
       chat_completions: true,
@@ -144,7 +146,7 @@ afterEach(() => {
 });
 
 describe('PublicModelsRoute & conditional Models links', () => {
-  it('redirects unauthenticated /models to /login when the public catalog is empty', async () => {
+  it('keeps unauthenticated /models publicly browsable with an empty state and Sign-in CTA instead of redirecting to /login', async () => {
     stubGatewayFetch({ catalogData: [] });
     const router = createMemoryRouter(
       [
@@ -161,10 +163,10 @@ describe('PublicModelsRoute & conditional Models links', () => {
 
     render(<RouterProvider router={router} />);
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy());
-    expect(router.state.location.pathname).toBe('/login');
-    expect(screen.queryByRole('heading', { name: 'Models' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Models' })).toBeNull();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Models' })).toBeTruthy());
+    expect(router.state.location.pathname).toBe('/models');
+    expect(screen.getByText('No published models yet')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Sign in' }).some(link => link.getAttribute('href') === '/login?returnTo=%2Fmodels')).toBe(true);
   });
 
   it('renders the full public catalog and detail view with /login?returnTo= actions when models exist', async () => {
@@ -196,6 +198,8 @@ describe('PublicModelsRoute & conditional Models links', () => {
 
     expect(screen.getByText('$1.5/M input tokens')).toBeTruthy();
     expect(screen.getByText('$6.00/M output tokens')).toBeTruthy();
+    expect(screen.getByText('256K context')).toBeTruthy();
+    expect(screen.getByText('32K max output')).toBeTruthy();
     expect(screen.getByText('No Niu charge')).toBeTruthy();
 
     await user.click(screen.getByRole('link', { name: 'GPT-5', exact: true }));
@@ -203,6 +207,7 @@ describe('PublicModelsRoute & conditional Models links', () => {
     await waitFor(() =>
       expect(screen.getByRole('complementary', { name: 'openai/gpt-5 route details' })).toBeTruthy(),
     );
+    expect(screen.getByText('32,000 tokens')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Try' }).getAttribute('href')).toBe(
       '/login?returnTo=%2Fgenerations%3Fnew%3D1%26model%3Dopenai%252Fgpt-5',
     );
@@ -210,6 +215,45 @@ describe('PublicModelsRoute & conditional Models links', () => {
       screen.getByRole('link', { name: 'Sign in to get an API key' }).getAttribute('href'),
     ).toBe('/login?returnTo=%2Fworkspaces%2Fdefault%2Fkeys%2Fnew');
     expect(screen.queryByRole('link', { name: 'View requests for this model' })).toBeNull();
+  });
+
+  it('does not leave the /login submit button stuck on Loading… while auth config is pending', async () => {
+    let resolveAuthConfig!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async input => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const pathname = new URL(url, 'http://localhost').pathname;
+        if (pathname === '/healthz') return Response.json({ status: 'ok' });
+        if (pathname === '/api/v1/public/branding') {
+          return Response.json({
+            data: {
+              revision: '1',
+              settings: { display_name: 'Niu', default_appearance: 'system', logo_data_url: null, favicon_data_url: null, light: {}, dark: {} },
+            },
+          });
+        }
+        if (pathname === '/api/v1/auth/config') {
+          return await new Promise<Response>(resolve => { resolveAuthConfig = resolve; });
+        }
+        if (pathname === '/catalog/v1/models') return Response.json({ object: 'list', billing_mode: 'currency', data: [] });
+        return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 });
+      }),
+    );
+
+    const router = createMemoryRouter(
+      [{ element: <AppLayout />, children: [{ path: '/login', element: <LoginRoute /> }] }],
+      { initialEntries: ['/login'] },
+    );
+    render(<RouterProvider router={router} />);
+
+    const submitButton = await screen.findByRole('button', { name: 'Sign in' }) as HTMLButtonElement;
+    expect(submitButton.textContent).toBe('Sign in');
+    expect(submitButton.disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: /Loading…|加载中/ })).toBeNull();
+
+    resolveAuthConfig(Response.json({ password_login: true, browser_token_login: false, demo_login: false }));
+    await waitFor(() => expect(submitButton.disabled).toBe(false));
   });
 
   it('redirects signed-in visits from /models to the active workspace catalog', async () => {

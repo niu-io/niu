@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { loadAuthConfig, type OAuthProvider, type RegistrationModeConfig } from '@/lib/auth-config';
+import { loadAuthConfig, peekAuthConfig, type AuthConfig, type OAuthProvider, type RegistrationModeConfig } from '@/lib/auth-config';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { authJourneyHref, safeLoginReturn } from '@/shell/login-return';
@@ -30,10 +30,28 @@ export default function LoginRoute() {
   const returnTo = safeLoginReturn(requestedReturn)
     ?? safeLoginReturn(searchParams.get('returnTo'))
     ?? '/workspaces/default/';
-  const [memberLogin, setMemberLogin] = useState(false);
-  const [demoLogin, setDemoLogin] = useState(false);
-  const [registrationMode, setRegistrationMode] = useState<RegistrationModeConfig>('disabled');
-  const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
+  const cachedConfig = peekAuthConfig();
+  const initialUsableConfig =
+    cachedConfig &&
+    typeof cachedConfig.password_login === 'boolean' &&
+    !(cachedConfig.password_login === true && cachedConfig.setup_required === true)
+      ? cachedConfig
+      : null;
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const [memberLogin, setMemberLogin] = useState(() => initialUsableConfig?.password_login === true);
+  const [demoLogin, setDemoLogin] = useState(() => initialUsableConfig?.demo_login === true);
+  const [registrationMode, setRegistrationMode] = useState<RegistrationModeConfig>(() =>
+    initialUsableConfig?.password_login === true &&
+    (initialUsableConfig.registration_mode === 'approval_required' || initialUsableConfig.registration_mode === 'open')
+      ? initialUsableConfig.registration_mode
+      : 'disabled',
+  );
+  const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>(() =>
+    initialUsableConfig?.password_login === true && Array.isArray(initialUsableConfig.oauth_providers)
+      ? initialUsableConfig.oauth_providers.filter((provider): provider is OAuthProvider => provider === 'github' || provider === 'google')
+      : [],
+  );
   const registrationOpen = registrationMode === 'approval_required' || registrationMode === 'open';
   const oauthError = searchParams.get('oauth_error') ?? '';
   const demoAttempted = useRef(false);
@@ -47,11 +65,34 @@ export default function LoginRoute() {
   const [localError, setLocalError] = useState('');
   const [pendingApprovalNotice, setPendingApprovalNotice] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [checking, setChecking] = useState(true);
-  const [configurationFailed, setConfigurationFailed] = useState(false);
-  const [signInNotConfigured, setSignInNotConfigured] = useState(false);
+  const [checking, setChecking] = useState(() => initialUsableConfig === null);
+  const [configurationFailed, setConfigurationFailed] = useState(() => initialUsableConfig !== null && initialUsableConfig.password_login !== true);
+  const [signInNotConfigured, setSignInNotConfigured] = useState(() => initialUsableConfig?.password_login === false);
   const [configurationAttempt, setConfigurationAttempt] = useState(0);
   const [hasPublicModels, setHasPublicModels] = useState(false);
+
+  const applyAuthConfig = useCallback((value: AuthConfig): boolean => {
+    const passwordEnabled = value.password_login === true;
+    if (passwordEnabled && value.setup_required === true) {
+      navigateRef.current('/setup', { replace: true });
+      return true;
+    }
+    setMemberLogin(passwordEnabled);
+    setDemoLogin(value.demo_login === true);
+    setRegistrationMode(
+      passwordEnabled && (value.registration_mode === 'approval_required' || value.registration_mode === 'open')
+        ? value.registration_mode
+        : 'disabled',
+    );
+    setOauthProviders(
+      passwordEnabled && Array.isArray(value.oauth_providers)
+        ? value.oauth_providers.filter((provider): provider is OAuthProvider => provider === 'github' || provider === 'google')
+        : [],
+    );
+    setSignInNotConfigured(value.password_login === false);
+    setConfigurationFailed(!passwordEnabled);
+    return false;
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -75,31 +116,12 @@ export default function LoginRoute() {
     void loadAuthConfig({ signal: controller.signal, force: configurationAttempt > 0 })
       .then(value => {
         if (controller.signal.aborted) return;
-        const passwordEnabled = value.password_login === true;
-        if (passwordEnabled && value.setup_required === true) {
-          redirected = true;
-          navigate('/setup', { replace: true });
-          return;
-        }
-        setMemberLogin(passwordEnabled);
-        setDemoLogin(value.demo_login === true);
-        setRegistrationMode(
-          passwordEnabled && (value.registration_mode === 'approval_required' || value.registration_mode === 'open')
-            ? value.registration_mode
-            : 'disabled',
-        );
-        setOauthProviders(
-          passwordEnabled && Array.isArray(value.oauth_providers)
-            ? value.oauth_providers.filter((provider): provider is OAuthProvider => provider === 'github' || provider === 'google')
-            : [],
-        );
-        setSignInNotConfigured(value.password_login === false);
-        setConfigurationFailed(!passwordEnabled);
+        redirected = applyAuthConfig(value);
       })
       .catch(() => { if (!controller.signal.aborted) { setSignInNotConfigured(false); setConfigurationFailed(true); } })
       .finally(() => { if (!controller.signal.aborted && !redirected) setChecking(false); });
     return () => controller.abort();
-  }, [configurationAttempt, navigate]);
+  }, [configurationAttempt, applyAuthConfig]);
 
   useEffect(() => {
     if (context.token) {
@@ -114,7 +136,8 @@ export default function LoginRoute() {
   useEffect(() => () => request.current?.abort(), []);
 
   const signIn = useCallback(async (kind: 'password' | 'demo') => {
-    if (inFlight.current || checking || configurationFailed || !(kind === 'demo' ? demoLogin : memberLogin)) return;
+    if (inFlight.current || configurationFailed) return;
+    if (!checking && !(kind === 'demo' ? demoLogin : memberLogin)) return;
     const controller = new AbortController();
     request.current = controller;
     inFlight.current = true;
@@ -124,6 +147,15 @@ export default function LoginRoute() {
     setPendingApprovalNotice(false);
     setSubmitting(true);
     try {
+      if (checking) {
+        const config = await loadAuthConfig({ signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const redirected = applyAuthConfig(config);
+        setChecking(false);
+        if (redirected) return;
+        const allowed = kind === 'demo' ? config.demo_login === true : config.password_login === true;
+        if (!allowed) return;
+      }
       const response = await fetch(kind === 'demo' ? '/api/v1/auth/browser/demo' : '/api/v1/auth/browser/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -160,7 +192,7 @@ export default function LoginRoute() {
         if (!controller.signal.aborted) setSubmitting(false);
       }
     }
-  }, [checking, configurationFailed, demoLogin, memberLogin, username, password, context.connectWithToken, t]);
+  }, [applyAuthConfig, checking, configurationFailed, demoLogin, memberLogin, username, password, context.connectWithToken, t]);
 
   useEffect(() => {
     if (!directDemo || !context.sessionChecked || checking || configurationFailed || context.token || demoAttempted.current) return;
@@ -388,9 +420,9 @@ export default function LoginRoute() {
           {!signInNotConfigured && <Button
             type="submit"
             className="dashboard-login-submit"
-            disabled={submitting || checking || configurationFailed || !memberLogin}
+            disabled={submitting || configurationFailed || (!checking && !memberLogin)}
           >
-            {submitting ? t('Signing in…', '正在登录…') : checking ? t('Loading…', '加载中…') : t('Sign in', '登录')}
+            {submitting ? t('Signing in…', '正在登录…') : t('Sign in', '登录')}
           </Button>}
         </form>
         {!configurationFailed && !signInNotConfigured && !registrationOpen && (

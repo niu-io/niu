@@ -124,7 +124,6 @@ export default function PublicModelsRoute() {
 
   const currentPath = `${location.pathname}${location.search}${location.hash}`;
   const signInHref = `/login?returnTo=${encodeURIComponent(currentPath)}`;
-  const emptyRedirectState = useMemo(() => ({ from: currentPath }), [currentPath]);
 
   if (redirectTarget) {
     return <Navigate to={redirectTarget} replace />;
@@ -132,10 +131,6 @@ export default function PublicModelsRoute() {
 
   if (!shouldLoadPublicCatalog || (models === null && error === null)) {
     return <RouterPending />;
-  }
-
-  if (!error && models !== null && models.length === 0) {
-    return <Navigate to="/login" replace state={emptyRedirectState} />;
   }
 
   const errorMessage =

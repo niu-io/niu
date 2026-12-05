@@ -6,6 +6,7 @@ import NewKeyRoute from '../../../../app/features/keys/new-page';
 import KeysView from '../../../../app/features/keys/components/KeysView';
 
 vi.mock('../../../../app/shell/dashboard-context', () => ({
+  canManagePlatform: () => false,
   useDashboardContext: () => ({
     workspace: { id: 'workspace', name: 'Demo', organization_id: 'org' },
     workspaceLoading: false,
@@ -29,7 +30,7 @@ it('uses the shared creation dialog from the legacy route without requiring mode
   await user.click(screen.getByRole('button', { name: 'Create key' }));
   expect(await screen.findByRole('heading', { name: 'Save your API key' })).toBeTruthy();
   const request = fetch.mock.calls.find(call => call[1]?.method === 'POST');
-  expect(JSON.parse(String(request?.[1]?.body))).toEqual({ name: 'Application', ttl_seconds: 30 * 86400 });
+  expect(JSON.parse(String(request?.[1]?.body))).toEqual({ name: 'Application', ttl_seconds: null });
 });
 
 it('returns a newly created key to the same chat without starting a new draft', async () => {

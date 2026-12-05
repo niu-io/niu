@@ -16,15 +16,18 @@ function MemoryRouter({ initialEntries, children }: { initialEntries?: string[];
 }
 function PlaygroundView(props: ComponentProps<typeof SessionView>) { return <GenerationsLayout><SessionView {...props} /></GenerationsLayout>; }
 
-vi.mock('../../../../app/shell/dashboard-context', () => ({ useDashboardContext: () => ({
-  chatKeys: [],
-  models: [{id:'fast',billing_source:'own_api_key'}, {id:'strong',billing_source:'niu_credits'}],
-  workspace: { id: 'workspace-a', name: 'Workspace A', organization_id: 'org-a', organization_name: 'Org A' },
-  workspaces: [
-    { id: 'workspace-a', name: 'Workspace A', organization_id: 'org-a', organization_name: 'Org A' },
-    { id: 'workspace-b', name: 'Workspace B', organization_id: 'org-a', organization_name: 'Org A' },
-  ],
-}) }));
+vi.mock('../../../../app/shell/dashboard-context', () => ({
+  canManagePlatform: () => false,
+  useDashboardContext: () => ({
+    chatKeys: [],
+    models: [{id:'fast',billing_source:'own_api_key'}, {id:'strong',billing_source:'niu_credits'}],
+    workspace: { id: 'workspace-a', name: 'Workspace A', organization_id: 'org-a', organization_name: 'Org A' },
+    workspaces: [
+      { id: 'workspace-a', name: 'Workspace A', organization_id: 'org-a', organization_name: 'Org A' },
+      { id: 'workspace-b', name: 'Workspace B', organization_id: 'org-a', organization_name: 'Org A' },
+    ],
+  }),
+}));
 
 const scope = { organizationId: 'org-a', workspaceId: 'workspace-a', workspaceName: 'Workspace A' };
 
@@ -1679,4 +1682,99 @@ it('switches between saved Chat sessions immediately without showing a saving-dr
   expect(screen.queryByText('Saving draft before leaving…')).toBeNull();
   expect(screen.queryByText('Loading saved draft…')).toBeNull();
   if (resolvePut) resolvePut(jsonResponse({ data: { payload: null, revision: 1 } }));
+});
+
+describe('Playground reasoning, stream_options, and default temperature ergonomics', () => {
+  it('omits temperature when untouched, sends stream_options.include_usage, and renders streaming reasoning in a collapsible Thinking panel', async () => {
+    const encoder = new TextEncoder();
+    const sentBodies: Array<Record<string, unknown>> = [];
+    let pushAnswer!: () => void;
+    const answerGate = new Promise<void>(resolve => { pushAnswer = resolve; });
+
+    stubFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/keys')) {
+        return jsonResponse({ data: [{ id: 'key-a', slug: 'default', name: 'Default', allowed_models: ['*'], revoked: false, expired: false }] });
+      }
+      if (url === '/v1/chat/completions') {
+        sentBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Step 1: analyze input.' } }] })}\n\n`));
+            await answerGate;
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Final answer: 42.' }, finish_reason: 'stop' }] })}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } })}\n\n`));
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'x-niu-attempt-id': 'att-reason-1' } });
+      }
+      if (url.includes('/requests/att-reason-1')) {
+        return jsonResponse({ data: { attempt_id: 'att-reason-1', customer_charge_status: 'owner_funded', customer_charge_nanos: null, customer_charge_currency: null } });
+      }
+      return jsonResponse({ data: [] });
+    }));
+
+    const user = userEvent.setup();
+    renderPlayground(['fast']);
+    await setWorkspaceKey(user);
+
+    await user.type(await screen.findByLabelText('Prompt for all selected models'), 'Solve 6 * 7');
+    await user.click(screen.getByRole('button', { name: 'Send to 1 model' }));
+
+    // Reasoning text streams live into the open Thinking panel before final answer arrives
+    expect(await screen.findByText('Step 1: analyze input.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Thinking…/ })).toBeTruthy();
+
+    // Verify request body omitted temperature and included stream_options.include_usage
+    expect(sentBodies).toHaveLength(1);
+    expect(sentBodies[0].stream).toBe(true);
+    expect(sentBodies[0].stream_options).toEqual({ include_usage: true });
+    expect('temperature' in sentBodies[0]).toBe(false);
+
+    // Release final answer -> Thinking panel collapses automatically, answer renders, and panel can be re-expanded
+    pushAnswer();
+    expect(await screen.findByText('Final answer: 42.')).toBeTruthy();
+    const toggle = screen.getByRole('button', { name: 'Thinking' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Step 1: analyze input.')).toBeTruthy();
+  });
+
+  it('renders buffered (non-streaming) message.reasoning inside the collapsible Thinking panel', async () => {
+    stubFetch(vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/keys')) {
+        return jsonResponse({ data: [{ id: 'key-a', slug: 'default', name: 'Default', allowed_models: ['*'], revoked: false, expired: false }] });
+      }
+      if (url === '/v1/chat/completions') {
+        return jsonResponse(
+          {
+            choices: [{ message: { reasoning: 'Checked edge cases.', content: 'All clear.' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 5, completion_tokens: 8, total_tokens: 13 },
+          },
+          { 'x-niu-attempt-id': 'att-buf-1' },
+        );
+      }
+      if (url.includes('/requests/att-buf-1')) {
+        return jsonResponse({ data: { attempt_id: 'att-buf-1', customer_charge_status: 'owner_funded', customer_charge_nanos: null, customer_charge_currency: null } });
+      }
+      return jsonResponse({ data: [] });
+    }));
+
+    const user = userEvent.setup();
+    renderPlayground(['fast']);
+    await setWorkspaceKey(user);
+
+    await user.type(await screen.findByLabelText('Prompt for all selected models'), 'Check buffered reasoning');
+    await user.click(screen.getByRole('button', { name: 'Send to 1 model' }));
+
+    expect(await screen.findByText('All clear.')).toBeTruthy();
+    const toggle = screen.getByRole('button', { name: 'Thinking' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(toggle);
+    expect(screen.getByText('Checked edge cases.')).toBeTruthy();
+  });
 });
