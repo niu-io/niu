@@ -380,7 +380,7 @@ async fn resolve_pool(
     if let Some(description) = &pool.description {
         model.catalog.description = Some(description.clone());
     }
-    let personal = pool.organization_id.is_some();
+    let personal = route.personal_organization_id.is_some();
     if !personal && state.operating_mode == crate::state::OperatingMode::Internal {
         return Err(ApiError::not_found());
     }
@@ -702,6 +702,7 @@ pub(crate) struct GenerationCatalog {
     pub models: BTreeMap<String, ModelConfig>,
     pub routes: BTreeMap<String, niu_storage::VendorCatalogRoute>,
     pub pools: BTreeMap<String, niu_storage::ModelRoutePool>,
+    pub cooling_down_models: std::collections::BTreeSet<String>,
 }
 
 pub(crate) async fn generation_catalog_with_pools(
@@ -722,7 +723,7 @@ pub(crate) async fn generation_catalog_with_pools(
             organization_id,
             allow_internal,
         )?;
-        let routes = published
+        let routes: BTreeMap<String, niu_storage::VendorCatalogRoute> = published
             .registry
             .routes
             .iter()
@@ -730,6 +731,18 @@ pub(crate) async fn generation_catalog_with_pools(
                 models.contains_key(*alias) && !published.registry.pools.contains_key(*alias)
             })
             .map(|(alias, route)| (alias.clone(), route.metadata.clone()))
+            .collect();
+        let cooling_down_models = routes
+            .iter()
+            .filter(|(_, route)| {
+                !super::catalog_compiler::route_has_active_vendor(
+                    route,
+                    &published.registry.pooled_vendors,
+                    &cooling_down,
+                    &[],
+                )
+            })
+            .map(|(alias, _)| alias.clone())
             .collect();
         let pools = published
             .registry
@@ -742,6 +755,7 @@ pub(crate) async fn generation_catalog_with_pools(
             models,
             routes,
             pools,
+            cooling_down_models,
         });
     }
     let (static_models, inputs) = super::publication::catalog_inputs(state).await?;
@@ -757,7 +771,7 @@ pub(crate) async fn generation_catalog_with_pools(
         .filter(|pool| models.contains_key(&pool.alias))
         .map(|pool| (pool.alias.clone(), pool))
         .collect();
-    let routes = inputs
+    let routes: BTreeMap<String, niu_storage::VendorCatalogRoute> = inputs
         .routes
         .into_iter()
         .filter(|route| {
@@ -765,10 +779,23 @@ pub(crate) async fn generation_catalog_with_pools(
         })
         .map(|route| (route.model.alias.clone(), route))
         .collect();
+    let cooling_down_models = routes
+        .iter()
+        .filter(|(_, route)| {
+            !super::catalog_compiler::route_has_active_vendor(
+                route,
+                &inputs.pooled_vendors,
+                &inputs.cooling_down,
+                &[],
+            )
+        })
+        .map(|(alias, _)| alias.clone())
+        .collect();
     Ok(GenerationCatalog {
         models,
         routes,
         pools,
+        cooling_down_models,
     })
 }
 
@@ -1078,11 +1105,20 @@ async fn resolve_published(
             .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
-            None => state
+            None => match state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
-                .map_err(ApiError::from_inference_store)?,
+                .map_err(ApiError::from_inference_store)?
+            {
+                Some(price) => Some(price),
+                None if route.model.alias != alias => state
+                    .store
+                    .platform_retail_text_pricing(&route.model.alias)
+                    .await
+                    .map_err(ApiError::from_inference_store)?,
+                None => None,
+            },
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {

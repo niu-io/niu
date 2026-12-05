@@ -33,7 +33,47 @@ pub(super) fn validate_priced_request(
         "parallel_tool_calls",
         "reasoning",
         "reasoning_effort",
+        "include_reasoning",
+        "top_k",
+        "min_p",
+        "repetition_penalty",
+        "metadata",
+        "provider",
+        "transforms",
+        "route",
     ];
+    const NULLABLE_OPTIONAL: &[&str] = &[
+        "stream_options",
+        "temperature",
+        "top_p",
+        "stop",
+        "max_tokens",
+        "max_completion_tokens",
+        "n",
+        "seed",
+        "presence_penalty",
+        "frequency_penalty",
+        "user",
+        "response_format",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "reasoning_effort",
+        "include_reasoning",
+        "top_k",
+        "min_p",
+        "repetition_penalty",
+        "metadata",
+        "provider",
+        "transforms",
+        "route",
+    ];
+    for key in NULLABLE_OPTIONAL {
+        if object.get(*key).is_some_and(Value::is_null) {
+            object.remove(*key);
+        }
+    }
     if object.keys().any(|k| !ALLOWED.contains(&k.as_str()))
         || object.get("n").is_some_and(|v| v.as_u64() != Some(1))
         || object
@@ -112,6 +152,79 @@ pub(super) fn validate_priced_request(
             json!(price.max_output_tokens),
         );
     }
+    if let Some(include_reasoning) = object.get("include_reasoning")
+        && !include_reasoning.is_boolean()
+    {
+        return Err(ApiError::invalid_request(
+            "include_reasoning must be a boolean",
+        ));
+    }
+    if let Some(top_k) = object.get("top_k")
+        && !top_k.as_i64().is_some_and(|v| (1..=10_000).contains(&v))
+    {
+        return Err(ApiError::invalid_request(
+            "top_k must be an integer between 1 and 10000",
+        ));
+    }
+    if let Some(min_p) = object.get("min_p")
+        && !min_p
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v))
+    {
+        return Err(ApiError::invalid_request(
+            "min_p must be a number between 0 and 1",
+        ));
+    }
+    if let Some(rep) = object.get("repetition_penalty")
+        && !rep
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=2.0).contains(&v))
+    {
+        return Err(ApiError::invalid_request(
+            "repetition_penalty must be a number between 0 and 2",
+        ));
+    }
+    if let Some(metadata) = object.get("metadata")
+        && !metadata.as_object().is_some_and(|map| {
+            map.len() <= 16
+                && map
+                    .iter()
+                    .all(|(k, v)| k.len() <= 64 && v.as_str().is_some_and(|s| s.len() <= 512))
+        })
+    {
+        return Err(ApiError::invalid_request(
+            "metadata must be a JSON object with at most 16 string key-value pairs",
+        ));
+    }
+    if let Some(provider) = object.get("provider")
+        && (!provider.is_object()
+            || !crate::inference_schema::json_serialized_len_within(provider, 4096).is_ok())
+    {
+        return Err(ApiError::invalid_request(
+            "provider routing preference must be a bounded JSON object",
+        ));
+    }
+    if let Some(transforms) = object.get("transforms")
+        && !transforms.as_array().is_some_and(|items| {
+            items.len() <= 8
+                && items
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64))
+        })
+    {
+        return Err(ApiError::invalid_request(
+            "transforms must be an array of up to 8 transform names",
+        ));
+    }
+    if let Some(route) = object.get("route")
+        && !route
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 64)
+    {
+        return Err(ApiError::invalid_request(
+            "route must be a non-empty string",
+        ));
+    }
     if object.contains_key("reasoning") && object.contains_key("reasoning_effort") {
         return Err(ApiError::invalid_request(
             "Specify either reasoning or reasoning_effort, not both",
@@ -143,12 +256,14 @@ pub(super) fn validate_priced_request(
             let valid_max_tokens = options.get("max_tokens").is_none_or(|value| {
                 value
                     .as_i64()
-                    .is_some_and(|budget| budget > 0 && budget < total_output)
+                    .is_some_and(|budget| budget >= 0 && budget < total_output)
             });
             let no_effort_and_budget_conflict =
                 !(options.contains_key("effort") && options.contains_key("max_tokens"));
             let no_disabled_conflict = options.get("enabled") != Some(&Value::Bool(false))
-                || (!options.contains_key("max_tokens")
+                || (options
+                    .get("max_tokens")
+                    .is_none_or(|value| value.as_i64() == Some(0))
                     && options
                         .get("effort")
                         .is_none_or(|value| value.as_str() == Some("none")));
@@ -163,11 +278,66 @@ pub(super) fn validate_priced_request(
         });
         if !valid {
             return Err(ApiError::invalid_request(
-                "Priced reasoning accepts enabled, effort (none/minimal/low/medium/high/xhigh), or a positive max_tokens budget below the total output limit, with an optional boolean exclude",
+                "Priced reasoning accepts enabled, effort (none/minimal/low/medium/high/xhigh), or a non-negative max_tokens budget below the total output limit, with an optional boolean exclude",
             ));
         }
     }
+    normalize_reasoning_zero_budget(object);
     Ok(())
+}
+
+/// Normalize OpenRouter/OpenAI drop-in Chat fields before upstream dispatch:
+/// - `reasoning: { max_tokens: 0 }` -> `{ enabled: false }` (preserving `exclude`)
+/// - Strip OpenRouter routing hints (`provider`, `route`, and non-OpenRouter `transforms`)
+///   so Niu preserves its own routing control while unmodified OpenRouter clients get 200 OK
+/// - Strip benign reasoning-disable hints (`enabled: false`, `effort: "none"`,
+///   `reasoning_effort: "none"`, `include_reasoning: false`) when a route explicitly
+///   declares non-empty `supported_parameters` without reasoning support.
+pub(super) fn normalize_openai_compatible_chat_request(
+    body: &mut Value,
+    model: &crate::config::ModelConfig,
+) {
+    let Some(object) = body.as_object_mut() else {
+        return;
+    };
+    normalize_reasoning_zero_budget(object);
+    object.remove("provider");
+    object.remove("route");
+    if model.provider != "openrouter" {
+        object.remove("transforms");
+    }
+    let explicitly_non_reasoning = !model.catalog.supported_parameters.is_empty()
+        && !model.catalog.supported_parameters.iter().any(|p| {
+            p.eq_ignore_ascii_case("reasoning") || p.eq_ignore_ascii_case("include_reasoning")
+        });
+    if explicitly_non_reasoning {
+        let reasoning_is_disable = object
+            .get("reasoning")
+            .and_then(Value::as_object)
+            .is_some_and(|opts| {
+                opts.get("enabled") == Some(&Value::Bool(false))
+                    || opts.get("effort").and_then(Value::as_str) == Some("none")
+                    || opts.get("max_tokens").and_then(Value::as_i64) == Some(0)
+            });
+        if reasoning_is_disable {
+            object.remove("reasoning");
+        }
+        if object.get("reasoning_effort").and_then(Value::as_str) == Some("none") {
+            object.remove("reasoning_effort");
+        }
+        if object.get("include_reasoning") == Some(&Value::Bool(false)) {
+            object.remove("include_reasoning");
+        }
+    }
+}
+
+fn normalize_reasoning_zero_budget(object: &mut serde_json::Map<String, Value>) {
+    if let Some(opts) = object.get_mut("reasoning").and_then(Value::as_object_mut)
+        && opts.get("max_tokens").and_then(Value::as_i64) == Some(0)
+    {
+        opts.remove("max_tokens");
+        opts.insert("enabled".into(), Value::Bool(false));
+    }
 }
 
 fn is_valid_reasoning_effort(value: &Value) -> bool {
@@ -422,10 +592,14 @@ mod tests {
             json!({"reasoning_effort": "low"}),
             json!({"reasoning_effort": "high"}),
             json!({"reasoning": {"enabled": false}}),
+            json!({"reasoning": {"max_tokens": 0}}),
+            json!({"reasoning": {"max_tokens": 0, "exclude": true}}),
+            json!({"reasoning": {"enabled": false, "max_tokens": 0}}),
             json!({"reasoning": {"enabled": true, "exclude": true}}),
             json!({"reasoning": {"effort": "none"}}),
             json!({"reasoning": {"effort": "medium", "exclude": true}}),
             json!({"reasoning": {"max_tokens": 64, "exclude": false}}),
+            json!({"include_reasoning": false, "provider": {"allow_fallbacks": true}, "transforms": ["middle-out"], "route": "fallback", "metadata": {"app": "decken"}}),
         ] {
             let mut body = base(valid.clone());
             assert!(
@@ -434,18 +608,27 @@ mod tests {
             );
         }
 
+        // max_tokens: 0 normalizes cleanly to enabled: false while preserving exclude.
+        let mut zero_budget = base(json!({"reasoning": {"max_tokens": 0, "exclude": true}}));
+        validate_priced_request(&mut zero_budget, &price).unwrap();
+        assert_eq!(
+            zero_budget["reasoning"],
+            json!({"enabled": false, "exclude": true})
+        );
+
         for invalid in [
             json!({"reasoning_effort": "extreme"}),
             json!({"reasoning_effort": true}),
             json!({"reasoning": {}}),
             json!({"reasoning": {"exclude": true}}),
-            json!({"reasoning": {"max_tokens": 0}}),
+            json!({"reasoning": {"max_tokens": -1}}),
             json!({"reasoning": {"max_tokens": 128}}),
             json!({"reasoning": {"enabled": false, "max_tokens": 32}}),
             json!({"reasoning": {"enabled": false, "effort": "low"}}),
             json!({"reasoning": {"effort": "low", "max_tokens": 32}}),
             json!({"reasoning": {"enabled": false}, "reasoning_effort": "none"}),
             json!({"reasoning": {"unknown": true}}),
+            json!({"include_reasoning": "no"}),
         ] {
             let mut body = base(invalid.clone());
             assert!(

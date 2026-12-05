@@ -37296,10 +37296,12 @@ Content type: `application/json`.
         "effort": {
           "type": "string",
           "enum": [
+            "none",
             "minimal",
             "low",
             "medium",
-            "high"
+            "high",
+            "xhigh"
           ]
         },
         "summary": {
@@ -37309,8 +37311,29 @@ Content type: `application/json`.
             "concise",
             "detailed"
           ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclude": {
+          "type": "boolean"
         }
       }
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
     },
     "truncation": {
       "type": "string",
@@ -48370,21 +48393,58 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "maximum": 2
     },
     "reasoning": {
-      "type": "object",
-      "description": "Priced Chat supports explicit reasoning budgets on OpenRouter routes. max_tokens must be a positive integer strictly below the total output limit; it is a subset of that limit. exclude controls whether upstream reasoning text is requested in the response. Other reasoning options on priced routes are rejected. Model support remains upstream-specific.",
-      "required": [
-        "max_tokens"
+      "type": [
+        "object",
+        "null"
       ],
+      "description": "Priced Chat supports explicit reasoning controls on OpenAI-compatible and OpenRouter routes: enabled (boolean), effort (none/minimal/low/medium/high/xhigh), or non-negative max_tokens strictly below the total output limit (max_tokens: 0 normalizes to enabled: false), with optional boolean exclude. Benign disable hints are stripped automatically on routes that declare no reasoning support. Model support remains upstream-specific.",
       "additionalProperties": false,
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
         "max_tokens": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "exclude": {
           "type": "boolean"
         }
       }
+    },
+    "reasoning_effort": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        null
+      ],
+      "description": "OpenAI-compatible top-level reasoning effort shortcut. Mutually exclusive with reasoning."
+    },
+    "include_reasoning": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
     },
     "max_tokens": {
       "type": [

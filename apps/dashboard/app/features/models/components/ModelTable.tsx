@@ -175,6 +175,8 @@ function readinessIssues(model: Model): string[] {
 
 function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => string): string {
   const issues = readinessIssues(model);
+  if (issues.includes('credential_cooling_down')) return uiT("Credential cooling down", "凭证冷却中");
+  if (issues.includes('zero_price_on_paid_route')) return uiT("Selling price is $0 on paid route", "付费路由售价为 0");
   const missingProcurement = issues.includes('procurement_pricing_missing');
   const missingSelling = issues.includes('selling_price_missing');
   if (missingProcurement && missingSelling) return uiT("Purchase rate & selling price missing");
@@ -185,6 +187,16 @@ function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => stri
 
 function readinessDetailText(model: Model, isPlatformAdmin: boolean, uiT: (en: string, zh?: string) => string): string {
   const issues = readinessIssues(model);
+  if (issues.includes('credential_cooling_down')) {
+    return isPlatformAdmin
+      ? uiT("All upstream API keys for this model are currently in cooldown after repeated refusals. Inspect or clear cooldown in Providers.", "该模型的所有上游 API 密钥在连续拒答后正处于冷却期。请在供应商页面排查或手动解除冷却。")
+      : uiT("This model is temporarily unavailable while its upstream provider recovers. Try again shortly.", "该模型上游供应商正在恢复中，请稍后重试。");
+  }
+  if (issues.includes('zero_price_on_paid_route')) {
+    return isPlatformAdmin
+      ? uiT("This model has a $0 customer selling price on a paid Provider route and is blocked from dispatch. Update its selling price in Pricing.", "该付费模型当前客户售价为 0，已被系统拦截放行。请前往定价页更新售价。")
+      : uiT("This model's pricing is currently under review. Contact your platform administrator.", "该模型定价正在审核配置中，请联系平台管理员。");
+  }
   const missingProcurement = issues.includes('procurement_pricing_missing');
   const missingSelling = issues.includes('selling_price_missing');
   if (missingProcurement && missingSelling) {
@@ -648,10 +660,21 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
       </dl>
       {tieredPrice && selected.billing_source !== 'own_api_key' && <ContextTariff price={tieredPrice} />}
       {isUncallable(selected) ? (
-        isPlatformAdmin ? <div className="model-route-cta">
-          {readinessIssues(selected).includes('procurement_pricing_missing') && <Button asChild variant={readinessIssues(selected).includes('selling_price_missing') ? 'outline' : 'default'}><Link to="/admin/providers">{uiT("Complete Provider rate")}</Link></Button>}
-          {(readinessIssues(selected).includes('selling_price_missing') || !readinessIssues(selected).includes('procurement_pricing_missing')) && <Button asChild><Link to={pricingSetupHref(selected)}>{uiT("Publish selling price")}</Link></Button>}
-        </div> : null
+        isPlatformAdmin ? (() => {
+          const issues = readinessIssues(selected);
+          const coolingDown = issues.includes('credential_cooling_down');
+          const missingProcurement = issues.includes('procurement_pricing_missing');
+          const zeroPrice = issues.includes('zero_price_on_paid_route');
+          const needsSellingPrice =
+            issues.includes('selling_price_missing') ||
+            zeroPrice ||
+            (!missingProcurement && !coolingDown);
+          return <div className="model-route-cta">
+            {coolingDown && <Button asChild variant={needsSellingPrice ? 'outline' : 'default'}><Link to="/admin/providers">{uiT("Inspect Provider cooldown", "查看供应商冷却状态")}</Link></Button>}
+            {missingProcurement && !coolingDown && <Button asChild variant={needsSellingPrice ? 'outline' : 'default'}><Link to="/admin/providers">{uiT("Complete Provider rate")}</Link></Button>}
+            {needsSellingPrice && <Button asChild><Link to={pricingSetupHref(selected)}>{zeroPrice ? uiT("Update selling price", "更新售价") : uiT("Publish selling price")}</Link></Button>}
+          </div>;
+        })() : null
       ) : <>
         {canTryUnverifiedChat(selected) ? <p className="text-sm text-muted-foreground">{uiT("Support unverified")}</p>
           : !hasGenerationOutput(selected) && <p className="text-sm text-muted-foreground">{uiT("This model is not configured for a supported generation preview.")}</p>}

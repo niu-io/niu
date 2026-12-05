@@ -1037,11 +1037,60 @@ SELECT jsonb_build_object(
         if !exists {
             return Err(StoreError::Conflict);
         }
-        let rows: Vec<(String, Value)> = sqlx::query_as("SELECT t.model_alias,jsonb_build_object('revision',r.id,'discount_baseline_revision',r.discount_baseline_revision,'currency',r.currency,'unit','nanounits_per_million_tokens','prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,'minimum_charge_nanos',r.minimum_charge_nanos::text,'request_fee_nanos',r.request_fee_nanos::text,'pricing_source','workspace') FROM customer_tariffs t JOIN customer_tariff_revisions r ON r.id=t.current_revision WHERE t.organization_id=$1 AND t.project_id=$2 AND NOT EXISTS(SELECT 1 FROM retail_text_enrollments enrollment WHERE enrollment.organization_id=t.organization_id AND enrollment.project_id=t.project_id AND enrollment.model_alias=t.model_alias AND enrollment.price_id IS NOT NULL) ORDER BY t.model_alias")
-            .bind(scope.organization_id).bind(scope.project_id).fetch_all(&mut **tx).await?;
+        let rows: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT t.model_alias,jsonb_build_object('revision',r.id,'discount_baseline_revision',r.discount_baseline_revision,'currency',r.currency,'unit','nanounits_per_million_tokens','prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,'minimum_charge_nanos',r.minimum_charge_nanos::text,'request_fee_nanos',r.request_fee_nanos::text,'pricing_source','workspace') \
+             FROM customer_tariffs t \
+             JOIN customer_tariff_revisions r ON r.id=t.current_revision \
+             WHERE t.organization_id=$1 AND t.project_id=$2 \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+               ) \
+               AND NOT EXISTS( \
+                 SELECT 1 FROM retail_text_enrollments enrollment \
+                 JOIN platform_retail_price_heads eh ON eh.id = enrollment.price_id \
+                 WHERE enrollment.organization_id=t.organization_id \
+                   AND enrollment.project_id=t.project_id \
+                   AND enrollment.model_alias=t.model_alias \
+                   AND enrollment.price_id IS NOT NULL \
+                   AND ( \
+                     NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                     OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = eh.currency) \
+                   ) \
+               ) \
+             ORDER BY t.model_alias",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_all(&mut **tx)
+        .await?;
         let mut prices: std::collections::BTreeMap<String, Value> = rows.into_iter().collect();
-        let enrollments:Vec<(String,Uuid)>=sqlx::query_as("SELECT model_alias,price_id FROM retail_text_enrollments WHERE organization_id=$1 AND project_id=$2 AND price_id IS NOT NULL UNION ALL SELECT h.model_alias,h.id AS price_id FROM platform_retail_price_heads h JOIN platform_currency c ON c.singleton AND c.currency=h.currency WHERE h.rate_kind='text' AND h.current_revision IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retail_text_enrollments e WHERE e.organization_id=$1 AND e.project_id=$2 AND e.model_alias=h.model_alias) ORDER BY price_id")
-            .bind(scope.organization_id).bind(scope.project_id).fetch_all(&mut **tx).await?;
+        let enrollments: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT e.model_alias, e.price_id \
+             FROM retail_text_enrollments e \
+             JOIN platform_retail_price_heads h ON h.id = e.price_id \
+             WHERE e.organization_id=$1 AND e.project_id=$2 AND e.price_id IS NOT NULL \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency) \
+               ) \
+             UNION ALL \
+             SELECT h.model_alias, h.id AS price_id \
+             FROM platform_retail_price_heads h \
+             JOIN platform_currency c ON c.singleton AND c.currency=h.currency \
+             WHERE h.rate_kind='text' AND h.current_revision IS NOT NULL \
+               AND NOT EXISTS( \
+                 SELECT 1 FROM retail_text_enrollments e \
+                 LEFT JOIN platform_retail_price_heads eh ON eh.id = e.price_id \
+                 WHERE e.organization_id=$1 AND e.project_id=$2 AND e.model_alias=h.model_alias \
+                   AND (e.price_id IS NULL OR eh.currency = c.currency) \
+               ) \
+             ORDER BY price_id",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_all(&mut **tx)
+        .await?;
         if !enrollments.is_empty() {
             let head_ids: Vec<Uuid> = enrollments.iter().map(|(_, head)| *head).collect();
             let selected_by_head =
@@ -1381,14 +1430,27 @@ SELECT jsonb_build_object(
         if !Self::bind_platform_retail_text_for_alias_in_tx(tx, scope, attempt, alias, tariff_alias)
             .await?
         {
-            sqlx::query("INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) SELECT a.id,COALESCE(pinned.revision_id,t.current_revision) FROM attempts a JOIN customer_tariffs t ON t.organization_id=a.organization_id AND t.project_id=a.project_id AND t.model_alias=$5 LEFT JOIN customer_operation_tariffs pinned ON pinned.operation_id=a.operation_id WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' AND COALESCE(pinned.revision_id,t.current_revision) IS NOT NULL")
-                .bind(attempt)
-                .bind(scope.organization_id)
-                .bind(scope.project_id)
-                .bind(alias)
-                .bind(tariff_alias)
-                .execute(&mut **tx)
-                .await?;
+            sqlx::query(
+                "INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) \
+                 SELECT a.id, COALESCE(pinned.revision_id, t.current_revision) \
+                 FROM attempts a \
+                 JOIN customer_tariffs t ON t.organization_id=a.organization_id AND t.project_id=a.project_id AND t.model_alias=$5 \
+                 LEFT JOIN customer_operation_tariffs pinned ON pinned.operation_id=a.operation_id \
+                 JOIN customer_tariff_revisions r ON r.id = COALESCE(pinned.revision_id, t.current_revision) \
+                 WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' \
+                   AND ( \
+                     pinned.revision_id IS NOT NULL \
+                     OR NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                     OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+                   )",
+            )
+            .bind(attempt)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(alias)
+            .bind(tariff_alias)
+            .execute(&mut **tx)
+            .await?;
         }
         sqlx::query("INSERT INTO customer_attempt_balance_accounts(attempt_id,organization_id,project_id,account_id,currency) SELECT a.id,a.organization_id,a.project_id,c.id,c.currency FROM attempts a JOIN customer_attempt_tariffs b ON b.attempt_id=a.id JOIN customer_tariff_revisions r ON r.id=b.revision_id JOIN customer_balance_accounts c ON c.organization_id=a.organization_id AND c.currency=r.currency WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.execution='not_sent' ON CONFLICT(attempt_id) DO NOTHING")
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;

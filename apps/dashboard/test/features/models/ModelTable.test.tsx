@@ -457,3 +457,48 @@ it('intercepts model trial when workspace has zero active API keys and offers 1-
   await user.click(within(dialog).getByRole('button', { name: 'Auto-create key & try' }));
   expect(await screen.findByTestId('landed-gen')).toBeTruthy();
 });
+
+it('surfaces credential_cooling_down and zero_price_on_paid_route readiness states with targeted admin links', () => {
+  mockedContext.session = {
+    kind: 'installation',
+    permissions: { read: true, write: true, manage_operators: true, platform_admin: true },
+  };
+  const coolingModel = {
+    id: 'qiniu/cooling-model',
+    provider: 'qiniu',
+    public_catalog: true,
+    callable: false,
+    readiness_issues: ['credential_cooling_down'],
+    catalog: { name: 'Cooling Model', output_modalities: ['text'] },
+  };
+  const zeroModel = {
+    id: 'qiniu/zero-paid-model',
+    provider: 'qiniu',
+    public_catalog: true,
+    callable: false,
+    readiness_issues: ['zero_price_on_paid_route'],
+    catalog: { name: 'Zero Paid Model', output_modalities: ['text'] },
+  };
+
+  const first = render(
+    <MemoryRouter initialEntries={['/models/qiniu/cooling-model']}>
+      <Routes>
+        <Route path="/models/*" element={<SidebarProvider><ModelTable models={[coolingModel, zeroModel]} /></SidebarProvider>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('status').textContent).toContain('Credential cooling down');
+  expect(screen.getByRole('link', { name: 'Inspect Provider cooldown' }).getAttribute('href')).toBe('/admin/providers');
+  expect(screen.queryByRole('link', { name: 'Publish selling price' })).toBeNull();
+  first.unmount();
+
+  render(
+    <MemoryRouter initialEntries={['/models/qiniu/zero-paid-model']}>
+      <Routes>
+        <Route path="/models/*" element={<SidebarProvider><ModelTable models={[coolingModel, zeroModel]} /></SidebarProvider>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('status').textContent).toContain('Selling price is $0 on paid route');
+  expect(screen.getByRole('link', { name: 'Update selling price' }).getAttribute('href')).toBe('/admin/pricing?model=qiniu%2Fzero-paid-model&publish=text');
+});
