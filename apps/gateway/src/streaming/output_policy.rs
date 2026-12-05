@@ -198,9 +198,6 @@ impl ObservedCustomerOutput {
             Ok(())
         })
     }
-    pub(super) fn suppress_chat_terminal(&mut self) {
-        self.customer.suppress_chat_terminal();
-    }
     pub(super) fn finish_observation(&mut self) {
         if let Some(mut observation) = self.observation.take() {
             observation.finish();

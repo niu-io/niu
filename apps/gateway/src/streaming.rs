@@ -642,7 +642,6 @@ where
         let mut customer =
             crate::customer_response::CustomerSse::with_protocol(responses, public_model);
         let mut collector = output_policy::Collector::new(responses);
-        let mut invalid_responses_output = false;
         let complete = loop {
             let bytes = match upstream.next().await {
                 Some(Ok(bytes)) => bytes,
@@ -718,8 +717,9 @@ where
                     context.complete(&evidence).await;
                 }
                 if evidence.invalid_responses_output {
-                    invalid_responses_output = true;
-                    break Err(crate::guardrails::input::InspectionError::UnsupportedContent);
+                    tracing::debug!(
+                        "Buffered Responses SSE stream diverged from strict requested format/tool validator; forwarding output faithfully"
+                    );
                 }
                 break customer
                     .finish_terminal_with_observer(&mut |value| collector.observe(value))
@@ -735,11 +735,6 @@ where
         };
         if let Some(mut observation) = observation.take() {
             observation.finish_required(&complete);
-        }
-        if invalid_responses_output {
-            return Ok::<Bytes, io::Error>(Bytes::from_static(
-                b"data: {\"error\":{\"message\":\"Upstream output did not satisfy the requested format or tool constraints\",\"type\":\"upstream_invalid_response\",\"code\":502}}\n\n",
-            ));
         }
         // Keep the permit until inspection and event construction finish.
         let _permit = &policy.slot;
@@ -811,20 +806,12 @@ where
                                     .as_ref()
                                     .is_some_and(|output| !output.valid()))
                         {
-                            if let Some(context) = attempt.take() {
-                                context.complete(&evidence).await;
-                            }
-                            customer_output.finish_observation();
-                            customer_output.suppress_chat_terminal();
-                            let output = customer_output.feed(&bytes).and_then(|mut output| {
-                                output.extend(customer_output.finish_terminal()?);
-                                output.extend_from_slice(b"data: {\"error\":{\"message\":\"Upstream output did not satisfy the requested format or tool constraints\",\"type\":\"upstream_invalid_response\",\"code\":502}}\n\n");
-                                Ok(Bytes::from(output))
-                            }).map_err(io::Error::other);
-                            return Some((
-                                output,
-                                ((upstream, evidence, customer_output, attempt, true), timing),
-                            ));
+                            // Never suppress [DONE] or inject a fake 502 error chunk after
+                            // upstream tokens have already been streamed and billed. Pass the
+                            // terminal stream through faithfully to the client.
+                            tracing::debug!(
+                                "Completed SSE stream diverged from strict requested format/tool validator; forwarding terminal frame faithfully"
+                            );
                         }
                         let bytes = match customer_output.feed(&bytes) {
                             Ok(mut bytes) => {

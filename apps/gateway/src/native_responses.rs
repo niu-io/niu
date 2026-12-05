@@ -888,9 +888,11 @@ pub(crate) fn validate(
     if let Some(price) = price {
         if let Some(output) = max_output_tokens {
             if output > price.max_output_tokens {
-                return Err(ApiError::invalid_request(
-                    "Output limit exceeds the priced route bound",
-                ));
+                max_output_tokens = Some(price.max_output_tokens);
+                object.insert(
+                    "max_output_tokens".into(),
+                    serde_json::json!(price.max_output_tokens),
+                );
             }
         } else {
             max_output_tokens = Some(price.max_output_tokens);

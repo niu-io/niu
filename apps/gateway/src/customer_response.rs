@@ -134,7 +134,6 @@ fn sanitize_usage_bounded(value: &mut Value, depth: usize) -> bool {
 
 #[derive(Default)]
 pub struct CustomerSse {
-    suppress_chat_terminal: bool,
     responses: bool,
     public_model: Option<String>,
     pending: Vec<u8>,
@@ -149,10 +148,6 @@ impl CustomerSse {
             public_model,
             ..Default::default()
         }
-    }
-    /// Preserve final sanitized usage but withhold a successful Chat terminator.
-    pub fn suppress_chat_terminal(&mut self) {
-        self.suppress_chat_terminal = true;
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         self.feed_with_observer(bytes, &mut |_| Ok(()))
@@ -214,9 +209,7 @@ impl CustomerSse {
                 },
             };
             if data == "[DONE]" {
-                if !self.suppress_chat_terminal {
-                    output.extend_from_slice(frame);
-                }
+                output.extend_from_slice(frame);
                 self.done = true;
                 self.pending.clear();
                 return Ok(output);
@@ -252,12 +245,6 @@ impl CustomerSse {
                     self.pending.drain(..consumed);
                 }
                 return Err(err);
-            }
-            if terminal_response && self.suppress_chat_terminal {
-                self.done = true;
-                self.pending.clear();
-                self.pending.shrink_to_fit();
-                return Ok(output);
             }
             if changed {
                 // Preserve event fields, comments and identifiers; replace only data.

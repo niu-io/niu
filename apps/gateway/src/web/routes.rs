@@ -1226,16 +1226,19 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     .route("/v1/video/jobs/{id}", get(super::inference::video::status))
     .route(
         "/v1beta/models/{*model_action}",
-        post(generate_content).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        post(generate_content).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
     )
     .route(
         "/v1/messages",
-        post(messages).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        post(messages).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
     )
-    .route("/v1/chat/completions", axum::routing::post(chat))
+    .route(
+        "/v1/chat/completions",
+        axum::routing::post(chat).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
+    )
     .route(
         "/v1/responses",
-        axum::routing::post(responses).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        axum::routing::post(responses).layer(DefaultBodyLimit::max(20 * 1024 * 1024)),
     )
     .route("/v1/embeddings", axum::routing::post(embeddings))
     .route("/v1/images/generations", axum::routing::post(images))
@@ -1984,6 +1987,20 @@ async fn enterprise_ready(
 ///                         "type": "string",
 ///                         "const": "niu"
 ///                       },
+///                       "callable": {
+///                         "type": "boolean"
+///                       },
+///                       "context_length": {
+///                         "type": [
+///                           "integer",
+///                           "null"
+///                         ],
+///                         "minimum": 1
+///                       },
+///                       "max_output_tokens": {
+///                         "type": "integer",
+///                         "minimum": 1
+///                       },
 ///                       "customer_pricing": {
 ///                         "anyOf": [
 ///                           {
@@ -2296,6 +2313,8 @@ async fn public_models(
                 "object": "model",
                 "owned_by": "niu",
                 "callable": true,
+                "context_length": route.catalog.context_length,
+                "max_output_tokens": crate::vendors::effective_max_output_tokens(route),
                 "capabilities": chat_tool_capabilities(model, route),
                 "customer_pricing": customer_pricing,
                 "customer_unit_pricing": customer_unit_pricing

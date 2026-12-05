@@ -9,41 +9,30 @@ pub(super) fn validate_priced_request(
     let object = body
         .as_object_mut()
         .ok_or_else(|| ApiError::invalid_request("Expected a JSON object"))?;
-    // Function calls and their text results use the same token accounting as
-    // text completion. Niu does not execute tools or enable hosted tool charges.
-    const ALLOWED: &[&str] = &[
-        "model",
-        "store",
-        "messages",
-        "stream",
-        "stream_options",
-        "temperature",
-        "top_p",
-        "stop",
-        "max_tokens",
-        "max_completion_tokens",
-        "n",
-        "seed",
-        "presence_penalty",
-        "frequency_penalty",
-        "user",
-        "response_format",
-        "tools",
-        "tool_choice",
-        "parallel_tool_calls",
-        "reasoning",
-        "reasoning_effort",
-        "include_reasoning",
-        "top_k",
-        "min_p",
-        "repetition_penalty",
-        "metadata",
-        "provider",
-        "transforms",
-        "route",
-        "modalities",
-        "image_config",
+    // Reject only genuinely unsupported billed/server features explicitly, naming the offending field.
+    const UNSUPPORTED_PRICED_FIELDS: &[(&str, &str)] = &[
+        (
+            "audio",
+            "Unsupported field 'audio': audio output is not supported on priced Chat routes",
+        ),
+        (
+            "web_search_options",
+            "Unsupported field 'web_search_options': hosted web search is not supported on priced Chat routes",
+        ),
+        (
+            "functions",
+            "Unsupported field 'functions': use the standard 'tools' array with type 'function' instead",
+        ),
+        (
+            "function_call",
+            "Unsupported field 'function_call': use 'tool_choice' instead",
+        ),
     ];
+    for (field, message) in UNSUPPORTED_PRICED_FIELDS {
+        if object.get(*field).is_some_and(|v| !v.is_null()) {
+            return Err(ApiError::invalid_request(message));
+        }
+    }
     const NULLABLE_OPTIONAL: &[&str] = &[
         "stream_options",
         "temperature",
@@ -72,83 +61,108 @@ pub(super) fn validate_priced_request(
         "route",
         "modalities",
         "image_config",
+        "prompt_cache_key",
+        "service_tier",
+        "logprobs",
+        "top_logprobs",
+        "logit_bias",
+        "usage",
+        "chat_template_kwargs",
     ];
     for key in NULLABLE_OPTIONAL {
         if object.get(*key).is_some_and(Value::is_null) {
             object.remove(*key);
         }
     }
-    if object.keys().any(|k| !ALLOWED.contains(&k.as_str()))
-        || object.get("n").is_some_and(|v| v.as_u64() != Some(1))
-        || object
-            .get("parallel_tool_calls")
-            .is_some_and(|value| !value.is_boolean())
-        || object
-            .get("messages")
-            .and_then(Value::as_array)
-            .is_none_or(|messages| messages.is_empty() || !messages.iter().all(priced_message))
+    if object.get("n").is_some_and(|v| v.as_u64() != Some(1)) {
+        return Err(ApiError::invalid_request(
+            "Invalid field 'n': priced Chat routes currently support n = 1",
+        ));
+    }
+    if object
+        .get("parallel_tool_calls")
+        .is_some_and(|value| !value.is_boolean())
     {
         return Err(ApiError::invalid_request(
-            "This priced route supports one text or function-tool completion with text and supported user image content",
+            "Invalid field 'parallel_tool_calls': expected a boolean",
         ));
     }
-    // Match the existing priced input-size admission policy. Include serialized
-    // roles and message framing, not just content characters. This is a byte
-    // guard, not a provider tokenizer or a guarantee against reported overruns.
-    let mut input_bytes = 0usize;
-    for field in [
-        "messages",
-        "response_format",
-        "tools",
-        "tool_choice",
-        "parallel_tool_calls",
-    ] {
-        if let Some(value) = object.get(field) {
-            let length = crate::inference_schema::json_serialized_len(value)
-                .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
-            input_bytes = input_bytes.checked_add(length).ok_or_else(|| {
-                ApiError::invalid_request("Chat input exceeds the priced route bound")
-            })?;
+    let Some(messages) = object.get("messages").and_then(Value::as_array) else {
+        return Err(ApiError::invalid_request(
+            "Invalid field 'messages': expected a non-empty array of message objects",
+        ));
+    };
+    if messages.is_empty() {
+        return Err(ApiError::invalid_request(
+            "Invalid field 'messages': must contain at least one message",
+        ));
+    }
+    for (idx, message) in messages.iter().enumerate() {
+        if !priced_message(message) {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("<missing>");
+            return Err(ApiError::invalid_request_owned(format!(
+                "Invalid message at messages[{idx}] (role={role}): unsupported message shape or content part on priced Chat route"
+            )));
         }
     }
-    if price.max_input_tokens <= 0 || input_bytes as u128 > price.max_input_tokens as u128 {
-        return Err(ApiError::invalid_request(
-            "Chat input exceeds the priced route's serialized UTF-8 byte bound",
-        ));
+    // Separate transport size limits from token-budget admission: never compare
+    // raw base64 image UTF-8 bytes 1:1 against max_input_tokens.
+    let estimated_tokens = estimate_chat_input_tokens(object)?;
+    if price.max_input_tokens <= 0 || estimated_tokens > price.max_input_tokens as u128 {
+        return Err(ApiError::invalid_request_owned(format!(
+            "Estimated Chat input ({estimated_tokens} tokens) exceeds the route's max_input_tokens limit ({})",
+            price.max_input_tokens
+        )));
     }
     if object.contains_key("max_tokens") && object.contains_key("max_completion_tokens") {
         return Err(ApiError::invalid_request(
-            "Specify only one output token limit",
+            "Specify only one of 'max_tokens' or 'max_completion_tokens'",
         ));
     }
     if object.get("stream") == Some(&Value::Bool(true)) {
-        if object.get("stream_options").is_some_and(|value| {
-            value.as_object().is_none_or(|options| {
-                options.keys().any(|key| key != "include_usage")
-                    || options
-                        .get("include_usage")
-                        .is_some_and(|include| include != &Value::Bool(true))
-            })
-        }) {
-            return Err(ApiError::invalid_request(
-                "Unsupported stream options on this priced route",
-            ));
-        }
-        // Financial settlement requires final usage even when the caller did not
-        // request it. Absence in the response still remains unknown.
-        object.insert("stream_options".into(), json!({"include_usage": true}));
-    }
-    let output = object
-        .get("max_completion_tokens")
-        .or_else(|| object.get("max_tokens"));
-    if let Some(value) = output {
-        if value
-            .as_i64()
-            .is_none_or(|v| v <= 0 || v > price.max_output_tokens)
+        if object
+            .get("stream_options")
+            .is_some_and(|value| !value.is_object())
         {
             return Err(ApiError::invalid_request(
-                "Output limit exceeds the priced route bound",
+                "Invalid field 'stream_options': expected a JSON object",
             ));
+        }
+        // Financial settlement requires final usage even when the caller omitted
+        // stream_options or passed include_usage: false. Override internally instead
+        // of failing standard SDK callers with HTTP 400.
+        match object
+            .get_mut("stream_options")
+            .and_then(Value::as_object_mut)
+        {
+            Some(opts) => {
+                opts.insert("include_usage".into(), Value::Bool(true));
+            }
+            None => {
+                object.insert("stream_options".into(), json!({"include_usage": true}));
+            }
+        }
+    }
+    let output_field = if object.contains_key("max_completion_tokens") {
+        Some("max_completion_tokens")
+    } else if object.contains_key("max_tokens") {
+        Some("max_tokens")
+    } else {
+        None
+    };
+    if let Some(field) = output_field {
+        let Some(requested) = object.get(field).and_then(Value::as_i64).filter(|&v| v > 0) else {
+            return Err(ApiError::invalid_request_owned(format!(
+                "Invalid field '{field}': must be a positive integer"
+            )));
+        };
+        if requested > price.max_output_tokens {
+            // Clamp to the route's effective max_output_tokens instead of rejecting
+            // standard OpenAI/OpenRouter/Pi SDK defaults (e.g. 16384/32768) with 400.
+            object.insert(field.into(), json!(price.max_output_tokens));
         }
     } else {
         object.insert(
@@ -190,14 +204,15 @@ pub(super) fn validate_priced_request(
     }
     if let Some(metadata) = object.get("metadata")
         && !metadata.as_object().is_some_and(|map| {
-            map.len() <= 16
-                && map
-                    .iter()
-                    .all(|(k, v)| k.len() <= 64 && v.as_str().is_some_and(|s| s.len() <= 512))
+            map.len() <= 32
+                && map.iter().all(|(k, v)| {
+                    k.len() <= 128
+                        && crate::inference_schema::json_serialized_len_within(v, 1024).is_ok()
+                })
         })
     {
         return Err(ApiError::invalid_request(
-            "metadata must be a JSON object with at most 16 string key-value pairs",
+            "Invalid field 'metadata': expected a bounded JSON object",
         ));
     }
     if let Some(provider) = object.get("provider")
@@ -455,32 +470,96 @@ fn priced_message(message: &Value) -> bool {
     message_shape(message, true)
 }
 
+fn estimate_chat_input_tokens(object: &serde_json::Map<String, Value>) -> Result<u128, ApiError> {
+    const TOKENS_PER_IMAGE_PART: u128 = 1_024;
+    let mut text_bytes: u128 = 0;
+    let mut image_count: u128 = 0;
+
+    if let Some(messages) = object.get("messages").and_then(Value::as_array) {
+        for message in messages {
+            if let Some(content) = message.get("content").and_then(Value::as_array) {
+                for part in content {
+                    if part.get("type").and_then(Value::as_str) == Some("image_url") {
+                        image_count = image_count.saturating_add(1);
+                    } else {
+                        let len = crate::inference_schema::json_serialized_len(part)
+                            .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
+                        text_bytes = text_bytes.saturating_add(len as u128);
+                    }
+                }
+                if let Some(msg_obj) = message.as_object() {
+                    for (k, v) in msg_obj {
+                        if k != "content" {
+                            let len =
+                                crate::inference_schema::json_serialized_len(v).map_err(|_| {
+                                    ApiError::invalid_request("Invalid priced Chat input")
+                                })?;
+                            text_bytes = text_bytes.saturating_add(len as u128);
+                        }
+                    }
+                }
+            } else {
+                let len = crate::inference_schema::json_serialized_len(message)
+                    .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
+                text_bytes = text_bytes.saturating_add(len as u128);
+            }
+        }
+    }
+    for field in [
+        "response_format",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+    ] {
+        if let Some(value) = object.get(field) {
+            let len = crate::inference_schema::json_serialized_len(value)
+                .map_err(|_| ApiError::invalid_request("Invalid priced Chat input"))?;
+            text_bytes = text_bytes.saturating_add(len as u128);
+        }
+    }
+    let text_tokens = text_bytes.div_ceil(2);
+    Ok(text_tokens.saturating_add(image_count.saturating_mul(TOKENS_PER_IMAGE_PART)))
+}
+
 fn message_shape(message: &Value, allow_images: bool) -> bool {
     let Some(message) = message.as_object() else {
         return false;
     };
     let role = message.get("role").and_then(Value::as_str);
-    let fields: &[&str] = match role {
-        Some("system" | "developer" | "user") => &["role", "content"],
-        Some("assistant") => &["role", "content", "tool_calls", "reasoning_content"],
-        Some("tool") => &["role", "content", "tool_call_id"],
-        _ => return false,
-    };
-    if message.keys().any(|key| !fields.contains(&key.as_str())) {
+    if !matches!(
+        role,
+        Some("system" | "developer" | "user" | "assistant" | "tool")
+    ) {
+        return false;
+    }
+    if message.get("audio").is_some_and(|v| !v.is_null()) {
         return false;
     }
     if role == Some("tool") && !nonempty_string(message.get("tool_call_id")) {
         return false;
     }
     if message
+        .get("name")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return false;
+    }
+    if message
         .get("reasoning_content")
-        .is_some_and(|value| !value.is_string())
+        .is_some_and(|value| !value.is_null() && (role != Some("assistant") || !value.is_string()))
+    {
+        return false;
+    }
+    if message
+        .get("refusal")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
     {
         return false;
     }
     let has_calls = match message.get("tool_calls") {
         None | Some(Value::Null) => false,
-        Some(Value::Array(calls)) if !calls.is_empty() && calls.len() <= 128 => {
+        Some(Value::Array(calls)) if calls.is_empty() => false,
+        Some(Value::Array(calls)) if calls.len() <= 128 => {
             if !calls.iter().all(function_call) {
                 return false;
             }
@@ -488,9 +567,16 @@ fn message_shape(message: &Value, allow_images: bool) -> bool {
         }
         _ => return false,
     };
-    message.get("content").is_some_and(|content| {
-        text_content(content) || (allow_images && role == Some("user") && image_content(content))
-    }) || (has_calls && message.get("content").is_none_or(Value::is_null))
+    let image_role_allowed = allow_images && matches!(role, Some("user" | "tool"));
+    let has_valid_content = message.get("content").is_some_and(|content| {
+        (content.is_null() && role == Some("assistant"))
+            || text_content(content)
+            || (image_role_allowed && image_content(content))
+    });
+    has_valid_content
+        || (role == Some("assistant")
+            && (has_calls || message.get("refusal").is_some_and(Value::is_string))
+            && message.get("content").is_none_or(Value::is_null))
 }
 
 /// The same bounded text shape is used for price and key-token admission.
@@ -604,22 +690,13 @@ fn function_call(call: &Value) -> bool {
     let Some(function) = call.get("function").and_then(Value::as_object) else {
         return false;
     };
-    call.keys()
-        .all(|key| ["id", "type", "index", "function"].contains(&key.as_str()))
-        && call.get("type").and_then(Value::as_str) == Some("function")
+    call.get("type").and_then(Value::as_str) == Some("function")
         && call
             .get("index")
-            .is_none_or(|index| index.as_u64().is_some())
+            .is_none_or(|index| index.is_null() || index.as_u64().is_some())
         && nonempty_string(call.get("id"))
-        && function
-            .keys()
-            .all(|key| ["name", "arguments"].contains(&key.as_str()))
         && nonempty_string(function.get("name"))
-        && function
-            .get("arguments")
-            .and_then(Value::as_str)
-            .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
-            .is_some_and(|arguments| arguments.is_object())
+        && function.get("arguments").is_some_and(Value::is_string)
 }
 
 #[cfg(test)]

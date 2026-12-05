@@ -2225,3 +2225,558 @@ async fn image_generation_chat_bridge_direct_openai_and_discovery_suite(pool: Pg
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{direct_denied}");
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn wave_c_dropin_limits_allowlists_referee_and_sanitized_errors_suite(pool: PgPool) {
+    let seen_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_clone = seen_bodies.clone();
+
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let log = seen_clone.clone();
+            async move {
+                log.lock().unwrap().push(body.clone());
+                let prompt = body
+                    .pointer("/messages/0/content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if prompt == "trigger_dim_error" {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": {
+                                "message": "Image dimensions must be at least 28x28 pixels",
+                                "type": "invalid_request_error"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                if prompt == "trigger_secret_error" {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": {
+                                "message": "Invalid api_key sk-secret12345678 at https://internal.provider/v1"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                if prompt == "trigger_429" {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(axum::http::header::RETRY_AFTER, "17")],
+                        Json(json!({
+                            "error": {
+                                "message": "Model concurrency limit reached, retry shortly",
+                                "code": "rate_limit_exceeded"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                if prompt == "trigger_fenced_json" {
+                    return Json(json!({
+                        "id": "chatcmpl-fenced",
+                        "object": "chat.completion",
+                        "created": 1700000000,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "```json\n{\"ok\":true}\n```" },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 35 }
+                    }))
+                    .into_response();
+                }
+                if prompt == "trigger_qwen_tool_stop" {
+                    return Json(json!({
+                        "id": "chatcmpl-qwen-tool",
+                        "object": "chat.completion",
+                        "created": 1700000000,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_q1",
+                                    "type": "function",
+                                    "function": { "name": "mcp.server.render", "arguments": "{\"slide\":1}" }
+                                }]
+                            },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 12, "completion_tokens": 18, "total_tokens": 30 }
+                    }))
+                    .into_response();
+                }
+                Json(json!({
+                    "id": "chatcmpl-wavec-ok",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "OK" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14 }
+                }))
+                .into_response()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "wave-c-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency, unlimited_credit) \
+         VALUES($1, $2, 'USD', true) \
+         ON CONFLICT (organization_id, currency) DO UPDATE SET unlimited_credit = true",
+    )
+    .bind(Uuid::new_v4())
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (_, _, supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Wave C Provider" })),
+    )
+    .await;
+    let provider_id = supplier["data"]["id"].as_str().unwrap().to_owned();
+    let (_, _, conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Wave C Key",
+            "adapter": "openai",
+            "api_base": api_base,
+            "api_key": "sk-wavec-upstream",
+            "enabled": true,
+            "supplier_id": provider_id
+        })),
+    )
+    .await;
+    let conn_id = conn["data"]["id"].as_str().unwrap().to_owned();
+    let conn_uuid = Uuid::parse_str(&conn_id).unwrap();
+
+    let (status, _, model_res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+        Some(ADMIN),
+        Some(json!({
+            "alias": "wavec/vision-128k",
+            "upstream_model": "vision-128k",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "catalog": {
+                    "context_length": 128000,
+                    "max_completion_tokens": 32768,
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"]
+                }
+            }
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{model_res}"
+    );
+    let (status, _, offer) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{provider_id}/offers"),
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "wavec/vision-128k",
+            "currency": "USD",
+            "prompt_rate": "500",
+            "completion_rate": "1000",
+            "activate": true
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{offer}"
+    );
+    let (status, _, retail) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        Some(ADMIN),
+        Some(json!({
+            "model_alias": "wavec/vision-128k",
+            "currency": "USD",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "1000",
+                "completion_rate": "2000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "request_fee_nanos": "0",
+                "minimum_charge_nanos": "0",
+                "context_tiers": []
+            },
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "Wave C USD retail price"
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "{retail}"
+    );
+
+    // 1. niu-e8z1.12: GET /v1/models exposes context_length & max_output_tokens (32768, not hardcoded 4096).
+    let (status, _, models) = json_call(
+        &app,
+        Method::GET,
+        "/v1/models",
+        Some(&workspace_key.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let model_entry = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"].as_str() == Some("wavec/vision-128k"))
+        .unwrap();
+    assert_eq!(model_entry["context_length"], 128000);
+    assert_eq!(model_entry["max_output_tokens"], 32768);
+
+    // Caller sending max_tokens=65536 is clamped cleanly to 32768 instead of opaque HTTP 400.
+    seen_bodies.lock().unwrap().clear();
+    let (status, _, clamped_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "messages": [{ "role": "user", "content": "clamp test" }],
+            "max_tokens": 65536
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{clamped_res}");
+    {
+        let seen = seen_bodies.lock().unwrap();
+        assert_eq!(seen.last().unwrap()["max_tokens"], 32768);
+    }
+
+    // 2. niu-e8z1.6 + niu-e8z1.7: >1.2 MiB base64 PNG image on a 128K-context priced route succeeds
+    //    without HTTP 413 from payload capture AND without HTTP 400 comparing base64 bytes 1:1 to max_input_tokens!
+    use base64::Engine;
+    let big_png_b64 = base64::engine::general_purpose::STANDARD.encode(vec![0x89u8; 950_000]);
+    assert!(big_png_b64.len() > 1_200_000);
+    let (status, _, big_vision_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Analyze this slide" },
+                    { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{big_png_b64}") } }
+                ]
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "1.2MB vision payload must not 413 or 400: {big_vision_res}"
+    );
+
+    // 3. niu-e8z1.8: OpenAI/OpenRouter/Pi SDK fields, empty tools, dotted tool names,
+    //    tool images, assistant refusal/annotations/reasoning_details, malformed historical tool args.
+    let small_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let (status, _, sdk_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "prompt_cache_key": "decken-session-1",
+            "service_tier": "auto",
+            "usage": { "include": true },
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "mcp.server.render",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }],
+            "messages": [
+                { "role": "user", "name": "alice", "content": "Render slide 1" },
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "refusal": null,
+                    "annotations": [],
+                    "reasoning_content": null,
+                    "reasoning_details": [{ "type": "reasoning.text", "text": "plan" }],
+                    "tool_calls": [{
+                        "id": "call_broken_1",
+                        "type": "function",
+                        "function": { "name": "mcp.server.render", "arguments": "{broken-json" }
+                    }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_broken_1",
+                    "name": "mcp.server.render",
+                    "content": [
+                        { "type": "text", "text": "Rendered screenshot:" },
+                        { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{small_png_b64}") } }
+                    ]
+                }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "Pi/OpenAI multi-turn tool+image shape must succeed: {sdk_res}"
+    );
+
+    // Empty tools: [] must be accepted cleanly
+    let (status, _, empty_tools_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "tools": [],
+            "messages": [{ "role": "user", "content": "empty tools check" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{empty_tools_res}");
+
+    // Unsupported billed feature ('audio') returns 400 naming the exact offending field
+    let (status, _, audio_err) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "audio": { "voice": "alloy", "format": "mp3" },
+            "messages": [{ "role": "user", "content": "speak" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{audio_err}");
+    assert!(
+        audio_err["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("audio"),
+        "400 must name offending field 'audio': {audio_err}"
+    );
+
+    // 4. niu-e8z1.9: Never 502-confiscate billed completions (markdown-fenced JSON or Qwen tool_calls+stop).
+    let (status, headers, fenced_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "response_format": { "type": "json_object" },
+            "messages": [{ "role": "user", "content": "trigger_fenced_json" }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "must not 502-destroy fenced JSON: {fenced_res}"
+    );
+    assert_eq!(
+        headers
+            .get("x-niu-output-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("format_mismatch")
+    );
+    assert!(
+        fenced_res["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("{\"ok\":true}")
+    );
+
+    let (status, _, qwen_tool_res) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "tools": [{
+                "type": "function",
+                "function": { "name": "mcp.server.render", "parameters": { "type": "object" } }
+            }],
+            "messages": [{ "role": "user", "content": "trigger_qwen_tool_stop" }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "must not 502-destroy tool_calls with finish_reason=stop: {qwen_tool_res}"
+    );
+    assert_eq!(
+        qwen_tool_res["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "mcp.server.render"
+    );
+
+    // 5. niu-e8z1.17 + niu-e8z1.14: Preserve sanitized upstream 4xx/429 messages & Retry-After,
+    //    while scrubbing secrets/URLs and emitting Retry-After on 503 credential cooldown.
+    let (status, _, dim_err) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "messages": [{ "role": "user", "content": "trigger_dim_error" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{dim_err}");
+    assert_eq!(
+        dim_err["error"]["message"],
+        "Image dimensions must be at least 28x28 pixels"
+    );
+
+    let (status, _, secret_err) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "messages": [{ "role": "user", "content": "trigger_secret_error" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{secret_err}");
+    assert!(!secret_err.to_string().contains("sk-secret"));
+    assert!(!secret_err.to_string().contains("https://"));
+
+    let (status, rl_headers, rl_err) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "messages": [{ "role": "user", "content": "trigger_429" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{rl_err}");
+    assert_eq!(
+        rl_headers
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("17")
+    );
+    assert_eq!(rl_err["error"]["retry_after_seconds"], 17);
+
+    // Active cooldown returns 503 WITH Retry-After header and retry_after_seconds
+    sqlx::query(
+        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until) VALUES($1, now() + interval '2 minutes') \
+         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until",
+    )
+    .bind(conn_uuid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, cd_headers, cd_err) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "wavec/vision-128k",
+            "messages": [{ "role": "user", "content": "cooldown check" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{cd_err}");
+    assert!(
+        cd_headers.get(axum::http::header::RETRY_AFTER).is_some(),
+        "503 credential cooldown must emit Retry-After header"
+    );
+    assert!(
+        cd_err["error"]["retry_after_seconds"].as_u64().is_some(),
+        "503 credential cooldown must include retry_after_seconds in JSON: {cd_err}"
+    );
+}
