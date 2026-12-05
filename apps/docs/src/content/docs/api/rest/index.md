@@ -48,6 +48,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 
 ## Video and media APIs
 
+- [`POST /v1/images/generations` — Generate images with an OpenAI-compatible or OpenRouter image model](/docs/api/rest/createimagegeneration/)
 - [`GET /v1/media/assets` — List saved workspace Provider assets](/docs/api/rest/list_assetsproviderasset/)
 - [`POST /v1/media/assets` — Create a Provider asset from a URL](/docs/api/rest/create_assetproviderasset/)
 - [`DELETE /v1/media/assets/{id}` — Delete a Provider asset](/docs/api/rest/delete_assetproviderasset/)

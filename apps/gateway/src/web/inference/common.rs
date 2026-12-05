@@ -691,21 +691,39 @@ fn request_token_bound(body: &Value, protocol: &crate::guardrails::input::Protoc
                 .as_i64()?
         }
         Protocol::Chat => {
-            if body.get("n").is_some_and(|n| n.as_u64() != Some(1))
-                || ["functions", "function_call", "modalities", "audio"]
+            let unsupported_modalities = body
+                .get("modalities")
+                .filter(|value| !value.is_null())
+                .is_some_and(|value| {
+                    value.as_array().is_none_or(|items| {
+                        items.is_empty()
+                            || !items
+                                .iter()
+                                .all(|item| matches!(item.as_str(), Some("text" | "image")))
+                    })
+                });
+            if body
+                .get("n")
+                .is_some_and(|n| !n.is_null() && n.as_u64() != Some(1))
+                || ["functions", "function_call", "audio"]
                     .iter()
-                    .any(|field| body.get(*field).is_some())
+                    .any(|field| body.get(*field).is_some_and(|v| !v.is_null()))
+                || unsupported_modalities
                 || body
                     .get("messages")?
                     .as_array()?
                     .iter()
                     .any(|message| !super::priced_chat::text_message(message))
-                || (body.get("max_tokens").is_some() && body.get("max_completion_tokens").is_some())
+                || (body.get("max_tokens").is_some_and(|v| !v.is_null())
+                    && body
+                        .get("max_completion_tokens")
+                        .is_some_and(|v| !v.is_null()))
             {
                 return None;
             }
             body.get("max_completion_tokens")
-                .or_else(|| body.get("max_tokens"))?
+                .filter(|v| !v.is_null())
+                .or_else(|| body.get("max_tokens").filter(|v| !v.is_null()))?
                 .as_i64()?
         }
         Protocol::Responses => {

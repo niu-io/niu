@@ -8437,7 +8437,7 @@ async fn generation_catalog_uses_current_video_routes_not_stale_modalities(pool:
             .unwrap();
         assert_eq!(
             row["generation_capabilities"],
-            json!({"chat":chat,"video":video}),
+            json!({"chat":chat,"image":false,"video":video}),
             "{row}"
         );
         assert!(row.get("upstream_model").is_none());
@@ -8456,7 +8456,7 @@ async fn generation_catalog_uses_current_video_routes_not_stale_modalities(pool:
         .unwrap();
     assert_eq!(
         row["generation_capabilities"],
-        json!({"chat":false,"video":false})
+        json!({"chat":false,"image":false,"video":false})
     );
 }
 

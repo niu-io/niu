@@ -107,6 +107,9 @@ Content type: `application/json`.
                           "null"
                         ]
                       },
+                      "image": {
+                        "type": "boolean"
+                      },
                       "video": {
                         "type": "boolean"
                       }
@@ -431,6 +434,9 @@ Content type: `application/json`.
                           "boolean",
                           "null"
                         ]
+                      },
+                      "image": {
+                        "type": "boolean"
                       },
                       "video": {
                         "type": "boolean"

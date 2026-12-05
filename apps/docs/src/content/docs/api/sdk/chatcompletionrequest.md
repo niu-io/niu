@@ -15,10 +15,21 @@ export type ChatCompletionRequest = {
     tool_choice?: ChatToolChoice;
     parallel_tool_calls?: boolean;
     response_format?: ChatResponseFormat;
-    /** Priced OpenRouter Chat: positive reasoning subset below the total output limit. */
+    /** OpenRouter/OpenAI-compatible reasoning configuration. */
     reasoning?: {
-        max_tokens: number;
+        enabled?: boolean;
+        effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+        max_tokens?: number;
         exclude?: boolean;
+    };
+    reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+    include_reasoning?: boolean;
+    /** Requested output modalities (include 'image' on image-capable routes). */
+    modalities?: Array<'text' | 'image'>;
+    /** Optional OpenRouter-compatible image output sizing configuration. */
+    image_config?: {
+        aspect_ratio?: string;
+        image_size?: string;
     };
     stream?: false;
     [key: string]: unknown;

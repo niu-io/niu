@@ -1,0 +1,1075 @@
+//! OpenAI-compatible image generation endpoint (`POST /v1/images/generations`).
+//!
+//! Supports both:
+//! - Chat-image models (such as OpenRouter Gemini Image, GPT-5 Image, Flux, Seedream)
+//!   by bridging onto upstream `/chat/completions` with `modalities: ["image", "text"]`
+//!   and translating returned `choices[0].message.images` into canonical OpenAI Images output.
+//! - Dedicated OpenAI-compatible `/images/generations` routes on non-OpenRouter Providers.
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use crate::{error::ApiError, state::AppState};
+use axum::{
+    Json,
+    extract::State,
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+
+use super::{
+    chat::model_supports_image_output_for_alias,
+    common::*,
+    priced_chat::{validate_aspect_ratio, validate_image_size},
+};
+
+/// ```openapi
+/// {
+///   "path": "/v1/images/generations",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "createImageGeneration",
+///     "summary": "Generate images with an OpenAI-compatible or OpenRouter image model",
+///     "description": "Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       },
+///       {
+///         "niuApiKeyAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "x-niu-log-payloads",
+///         "in": "header",
+///         "required": false,
+///         "description": "Request and sanitized customer response content is retained until 24 hours after the original request creation time by default. Send false (case-insensitive) to disable capture for this request; true or an omitted header retains content. Invalid values or repeated headers are rejected before inference.",
+///         "schema": {
+///           "type": "string",
+///           "enum": [
+///             "true",
+///             "false"
+///           ],
+///           "default": "true"
+///         }
+///       },
+///       {
+///         "name": "X-Niu-Task-ID",
+///         "in": "header",
+///         "required": false,
+///         "description": "Optional opaque task correlation key. Requests with the same value can be grouped in workspace activity. Niu stores the value as metadata and does not forward it to the provider.",
+///         "schema": {
+///           "type": "string",
+///           "minLength": 1,
+///           "maxLength": 200,
+///           "pattern": "^[!-~]{1,200}$"
+///         }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "$ref": "#/components/schemas/ImageGenerationRequest"
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Generated image payload(s) sanitized of upstream commercial metadata, with public model alias and optional reported usage.",
+///         "headers": {
+///           "x-niu-attempt-id": {
+///             "description": "Niu attempt UUID, available once an attempt has been dispatched.",
+///             "schema": {
+///               "type": "string",
+///               "format": "uuid"
+///             }
+///           },
+///           "x-niu-operation-id": {
+///             "description": "Niu operation UUID grouping the request execution.",
+///             "schema": {
+///               "type": "string",
+///               "format": "uuid"
+///             }
+///           }
+///         },
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ImageGenerationResponse"
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid request body, unsupported field, or out-of-range parameter."
+///       },
+///       "401": {
+///         "description": "Missing or invalid gateway credentials."
+///       },
+///       "402": {
+///         "description": "Insufficient balance or configured spending limit exceeded."
+///       },
+///       "403": {
+///         "description": "Source IP, credential scope, or enforced Guardrails policy denies the request."
+///       },
+///       "404": {
+///         "description": "Model alias does not exist or is unavailable to this key."
+///       },
+///       "409": {
+///         "description": "Admission conflict before dispatch."
+///       },
+///       "413": {
+///         "description": "Request body exceeds 1 MiB."
+///       },
+///       "422": {
+///         "description": "Invalid JSON or unsupported token admission/pricing requirements."
+///       },
+///       "429": {
+///         "description": "API key request, concurrency, or token rate limit exceeded."
+///       },
+///       "501": {
+///         "description": "The selected model route does not declare image generation capability or uses an unsupported protocol."
+///       },
+///       "502": {
+///         "description": "Provider request failed or returned an invalid image payload."
+///       },
+///       "503": {
+///         "description": "Durable storage or configured route unavailable."
+///       }
+///     },
+///     "x-niu-status": "Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.",
+///     "x-niu-implementation": "implemented"
+///   },
+///   "schemas": {
+///     "ImageGenerationRequest": {
+///       "type": "object",
+///       "additionalProperties": false,
+///       "required": [
+///         "model",
+///         "prompt"
+///       ],
+///       "properties": {
+///         "model": {
+///           "type": "string",
+///           "minLength": 1
+///         },
+///         "prompt": {
+///           "type": "string",
+///           "minLength": 1,
+///           "maxLength": 32000
+///         },
+///         "n": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ],
+///           "minimum": 1,
+///           "maximum": 4
+///         },
+///         "size": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions (for example '1024x1024' or '1536x1024')."
+///         },
+///         "aspect_ratio": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "description": "Optional positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+///         },
+///         "quality": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "enum": [
+///             "low",
+///             "medium",
+///             "high",
+///             "auto",
+///             "standard",
+///             "hd",
+///             null
+///           ]
+///         },
+///         "style": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "enum": [
+///             "vivid",
+///             "natural",
+///             null
+///           ]
+///         },
+///         "response_format": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "enum": [
+///             "b64_json",
+///             "url",
+///             null
+///           ]
+///         },
+///         "output_format": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "enum": [
+///             "png",
+///             "jpeg",
+///             "webp",
+///             null
+///           ]
+///         },
+///         "background": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "enum": [
+///             "transparent",
+///             "opaque",
+///             "auto",
+///             null
+///           ]
+///         },
+///         "user": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "maxLength": 512
+///         },
+///         "store": {
+///           "type": [
+///             "boolean",
+///             "null"
+///           ],
+///           "const": false
+///         }
+///       }
+///     },
+///     "ImageGenerationResponse": {
+///       "type": "object",
+///       "required": [
+///         "created",
+///         "data"
+///       ],
+///       "properties": {
+///         "created": {
+///           "type": "integer"
+///         },
+///         "model": {
+///           "type": "string"
+///         },
+///         "data": {
+///           "type": "array",
+///           "items": {
+///             "type": "object",
+///             "properties": {
+///               "b64_json": {
+///                 "type": "string"
+///               },
+///               "url": {
+///                 "type": "string"
+///               },
+///               "revised_prompt": {
+///                 "type": "string"
+///               }
+///             },
+///             "additionalProperties": true
+///           }
+///         },
+///         "usage": {
+///           "type": "object",
+///           "properties": {
+///             "input_tokens": {
+///               "type": "integer",
+///               "minimum": 0
+///             },
+///             "output_tokens": {
+///               "type": "integer",
+///               "minimum": 0
+///             },
+///             "total_tokens": {
+///               "type": "integer",
+///               "minimum": 0
+///             }
+///           },
+///           "additionalProperties": true
+///         }
+///       },
+///       "additionalProperties": true
+///     }
+///   }
+/// }
+/// ```
+pub(in crate::web) async fn images(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let _in_flight = state.track_inference();
+    let principal = state.authorize_invocation_headers(&headers, "chat").await?;
+    let validated = validate_image_generation_request(&mut body)?;
+    let mut public_model = validated.model.clone();
+    if !public_model.starts_with("pool/") && !principal.allows_model(&public_model) {
+        return Err(ApiError::not_found());
+    }
+    let requirements = crate::config::ModelRequirements {
+        project_id: Some(principal.scope().project_id),
+        ..Default::default()
+    };
+    let mut synthetic_chat = json!({
+        "model": public_model,
+        "messages": [{ "role": "user", "content": validated.prompt }],
+        "max_completion_tokens": 4096
+    });
+    let selection = crate::web::workspace_pools::select_for_request(
+        &state,
+        &principal,
+        &mut public_model,
+        &mut synthetic_chat,
+        crate::guardrails::input::Protocol::Chat,
+        &requirements,
+        &headers,
+    )
+    .await?;
+
+    let result = async {
+        let resolved = crate::vendors::resolve_scoped_model(
+            &state,
+            principal.scope().organization_id,
+            &public_model,
+            crate::guardrails::input::Protocol::Chat,
+            Some(&requirements),
+        )
+        .await?;
+        let model = &resolved.model;
+
+        // Inspect prompt through Niu's shared Guardrails input pipeline; propagate any redaction.
+        let inspected_snapshot = inspect_request_input(
+            &state,
+            &principal,
+            &public_model,
+            model,
+            crate::guardrails::input::Protocol::Chat,
+            &mut synthetic_chat,
+        )
+        .await?;
+        let effective_prompt = synthetic_chat
+            .pointer("/messages/0/content")
+            .and_then(Value::as_str)
+            .unwrap_or(&validated.prompt)
+            .to_owned();
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("prompt".to_owned(), Value::String(effective_prompt.clone()));
+            obj.insert("model".to_owned(), Value::String(public_model.clone()));
+        }
+
+        if !model.protocol().is_openai_compatible()
+            || !model_supports_image_output_for_alias(&public_model, model)
+        {
+            return Err(ApiError::unsupported_message(
+                "Image generation is not enabled for this model. Choose a model with image output capability.",
+            ));
+        }
+        if let Some(price) = &model.pricing {
+            if validated.n != 1 {
+                return Err(ApiError::invalid_request(
+                    "Priced image generation routes currently support n = 1",
+                ));
+            }
+            if price.max_input_tokens <= 0
+                || effective_prompt.len() as u128 > price.max_input_tokens as u128
+            {
+                return Err(ApiError::invalid_request(
+                    "Prompt exceeds the priced route's serialized UTF-8 byte bound",
+                ));
+            }
+            if let Some(obj) = synthetic_chat.as_object_mut() {
+                obj.insert(
+                    "max_completion_tokens".to_owned(),
+                    json!(price.max_output_tokens.max(1)),
+                );
+            }
+        }
+
+        let use_chat_bridge = uses_chat_image_bridge(model);
+        let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
+        let endpoint = if use_chat_bridge {
+            format!("{}/chat/completions", base.trim_end_matches('/'))
+        } else {
+            format!("{}/images/generations", base.trim_end_matches('/'))
+        };
+        let timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
+        let client = crate::upstream::configured_client_for_endpoint(&state, &endpoint, timeout)
+            .await
+            .map_err(ApiError::from_endpoint)?;
+        let task_id = request_task_id(&headers)?;
+        state.requests.fetch_add(1, Ordering::Relaxed);
+
+        let completion_bound = model
+            .pricing
+            .as_ref()
+            .map(|price| price.max_output_tokens.max(1));
+        let dispatch = begin_attempt(
+            &state,
+            &principal,
+            AttemptRequest {
+                headers: &headers,
+                route_generation: resolved.route_generation,
+                managed_route: resolved.managed_route.as_ref(),
+                personal_route: resolved.personal_route.as_ref(),
+                public_model: &public_model,
+                model,
+                completion_bound,
+                task_id: task_id.as_deref(),
+                snapshot: inspected_snapshot,
+                request_body: &synthetic_chat,
+                protocol: crate::guardrails::input::Protocol::Chat,
+            },
+        )
+        .await?;
+
+        let execution = ImageExecution {
+            public_model: &public_model,
+            model,
+            api_key: resolved.api_key,
+            body,
+            effective_prompt,
+            size: validated.size,
+            aspect_ratio: validated.aspect_ratio,
+            endpoint,
+            timeout,
+            client,
+            scope: dispatch.scope,
+            attempt: dispatch.attempt,
+            managed: resolved.managed_route.is_some(),
+        };
+        let result = if use_chat_bridge {
+            execute_chat_image_bridge(&state, execution).await
+        } else {
+            execute_direct_images(&state, execution).await
+        };
+        Ok(finalize_response(&state, dispatch, result).await)
+    }
+    .await;
+
+    if let Some(selection) = selection {
+        crate::web::workspace_pools::finish_selection(&state, selection, result).await
+    } else {
+        result
+    }
+}
+
+fn uses_chat_image_bridge(model: &crate::config::ModelConfig) -> bool {
+    if model.provider.eq_ignore_ascii_case("openrouter") {
+        return true;
+    }
+    let has_text = model
+        .catalog
+        .output_modalities
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case("text"));
+    let has_image = model
+        .catalog
+        .output_modalities
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case("image"));
+    has_text && has_image
+}
+
+pub(in crate::web) struct ValidatedImageRequest {
+    pub model: String,
+    pub prompt: String,
+    pub n: u64,
+    pub size: Option<String>,
+    pub aspect_ratio: Option<String>,
+}
+
+pub(in crate::web) fn validate_image_generation_request(
+    body: &mut Value,
+) -> Result<ValidatedImageRequest, ApiError> {
+    let object = body
+        .as_object_mut()
+        .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
+    if object
+        .get("store")
+        .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+    {
+        return Err(ApiError::invalid_request(
+            "store must be false; stored image generations are not supported",
+        ));
+    }
+    const ALLOWED: &[&str] = &[
+        "model",
+        "prompt",
+        "n",
+        "size",
+        "aspect_ratio",
+        "quality",
+        "style",
+        "response_format",
+        "output_format",
+        "background",
+        "user",
+        "store",
+    ];
+    for key in [
+        "n",
+        "size",
+        "aspect_ratio",
+        "quality",
+        "style",
+        "response_format",
+        "output_format",
+        "background",
+        "user",
+        "store",
+    ] {
+        if object.get(key).is_some_and(Value::is_null) {
+            object.remove(key);
+        }
+    }
+    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err(ApiError::invalid_request(
+            "Unsupported field in image generation request",
+        ));
+    }
+    let model = object
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .ok_or_else(|| ApiError::invalid_request("A model name is required"))?
+        .to_owned();
+    let prompt = object
+        .get("prompt")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 32_000)
+        .ok_or_else(|| {
+            ApiError::invalid_request("prompt must be a non-empty string up to 32000 bytes")
+        })?
+        .to_owned();
+    let n = match object.get("n") {
+        None => 1,
+        Some(value) => value
+            .as_u64()
+            .filter(|count| (1..=4).contains(count))
+            .ok_or_else(|| ApiError::invalid_request("n must be an integer between 1 and 4"))?,
+    };
+    let size = match object.get("size") {
+        None => None,
+        Some(value) => {
+            let text = value
+                .as_str()
+                .filter(|s| validate_image_size(s))
+                .ok_or_else(|| {
+                    ApiError::invalid_request(
+                        "size must be '0.5K', '1K', '2K', '4K', 'auto', or WxH dimensions",
+                    )
+                })?;
+            Some(text.to_owned())
+        }
+    };
+    let aspect_ratio = match object.get("aspect_ratio") {
+        None => None,
+        Some(value) => {
+            let text = value
+                .as_str()
+                .filter(|s| validate_aspect_ratio(s))
+                .ok_or_else(|| {
+                    ApiError::invalid_request(
+                        "aspect_ratio must be a positive W:H ratio such as '16:9' or '1:1'",
+                    )
+                })?;
+            Some(text.to_owned())
+        }
+    };
+    if let Some(quality) = object.get("quality")
+        && !matches!(
+            quality.as_str(),
+            Some("low" | "medium" | "high" | "auto" | "standard" | "hd")
+        )
+    {
+        return Err(ApiError::invalid_request(
+            "quality must be one of low, medium, high, auto, standard, or hd",
+        ));
+    }
+    if let Some(style) = object.get("style")
+        && !matches!(style.as_str(), Some("vivid" | "natural"))
+    {
+        return Err(ApiError::invalid_request("style must be vivid or natural"));
+    }
+    if let Some(fmt) = object.get("response_format")
+        && !matches!(fmt.as_str(), Some("b64_json" | "url"))
+    {
+        return Err(ApiError::invalid_request(
+            "response_format must be b64_json or url",
+        ));
+    }
+    if let Some(fmt) = object.get("output_format")
+        && !matches!(fmt.as_str(), Some("png" | "jpeg" | "webp"))
+    {
+        return Err(ApiError::invalid_request(
+            "output_format must be png, jpeg, or webp",
+        ));
+    }
+    if let Some(bg) = object.get("background")
+        && !matches!(bg.as_str(), Some("transparent" | "opaque" | "auto"))
+    {
+        return Err(ApiError::invalid_request(
+            "background must be transparent, opaque, or auto",
+        ));
+    }
+    if let Some(user) = object.get("user")
+        && !user.as_str().is_some_and(|s| s.len() <= 512)
+    {
+        return Err(ApiError::invalid_request(
+            "user must be a string up to 512 bytes",
+        ));
+    }
+    Ok(ValidatedImageRequest {
+        model,
+        prompt,
+        n,
+        size,
+        aspect_ratio,
+    })
+}
+
+struct ImageExecution<'a> {
+    public_model: &'a str,
+    model: &'a crate::config::ModelConfig,
+    api_key: String,
+    body: Value,
+    effective_prompt: String,
+    size: Option<String>,
+    aspect_ratio: Option<String>,
+    endpoint: String,
+    timeout: Duration,
+    client: reqwest::Client,
+    scope: niu_storage::TenantScope,
+    attempt: uuid::Uuid,
+    managed: bool,
+}
+
+fn size_to_image_config(size: Option<&str>, aspect_ratio: Option<&str>) -> Option<Value> {
+    let mut cfg = serde_json::Map::new();
+    let derived_ratio = match size {
+        Some("1024x1024" | "512x512" | "2048x2048") => Some("1:1"),
+        Some("1536x1024") => Some("3:2"),
+        Some("1024x1536") => Some("2:3"),
+        Some("1792x1024") => Some("16:9"),
+        Some("1024x1792") => Some("9:16"),
+        _ => None,
+    };
+    let derived_size = match size {
+        Some("0.5K" | "1K" | "2K" | "4K") => size,
+        Some("512x512") => Some("0.5K"),
+        Some("1024x1024") => Some("1K"),
+        Some("1536x1024" | "1024x1536" | "1792x1024" | "1024x1792" | "2048x2048") => Some("2K"),
+        _ => None,
+    };
+    if let Some(ratio) = aspect_ratio.or(derived_ratio) {
+        cfg.insert("aspect_ratio".to_owned(), Value::String(ratio.to_owned()));
+    }
+    if let Some(preset) = derived_size {
+        cfg.insert("image_size".to_owned(), Value::String(preset.to_owned()));
+    }
+    (!cfg.is_empty()).then_some(Value::Object(cfg))
+}
+
+fn image_item_from_url(url: &str, revised_prompt: Option<&str>) -> Option<Value> {
+    let mut item = serde_json::Map::new();
+    if let Some(rest) = url.strip_prefix("data:") {
+        let (meta, payload) = rest.split_once(',')?;
+        if !meta.to_ascii_lowercase().contains(";base64") || payload.is_empty() {
+            return None;
+        }
+        item.insert("b64_json".to_owned(), Value::String(payload.to_owned()));
+    } else if url.starts_with("https://") || url.starts_with("http://") {
+        item.insert("url".to_owned(), Value::String(url.to_owned()));
+    } else {
+        return None;
+    }
+    if let Some(text) = revised_prompt.filter(|t| !t.trim().is_empty()) {
+        item.insert(
+            "revised_prompt".to_owned(),
+            Value::String(text.trim().to_owned()),
+        );
+    }
+    Some(Value::Object(item))
+}
+
+fn extract_images_from_chat_response(value: &Value) -> Vec<Value> {
+    let mut items = Vec::new();
+    let Some(choices) = value.get("choices").and_then(Value::as_array) else {
+        return items;
+    };
+    for choice in choices {
+        let Some(message) = choice.get("message") else {
+            continue;
+        };
+        let text_caption = message.get("content").and_then(Value::as_str);
+        if let Some(images) = message.get("images").and_then(Value::as_array) {
+            for entry in images {
+                let url = entry
+                    .pointer("/image_url/url")
+                    .or_else(|| entry.get("url"))
+                    .and_then(Value::as_str);
+                if let Some(url) = url
+                    && let Some(item) = image_item_from_url(url, text_caption)
+                {
+                    items.push(item);
+                } else if let Some(b64) = entry.get("b64_json").and_then(Value::as_str)
+                    && !b64.is_empty()
+                {
+                    let mut map = serde_json::Map::new();
+                    map.insert("b64_json".to_owned(), Value::String(b64.to_owned()));
+                    if let Some(text) = text_caption.filter(|t| !t.trim().is_empty()) {
+                        map.insert(
+                            "revised_prompt".to_owned(),
+                            Value::String(text.trim().to_owned()),
+                        );
+                    }
+                    items.push(Value::Object(map));
+                }
+            }
+        }
+        if let Some(parts) = message.get("content").and_then(Value::as_array) {
+            let joined_text: String = parts
+                .iter()
+                .filter_map(|part| {
+                    (part.get("type").and_then(Value::as_str) == Some("text"))
+                        .then(|| part.get("text").and_then(Value::as_str))
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let caption = (!joined_text.trim().is_empty()).then_some(joined_text.as_str());
+            for part in parts {
+                if let Some(url) = part.pointer("/image_url/url").and_then(Value::as_str)
+                    && let Some(item) = image_item_from_url(url, caption)
+                {
+                    items.push(item);
+                } else if let Some(b64) = part
+                    .pointer("/inline_data/data")
+                    .or_else(|| part.pointer("/inlineData/data"))
+                    .and_then(Value::as_str)
+                    && !b64.is_empty()
+                {
+                    let mut map = serde_json::Map::new();
+                    map.insert("b64_json".to_owned(), Value::String(b64.to_owned()));
+                    if let Some(text) = caption {
+                        map.insert(
+                            "revised_prompt".to_owned(),
+                            Value::String(text.trim().to_owned()),
+                        );
+                    }
+                    items.push(Value::Object(map));
+                }
+            }
+        }
+    }
+    items
+}
+
+fn unix_timestamp_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn reported_images_usage(value: &Value) -> Option<(u64, u64)> {
+    if let Some(usage) = super::chat::reported_chat_usage(value) {
+        return Some(usage);
+    }
+    let usage = value.get("usage")?.as_object()?;
+    let input = usage.get("input_tokens")?.as_u64()?;
+    let output = usage
+        .get("output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if input > i64::MAX as u64 || output > i64::MAX as u64 {
+        return None;
+    }
+    Some((input, output))
+}
+
+async fn execute_chat_image_bridge(
+    state: &AppState,
+    execution: ImageExecution<'_>,
+) -> Result<ProviderResponse, ApiError> {
+    let ImageExecution {
+        public_model,
+        model,
+        api_key,
+        effective_prompt,
+        size,
+        aspect_ratio,
+        endpoint,
+        timeout,
+        client,
+        scope,
+        attempt,
+        managed,
+        ..
+    } = execution;
+    let mut chat_body = json!({
+        "model": model.upstream_model,
+        "messages": [{ "role": "user", "content": effective_prompt }],
+        "modalities": ["image", "text"],
+        "stream": false
+    });
+    if let Some(image_config) = size_to_image_config(size.as_deref(), aspect_ratio.as_deref())
+        && let Some(obj) = chat_body.as_object_mut()
+    {
+        obj.insert("image_config".to_owned(), image_config);
+    }
+
+    let usage_attempt = state.usage.begin();
+    let upstream = client
+        .post(endpoint)
+        .bearer_auth(api_key)
+        .timeout(timeout)
+        .json(&chat_body)
+        .send()
+        .await
+        .map_err(|error| {
+            state.failures.fetch_add(1, Ordering::Relaxed);
+            ApiError::upstream_transport(&error)
+        })?;
+    retain_openrouter_reference(state, scope, attempt, model, managed, upstream.headers()).await;
+    if !upstream.status().is_success() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        return Err(provider_rejection_for_base(upstream, model.endpoint_base()).await);
+    }
+    let mut raw: Value = provider_json(upstream).await.map_err(|_| {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        ApiError::upstream_invalid_response()
+    })?;
+    let provider_model = provider_reported_model(&raw);
+    let usage = reported_images_usage(&raw);
+    let token_categories = usage.and_then(|totals| {
+        niu_storage::RequestTokenCategories::from_openai_usage(&raw["usage"], totals)
+    });
+    if let Some((prompt, completion)) = usage {
+        usage_attempt.report(&json!({
+            "prompt_tokens": prompt,
+            "completion_tokens": completion
+        }));
+    }
+    let images = extract_images_from_chat_response(&raw);
+    if images.is_empty() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        if usage.is_some() {
+            return Ok(ProviderResponse {
+                finish_reasons: niu_storage::RequestChoiceFinish::from_chat_response(&raw),
+                token_categories,
+                response: ApiError::upstream_invalid_response().into_response(),
+                completed: true,
+                usage,
+                provider_model,
+            });
+        }
+        return Err(ApiError::upstream_invalid_response());
+    }
+    crate::customer_response::sanitize(&mut raw);
+    let created = raw
+        .get("created")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(unix_timestamp_now);
+    let mut response_json = json!({
+        "created": created,
+        "model": public_model,
+        "data": images
+    });
+    if let Some((input, output)) = usage {
+        response_json["usage"] = json!({
+            "input_tokens": input,
+            "output_tokens": output,
+            "total_tokens": input.saturating_add(output)
+        });
+    }
+    Ok(ProviderResponse {
+        finish_reasons: None,
+        token_categories,
+        response: buffered_json_response(response_json),
+        completed: true,
+        usage,
+        provider_model,
+    })
+}
+
+async fn execute_direct_images(
+    state: &AppState,
+    execution: ImageExecution<'_>,
+) -> Result<ProviderResponse, ApiError> {
+    let ImageExecution {
+        public_model,
+        model,
+        api_key,
+        mut body,
+        endpoint,
+        timeout,
+        client,
+        ..
+    } = execution;
+    let object = body
+        .as_object_mut()
+        .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
+    object.insert("model".to_owned(), json!(model.upstream_model));
+    strip_server_control_fields(object);
+
+    let usage_attempt = state.usage.begin();
+    let upstream = client
+        .post(endpoint)
+        .bearer_auth(api_key)
+        .timeout(timeout)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| {
+            state.failures.fetch_add(1, Ordering::Relaxed);
+            ApiError::upstream_transport(&error)
+        })?;
+    if !upstream.status().is_success() {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        return Err(provider_rejection_for_base(upstream, model.endpoint_base()).await);
+    }
+    let mut value: Value = provider_json(upstream).await.map_err(|_| {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        ApiError::upstream_invalid_response()
+    })?;
+    let valid_data = value
+        .get("data")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items.iter().all(|item| {
+                    item.get("b64_json")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                        || item
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
+                })
+        });
+    let usage = reported_images_usage(&value);
+    if let Some((prompt, completion)) = usage {
+        usage_attempt.report(&json!({
+            "prompt_tokens": prompt,
+            "completion_tokens": completion
+        }));
+    }
+    if !valid_data {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        if usage.is_some() {
+            return Ok(ProviderResponse {
+                finish_reasons: None,
+                token_categories: None,
+                response: ApiError::upstream_invalid_response().into_response(),
+                completed: true,
+                usage,
+                provider_model: None,
+            });
+        }
+        return Err(ApiError::upstream_invalid_response());
+    }
+    crate::customer_response::sanitize(&mut value);
+    if let Some(obj) = value.as_object_mut() {
+        obj.entry("created")
+            .or_insert_with(|| json!(unix_timestamp_now()));
+        obj.insert("model".to_owned(), json!(public_model));
+    }
+    Ok(ProviderResponse {
+        finish_reasons: None,
+        token_categories: None,
+        response: buffered_json_response(value),
+        completed: true,
+        usage,
+        provider_model: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_image_generation_request_and_strips_nulls() {
+        let mut body = json!({
+            "model": "google/gemini-2.5-flash-image-preview",
+            "prompt": "A minimalist architectural diagram of a glowing bridge",
+            "size": "1536x1024",
+            "aspect_ratio": null,
+            "quality": "high",
+            "response_format": "b64_json",
+            "n": 1,
+            "store": false
+        });
+        let validated = validate_image_generation_request(&mut body).unwrap();
+        assert_eq!(validated.model, "google/gemini-2.5-flash-image-preview");
+        assert_eq!(validated.n, 1);
+        assert_eq!(validated.size.as_deref(), Some("1536x1024"));
+        assert!(body.get("aspect_ratio").is_none());
+
+        for bad in [
+            json!({"model": "", "prompt": "hi"}),
+            json!({"model": "m", "prompt": "   "}),
+            json!({"model": "m", "prompt": "hi", "n": 0}),
+            json!({"model": "m", "prompt": "hi", "n": 5}),
+            json!({"model": "m", "prompt": "hi", "size": "99999x1"}),
+            json!({"model": "m", "prompt": "hi", "aspect_ratio": "0:9"}),
+            json!({"model": "m", "prompt": "hi", "store": true}),
+            json!({"model": "m", "prompt": "hi", "unknown_field": 1}),
+        ] {
+            let mut copy = bad;
+            assert!(
+                validate_image_generation_request(&mut copy).is_err(),
+                "expected invalid request to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn extracts_openrouter_chat_images_and_maps_sizes() {
+        assert_eq!(
+            size_to_image_config(Some("1792x1024"), None),
+            Some(json!({"aspect_ratio": "16:9", "image_size": "2K"}))
+        );
+        let chat_reply = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Generated sunset bridge",
+                    "images": [{
+                        "type": "image_url",
+                        "image_url": { "url": "data:image/png;base64,iVBORw0KGgo=" }
+                    }]
+                }
+            }]
+        });
+        let items = extract_images_from_chat_response(&chat_reply);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["b64_json"], "iVBORw0KGgo=");
+        assert_eq!(items[0]["revised_prompt"], "Generated sunset bridge");
+    }
+}

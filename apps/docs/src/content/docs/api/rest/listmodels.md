@@ -261,13 +261,17 @@ Content type: `application/json`.
             "additionalProperties": false,
             "required": [
               "tool_calls",
-              "streaming_tool_calls"
+              "streaming_tool_calls",
+              "image_generation"
             ],
             "properties": {
               "tool_calls": {
                 "type": "boolean"
               },
               "streaming_tool_calls": {
+                "type": "boolean"
+              },
+              "image_generation": {
                 "type": "boolean"
               }
             }

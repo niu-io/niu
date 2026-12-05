@@ -18750,6 +18750,9 @@
                   "null"
                 ]
               },
+              "image": {
+                "type": "boolean"
+              },
               "video": {
                 "type": "boolean"
               }

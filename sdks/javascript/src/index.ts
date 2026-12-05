@@ -285,8 +285,19 @@ export type ChatCompletionRequest = {
   tool_choice?: ChatToolChoice;
   parallel_tool_calls?: boolean;
   response_format?: ChatResponseFormat;
-  /** Priced OpenRouter Chat: positive reasoning subset below the total output limit. */
-  reasoning?: { max_tokens: number; exclude?: boolean };
+  /** OpenRouter/OpenAI-compatible reasoning configuration. */
+  reasoning?: {
+    enabled?: boolean;
+    effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+    max_tokens?: number;
+    exclude?: boolean;
+  };
+  reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  include_reasoning?: boolean;
+  /** Requested output modalities (include 'image' on image-capable routes). */
+  modalities?: Array<'text' | 'image'>;
+  /** Optional OpenRouter-compatible image output sizing configuration. */
+  image_config?: { aspect_ratio?: string; image_size?: string };
   stream?: false;
   [key: string]: unknown;
 };
@@ -330,6 +341,39 @@ export type EmbeddingResponse = {
     total_tokens?: number;
     completion_tokens?: number;
   };
+};
+
+export type ImageGenerationRequest = {
+  model: string;
+  prompt: string;
+  n?: number;
+  size?: string;
+  aspect_ratio?: string;
+  quality?: 'low' | 'medium' | 'high' | 'auto' | 'standard' | 'hd';
+  style?: 'vivid' | 'natural';
+  response_format?: 'b64_json' | 'url';
+  output_format?: 'png' | 'jpeg' | 'webp';
+  background?: 'transparent' | 'opaque' | 'auto';
+  user?: string;
+  store?: false;
+};
+
+export type ImageGenerationResponse = {
+  created: number;
+  model?: string;
+  data: Array<{
+    b64_json?: string;
+    url?: string;
+    revised_prompt?: string;
+    [key: string]: unknown;
+  }>;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
 };
 
 export type ResponsesTool = {
@@ -1149,6 +1193,7 @@ export class NiuClient {
   readonly video: { generate: (input: NiuVideoGenerationInput, options?: VideoCreateOptions) => Promise<VideoJobState>; models: { list: (options?: RequestOptions) => Promise<VideoModelList> }; estimate: (request: VideoCreateRequest, options?: RequestOptions) => Promise<VideoEstimate>; jobs: { wait: (id: string, options?: VideoWaitOptions) => Promise<VideoJobState>; results: { status: (id: string, options?: RequestOptions) => Promise<VideoResultAvailability>; retrieve: (id: string, kind: 'video' | 'last_frame', options?: RequestOptions) => Promise<Response>; refresh: (id: string, kind: 'video' | 'last_frame', options?: RequestOptions) => Promise<Response>; delete: (id: string, options?: RequestOptions) => Promise<{ deleted: true }> }; list: (query?: VideoJobHistoryQuery, options?: RequestOptions) => Promise<VideoJobHistory>; billing: (id: string, options?: RequestOptions) => Promise<VideoJobBilling>; timings: (id: string, options?: RequestOptions) => Promise<VideoTransportTimings>; observations: (id: string, query?: VideoQueryObservationQuery, options?: RequestOptions) => Promise<VideoQueryObservationPage>; refresh: (id: string, options?: RequestOptions) => Promise<VideoJobState>; create: (request: VideoCreateRequest, options?: VideoCreateOptions) => Promise<VideoJobState>; retrieve: (id: string, options?: RequestOptions) => Promise<VideoJobState> } };
   readonly models: { list: (options?: RequestOptions) => Promise<ModelList> };
   readonly embeddings: { create: (request: EmbeddingRequest, options?: RequestOptions) => Promise<EmbeddingResponse> };
+  readonly images: { generate: (request: ImageGenerationRequest, options?: RequestOptions) => Promise<ImageGenerationResponse> };
   readonly generateContent: (model: string, request: GenerateContentRequest, options?: RequestOptions) => Promise<GenerateContentResponse>;
   readonly streamGenerateContent: (model: string, request: GenerateContentRequest, options?: RequestOptions & { alt?: 'sse' }) => AsyncGenerator<GenerateContentResponse>;
   readonly messages: { create: (request: MessagesRequest, options?: RequestOptions) => Promise<MessagesResponse>; stream: (request: MessagesStreamRequest, options?: RequestOptions) => AsyncGenerator<unknown> };
@@ -1257,6 +1302,9 @@ export class NiuClient {
     this.models = { list: (requestOptions) => this.request('/models', undefined, requestOptions) };
     this.embeddings = {
       create: (request, requestOptions) => this.request('/embeddings', request, requestOptions),
+    };
+    this.images = {
+      generate: (request, requestOptions) => this.request('/images/generations', request, requestOptions),
     };
     this.generateContent = (model, request, options) => {
       assertGeminiModel(model);

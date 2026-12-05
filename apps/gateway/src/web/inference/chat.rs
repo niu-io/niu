@@ -644,6 +644,47 @@ struct CompatibleExecution<'a> {
 ///           ],
 ///           "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
 ///         },
+///         "modalities": {
+///           "type": [
+///             "array",
+///             "null"
+///           ],
+///           "minItems": 1,
+///           "maxItems": 2,
+///           "uniqueItems": true,
+///           "items": {
+///             "type": "string",
+///             "enum": [
+///               "text",
+///               "image"
+///             ]
+///           },
+///           "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+///         },
+///         "image_config": {
+///           "type": [
+///             "object",
+///             "null"
+///           ],
+///           "additionalProperties": false,
+///           "properties": {
+///             "aspect_ratio": {
+///               "type": [
+///                 "string",
+///                 "null"
+///               ],
+///               "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+///             },
+///             "image_size": {
+///               "type": [
+///                 "string",
+///                 "null"
+///               ],
+///               "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+///             }
+///           },
+///           "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
+///         },
 ///         "max_tokens": {
 ///           "type": [
 ///             "integer",
@@ -1331,7 +1372,7 @@ async fn complete_openai_compatible(
     })
 }
 
-fn reported_chat_usage(value: &Value) -> Option<(u64, u64)> {
+pub(super) fn reported_chat_usage(value: &Value) -> Option<(u64, u64)> {
     let prompt = value.pointer("/usage/prompt_tokens")?.as_u64()?;
     let completion = value.pointer("/usage/completion_tokens")?.as_u64()?;
     let total = prompt.checked_add(completion)?;
@@ -1671,12 +1712,42 @@ pub(in crate::web) fn validate_chat_capabilities(
     validate_chat_capabilities_with_requirements(body, model, stream).map(|_| ())
 }
 
+pub(super) fn model_supports_image_output(model: &crate::config::ModelConfig) -> bool {
+    model_supports_image_output_for_alias("", model)
+}
+
+pub(in crate::web) fn model_supports_image_output_for_alias(
+    alias: &str,
+    model: &crate::config::ModelConfig,
+) -> bool {
+    if !model.protocol().is_openai_compatible() {
+        return false;
+    }
+    if !model.catalog.output_modalities.is_empty() {
+        return model
+            .catalog
+            .output_modalities
+            .iter()
+            .any(|mode| mode.eq_ignore_ascii_case("image"));
+    }
+    (!alias.is_empty() && niu_media::has_image_generation_modality_token(alias))
+        || niu_media::has_image_generation_modality_token(&model.upstream_model)
+}
+
 fn validate_chat_capabilities_with_requirements(
     body: &Value,
     model: &crate::config::ModelConfig,
     stream: bool,
 ) -> Result<ChatRouteRequirements, ApiError> {
     let requirements = chat_route_requirements(body, stream)?;
+    if let Some(object) = body.as_object() {
+        super::priced_chat::validate_chat_image_output_options(object)?;
+    }
+    if super::priced_chat::requests_image_output(body) && !model_supports_image_output(model) {
+        return Err(ApiError::unsupported_message(
+            "Image output is not enabled for this model. Choose a model with image output capability.",
+        ));
+    }
     if requirements.model.vision
         && !model
             .catalog
@@ -1715,7 +1786,7 @@ fn chat_route_requirements(body: &Value, stream: bool) -> Result<ChatRouteRequir
         .as_object()
         .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
 
-    let tool_names = if let Some(tools) = object.get("tools") {
+    let tool_names = if let Some(tools) = object.get("tools").filter(|v| !v.is_null()) {
         let Some(tools) = tools
             .as_array()
             .filter(|tools| !tools.is_empty() && tools.len() <= 128)
@@ -1767,7 +1838,7 @@ fn chat_route_requirements(body: &Value, stream: bool) -> Result<ChatRouteRequir
         None
     };
 
-    if let Some(choice) = object.get("tool_choice") {
+    if let Some(choice) = object.get("tool_choice").filter(|v| !v.is_null()) {
         match choice {
             Value::String(choice) if matches!(choice.as_str(), "none" | "auto" | "required") => {
                 if choice != "none" && tool_names.is_none() {

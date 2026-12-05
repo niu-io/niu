@@ -1821,3 +1821,407 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
         }
     }
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn image_generation_chat_bridge_direct_openai_and_discovery_suite(pool: PgPool) {
+    let seen_chat = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_images = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_chat_clone = seen_chat.clone();
+    let seen_images_clone = seen_images.clone();
+
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    let upstream = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let log = seen_chat_clone.clone();
+                async move {
+                    log.lock().unwrap().push(body.clone());
+                    Json(json!({
+                        "id": "chatcmpl-img-1",
+                        "object": "chat.completion",
+                        "created": 1700000100,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "Rendered minimalist lighthouse",
+                                "images": [{
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": format!("data:image/png;base64,{TINY_PNG_B64}")
+                                    }
+                                }]
+                            },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 20,
+                            "completion_tokens": 1290,
+                            "total_tokens": 1310,
+                            "cost": 0.039
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/images/generations",
+            post(move |Json(body): Json<Value>| {
+                let log = seen_images_clone.clone();
+                async move {
+                    log.lock().unwrap().push(body.clone());
+                    Json(json!({
+                        "created": 1700000200,
+                        "data": [{
+                            "b64_json": TINY_PNG_B64,
+                            "revised_prompt": "Direct OpenAI image result"
+                        }],
+                        "usage": {
+                            "input_tokens": 18,
+                            "output_tokens": 1024,
+                            "total_tokens": 1042,
+                            "upstream_inference_cost": 0.04
+                        }
+                    }))
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "image-gen-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO customer_balance_accounts(id, organization_id, currency, unlimited_credit) \
+         VALUES($1, $2, 'USD', true) \
+         ON CONFLICT (organization_id, currency) DO UPDATE SET unlimited_credit = true",
+    )
+    .bind(Uuid::new_v4())
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1. Create Provider + connection with 3 models:
+    //    - img/chat-bridge (output_modalities: ["text", "image"] -> bridges /v1/images/generations to /chat/completions)
+    //    - img/direct-openai (output_modalities: ["image"] -> forwards directly to /images/generations)
+    //    - img/text-only (output_modalities: ["text"] -> must reject image generation with 501)
+    let (_, _, supplier) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        Some(ADMIN),
+        Some(json!({ "name": "Image Studio Provider" })),
+    )
+    .await;
+    let provider_id = supplier["data"]["id"].as_str().unwrap().to_owned();
+    let (_, _, conn) = json_call(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        Some(ADMIN),
+        Some(json!({
+            "name": "Image Studio Key",
+            "adapter": "openai",
+            "api_base": api_base,
+            "api_key": "sk-image-upstream",
+            "enabled": true,
+            "supplier_id": provider_id
+        })),
+    )
+    .await;
+    let conn_id = conn["data"]["id"].as_str().unwrap().to_owned();
+
+    for (alias, upstream_model, outputs) in [
+        (
+            "img/chat-bridge",
+            "gemini-2.5-flash-image-preview",
+            json!(["text", "image"]),
+        ),
+        ("img/direct-openai", "gpt-image-1", json!(["image"])),
+        ("img/text-only", "plain-chat-model", json!(["text"])),
+    ] {
+        let (status, _, res) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+            Some(ADMIN),
+            Some(json!({
+                "alias": alias,
+                "upstream_model": upstream_model,
+                "public_catalog": true,
+                "enabled": true,
+                "capabilities": {
+                    "catalog": {
+                        "input_modalities": ["text"],
+                        "output_modalities": outputs
+                    }
+                }
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{alias}: {status} {res}"
+        );
+
+        let (status, _, offer) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{provider_id}/offers"),
+            Some(ADMIN),
+            Some(json!({
+                "model_alias": alias,
+                "currency": "USD",
+                "prompt_rate": "300",
+                "completion_rate": "30000",
+                "activate": true
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{offer}"
+        );
+
+        let (status, _, retail) = json_call(
+            &app,
+            Method::POST,
+            "/api/v1/admin/pricing/standard-prices",
+            Some(ADMIN),
+            Some(json!({
+                "model_alias": alias,
+                "currency": "USD",
+                "schedule": {
+                    "kind": "text",
+                    "prompt_rate": "500",
+                    "completion_rate": "40000",
+                    "cached_prompt_rate": null,
+                    "cache_write_prompt_rate": null,
+                    "reasoning_completion_rate": null,
+                    "request_fee_nanos": "0",
+                    "minimum_charge_nanos": "0",
+                    "context_tiers": []
+                },
+                "expected_version": "0",
+                "idempotency_key": Uuid::new_v4(),
+                "reason": format!("USD retail price for {alias}")
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{retail}"
+        );
+    }
+
+    // 2. Discovery: /v1/models and /catalog/v1/models expose image_generation & generation_capabilities.image
+    let (status, _, models) = json_call(
+        &app,
+        Method::GET,
+        "/v1/models",
+        Some(&workspace_key.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let find_model = |id: &str| {
+        models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_str() == Some(id))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        find_model("img/chat-bridge")["capabilities"]["image_generation"],
+        true
+    );
+    assert_eq!(
+        find_model("img/direct-openai")["capabilities"]["image_generation"],
+        true
+    );
+    assert_eq!(
+        find_model("img/text-only")["capabilities"]["image_generation"],
+        false
+    );
+
+    let (status, _, public_cat) =
+        json_call(&app, Method::GET, "/catalog/v1/models", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{public_cat}");
+    let bridge_cat = public_cat["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"].as_str() == Some("img/chat-bridge"))
+        .unwrap();
+    assert_eq!(bridge_cat["generation_capabilities"]["image"], true);
+    assert_eq!(bridge_cat["capabilities"]["image_generation"], true);
+
+    // 3. OpenRouter-compatible Chat Completions image output (modalities + image_config)
+    let (status, _, chat_img) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "img/chat-bridge",
+            "messages": [{ "role": "user", "content": "Draw a minimalist lighthouse" }],
+            "modalities": ["image", "text"],
+            "image_config": { "aspect_ratio": "16:9", "image_size": "1K" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "chat image output failed: {chat_img}"
+    );
+    assert_eq!(
+        chat_img["choices"][0]["message"]["images"][0]["image_url"]["url"],
+        format!("data:image/png;base64,{TINY_PNG_B64}")
+    );
+    assert!(
+        chat_img["usage"].get("cost").is_none(),
+        "upstream cost must be stripped: {chat_img}"
+    );
+
+    // Text-only model must reject chat image output with 501 before admission
+    let (status, _, chat_img_denied) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "img/text-only",
+            "messages": [{ "role": "user", "content": "Draw a lighthouse" }],
+            "modalities": ["image", "text"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{chat_img_denied}");
+
+    // 4. POST /v1/images/generations on chat-image bridge model
+    seen_chat.lock().unwrap().clear();
+    let (status, headers, bridged) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "img/chat-bridge",
+            "prompt": "Minimalist architectural bridge at dusk",
+            "size": "1792x1024",
+            "n": 1
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "bridged /v1/images/generations failed: {bridged}"
+    );
+    assert!(headers.get("x-niu-attempt-id").is_some());
+    assert_eq!(bridged["model"], "img/chat-bridge");
+    assert_eq!(bridged["data"][0]["b64_json"], TINY_PNG_B64);
+    assert_eq!(
+        bridged["data"][0]["revised_prompt"],
+        "Rendered minimalist lighthouse"
+    );
+    assert_eq!(bridged["usage"]["input_tokens"], 20);
+    assert_eq!(bridged["usage"]["output_tokens"], 1290);
+    assert!(bridged["usage"].get("cost").is_none());
+    {
+        let forwarded = seen_chat.lock().unwrap();
+        let last = forwarded.last().unwrap();
+        assert_eq!(last["modalities"], json!(["image", "text"]));
+        assert_eq!(
+            last["image_config"],
+            json!({ "aspect_ratio": "16:9", "image_size": "2K" })
+        );
+    }
+
+    // 5. POST /v1/images/generations on direct OpenAI-compatible image route
+    seen_images.lock().unwrap().clear();
+    let (status, headers, direct) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "img/direct-openai",
+            "prompt": "Watercolor mountain horizon",
+            "size": "1024x1024",
+            "quality": "high"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "direct /v1/images/generations failed: {direct}"
+    );
+    assert!(headers.get("x-niu-attempt-id").is_some());
+    assert_eq!(direct["model"], "img/direct-openai");
+    assert_eq!(direct["data"][0]["b64_json"], TINY_PNG_B64);
+    assert!(direct["usage"].get("upstream_inference_cost").is_none());
+    {
+        let forwarded = seen_images.lock().unwrap();
+        let last = forwarded.last().unwrap();
+        assert_eq!(last["model"], "gpt-image-1");
+        assert_eq!(last["prompt"], "Watercolor mountain horizon");
+    }
+
+    // 6. POST /v1/images/generations on text-only model must reject with 501 before admission
+    let (status, _, direct_denied) = json_call(
+        &app,
+        Method::POST,
+        "/v1/images/generations",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "img/text-only",
+            "prompt": "This model cannot generate images"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{direct_denied}");
+}

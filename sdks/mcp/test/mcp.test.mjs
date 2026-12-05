@@ -649,7 +649,8 @@ test('resources and prompts are exposed over MCP JSON-RPC', async () => {
     },
   };
 
-  assert.equal(toolDefinitions.length, 54);
+  assert.equal(toolDefinitions.length, 55);
+  assert.ok(toolDefinitions.some((tool) => tool.name === 'create_image'));
   assert.equal(resourceDefinitions.length, 7);
   assert.equal(resourceTemplates.length, 2);
   assert.equal(promptDefinitions.length, 4);
@@ -957,6 +958,74 @@ test('start dispatches stdio JSON-RPC requests concurrently without head-of-line
     responses.map((r) => r.id),
     ['fast-2', 'slow-1'],
   );
+});
+
+test('create_image posts to /images/generations, writes decoded binary when output_path is set, and returns image block inline otherwise', async () => {
+  const pngBytes = Buffer.from('iVBORw0KGgo=', 'base64');
+  const calls = [];
+  const written = [];
+  const responses = [];
+  await start(
+    [],
+    { NIU_API_KEY: 'workspace-key', NIU_BASE_URL: 'https://niu.io/v1' },
+    {
+      hostedSource: readFileSync(new URL('../hosted/niu.io.json', import.meta.url), 'utf8'),
+      lines: [
+        rpc('tools/call', {
+          name: 'create_image',
+          arguments: {
+            model: 'google/gemini-2.5-flash-image-preview',
+            prompt: 'A minimalist neon lighthouse',
+            size: '1024x1024',
+            output_path: 'out/lighthouse.png',
+          },
+        }),
+        rpc('tools/call', {
+          name: 'create_image',
+          arguments: {
+            model: 'google/gemini-2.5-flash-image-preview',
+            prompt: 'Inline preview test',
+          },
+        }),
+      ],
+      write(line) {
+        responses.push(JSON.parse(line));
+      },
+      writeBinaryFile: async (path, bytes) => {
+        written.push({ path, bytes: Buffer.from(bytes) });
+        return `/abs/${path}`;
+      },
+      fetch: async (url, init) => {
+        calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
+        return json(
+          {
+            created: 1700000000,
+            model: 'google/gemini-2.5-flash-image-preview',
+            data: [{ b64_json: pngBytes.toString('base64'), revised_prompt: 'Neon lighthouse' }],
+            usage: { input_tokens: 12, output_tokens: 1290, total_tokens: 1302 },
+          },
+          { 'x-niu-attempt-id': '11111111-1111-1111-1111-111111111111' },
+        );
+      },
+    },
+  );
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, 'https://niu.io/v1/images/generations');
+  assert.equal(calls[0].body.size, '1024x1024');
+  assert.equal(written.length, 1);
+  assert.equal(written[0].path, 'out/lighthouse.png');
+  assert.deepEqual(written[0].bytes, pngBytes);
+
+  // First call wrote to disk and omitted inline image block by default
+  assert.equal(responses[0].result.content.length, 1);
+  const firstSummary = JSON.parse(responses[0].result.content[0].text);
+  assert.equal(firstSummary.images[0].saved_to, '/abs/out/lighthouse.png');
+  assert.equal(firstSummary.attempt_id, '11111111-1111-1111-1111-111111111111');
+
+  // Second call had no output_path, so it returned summary + inline MCP image block
+  assert.equal(responses[1].result.content.length, 2);
+  assert.equal(responses[1].result.content[1].type, 'image');
+  assert.equal(responses[1].result.content[1].data, pngBytes.toString('base64'));
 });
 
 function rpc(method, params) {

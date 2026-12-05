@@ -497,6 +497,14 @@ readonly embeddings: {
 };
 ```
 
+### images
+
+```typescript
+readonly images: {
+    generate: (request: ImageGenerationRequest, options?: RequestOptions) => Promise<ImageGenerationResponse>;
+};
+```
+
 ### generateContent
 
 ```typescript

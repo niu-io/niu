@@ -17,7 +17,7 @@ export type ModelMediaTariff = {
   price: { amount_atoms: string; per_quantity: { numerator: string; denominator: string }; meter: string };
 };
 export type CustomerUnitPricing = CustomerTariff & {definition_revision:string; unit_name:string; display_precision:number; atoms_per_unit:string; unit?:'atoms_per_million_tokens'; request_fee_atoms?:string; minimum_charge_atoms?:string; rounding_mode?:string; media_tariffs?: ModelMediaTariff[]};
-export type Model = { generation_capabilities?: {chat:boolean|null;video:boolean|null}|null; billing_source?: 'own_api_key' | 'niu_credits' | null; callable?: boolean; readiness_issues?: string[]; customer_pricing?: CustomerPricing | null; customer_unit_pricing?: CustomerUnitPricing | null; catalog?: CatalogMetadata; id: string; provider?: string; provider_name?: string | null; upstream_model?: string; public_catalog: boolean };
+export type Model = { generation_capabilities?: {chat:boolean|null;image?:boolean|null;video:boolean|null}|null; billing_source?: 'own_api_key' | 'niu_credits' | null; callable?: boolean; readiness_issues?: string[]; customer_pricing?: CustomerPricing | null; customer_unit_pricing?: CustomerUnitPricing | null; catalog?: CatalogMetadata; id: string; provider?: string; provider_name?: string | null; upstream_model?: string; public_catalog: boolean };
 export type Health = { status: string; model_count?: number };
 export type GatewayStatus = 'online' | 'offline' | 'checking';
 export type Organization = { id: string; slug?: string; name: string; account_kind?: 'personal' | 'organization' };
