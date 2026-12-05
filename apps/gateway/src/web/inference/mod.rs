@@ -5,6 +5,7 @@ mod embeddings;
 mod generate_content;
 mod images;
 mod messages;
+mod native_chat;
 pub(super) use generate_content::generate_content;
 pub(super) use messages::{count_tokens as messages_count_tokens, messages};
 mod priced_chat;

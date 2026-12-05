@@ -1,10 +1,10 @@
-use std::sync::atomic::Ordering;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header::CACHE_CONTROL},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header::CACHE_CONTROL},
     middleware::{self, Next},
     response::Response,
     routing::{any, get, post},
@@ -12,7 +12,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use tower_http::compression::{CompressionLayer, Predicate};
+use tower_http::{
+    compression::{CompressionLayer, Predicate},
+    cors::{Any, CorsLayer},
+    decompression::{DecompressionBody, RequestDecompressionLayer},
+};
 
 use crate::{error::ApiError, state::AppState};
 
@@ -1070,6 +1074,59 @@ fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
     )
 }
 
+fn api_cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::HEAD,
+        ])
+        .allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+            axum::http::header::CONTENT_ENCODING,
+            axum::http::header::ACCEPT,
+            HeaderName::from_static("x-niu-api-key"),
+            HeaderName::from_static("x-api-key"),
+            HeaderName::from_static("x-goog-api-key"),
+            HeaderName::from_static("anthropic-version"),
+            HeaderName::from_static("anthropic-beta"),
+            HeaderName::from_static("x-niu-task-id"),
+            HeaderName::from_static("x-niu-log-payloads"),
+            HeaderName::from_static("x-niu-evaluation"),
+            HeaderName::from_static("x-niu-routing-context"),
+            HeaderName::from_static("x-niu-request-id"),
+            HeaderName::from_static("x-request-id"),
+            HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static("http-referer"),
+            HeaderName::from_static("x-title"),
+        ])
+        .expose_headers([
+            axum::http::header::RETRY_AFTER,
+            HeaderName::from_static("x-niu-request-id"),
+            HeaderName::from_static("x-niu-operation-id"),
+            HeaderName::from_static("x-niu-attempt-id"),
+            HeaderName::from_static("x-niu-generation-id"),
+            HeaderName::from_static("x-niu-billing-currency"),
+            HeaderName::from_static("x-niu-model"),
+            HeaderName::from_static("x-niu-error-code"),
+            HeaderName::from_static("x-ratelimit-limit-requests"),
+            HeaderName::from_static("x-ratelimit-remaining-requests"),
+            HeaderName::from_static("x-ratelimit-reset-requests"),
+            HeaderName::from_static("x-ratelimit-limit-tokens"),
+            HeaderName::from_static("x-ratelimit-remaining-tokens"),
+            HeaderName::from_static("x-ratelimit-reset-tokens"),
+            HeaderName::from_static("x-ratelimit-limit-concurrency"),
+            HeaderName::from_static("x-ratelimit-remaining-concurrency"),
+        ])
+        .max_age(Duration::from_secs(3600))
+}
+
 fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     app.route(
         "/v1/media/image-ingestions",
@@ -1104,34 +1161,13 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     )
     .route("/catalog/v1/models", get(catalog_models))
     .route("/v1/models", get(public_models))
+    .route("/v1/models/{*id}", get(public_model_by_id))
     .route("/v1/key", get(inspect_key))
+    .route("/v1/auth/key", get(inspect_key))
     .route("/v1/credits", get(key_credits))
     .route("/v1/generations", get(list_generations))
     .route("/v1/generations/{id}", get(get_generation))
-    .route(
-        "/api/v1/workspaces/{workspace}/media/asset-operation-models",
-        get(super::provider_assets::historical_models),
-    )
-    .route(
-        "/api/v1/workspaces/{workspace}/media/operations",
-        get(super::provider_assets::list_historical_operations)
-            .layer(DefaultBodyLimit::max(16 * 1024)),
-    )
-    .route(
-        "/api/v1/workspaces/{workspace}/media/operations/{id}",
-        get(super::provider_assets::get_historical_operation)
-            .layer(DefaultBodyLimit::max(16 * 1024)),
-    )
-    .route(
-        "/api/v1/workspaces/{workspace}/media/operations/by-idempotency/{id}",
-        get(super::provider_assets::get_historical_operation_by_idempotency)
-            .layer(DefaultBodyLimit::max(16 * 1024)),
-    )
-    .route(
-        "/api/v1/workspaces/{workspace}/media/operations/{id}/cancel",
-        post(super::provider_assets::cancel_historical_operation)
-            .layer(DefaultBodyLimit::max(16 * 1024)),
-    )
+    .route("/v1/generation", get(get_generation_by_query))
     .route(
         "/v1/media/capabilities",
         get(super::provider_capabilities::discover),
@@ -1291,6 +1327,30 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
 
 fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
     app.route("/api/v1/models", get(admin_models))
+        .route(
+            "/api/v1/workspaces/{workspace}/media/asset-operation-models",
+            get(super::provider_assets::historical_models),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/media/operations",
+            get(super::provider_assets::list_historical_operations)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/media/operations/{id}",
+            get(super::provider_assets::get_historical_operation)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/media/operations/by-idempotency/{id}",
+            get(super::provider_assets::get_historical_operation_by_idempotency)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/media/operations/{id}/cancel",
+            post(super::provider_assets::cancel_historical_operation)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(
             "/api/v1/admin/providers/connections/{vendor}/cooldown",
             get(crate::admin::vendor_cooldown::read).delete(crate::admin::vendor_cooldown::clear),
@@ -1635,7 +1695,8 @@ pub(crate) fn router(state: AppState) -> Router {
             )
             .route(
                 "/api/v1/workspaces/{workspace}/events/{slug}",
-                get(super::workspace_review::subscription),
+                get(super::workspace_review::subscription)
+                    .delete(super::workspace_review::delete_subscription),
             )
             .route(
                 "/api/v1/workspaces/{workspace}/events/{slug}/deliveries",
@@ -1648,7 +1709,8 @@ pub(crate) fn router(state: AppState) -> Router {
             .route(
                 "/api/v1/workspaces/{workspace}/evaluations/{slug}",
                 get(super::workspace_review::evaluation)
-                    .put(super::workspace_review::put_evaluation),
+                    .put(super::workspace_review::put_evaluation)
+                    .delete(super::workspace_review::delete_evaluation),
             )
             .route(
                 "/api/v1/workspaces/{workspace}/evaluations/{slug}/runs",
@@ -1662,72 +1724,80 @@ pub(crate) fn router(state: AppState) -> Router {
                 "/api/v1/workspaces/{workspace}/evaluations/{slug}/compare",
                 get(super::workspace_review::compare),
             )
-            .route("/v1/evaluations", get(super::workspace_evaluations::list))
-            .route(
-                "/v1/evaluations/fingerprint",
-                post(super::workspace_evaluations::fingerprint),
-            )
-            .route(
-                "/v1/evaluations/{slug}",
-                get(super::workspace_evaluations::get).put(super::workspace_evaluations::put),
-            )
-            .route(
-                "/v1/evaluations/{slug}/attempts",
-                get(super::workspace_evaluations::attempts),
-            )
-            .route(
-                "/v1/evaluations/{slug}/runs",
-                get(super::workspace_evaluations::runs).post(super::workspace_evaluations::record),
-            )
-            .route(
-                "/v1/evaluations/{slug}/runs/{run}",
-                get(super::workspace_evaluations::run),
-            )
-            .route(
-                "/v1/evaluations/{slug}/compare",
-                get(super::workspace_evaluations::compare),
-            )
-            .route("/v1/events", get(super::workspace_events::list))
-            .route("/v1/events/log", get(super::workspace_events::log))
-            .route(
-                "/v1/incidents/{reference}",
-                get(super::workspace_events::incident),
-            )
-            .route(
-                "/v1/events/{slug}",
-                get(super::workspace_events::get).put(super::workspace_events::put),
-            )
-            .route(
-                "/v1/events/{slug}/history",
-                get(super::workspace_events::history),
-            )
-            .route(
-                "/v1/events/{slug}/deliveries",
-                get(super::workspace_events::deliveries),
-            )
-            .route(
-                "/v1/events/{slug}/test",
-                post(super::workspace_events::test),
-            )
-            .route("/v1/routing", get(super::workspace_pools::list))
-            .route("/v1/routing/preview", post(super::workspace_pools::preview))
-            .route(
-                "/v1/routing/{slug}",
-                get(super::workspace_pools::get)
-                    .put(super::workspace_pools::put)
-                    .delete(super::workspace_pools::remove),
-            )
-            .route(
-                "/v1/routing/{slug}/selections",
-                get(super::workspace_pools::selections),
-            )
-            .route(
-                "/v1/routing/{slug}/history",
-                get(super::workspace_pools::history),
-            )
             .layer(DefaultBodyLimit::max(65536))
             .layer(middleware::from_fn(password_response_headers)),
     );
+
+    let api_key_management_routes = Router::new()
+        .route("/v1/evaluations", get(super::workspace_evaluations::list))
+        .route(
+            "/v1/evaluations/fingerprint",
+            post(super::workspace_evaluations::fingerprint),
+        )
+        .route(
+            "/v1/evaluations/{slug}",
+            get(super::workspace_evaluations::get)
+                .put(super::workspace_evaluations::put)
+                .delete(super::workspace_evaluations::remove),
+        )
+        .route(
+            "/v1/evaluations/{slug}/attempts",
+            get(super::workspace_evaluations::attempts),
+        )
+        .route(
+            "/v1/evaluations/{slug}/runs",
+            get(super::workspace_evaluations::runs).post(super::workspace_evaluations::record),
+        )
+        .route(
+            "/v1/evaluations/{slug}/runs/{run}",
+            get(super::workspace_evaluations::run),
+        )
+        .route(
+            "/v1/evaluations/{slug}/compare",
+            get(super::workspace_evaluations::compare),
+        )
+        .route("/v1/events", get(super::workspace_events::list))
+        .route("/v1/events/log", get(super::workspace_events::log))
+        .route(
+            "/v1/incidents/{reference}",
+            get(super::workspace_events::incident),
+        )
+        .route(
+            "/v1/events/{slug}",
+            get(super::workspace_events::get)
+                .put(super::workspace_events::put)
+                .delete(super::workspace_events::remove),
+        )
+        .route(
+            "/v1/events/{slug}/history",
+            get(super::workspace_events::history),
+        )
+        .route(
+            "/v1/events/{slug}/deliveries",
+            get(super::workspace_events::deliveries),
+        )
+        .route(
+            "/v1/events/{slug}/test",
+            post(super::workspace_events::test),
+        )
+        .route("/v1/routing", get(super::workspace_pools::list))
+        .route("/v1/routing/preview", post(super::workspace_pools::preview))
+        .route(
+            "/v1/routing/{slug}",
+            get(super::workspace_pools::get)
+                .put(super::workspace_pools::put)
+                .delete(super::workspace_pools::remove),
+        )
+        .route(
+            "/v1/routing/{slug}/selections",
+            get(super::workspace_pools::selections),
+        )
+        .route(
+            "/v1/routing/{slug}/history",
+            get(super::workspace_pools::history),
+        )
+        .layer(DefaultBodyLimit::max(65536))
+        .layer(middleware::from_fn(password_response_headers));
 
     let app = app.merge(
         Router::new()
@@ -1755,14 +1825,21 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/openapi.yaml", get(openapi_yaml))
         .route("/enterprise/readyz", get(enterprise_ready))
         .route("/plugins/readyz", get(enterprise_ready));
-    let app = media_and_inference_routes(app);
-    let app = vendor_and_observability_routes(app)
+
+    // Mount CORS strictly on API-key and public catalog subtrees (/v1/*, /v1beta/*, /catalog/v1/*)
+    // while keeping cookie-authenticated /api/v1/* console/admin endpoints strictly same-origin.
+    let api_public_routes = media_and_inference_routes(Router::new())
+        .merge(api_key_management_routes)
         .route("/v1", any(api_not_found))
         .route("/v1/{*path}", any(api_not_found))
         .route("/v1beta", any(api_not_found))
         .route("/v1beta/{*path}", any(api_not_found))
         .route("/catalog/v1", any(api_not_found))
         .route("/catalog/v1/{*path}", any(api_not_found))
+        .layer(api_cors_layer());
+
+    let app = app.merge(api_public_routes);
+    let app = vendor_and_observability_routes(app)
         .route("/api/v1", any(api_not_found))
         .route("/api/v1/{*path}", any(api_not_found));
     let app = if enterprise_enabled {
@@ -1790,6 +1867,13 @@ pub(crate) fn router(state: AppState) -> Router {
         state.clone(),
         crate::request_body::limit,
     ))
+    .layer(
+        tower::ServiceBuilder::new()
+            .layer(RequestDecompressionLayer::new())
+            .map_request(|request: axum::http::Request<DecompressionBody<Body>>| {
+                request.map(Body::new)
+            }),
+    )
     .layer(middleware::from_fn(private_api_cache_control))
     .layer(middleware::from_fn_with_state(
         state.clone(),
@@ -2255,19 +2339,93 @@ async fn enterprise_ready(
 ///   }
 /// }
 /// ```
-async fn public_models(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let principal = state
-        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
-        .await?;
+const DEFAULT_MODEL_CREATED_UNIX: i64 = 1_704_067_200;
+
+fn parse_rate_i64(obj: &serde_json::Map<String, Value>, key: &str) -> Option<i64> {
+    obj.get(key).and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    })
+}
+
+fn enrich_tier_decimals(obj: &mut serde_json::Map<String, Value>) {
+    for (src, dst) in [
+        ("prompt_rate", "prompt_per_million"),
+        ("completion_rate", "completion_per_million"),
+        ("cached_prompt_rate", "cached_prompt_per_million"),
+        ("cache_write_prompt_rate", "cache_write_prompt_per_million"),
+        (
+            "reasoning_completion_rate",
+            "reasoning_completion_per_million",
+        ),
+    ] {
+        if let Some(nanos) = parse_rate_i64(obj, src) {
+            obj.insert(
+                dst.to_owned(),
+                Value::String(crate::customer_response::format_nanos_decimal(nanos)),
+            );
+        }
+    }
+}
+
+fn enrich_customer_pricing_decimals(value: &mut Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    enrich_tier_decimals(obj);
+    for (src, dst) in [
+        ("minimum_charge_nanos", "minimum_charge"),
+        ("minimum_charge_atoms", "minimum_charge"),
+        ("request_fee_nanos", "request_fee"),
+        ("request_fee_atoms", "request_fee"),
+    ] {
+        if let Some(nanos) = parse_rate_i64(obj, src) {
+            obj.insert(
+                dst.to_owned(),
+                Value::String(crate::customer_response::format_nanos_decimal(nanos)),
+            );
+        }
+    }
+    if let Some(tiers) = obj.get_mut("context_tiers").and_then(Value::as_array_mut) {
+        for tier in tiers {
+            if let Some(tier_obj) = tier.as_object_mut() {
+                enrich_tier_decimals(tier_obj);
+            }
+        }
+    }
+}
+
+fn percent_decode_model_id(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches('/');
+    let bytes = trimmed.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(decoded) = u8::from_str_radix(hex, 16)
+        {
+            out.push(decoded);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| trimmed.to_owned())
+}
+
+async fn build_public_model_list(
+    state: &AppState,
+    principal: &niu_storage::Principal,
+) -> Result<Vec<Value>, ApiError> {
     let mut catalog = crate::vendors::generation_catalog_with_pools(
-        &state,
+        state,
         Some(principal.scope().organization_id),
     )
     .await?;
-    let codex_models = crate::codex::private_models(&state, principal.scope()).await?;
+    let codex_models = crate::codex::private_models(state, principal.scope()).await?;
     catalog.models.extend(codex_models);
     let mut prices = state
         .store
@@ -2357,17 +2515,23 @@ async fn public_models(
                         obj.remove("standard_revision");
                         obj.remove("promotion_revision");
                     }
+                    enrich_customer_pricing_decimals(&mut value);
                     Some(value)
                 })
             };
             let customer_unit_pricing = if billing_mode == "credits" {
-                unit_prices.get(model).cloned()
+                unit_prices.get(model).cloned().map(|mut value| {
+                    enrich_customer_pricing_decimals(&mut value);
+                    value
+                })
             } else {
                 None
             };
+            let created = route.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
             Some(json!({
                 "id": model,
                 "object": "model",
+                "created": created,
                 "owned_by": "niu",
                 "callable": true,
                 "context_length": route.catalog.context_length,
@@ -2378,7 +2542,41 @@ async fn public_models(
             }))
         })
         .collect();
+    Ok(data)
+}
+
+async fn public_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let principal = state
+        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    let data = build_public_model_list(&state, &principal).await?;
     Ok(Json(json!({"object": "list", "data": data})))
+}
+
+/// ```openapi
+/// {"path":"/v1/models/{id}","method":"get","operation":{"operationId":"getModel","summary":"Retrieve one accessible model by ID","description":"Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.","security":[{"bearerAuth":[]},{"niuApiKeyAuth":[]}],"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Single OpenAI-compatible model object"},"401":{"description":"Authentication required"},"404":{"description":"Model not found or not granted"}},"x-niu-implementation":"implemented"}}
+/// ```
+async fn public_model_by_id(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let principal = state
+        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    let model_id = percent_decode_model_id(&raw_id);
+    if model_id.is_empty() || model_id.len() > 200 || model_id.chars().any(char::is_control) {
+        return Err(ApiError::not_found());
+    }
+    let data = build_public_model_list(&state, &principal).await?;
+    let entry = data
+        .into_iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model_id.as_str()))
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(entry))
 }
 
 fn chat_tool_capabilities(alias: &str, model: &crate::config::ModelConfig) -> Value {
@@ -3104,13 +3302,47 @@ struct ListGenerationsQuery {
     model: Option<String>,
     status: Option<String>,
     operation_id: Option<uuid::Uuid>,
+    task_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetGenerationQuery {
+    id: String,
+}
+
+fn customer_charge_status_label(status: &str) -> &'static str {
+    match status {
+        "charged" => "Charged",
+        "not_charged" => "Not charged",
+        "owner_funded" => "Owner funded (BYOK)",
+        "pending" => "Pending settlement",
+        "unpriced" => "Unpriced",
+        _ => "Unknown",
+    }
 }
 
 fn generation_entry_json(entry: &niu_storage::GatewayActivityEntry) -> Result<Value, ApiError> {
     let raw = serde_json::to_value(entry)
         .map_err(|_| ApiError::invalid_request("Generation serialization failed"))?;
+    let charge_nanos = entry
+        .customer_charge_nanos
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| {
+            entry
+                .customer_unit_charge
+                .as_ref()
+                .and_then(|u| u.get("net_atoms"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<i64>().ok())
+        });
+    let amount_decimal = charge_nanos.map(crate::customer_response::format_nanos_decimal);
+    let cost = charge_nanos.map(crate::customer_response::nanos_to_json_number);
+    let status_label = customer_charge_status_label(&entry.customer_charge_status);
     Ok(json!({
         "id": entry.attempt_id,
+        "completion_id": entry.completion_id,
         "operation_id": entry.operation_id,
         "task_id": entry.task_id,
         "model": entry.model,
@@ -3129,10 +3361,14 @@ fn generation_entry_json(entry: &niu_storage::GatewayActivityEntry) -> Result<Va
             "cache_write_input_tokens": raw.get("cache_write_input_tokens").cloned().unwrap_or(Value::Null),
             "reasoning_output_tokens": raw.get("reasoning_output_tokens").cloned().unwrap_or(Value::Null),
         },
+        "total_cost": cost,
         "customer_charge": {
             "status": raw.get("customer_charge_status").cloned().unwrap_or(Value::Null),
+            "status_label": status_label,
             "currency": raw.get("customer_charge_currency").cloned().unwrap_or(Value::Null),
             "amount_nanos": raw.get("customer_charge_nanos").cloned().unwrap_or(Value::Null),
+            "amount_decimal": amount_decimal,
+            "cost": cost,
             "unit": raw.get("customer_unit_charge").cloned().unwrap_or(Value::Null),
         },
         "timing": raw.get("timing").cloned().unwrap_or(Value::Null),
@@ -3163,6 +3399,15 @@ async fn list_generations(
             "model must be between 1 and 200 characters",
         ));
     }
+    if let Some(task_id) = &query.task_id
+        && (task_id.is_empty()
+            || task_id.len() > 200
+            || !task_id.bytes().all(|byte| byte.is_ascii_graphic()))
+    {
+        return Err(ApiError::invalid_request(
+            "task_id must contain 1 to 200 printable ASCII characters",
+        ));
+    }
     if let Some(status) = &query.status
         && !matches!(
             status.as_str(),
@@ -3173,10 +3418,21 @@ async fn list_generations(
             "status must be confirmed_completed, confirmed_not_executed, or may_have_executed",
         ));
     }
+    let workspace_wide = state
+        .store
+        .agent_key_has_capability(principal.scope(), principal.key_id(), "activity:read")
+        .await
+        .map_err(ApiError::from_store)?;
     let filter = niu_storage::GatewayActivityFilter {
+        api_key_id: if workspace_wide {
+            None
+        } else {
+            Some(principal.key_id())
+        },
         operation_id: query.operation_id,
         model_alias: query.model,
         execution: query.status,
+        task_id: query.task_id,
         ..Default::default()
     };
     let mut rows = state
@@ -3313,23 +3569,69 @@ async fn list_generations(
 ///   }
 /// }
 /// ```
-async fn get_generation(
-    State(state): State<AppState>,
-    Path(id): Path<uuid::Uuid>,
-    headers: HeaderMap,
+async fn resolve_generation_by_id(
+    state: &AppState,
+    principal: &niu_storage::Principal,
+    raw_id: &str,
 ) -> Result<Json<Value>, ApiError> {
-    let principal = state
-        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
-        .await?;
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 200
+        || !trimmed.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(ApiError::invalid_request(
+            "Generation id must be a valid UUID or completion id",
+        ));
+    }
+    let workspace_wide = state
+        .store
+        .agent_key_has_capability(principal.scope(), principal.key_id(), "activity:read")
+        .await
+        .map_err(ApiError::from_store)?;
     let entry = state
         .store
-        .gateway_request(principal.scope(), id)
+        .gateway_request_by_id_or_completion_id(
+            principal.scope(),
+            trimmed,
+            if workspace_wide {
+                None
+            } else {
+                Some(principal.key_id())
+            },
+        )
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({
         "data": generation_entry_json(&entry)?
     })))
+}
+
+async fn get_generation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let principal = state
+        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    resolve_generation_by_id(&state, &principal, &id).await
+}
+
+/// ```openapi
+/// {"path":"/v1/generation","method":"get","operation":{"operationId":"getGenerationByQuery","summary":"Get generation usage and customer charge by query parameter id","description":"OpenRouter-compatible alias for GET /v1/generations/{id}. Accepts either the Niu attempt UUID or the returned completion ID (chatcmpl-..., resp_..., msg_...) scoped to the caller's API key (or workspace when activity:read is granted).","security":[{"bearerAuth":[]},{"niuApiKeyAuth":[]}],"parameters":[{"name":"id","in":"query","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Generation telemetry and customer charge"},"400":{"description":"Invalid generation id"},"401":{"description":"Authentication required"},"404":{"description":"Generation not found"}},"x-niu-implementation":"implemented"}}
+/// ```
+async fn get_generation_by_query(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GetGenerationQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let principal = state
+        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    let Query(query) =
+        query.map_err(|_| ApiError::invalid_request("Provide an id query parameter"))?;
+    resolve_generation_by_id(&state, &principal, &query.id).await
 }
 
 fn sanitize_public_unit_price(mut value: Value) -> Value {
@@ -3422,19 +3724,27 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
                 "niu_credits"
             };
             let customer_pricing = if !internal_shared && billing_mode != "credits" {
-                prices.get(name).cloned()
+                prices.get(name).cloned().map(|mut value| {
+                    enrich_customer_pricing_decimals(&mut value);
+                    value
+                })
             } else {
                 None
             };
             let customer_unit_pricing = if !internal_shared && billing_mode == "credits" {
-                sanitized_unit_prices.get(name).cloned()
+                sanitized_unit_prices.get(name).cloned().map(|mut value| {
+                    enrich_customer_pricing_decimals(&mut value);
+                    value
+                })
             } else {
                 None
             };
+            let created = model.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
             let tools = chat_tool_capabilities(name, model);
             Some(json!({
                 "id": name,
                 "object": "model",
+                "created": created,
                 "owned_by": "niu",
                 "public_catalog": model.public_catalog,
                 "callable": true,

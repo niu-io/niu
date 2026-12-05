@@ -31,10 +31,10 @@ pub const MAX_AUTO_PATH_NAME_LEN: usize = 120;
 pub const MAX_AUTO_PATH_DESCRIPTION_LEN: usize = 280;
 /// Decider timeout bounds in milliseconds.
 pub const MIN_AUTO_DECIDER_TIMEOUT_MS: u32 = 50;
-pub const MAX_AUTO_DECIDER_TIMEOUT_MS: u32 = 5_000;
+pub const MAX_AUTO_DECIDER_TIMEOUT_MS: u32 = 30_000;
 /// Decision prompt bounds; these are configured allowances, not tokenization.
 pub const MAX_AUTO_DECIDER_INPUT_TOKENS: u32 = 4_096;
-pub const MAX_AUTO_DECIDER_OUTPUT_TOKENS: u32 = 1_024;
+pub const MAX_AUTO_DECIDER_OUTPUT_TOKENS: u32 = 2_048;
 /// Maximum customer-charge allowance for one decision call, in currency
 /// nanounits. The gateway verifies a comparable customer price before calling.
 pub const MAX_AUTO_DECIDER_SPEND_NANOS: i64 = 100_000_000;
@@ -322,7 +322,9 @@ impl AutoDecisionDocument {
         if raw.len() > 4_096 {
             return Err(StoreError::InvalidVendor);
         }
-        let document: Self = serde_json::from_str(raw).map_err(|_| StoreError::InvalidVendor)?;
+        let cleaned = strip_optional_json_code_fence(raw);
+        let document: Self =
+            serde_json::from_str(cleaned).map_err(|_| StoreError::InvalidVendor)?;
         if !document.confidence.is_finite()
             || !(0.0..=1.0).contains(&document.confidence)
             || document.path.as_deref().is_some_and(|path| {
@@ -333,6 +335,37 @@ impl AutoDecisionDocument {
         }
         Ok(document)
     }
+}
+
+/// Strip a single optional surrounding markdown code fence (e.g. ```` ```json ... ``` ````)
+/// so models that wrap their strict JSON decision still parse cleanly, without
+/// permitting arbitrary surrounding prose.
+fn strip_optional_json_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let Some(body) = after_open.strip_suffix("```") else {
+        return trimmed;
+    };
+    // Optional language tag (e.g. `json` or `JSON`) followed by whitespace/newline.
+    let inner = if let Some(newline) = body.find('\n') {
+        let header = body[..newline].trim();
+        if header.is_empty() || header.eq_ignore_ascii_case("json") {
+            &body[newline + 1..]
+        } else {
+            return trimmed;
+        }
+    } else if let Some(rest) = body
+        .strip_prefix("json")
+        .or_else(|| body.strip_prefix("JSON"))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+    {
+        rest
+    } else {
+        body
+    };
+    inner.trim()
 }
 
 /// Actually incurred decision overhead. `None` token counts mean the upstream
@@ -1036,5 +1069,31 @@ mod tests {
                 "estimated_customer_charge_nanos": "42",
             })
         );
+    }
+
+    #[test]
+    fn decision_document_strips_optional_markdown_code_fences_only() {
+        for wrapped in [
+            "```json\n{\"path\":\"deep\",\"confidence\":0.9}\n```",
+            "```JSON\n{\"path\":\"quick\",\"confidence\":0.75}\n```",
+            "```\n{\"path\":null,\"confidence\":0}\n```",
+            "```json {\"path\":\"deep\",\"confidence\":0.8} ```",
+            "  ```json\n{\"path\":\"deep\",\"confidence\":0.95}\n```  ",
+        ] {
+            assert!(
+                AutoDecisionDocument::from_json(wrapped).is_ok(),
+                "expected fenced JSON to parse: {wrapped}"
+            );
+        }
+        for rejected in [
+            "Here is my choice:\n```json\n{\"path\":\"deep\",\"confidence\":0.9}\n```",
+            "```yaml\n{\"path\":\"deep\",\"confidence\":0.9}\n```",
+            "```json\n{\"path\":\"deep\",\"confidence\":0.9}",
+        ] {
+            assert!(
+                AutoDecisionDocument::from_json(rejected).is_err(),
+                "expected non-fence prose/invalid fence to fail: {rejected}"
+            );
+        }
     }
 }

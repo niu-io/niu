@@ -75,7 +75,9 @@ impl ApiError {
             niu_storage::StoreError::EvaluationBindingMismatch => Self::invalid_request(
                 "Evaluation sample does not match the pinned definition or effective request fingerprint. Inspect the evaluation revision and sample before retrying.",
             ),
-            niu_storage::StoreError::EvaluationGrantRequired => Self::forbidden(),
+            niu_storage::StoreError::EvaluationGrantRequired => {
+                Self::api_key_scope_denied("evaluations:read")
+            }
             niu_storage::StoreError::InvalidObservation => Self::invalid_request(
                 "Invalid execution record version, graph, identifiers or size",
             ),
@@ -607,6 +609,31 @@ impl ApiError {
         }
     }
 
+    /// Customer-facing API key capability denial. Explicitly names the missing
+    /// capability and never implies an administrator-role rejection.
+    pub(crate) fn api_key_scope_denied(capability: &str) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::FORBIDDEN,
+            kind: "permission_denied",
+            message: Cow::Owned(format!(
+                "This API key lacks the required '{capability}' capability. Grant it in workspace API key settings or /connect."
+            )),
+            retry_after_seconds: None,
+        }
+    }
+
+    /// Customer-facing 403 rejection with an explicit, context-appropriate message.
+    pub(crate) fn permission_denied_message(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::FORBIDDEN,
+            kind: "permission_denied",
+            message: message.into(),
+            retry_after_seconds: None,
+        }
+    }
+
     /// Invocation is approved, but not through this model interface. The
     /// distinction matters: a truthful refusal must not claim that all model
     /// calls are disabled when another approved interface remains available.
@@ -709,6 +736,16 @@ impl ApiError {
                 self.kind,
                 "upstream_credential_cooldown" | "route_pool_unavailable" | "service_unavailable"
             )
+    }
+
+    pub(crate) fn is_key_rate_limited(&self) -> bool {
+        matches!(
+            self.kind,
+            "key_request_rate_exceeded"
+                | "key_request_rate_disabled"
+                | "key_token_rate_exceeded"
+                | "key_concurrency_exceeded"
+        )
     }
 
     pub(crate) fn credential_cooldown() -> Self {
@@ -1163,10 +1200,27 @@ impl IntoResponse for ApiError {
         } else if matches!(
             self.kind,
             "key_request_rate_exceeded"
+                | "key_token_rate_exceeded"
                 | "upstream_request_rate_exceeded"
+                | "rate_limit_exceeded"
                 | "authentication_rate_limit"
                 | "registration_rate_limit"
         ) {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("60"),
+            );
+        } else if self.kind == "key_concurrency_exceeded" {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("5"),
+            );
+        } else if self.status == StatusCode::TOO_MANY_REQUESTS
+            && !matches!(
+                self.kind,
+                "key_request_rate_disabled" | "upstream_request_rate_disabled"
+            )
+        {
             response.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
                 axum::http::HeaderValue::from_static("60"),

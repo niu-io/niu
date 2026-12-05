@@ -1467,6 +1467,205 @@ SELECT jsonb_build_object(
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
         Ok(())
     }
+}
+
+/// Authoritative settled customer charge for one completed attempt.
+/// Never contains Provider purchase rates, supplier expenses, or platform margins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettledCustomerCharge {
+    pub currency: String,
+    pub amount_nanos: i64,
+}
+
+/// Customer tariff pinned to an attempt at admission time. Used to compute the
+/// exact customer-billed charge on streaming usage frames without exposing any
+/// supplier pricing.
+#[derive(Clone, Debug)]
+pub struct AttemptCustomerTariff {
+    pub currency: String,
+    pub prompt_rate: i64,
+    pub completion_rate: i64,
+    pub cached_prompt_rate: Option<i64>,
+    pub reasoning_completion_rate: Option<i64>,
+    pub cache_write_prompt_rate: Option<i64>,
+    pub context_tiers: Vec<crate::ContextPriceTier>,
+    pub minimum_charge_nanos: i64,
+    pub request_fee_nanos: i64,
+}
+
+impl AttemptCustomerTariff {
+    /// Compute the exact customer charge in currency nanounits (or unit atoms)
+    /// using the identical tier, category, and fixed-fee rules as PostgreSQL
+    /// settlement (`accrue_customer_charge_in_tx`). Returns `None` if any
+    /// required category count is missing or overflows.
+    pub fn compute_charge_nanos(
+        &self,
+        prompt: u64,
+        completion: u64,
+        categories: Option<crate::RequestTokenCategories>,
+    ) -> Option<i64> {
+        let prompt = i64::try_from(prompt).ok()?;
+        let completion = i64::try_from(completion).ok()?;
+        let selected = crate::select_context_tier(&self.context_tiers, prompt).ok()?;
+        let rates = selected.map_or(
+            TokenRates {
+                prompt: self.prompt_rate,
+                completion: self.completion_rate,
+            },
+            |tier| tier.ordinary,
+        );
+        let cached = match selected.map_or(self.cached_prompt_rate, |tier| tier.cached_prompt) {
+            Some(rate) => Some((categories?.cached_input_tokens?, rate)),
+            None => None,
+        };
+        let reasoning = match selected.map_or(self.reasoning_completion_rate, |tier| {
+            tier.reasoning_completion
+        }) {
+            Some(rate) => Some((categories?.reasoning_output_tokens?, rate)),
+            None => None,
+        };
+        let written =
+            match selected.map_or(self.cache_write_prompt_rate, |tier| tier.cache_write_prompt) {
+                Some(rate) => Some((categories?.cache_write_input_tokens?, rate)),
+                None => None,
+            };
+        let variable = rates
+            .charge_with_cache_write(prompt, completion, cached, written, reasoning)
+            .ok()?;
+        crate::pricing::customer_charge_with_fixed(
+            variable,
+            self.request_fee_nanos,
+            self.minimum_charge_nanos,
+        )
+        .ok()
+    }
+}
+
+impl Store {
+    /// Read the settled customer charge for a completed attempt. Checks currency
+    /// activity charges first and falls back to credits unit charges.
+    pub async fn settled_customer_charge(
+        &self,
+        scope: TenantScope,
+        attempt: Uuid,
+    ) -> Result<Option<SettledCustomerCharge>, StoreError> {
+        if let Some((currency, amount_nanos)) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT currency, amount_nanos \
+             FROM customer_activity_charges \
+             WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            return Ok(Some(SettledCustomerCharge {
+                currency,
+                amount_nanos,
+            }));
+        }
+        if let Some((unit_name, net_atoms)) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT unit_name, net_atoms \
+             FROM customer_activity_unit_charges \
+             WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            return Ok(Some(SettledCustomerCharge {
+                currency: unit_name,
+                amount_nanos: net_atoms,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Read the customer text tariff pinned to `attempt` at admission time.
+    /// Supports both currency tariffs and credits unit text tariffs.
+    pub async fn attempt_customer_tariff(
+        &self,
+        attempt: Uuid,
+    ) -> Result<Option<AttemptCustomerTariff>, StoreError> {
+        let row = sqlx::query(
+            "SELECT r.currency, r.prompt_rate, r.completion_rate, r.cached_prompt_rate, \
+                    r.reasoning_completion_rate, r.cache_write_prompt_rate, r.context_tiers, \
+                    r.minimum_charge_nanos, r.request_fee_nanos \
+             FROM customer_attempt_tariffs b \
+             JOIN customer_tariff_revisions r ON r.id=b.revision_id \
+             WHERE b.attempt_id=$1",
+        )
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = row {
+            let context_tiers: Vec<crate::ContextPriceTier> =
+                serde_json::from_value(row.get("context_tiers"))
+                    .map_err(|_| StoreError::InvalidPrice)?;
+            return Ok(Some(AttemptCustomerTariff {
+                currency: row.get("currency"),
+                prompt_rate: row.get("prompt_rate"),
+                completion_rate: row.get("completion_rate"),
+                cached_prompt_rate: row.get("cached_prompt_rate"),
+                reasoning_completion_rate: row.get("reasoning_completion_rate"),
+                cache_write_prompt_rate: row.get("cache_write_prompt_rate"),
+                context_tiers,
+                minimum_charge_nanos: row.get("minimum_charge_nanos"),
+                request_fee_nanos: row.get("request_fee_nanos"),
+            }));
+        }
+        let unit_row = sqlx::query(
+            "SELECT d.name AS unit_name, t.price \
+             FROM customer_unit_attempt_tariffs b \
+             JOIN customer_unit_text_tariffs t ON t.revision=b.revision \
+             JOIN customer_unit_definitions d ON d.revision=t.definition_revision \
+             WHERE b.attempt_id=$1",
+        )
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = unit_row {
+            let unit_name: String = row.get("unit_name");
+            let price: crate::CustomerUnitTextPrice =
+                serde_json::from_value(row.get("price")).map_err(|_| StoreError::InvalidPrice)?;
+            let prompt_rate = crate::pricing::parse_token_rate(&price.prompt_rate)?;
+            let completion_rate = crate::pricing::parse_token_rate(&price.completion_rate)?;
+            let cached_prompt_rate = price
+                .cached_prompt_rate
+                .as_deref()
+                .map(crate::pricing::parse_token_rate)
+                .transpose()?;
+            let reasoning_completion_rate = price
+                .reasoning_completion_rate
+                .as_deref()
+                .map(crate::pricing::parse_token_rate)
+                .transpose()?;
+            let cache_write_prompt_rate = price
+                .cache_write_prompt_rate
+                .as_deref()
+                .map(crate::pricing::parse_token_rate)
+                .transpose()?;
+            let minimum_charge_nanos =
+                crate::pricing::parse_token_rate(&price.minimum_charge_atoms)?;
+            let request_fee_nanos = crate::pricing::parse_token_rate(&price.request_fee_atoms)?;
+            return Ok(Some(AttemptCustomerTariff {
+                currency: unit_name,
+                prompt_rate,
+                completion_rate,
+                cached_prompt_rate,
+                reasoning_completion_rate,
+                cache_write_prompt_rate,
+                context_tiers: price.context_tiers,
+                minimum_charge_nanos,
+                request_fee_nanos,
+            }));
+        }
+        Ok(None)
+    }
+
     pub async fn accrue_customer_charge(&self, attempt: Uuid) -> Result<(), StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
         let result = Self::accrue_customer_charge_in_tx(&mut tx, attempt).await;

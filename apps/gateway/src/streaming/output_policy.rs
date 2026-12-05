@@ -198,6 +198,12 @@ impl ObservedCustomerOutput {
             Ok(())
         })
     }
+    pub(super) fn set_customer_tariff(
+        &mut self,
+        tariff: Option<niu_storage::AttemptCustomerTariff>,
+    ) {
+        self.customer.set_customer_tariff(tariff);
+    }
     pub(super) fn finish_observation(&mut self) {
         if let Some(mut observation) = self.observation.take() {
             observation.finish();

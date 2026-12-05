@@ -282,7 +282,11 @@ pub(super) async fn admit_with_context(
                 .guardrail_snapshot(scope, principal.key_id())
                 .await
                 .map_err(ApiError::from_store)?
-                .ok_or_else(ApiError::forbidden)?;
+                .ok_or_else(|| {
+                    ApiError::permission_denied_message(
+                        "This API key is no longer authorized for workspace asset operations",
+                    )
+                })?;
             state
                 .store
                 .authorize_media_processing(principal, &snapshot)
@@ -315,9 +319,17 @@ pub(super) async fn admit_with_context(
                 .into_iter()
                 .flatten()
             {
-                let draft: crate::guardrails::PolicyDraft =
-                    serde_json::from_value(policy.clone()).map_err(|_| ApiError::forbidden())?;
-                draft.validate_shape().map_err(|_| ApiError::forbidden())?;
+                let draft: crate::guardrails::PolicyDraft = serde_json::from_value(policy.clone())
+                    .map_err(|_| {
+                        ApiError::permission_denied_message(
+                            "This workspace guardrail policy could not be evaluated for this API key",
+                        )
+                    })?;
+                draft.validate_shape().map_err(|_| {
+                    ApiError::permission_denied_message(
+                        "This workspace guardrail policy could not be evaluated for this API key",
+                    )
+                })?;
                 parsed.push((
                     crate::guardrails::EffectiveAccess::compose([draft.models]),
                     crate::guardrails::EffectiveAccess::compose([draft.providers]),
@@ -328,7 +340,9 @@ pub(super) async fn admit_with_context(
     };
     for (models_access, providers_access) in policies {
         if !models_access.permits(model) || !providers_access.permits(&route.vendor.adapter) {
-            return Err(ApiError::forbidden());
+            return Err(ApiError::permission_denied_message(
+                "This workspace guardrail policy does not permit this API key to access the requested model or provider",
+            ));
         }
     }
     let binding = state

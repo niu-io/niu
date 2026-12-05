@@ -17,7 +17,7 @@ pub(super) async fn authorize(
         .await
         .map_err(ApiError::from_store)?
     {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::api_key_scope_denied(capability));
     }
     Ok(principal)
 }

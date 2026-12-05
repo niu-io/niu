@@ -398,10 +398,13 @@ fn customer_feature(path: &str) -> bool {
         "/api/v1/public/currency"
             | "/api/v1/public/branding"
             | "/v1/key"
+            | "/v1/auth/key"
             | "/v1/models"
+            | "/v1/models/{*id}"
             | "/v1/credits"
             | "/v1/generations"
             | "/v1/generations/{id}"
+            | "/v1/generation"
             | "/v1/video/models"
             | "/v1/media/capabilities"
     ) {
@@ -551,6 +554,9 @@ pub(crate) async fn gate(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
+    if request.method() == axum::http::Method::OPTIONS {
+        return next.run(request).await;
+    }
     let path = request
         .extensions()
         .get::<MatchedPath>()

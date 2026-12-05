@@ -189,7 +189,9 @@ pub(super) async fn resolve(
         ));
     }
     if !super::video::policy_permits_video(snapshot, &route.model.alias, &route.vendor.adapter) {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "This workspace guardrail policy does not permit this API key to use this video model",
+        ));
     }
     let current = state
         .store

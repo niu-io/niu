@@ -15,6 +15,7 @@ pub(crate) struct ProtocolExtra {
     pub(crate) messages_interleaved_thinking: bool,
     pub(crate) generate_content_streaming: bool,
     pub(crate) generate_content_sse: bool,
+    pub(crate) request_timeout: Option<Duration>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,8 +95,11 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
         }
         _ => return (public_model, Err(ApiError::unavailable())),
     };
-    let deadline = std::time::Instant::now()
-        + Duration::from_secs(state.config.server.request_timeout_seconds);
+    let default_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
+    let request_timeout = extra
+        .request_timeout
+        .map_or(default_timeout, |bounded| bounded.min(default_timeout));
+    let deadline = std::time::Instant::now() + request_timeout;
     state.requests.fetch_add(1, Ordering::Relaxed);
     let mut requirements = requirements.unwrap_or_default();
     requirements.project_id = Some(principal.scope().project_id);
@@ -233,6 +237,26 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                             response.headers_mut().insert(name, value.clone());
                         }
                     }
+                    if response.status() == axum::http::StatusCode::TOO_MANY_REQUESTS {
+                        super::common::apply_key_rate_limit_headers(
+                            &state,
+                            principal.scope(),
+                            principal.key_id(),
+                            response.headers_mut(),
+                        )
+                        .await;
+                    }
+                    return (public_model, Ok(response));
+                }
+                if error.is_key_rate_limited() {
+                    let mut response = error.into_response();
+                    super::common::apply_key_rate_limit_headers(
+                        &state,
+                        principal.scope(),
+                        principal.key_id(),
+                        response.headers_mut(),
+                    )
+                    .await;
                     return (public_model, Ok(response));
                 }
                 return (public_model, Err(error));

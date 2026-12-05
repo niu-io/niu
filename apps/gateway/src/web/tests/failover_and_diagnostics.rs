@@ -2120,9 +2120,15 @@ async fn image_generation_chat_bridge_direct_openai_and_discovery_suite(pool: Pg
         chat_img["choices"][0]["message"]["images"][0]["image_url"]["url"],
         format!("data:image/png;base64,{TINY_PNG_B64}")
     );
+    // Upstream wholesale cost (0.039) must be stripped and replaced with Niu's settled customer charge.
+    assert_ne!(
+        chat_img["usage"]["cost"],
+        json!(0.039),
+        "upstream wholesale cost must never leak: {chat_img}"
+    );
     assert!(
-        chat_img["usage"].get("cost").is_none(),
-        "upstream cost must be stripped: {chat_img}"
+        chat_img["usage"]["cost"].is_number(),
+        "customer-billed usage.cost should be injected for priced models: {chat_img}"
     );
 
     // Text-only model must reject chat image output with 501 before admission
@@ -2169,7 +2175,9 @@ async fn image_generation_chat_bridge_direct_openai_and_discovery_suite(pool: Pg
     );
     assert_eq!(bridged["usage"]["input_tokens"], 20);
     assert_eq!(bridged["usage"]["output_tokens"], 1290);
-    assert!(bridged["usage"].get("cost").is_none());
+    // Upstream wholesale cost (0.039) must be stripped and replaced with Niu's settled customer charge.
+    assert_ne!(bridged["usage"]["cost"], json!(0.039));
+    assert!(bridged["usage"]["cost"].is_number());
     {
         let forwarded = seen_chat.lock().unwrap();
         let last = forwarded.last().unwrap();

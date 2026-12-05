@@ -182,7 +182,7 @@ impl Store {
         let mut tx = self.begin_bounded_recording().await?;
         Self::require_agent_capability_in_tx(&mut tx, principal, "events:write", &[]).await?;
         Self::event_stream_head_in_tx(&mut tx, scope).await?;
-        let record = sqlx::query("SELECT id,revision,configuration FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND slug=$3 FOR UPDATE")
+        let record = sqlx::query("SELECT id,revision,configuration FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND deleted_at IS NULL FOR UPDATE")
             .bind(scope.organization_id).bind(scope.project_id).bind(slug).fetch_optional(&mut *tx).await?.ok_or(StoreError::Conflict)?;
         let id: Uuid = record.try_get("id")?;
         let revision: i64 = record.try_get("revision")?;
@@ -220,7 +220,7 @@ impl Store {
         &self,
         scope: TenantScope,
     ) -> Result<Vec<EventSubscription>, StoreError> {
-        let rows: Vec<Value> = sqlx::query_scalar("SELECT configuration FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 ORDER BY slug LIMIT 32")
+        let rows: Vec<Value> = sqlx::query_scalar("SELECT configuration FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND deleted_at IS NULL ORDER BY slug LIMIT 32")
             .bind(scope.organization_id).bind(scope.project_id).fetch_all(&self.pool).await?;
         rows.into_iter()
             .map(|row| serde_json::from_value(row).map_err(|_| StoreError::InvalidObservation))
@@ -231,7 +231,7 @@ impl Store {
         scope: TenantScope,
         slug: &str,
     ) -> Result<Option<EventSubscriptionRecord>, StoreError> {
-        let row = sqlx::query("SELECT id,configuration,secret_ciphertext,cursor FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND slug=$3")
+        let row = sqlx::query("SELECT id,configuration,secret_ciphertext,cursor FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND deleted_at IS NULL")
             .bind(scope.organization_id).bind(scope.project_id).bind(slug).fetch_optional(&self.pool).await?;
         row.map(|row| {
             Ok(EventSubscriptionRecord {
@@ -261,7 +261,7 @@ impl Store {
         let mut tx = self.begin_bounded_recording().await?;
         Self::require_agent_capability_in_tx(&mut tx, principal, "events:write", &[]).await?;
         let head = Self::event_stream_head_in_tx(&mut tx, scope).await?;
-        let existing = sqlx::query("SELECT id,revision,configuration,cursor FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND slug=$3 FOR UPDATE")
+        let existing = sqlx::query("SELECT id,revision,configuration,cursor FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND deleted_at IS NULL FOR UPDATE")
             .bind(scope.organization_id).bind(scope.project_id).bind(&input.slug).fetch_optional(&mut *tx).await?;
         let mut cursor = head;
         if let Some(existing) = &existing {
@@ -287,7 +287,7 @@ impl Store {
             if input.revision != 0 || new_secret.is_none() {
                 return Err(StoreError::Conflict);
             }
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2")
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_event_subscriptions WHERE organization_id=$1 AND project_id=$2 AND deleted_at IS NULL")
                 .bind(scope.organization_id).bind(scope.project_id).fetch_one(&mut *tx).await?;
             if count >= 32 {
                 return Err(StoreError::Conflict);
@@ -313,6 +313,128 @@ impl Store {
             .bind(id).bind(saved.revision).bind(configuration).bind(principal.key_id()).execute(&mut *tx).await?;
         crate::commit_tx(tx).await?;
         Ok(saved)
+    }
+
+    /// Soft-delete an event subscription under delegated `events:write`,
+    /// cancelling pending/sending deliveries, freeing its slot in the
+    /// 32-subscription workspace quota, and appending an immutable audit record.
+    pub async fn delete_event_subscription(
+        &self,
+        principal: &Principal,
+        slug: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if !crate::is_valid_pool_slug(slug)
+            || expected_revision.is_some_and(|rev| !(1..=9_007_199_254_740_991).contains(&rev))
+        {
+            return Err(StoreError::InvalidObservation);
+        }
+        let scope = principal.scope();
+        let mut tx = self.begin_bounded_recording().await?;
+        Self::require_agent_capability_in_tx(&mut tx, principal, "events:write", &[]).await?;
+        let deleted = Self::delete_event_subscription_in_tx(
+            &mut tx,
+            scope,
+            slug,
+            expected_revision,
+            Some(principal.key_id()),
+        )
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(deleted)
+    }
+
+    /// Soft-delete an event subscription under authorized workspace member
+    /// write access, cancelling pending/sending deliveries, freeing its quota
+    /// slot, and recording an immutable tombstone revision.
+    pub async fn delete_event_subscription_for_scope(
+        &self,
+        scope: TenantScope,
+        slug: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if !crate::is_valid_pool_slug(slug)
+            || expected_revision.is_some_and(|rev| !(1..=9_007_199_254_740_991).contains(&rev))
+        {
+            return Err(StoreError::InvalidObservation);
+        }
+        let mut tx = self.begin_bounded_recording().await?;
+        let deleted =
+            Self::delete_event_subscription_in_tx(&mut tx, scope, slug, expected_revision, None)
+                .await?;
+        crate::commit_tx(tx).await?;
+        Ok(deleted)
+    }
+
+    async fn delete_event_subscription_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: TenantScope,
+        slug: &str,
+        expected_revision: Option<i64>,
+        actor_key_id: Option<Uuid>,
+    ) -> Result<bool, StoreError> {
+        Self::event_stream_head_in_tx(tx, scope).await?;
+        let existing = sqlx::query(
+            "SELECT id, revision, configuration \
+             FROM workspace_event_subscriptions \
+             WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND deleted_at IS NULL \
+             FOR UPDATE",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(slug)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(existing) = existing else {
+            return Ok(false);
+        };
+        let id: Uuid = existing.try_get("id")?;
+        let revision: i64 = existing.try_get("revision")?;
+        if expected_revision.is_some_and(|expected| expected != revision) {
+            return Err(StoreError::Conflict);
+        }
+        let mut configuration: Value = existing.try_get("configuration")?;
+        let next_revision = revision
+            .checked_add(1)
+            .filter(|rev| *rev <= 9_007_199_254_740_991)
+            .ok_or(StoreError::Conflict)?;
+        if let Some(obj) = configuration.as_object_mut() {
+            obj.insert("enabled".into(), Value::Bool(false));
+            obj.insert("revision".into(), serde_json::json!(next_revision));
+        }
+        let mut audit_configuration = configuration.clone();
+        if let Some(obj) = audit_configuration.as_object_mut() {
+            obj.insert("deleted".into(), Value::Bool(true));
+        }
+        sqlx::query(
+            "UPDATE workspace_event_subscriptions \
+             SET revision=$2, configuration=$3, deleted_at=clock_timestamp(), updated_at=clock_timestamp() \
+             WHERE id=$1",
+        )
+        .bind(id)
+        .bind(next_revision)
+        .bind(&configuration)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "UPDATE workspace_event_deliveries \
+             SET state='cancelled', failure_kind='superseded', lease_id=NULL, lease_until=NULL, updated_at=clock_timestamp() \
+             WHERE subscription_id=$1 AND state IN ('pending','sending')",
+        )
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO workspace_event_subscription_history(subscription_id,revision,configuration,actor_key_id) \
+             VALUES($1,$2,$3,$4)",
+        )
+        .bind(id)
+        .bind(next_revision)
+        .bind(&audit_configuration)
+        .bind(actor_key_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(true)
     }
     /// Offline/startup inventory only; never a customer projection.
     pub async fn event_signing_credential_page(
@@ -343,7 +465,7 @@ impl Store {
         if before.is_some_and(|value| value < 1) {
             return Err(StoreError::InvalidObservation);
         }
-        Ok(sqlx::query_scalar("SELECT h.configuration FROM workspace_event_subscription_history h JOIN workspace_event_subscriptions s ON s.id=h.subscription_id WHERE s.organization_id=$1 AND s.project_id=$2 AND s.slug=$3 AND ($4::bigint IS NULL OR h.revision<$4) ORDER BY h.revision DESC LIMIT 100")
+        Ok(sqlx::query_scalar("SELECT h.configuration FROM workspace_event_subscription_history h JOIN workspace_event_subscriptions s ON s.id=h.subscription_id WHERE s.organization_id=$1 AND s.project_id=$2 AND s.slug=$3 AND s.deleted_at IS NULL AND ($4::bigint IS NULL OR h.revision<$4) ORDER BY h.revision DESC LIMIT 100")
             .bind(scope.organization_id).bind(scope.project_id).bind(slug).bind(before).fetch_all(&self.pool).await?)
     }
 }
@@ -371,11 +493,11 @@ impl Store {
         scope: TenantScope,
         slug: &str,
     ) -> Result<bool, StoreError> {
-        Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM workspace_event_subscriptions s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.slug=$3 AND {EVENT_AUTHORITY})"))
+        Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM workspace_event_subscriptions s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.slug=$3 AND s.deleted_at IS NULL AND {EVENT_AUTHORITY})"))
             .bind(scope.organization_id).bind(scope.project_id).bind(slug).fetch_one(&self.pool).await?)
     }
     pub async fn event_delivery_candidates(&self) -> Result<Vec<Uuid>, StoreError> {
-        Ok(sqlx::query_scalar(&format!("SELECT s.id FROM workspace_event_subscriptions s WHERE s.configuration->>'enabled' = 'true' AND {EVENT_AUTHORITY} AND EXISTS(SELECT 1 FROM workspace_events e WHERE e.organization_id=s.organization_id AND e.project_id=s.project_id AND e.sequence>s.cursor AND ((e.target_subscription_id IS NULL AND (s.configuration->'event_types') ? e.event_type) OR e.target_subscription_id=s.id)) ORDER BY s.checked_at,s.id LIMIT 100"))
+        Ok(sqlx::query_scalar(&format!("SELECT s.id FROM workspace_event_subscriptions s WHERE s.deleted_at IS NULL AND s.configuration->>'enabled' = 'true' AND {EVENT_AUTHORITY} AND EXISTS(SELECT 1 FROM workspace_events e WHERE e.organization_id=s.organization_id AND e.project_id=s.project_id AND e.sequence>s.cursor AND ((e.target_subscription_id IS NULL AND (s.configuration->'event_types') ? e.event_type) OR e.target_subscription_id=s.id)) ORDER BY s.checked_at,s.id LIMIT 100"))
             .fetch_all(&self.pool).await?)
     }
     pub async fn claim_event_delivery(
@@ -383,7 +505,7 @@ impl Store {
         subscription: Uuid,
     ) -> Result<Option<EventDeliveryClaim>, StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
-        let row = sqlx::query(&format!("SELECT s.* FROM workspace_event_subscriptions s WHERE s.id=$1 AND s.configuration->>'enabled' = 'true' AND {EVENT_AUTHORITY} FOR UPDATE OF s SKIP LOCKED"))
+        let row = sqlx::query(&format!("SELECT s.* FROM workspace_event_subscriptions s WHERE s.id=$1 AND s.deleted_at IS NULL AND s.configuration->>'enabled' = 'true' AND {EVENT_AUTHORITY} FOR UPDATE OF s SKIP LOCKED"))
             .bind(subscription).fetch_optional(&mut *tx).await?;
         let Some(row) = row else {
             return Ok(None);
@@ -463,7 +585,7 @@ impl Store {
         &self,
         claim: &EventDeliveryClaim,
     ) -> Result<bool, StoreError> {
-        Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM workspace_event_subscriptions s JOIN workspace_event_deliveries d ON d.subscription_id=s.id WHERE d.id=$1 AND d.lease_id=$2 AND d.state='sending' AND d.lease_until>clock_timestamp() AND s.revision=d.subscription_revision AND s.configuration->>'enabled' = 'true' AND {EVENT_AUTHORITY})"))
+        Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM workspace_event_subscriptions s JOIN workspace_event_deliveries d ON d.subscription_id=s.id WHERE d.id=$1 AND d.lease_id=$2 AND d.state='sending' AND d.lease_until>clock_timestamp() AND s.deleted_at IS NULL AND s.revision=d.subscription_revision AND s.configuration->>'enabled' = 'true' AND {EVENT_AUTHORITY})"))
             .bind(claim.id).bind(claim.lease).fetch_one(&self.pool).await?)
     }
     pub async fn finish_event_delivery(
@@ -519,7 +641,7 @@ impl Store {
         scope: TenantScope,
         slug: &str,
     ) -> Result<Vec<Value>, StoreError> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'subscription_revision',d.subscription_revision,'sequence',d.event_sequence::text,'state',d.state,'attempts',d.attempts,'response_status',d.response_status,'failure_kind',d.failure_kind,'updated_at',d.updated_at,'lease_expires_at',d.lease_until,'lease_expired',COALESCE(d.state='sending' AND d.lease_until<=clock_timestamp(),false),'next_attempt_at',CASE WHEN d.state='pending' THEN d.available_at ELSE NULL END) FROM workspace_event_deliveries d JOIN workspace_event_subscriptions s ON s.id=d.subscription_id WHERE s.organization_id=$1 AND s.project_id=$2 AND s.slug=$3 ORDER BY d.updated_at DESC,d.id DESC LIMIT 100")
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'subscription_revision',d.subscription_revision,'sequence',d.event_sequence::text,'state',d.state,'attempts',d.attempts,'response_status',d.response_status,'failure_kind',d.failure_kind,'updated_at',d.updated_at,'lease_expires_at',d.lease_until,'lease_expired',COALESCE(d.state='sending' AND d.lease_until<=clock_timestamp(),false),'next_attempt_at',CASE WHEN d.state='pending' THEN d.available_at ELSE NULL END) FROM workspace_event_deliveries d JOIN workspace_event_subscriptions s ON s.id=d.subscription_id WHERE s.organization_id=$1 AND s.project_id=$2 AND s.slug=$3 AND s.deleted_at IS NULL ORDER BY d.updated_at DESC,d.id DESC LIMIT 100")
             .bind(scope.organization_id).bind(scope.project_id).bind(slug).fetch_all(&self.pool).await?)
     }
 }

@@ -67,20 +67,33 @@ fn stability_sse_chunk_fragmentation_and_deep_nesting_resilience() {
     assert!(sanitize(&mut envelope));
     assert!(envelope["usage"].get("cost").is_none());
 
-    // Oversized SSE frame (> 65,536 bytes for Chat) must fail closed immediately.
-    let oversized_frame = format!(
+    // Large Chat SSE frame (> 64 KiB, within 16 MiB) must succeed cleanly without aborting streams.
+    let large_chat_frame = format!(
         "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
         "A".repeat(70_000)
     );
+    let mut sse_large = CustomerSse::default();
+    assert!(
+        sse_large.feed(large_chat_frame.as_bytes()).is_ok(),
+        "70 KiB Chat SSE event must succeed under 16 MiB bound"
+    );
+    let mut evidence_large = ChatEvidence::default();
+    assert!(
+        evidence_large.feed(large_chat_frame.as_bytes()).is_ok(),
+        "70 KiB ChatEvidence SSE event must succeed under 16 MiB bound"
+    );
+
+    // Oversized SSE frame (> 16 MiB) must still fail closed immediately.
+    let oversized_frame = vec![b'A'; 16 * 1024 * 1024 + 1024];
     let mut sse_limit = CustomerSse::default();
     assert!(
-        sse_limit.feed(oversized_frame.as_bytes()).is_err(),
-        "oversized Chat SSE event must fail closed"
+        sse_limit.feed(&oversized_frame).is_err(),
+        "oversized Chat SSE event (> 16 MiB) must fail closed"
     );
     let mut evidence_limit = ChatEvidence::default();
     assert!(
-        evidence_limit.feed(oversized_frame.as_bytes()).is_err(),
-        "oversized ChatEvidence SSE event must fail closed"
+        evidence_limit.feed(&oversized_frame).is_err(),
+        "oversized ChatEvidence SSE event (> 16 MiB) must fail closed"
     );
 }
 

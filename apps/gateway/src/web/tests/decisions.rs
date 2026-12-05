@@ -361,9 +361,9 @@ async fn decision_endpoint_rejects_ungranted_models_and_bounds_without_dispatch(
 
     for (field, value) in [
         ("timeout_ms", json!(10)),
-        ("timeout_ms", json!(10_000)),
+        ("timeout_ms", json!(35_000)),
         ("max_output_tokens", json!(0)),
-        ("max_output_tokens", json!(2_000)),
+        ("max_output_tokens", json!(3_000)),
     ] {
         fixture.reset(Mode::Decided);
         let mut body = request_body();

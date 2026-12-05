@@ -1000,7 +1000,9 @@ pub async fn test(
         .await
         .map_err(ApiError::from_store)?
     {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "This event subscription's delegated authorization is no longer active. Re-authorize the API key with 'events:write' in workspace settings or /connect.",
+        ));
     }
     let receipt = state
         .store
@@ -1008,6 +1010,34 @@ pub async fn test(
         .await
         .map_err(ApiError::from_store)?;
     Ok(Json(json!({"data":receipt})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteQuery {
+    revision: Option<i64>,
+}
+
+/// ```openapi
+/// {"path":"/v1/events/{slug}","method":"delete","operation":{"operationId":"deleteEventSubscription","summary":"Delete a workspace event subscription","description":"Requires a current workspace API key with events:write. Tombstones the subscription out of the active workspace quota (freeing one of the 32 subscription slots), cancels pending/sending deliveries, and records a deletion revision in subscription history.","x-niu-implementation":"implemented","security":[{"bearerAuth":[]},{"niuApiKeyAuth":[]}],"parameters":[{"name":"slug","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z0-9]+(-[a-z0-9]+)*$","maxLength":80}},{"name":"revision","in":"query","required":false,"schema":{"type":"integer","minimum":1}}],"responses":{"204":{"description":"Subscription deleted"},"400":{"description":"Invalid slug or revision"},"401":{"description":"Invalid, expired or revoked key"},"403":{"description":"events:write capability required"},"404":{"description":"Subscription not found"},"409":{"description":"Expected revision conflict"}}}}
+/// ```
+pub async fn remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(query): Query<DeleteQuery>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let principal = authorize(&state, &headers, "events:write").await?;
+    slug(&name)?;
+    let deleted = state
+        .store
+        .delete_event_subscription(&principal, &name, query.revision)
+        .await
+        .map_err(ApiError::from_store)?;
+    if !deleted {
+        return Err(ApiError::not_found());
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 /// ```openapi

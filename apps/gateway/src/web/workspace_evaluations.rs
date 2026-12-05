@@ -1525,3 +1525,25 @@ pub async fn compare(
             .ok_or_else(ApiError::not_found)?,
     ))
 }
+
+/// ```openapi
+/// {"path":"/v1/evaluations/{slug}","method":"delete","operation":{"operationId":"deleteEvaluation","summary":"Delete a workspace evaluation definition","description":"Requires a current workspace API key with evaluations:write. Tombstones the evaluation definition out of active workspace listings and records an audit history entry.","x-niu-implementation":"implemented","security":[{"bearerAuth":[]},{"niuApiKeyAuth":[]}],"parameters":[{"name":"slug","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z0-9]+(-[a-z0-9]+)*$","maxLength":80}},{"name":"revision","in":"query","required":false,"schema":{"type":"integer","minimum":1}}],"responses":{"204":{"description":"Evaluation deleted"},"400":{"description":"Invalid slug or revision"},"401":{"description":"Invalid, expired or revoked key"},"403":{"description":"evaluations:write capability required"},"404":{"description":"Evaluation not found"},"409":{"description":"Expected revision conflict"}}}}
+/// ```
+pub async fn remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(query): Query<Revision>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let principal = authorize(&state, &headers, "evaluations:write").await?;
+    slug(&name)?;
+    let deleted = state
+        .store
+        .delete_evaluation_definition(&principal, &name, query.revision)
+        .await
+        .map_err(ApiError::from_store)?;
+    if !deleted {
+        return Err(ApiError::not_found());
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}

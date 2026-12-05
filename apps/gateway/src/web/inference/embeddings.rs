@@ -350,11 +350,11 @@ pub(in crate::web) async fn embeddings(
         .await
         .map_err(ApiError::from_endpoint)?;
     state.requests.fetch_add(1, Ordering::Relaxed);
-    let dispatch = begin_attempt(
+    let dispatch = match begin_attempt(
         &state,
         &principal,
         AttemptRequest {
-                headers: &headers,
+            headers: &headers,
             route_generation: resolved.route_generation,
             managed_route: resolved.managed_route.as_ref(),
             personal_route: resolved.personal_route.as_ref(),
@@ -367,7 +367,22 @@ pub(in crate::web) async fn embeddings(
             protocol: crate::guardrails::input::Protocol::Embeddings,
         },
     )
-    .await?;
+    .await
+    {
+        Ok(dispatch) => dispatch,
+        Err(error) if error.is_key_rate_limited() => {
+            let mut response = axum::response::IntoResponse::into_response(error);
+            super::common::apply_key_rate_limit_headers(
+                &state,
+                principal.scope(),
+                principal.key_id(),
+                response.headers_mut(),
+            )
+            .await;
+            return Ok(response);
+        }
+        Err(error) => return Err(error),
+    };
     let result = execute_embeddings(
         &state,
         EmbeddingExecution {
