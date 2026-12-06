@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-07
+
+### Added
+
+- **Complete MCP 2025-03-26 OAuth 2.1 + PKCE & Dynamic Client Registration**: Expose RFC 9728 protected-resource metadata (`GET /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`), RFC 8414 authorization-server metadata (`GET /.well-known/oauth-authorization-server`), RFC 7591 client registration (`POST /oauth/register`), `GET /oauth/authorize` bridged directly to `/connect`, and `POST /oauth/token` with S256 PKCE verification (single-use SHA-256-hashed auth codes issuing scoped workspace `niu_...` keys) plus RFC 9728 `WWW-Authenticate` challenges on `/mcp` while keeping direct `Authorization: Bearer niu_...` and unauthenticated discovery intact.
+- **Crawler- and agent-readable SSR on `/pricing` and `/models`**: Inject 60-second-cached live public catalog summary tables, canonical metadata, `<title>`/`<meta>` tags, and Schema.org `OfferCatalog` JSON-LD directly in `static_site.rs` while stripping `[data-niu-ssr]` markers cleanly before React Router hydration so both browsers and non-JS agents/crawlers see live rates without hydration warnings.
+- **Background descriptive catalog metadata sync & `/connect` workspace balance visibility**: Run bounded startup and 6-hour background catalog refreshes (`refresh_vendor_catalog` under `catalog_refresh`) so existing commercial routes automatically receive real upstream `supported_parameters` and `capabilities.reasoning` without deactivating active commercial offers, and display live workspace balances + clickable Billing links directly on `/connect`.
+
+### Changed
+
+- **Single-round-trip warm commercial admission & hot-path caches**: Introduce `niu_admit_priced_gateway_fast` (`0469`) collapsing warm commercial prepaid admission into one atomic PostgreSQL call, paired with bounded, mutation-invalidated short-TTL caches (`authenticate_with_ip`, `guardrail_snapshot`, positive-only `customer_has_funding_arrangement`, and 3-second `publication::snapshot`) plus a funded-organization `/v1/*` fast path in `payments/readiness.rs::gate()`, cutting warm pre-dispatch database traffic from ~15–17 serial round-trips down to 2 round-trips while keeping full PostgreSQL ACID enforcement on every dispatch.
+- **Nullable `RoutePricing.max_output_tokens` with catalog parity**: Allow `RoutePricing.max_output_tokens` to be omitted (`None` inherits `catalog.max_completion_tokens`, fallback `16384`), strip untouched legacy `4096`/`16384` defaults during startup registry publication without invalidating commercial offers, and keep `/v1/models` and `/catalog/v1/models` strictly aligned with runtime admission caps across Chat, Responses, Messages, GenerateContent, and Images.
+
+### Fixed
+
+- **HTTP 402 for `payment_setup_required` & Settings billing UX**: Return HTTP `402 Payment Required` (non-retryable billing stop rather than transient `503`) for `payment_setup_required`, report honest `low_balance`, `insufficient_funds`, and `service_readiness` on `GET /v1/credits`, unify Settings → Credits width and Chinese/English labels, and eliminate unfunded dead-ends and empty-list anchoring gaps in `AccountBilling` and `TopupFunding`.
+
 ## [0.4.8] - 2026-12-06
 
 ### Added
@@ -741,7 +758,9 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.9...HEAD
+[0.4.9]: https://github.com/niu-io/niu/compare/v0.4.8...v0.4.9
+[0.4.8]: https://github.com/niu-io/niu/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/niu-io/niu/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/niu-io/niu/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/niu-io/niu/compare/v0.4.4...v0.4.5

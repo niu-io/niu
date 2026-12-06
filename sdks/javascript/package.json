@@ -1,6 +1,6 @@
 {
   "name": "@niu-io/sdk",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "description": "TypeScript client for the Niu AI gateway",
   "license": "MIT",
   "homepage": "https://niu.io",
