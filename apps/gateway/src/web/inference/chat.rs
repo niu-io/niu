@@ -1643,6 +1643,7 @@ async fn stream_openai_compatible(
             usage: usage_attempt,
             failures: state.failures.clone(),
         },
+        public_model.to_owned(),
         structured,
         output_policy,
         output_observation,

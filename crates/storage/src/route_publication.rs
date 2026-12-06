@@ -163,7 +163,7 @@ impl Store {
         let backfill_inserted: Option<String> = if has_backfills_table.is_some() {
             sqlx::query_scalar(
                 "INSERT INTO registry_capability_backfills(name) \
-                 VALUES('openai_chat_default_capabilities_v1') \
+                 VALUES('openai_chat_default_capabilities_v2') \
                  ON CONFLICT (name) DO NOTHING RETURNING name",
             )
             .fetch_optional(&mut *tx)
@@ -348,41 +348,21 @@ fn upgrade_legacy_openai_chat_capabilities(
     if non_text_output {
         return false;
     }
-    let declared_params = catalog
-        .and_then(|c| c.get("supported_parameters"))
-        .and_then(Value::as_array)
-        .filter(|params| !params.is_empty());
-    let (enable_tools, enable_structured) = match declared_params {
-        Some(params) => {
-            let has = |target: &str| {
-                params
-                    .iter()
-                    .any(|p| p.as_str().is_some_and(|v| v.eq_ignore_ascii_case(target)))
-            };
-            (
-                has("tools"),
-                has("structured_outputs") || has("response_format"),
-            )
-        }
-        None => (true, true),
-    };
+    // Upstream /v1/models responses often emit partial supported_parameters
+    // arrays (e.g. Qiniu advertising only ["tools"] while supporting JSON
+    // output). Never infer default-deny for modern OpenAI-compatible Chat
+    // routes; operators can still disable individual flags explicitly after
+    // the one-time backfill.
     let mut modified = false;
-    if enable_tools {
-        for key in ["supports_tool_calls", "supports_streaming_tool_calls"] {
-            if object.get(key).and_then(Value::as_bool) != Some(true) {
-                object.insert(key.into(), Value::Bool(true));
-                modified = true;
-            }
+    for key in [
+        "supports_tool_calls",
+        "supports_streaming_tool_calls",
+        "supports_structured_output",
+    ] {
+        if object.get(key).and_then(Value::as_bool) != Some(true) {
+            object.insert(key.into(), Value::Bool(true));
+            modified = true;
         }
-    }
-    if enable_structured
-        && object
-            .get("supports_structured_output")
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
-        object.insert("supports_structured_output".into(), Value::Bool(true));
-        modified = true;
     }
     modified
 }

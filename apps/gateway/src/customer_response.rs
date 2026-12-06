@@ -290,12 +290,18 @@ impl CustomerSse {
                 Some("response.completed" | "response.incomplete" | "response.failed")
             );
             let mut changed = sanitize(&mut value);
-            if let Some(model) = &self.public_model
-                && let Some(response) = value.get_mut("response").and_then(Value::as_object_mut)
-                && response.contains_key("model")
-            {
-                response.insert("model".into(), Value::String(model.clone()));
-                changed = true;
+            if let Some(model) = &self.public_model {
+                if let Some(response) = value.get_mut("response").and_then(Value::as_object_mut)
+                    && response.contains_key("model")
+                {
+                    response.insert("model".into(), Value::String(model.clone()));
+                    changed = true;
+                } else if let Some(object) = value.as_object_mut()
+                    && object.contains_key("model")
+                {
+                    object.insert("model".into(), Value::String(model.clone()));
+                    changed = true;
+                }
             }
             if let Some(tariff) = &self.customer_tariff {
                 let computed_nanos = if !self.responses {

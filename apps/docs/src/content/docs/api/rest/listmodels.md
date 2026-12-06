@@ -276,6 +276,7 @@ Content type: `application/json`.
             "required": [
               "tool_calls",
               "streaming_tool_calls",
+              "structured_output",
               "image_generation"
             ],
             "properties": {
@@ -283,6 +284,9 @@ Content type: `application/json`.
                 "type": "boolean"
               },
               "streaming_tool_calls": {
+                "type": "boolean"
+              },
+              "structured_output": {
                 "type": "boolean"
               },
               "image_generation": {

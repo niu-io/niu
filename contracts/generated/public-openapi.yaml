@@ -20192,11 +20192,14 @@ paths:
                           required:
                             - tool_calls
                             - streaming_tool_calls
+                            - structured_output
                             - image_generation
                           properties:
                             tool_calls:
                               type: boolean
                             streaming_tool_calls:
+                              type: boolean
+                            structured_output:
                               type: boolean
                             image_generation:
                               type: boolean

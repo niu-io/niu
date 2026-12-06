@@ -1126,7 +1126,7 @@ async fn customer_inference_handles_cross_currency_legacy_pricing_and_reasoning_
 
     // Simulate a pre-v0.4.6 installation upgrading on boot: clear the one-time backfill marker,
     // re-run bootstrap_route_registry, and confirm legacy false flags upgrade automatically.
-    sqlx::query("DELETE FROM registry_capability_backfills WHERE name = 'openai_chat_default_capabilities_v1'")
+    sqlx::query("DELETE FROM registry_capability_backfills WHERE name = 'openai_chat_default_capabilities_v2'")
         .execute(&pool)
         .await
         .unwrap();

@@ -617,6 +617,7 @@ async fn persist_stream_failure_inner(
 pub fn tracked_body<S>(
     upstream: S,
     attempt: StreamAttempt,
+    public_model: String,
     structured: Option<crate::structured_stream::StructuredStream>,
     output_policy: Option<output_policy::BufferedOutputPolicy>,
     observation: Option<output_policy::StreamOutputObservation>,
@@ -625,13 +626,21 @@ where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
     if let Some(policy) = output_policy {
-        return buffered_protocol_body(upstream, attempt, false, None, None, policy, observation);
+        return buffered_protocol_body(
+            upstream,
+            attempt,
+            false,
+            Some(public_model),
+            None,
+            policy,
+            observation,
+        );
     }
     tracked_protocol_body(
         upstream,
         attempt,
         false,
-        None,
+        Some(public_model),
         structured,
         None,
         observation,

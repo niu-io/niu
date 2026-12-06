@@ -2161,10 +2161,11 @@ async fn enterprise_ready(
 ///                       "capabilities": {
 ///                         "type": "object",
 ///                         "additionalProperties": false,
-///                         "required": ["tool_calls", "streaming_tool_calls", "image_generation"],
+///                         "required": ["tool_calls", "streaming_tool_calls", "structured_output", "image_generation"],
 ///                         "properties": {
 ///                           "tool_calls": {"type": "boolean"},
 ///                           "streaming_tool_calls": {"type": "boolean"},
+///                           "structured_output": {"type": "boolean"},
 ///                           "image_generation": {"type": "boolean"}
 ///                         }
 ///                       }
@@ -2583,10 +2584,14 @@ fn chat_tool_capabilities(alias: &str, model: &crate::config::ModelConfig) -> Va
     let tools = model.protocol().is_openai_compatible()
         && model.protocol().supports_chat_completions()
         && model.supports_tool_calls;
+    let structured_output = model.protocol().is_openai_compatible()
+        && model.protocol().supports_chat_completions()
+        && model.supports_structured_output;
     let image_generation = super::inference::model_supports_image_output_for_alias(alias, model);
     json!({
         "tool_calls": tools,
         "streaming_tool_calls": tools && model.protocol().supports_streaming() && model.supports_streaming_tool_calls,
+        "structured_output": structured_output,
         "image_generation": image_generation
     })
 }
@@ -3759,6 +3764,7 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
                     "streaming": model.protocol().supports_streaming(),
                     "tool_calls": tools["tool_calls"],
                     "streaming_tool_calls": tools["streaming_tool_calls"],
+                    "structured_output": tools["structured_output"],
                     "image_generation": tools["image_generation"],
                     "embeddings": model.supports_embeddings,
                     "messages": model.supports_messages,
