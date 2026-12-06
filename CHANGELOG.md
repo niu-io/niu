@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-06
+
+### Added
+
+- **Zero-friction multi-protocol drop-in compatibility**: Support OpenRouter/OpenAI reasoning controls (`reasoning: { enabled: false }`, `effort: "none"|"xhigh"`, `max_tokens: 0`), native Anthropic `x-api-key` and Google `x-goog-api-key` headers, unencoded slashed Gemini `/v1beta/models/{*model_action}` routes, `POST /v1/messages/count_tokens`, `GET /v1/models/{*id}`, `GET /v1/auth/key`, `GET /v1/generation?id=`, integer `created` timestamps and human-readable decimal pricing on `/v1/models`, CORS preflight on `/v1/*` / `/v1beta/*` / `/catalog/v1/*`, `x-ratelimit-*` and `Retry-After` headers across all inference 429s, bounded `gzip`/`deflate`/`br` request decompression, and OpenAI-compatible `/v1/images/generations` plus chat image outputs.
+- **Agent-first SDK & MCP overhaul**: Default `@niu-io/sdk` to `https://niu.io/v1` with `NIU_API_KEY` fallback, 16 MiB stream buffers, and typed stream chunks; slim `@niu-io/mcp` default exposure to a 14-tool core workflow (opt-in `NIU_MCP_TOOLSETS=all` for full admin/media tools), add `get_credits` / `niu://credits`, unauthenticated `connect_guide`, multi-profile switching, and upward `.niu-profile` project isolation in `@niu-io/agent-connect`.
+- **Dashboard & public discovery DX**: Open `/catalog/v1/models` and `/models` to unauthenticated visitors for commercial retail models, add collapsible thinking panels and `include_usage` in Playground, default new API keys to never expire, fix video request snippets, and add tabbed cURL / OpenAI / Anthropic / Gemini / Claude Code / Codex quickstart snippets.
+
+### Fixed
+
+- **Financial holds, concurrency, and TPM reliability**: Replace full-context worst-case balance holds with lightweight prompt-and-output estimation, release non-executing upstream failures immediately across all Providers, add bounded 10-minute staleness expiry/recovery for uncertain or cancelled text holds, eliminate permanent `max_concurrent_requests` lockouts and `tokens_per_minute` HTTP 422 bricks, project customer-billed charges into `usage.cost`, and move runtime `ALTER TABLE` statements into migrations.
+- **Faithful pass-through & Guardrails**: Lift closed request allowlists, 1 MiB body caps, 4096 hardcoded output caps, and 64 KiB SSE/tool-call aborts across Chat, Responses, Messages, GenerateContent, Embeddings, and `codex/*` OAuth routes; stop confiscating billed upstream responses with HTTP 502 or fake SSE error chunks; default-allow modern chat capabilities; isolate upstream 429s from connection cooldowns; add per-chunk streaming `read_timeout` and pre-first-byte pool failover; let text Guardrails inspect content without blocking tools, thinking, or multimodal attachments; enforce key-level scoping on `/v1/generations`; and add `DELETE` endpoints for event subscriptions and evaluations.
+
 ## [0.4.5] - 2026-12-05
 
 ### Fixed
@@ -696,7 +709,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/niu-io/niu/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/niu-io/niu/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/niu-io/niu/compare/v0.4.2...v0.4.4
 [0.4.2]: https://github.com/niu-io/niu/compare/v0.4.1...v0.4.2
