@@ -33,7 +33,7 @@ impl Store {
         }
         let attempt = admission.attempt_id;
         let mut tx = self.begin_tx().await?;
-        Self::insert_gateway_retry_attempt(&mut tx, &admission, retry).await?;
+        Self::insert_gateway_retry_attempt(&mut tx, &admission, retry, false).await?;
         Self::insert_route_generation(&mut *tx, attempt, admission.route_generation).await?;
         if let Some(binding) = &admission.evaluation {
             Self::insert_evaluation_binding_in_tx(
@@ -67,13 +67,6 @@ impl Store {
             )
             .await?;
         }
-        Self::set_attempt_dispatch_provider_with(
-            &mut *tx,
-            scope,
-            attempt,
-            &admission.dispatch_provider,
-        )
-        .await?;
         crate::commit_tx(tx).await?;
         Ok((admission.operation_id, attempt))
     }

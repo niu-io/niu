@@ -40,6 +40,7 @@ impl Store {
         tx: &mut Transaction<'_, Postgres>,
         admission: &GatewayAdmission,
         retry: Option<GatewayRetryAdmission>,
+        set_api_key: bool,
     ) -> Result<(), StoreError> {
         let scope = admission.scope;
         if let Some(GatewayRetryAdmission::Successor {
@@ -68,15 +69,31 @@ impl Store {
             if !eligible {
                 return Err(StoreError::Conflict);
             }
-            sqlx::query("INSERT INTO attempts(id,organization_id,project_id,operation_id,resource_id,offer_revision) VALUES($1,$2,$3,$4,$5,$6)")
-                .bind(admission.attempt_id).bind(scope.organization_id).bind(scope.project_id)
-                .bind(admission.operation_id).bind(&admission.model).bind(&admission.revision)
-                .execute(&mut **tx).await?;
+            if admission.dispatch_provider.is_empty()
+                || admission.dispatch_provider.len() > 200
+                || admission.dispatch_provider.chars().any(char::is_control)
+            {
+                return Err(StoreError::Conflict);
+            }
+            sqlx::query(
+                "INSERT INTO attempts(id,organization_id,project_id,operation_id,resource_id,offer_revision,dispatch_provider,api_key_id) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT k.id FROM api_keys k WHERE k.organization_id=$2 AND k.project_id=$3 AND k.id=$8))",
+            )
+            .bind(admission.attempt_id)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(admission.operation_id)
+            .bind(&admission.model)
+            .bind(&admission.revision)
+            .bind(&admission.dispatch_provider)
+            .bind(set_api_key.then_some(admission.key_id))
+            .execute(&mut **tx)
+            .await?;
             sqlx::query("INSERT INTO gateway_retry_attempts(attempt_id,operation_id,ordinal,predecessor_id) VALUES($1,$2,2,$3)")
                 .bind(admission.attempt_id).bind(admission.operation_id).bind(predecessor_id)
                 .execute(&mut **tx).await?;
         } else {
-            Self::insert_gateway_attempt(
+            Self::insert_gateway_attempt_with_dispatch_metadata(
                 &mut **tx,
                 scope,
                 admission.operation_id,
@@ -84,6 +101,8 @@ impl Store {
                 &admission.model,
                 admission.task_id.as_deref(),
                 &admission.revision,
+                Some(&admission.dispatch_provider),
+                set_api_key.then_some(admission.key_id),
             )
             .await?;
             if let Some(GatewayRetryAdmission::First { deadline, protocol }) = retry {

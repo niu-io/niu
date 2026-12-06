@@ -223,7 +223,7 @@ pub(crate) async fn resolve_scoped_model_excluding(
                 pooled_key_count: selection.pool_size,
             });
         }
-        return finish_commercial_pooled_selection(state, alias, selection).await;
+        return finish_commercial_pooled_selection(state, selection).await;
     }
     if !excluded_vendors.is_empty() {
         return Err(ApiError::route_pool_unavailable());
@@ -876,14 +876,13 @@ pub(crate) async fn resolve_model(
         .await
         .map_err(ApiError::from_store)?
     {
-        return finish_commercial_pooled_selection(state, alias, selection).await;
+        return finish_commercial_pooled_selection(state, selection).await;
     }
     resolve_static_model(state, alias)
 }
 
 async fn finish_commercial_pooled_selection(
     state: &AppState,
-    alias: &str,
     selection: niu_storage::PooledRouteSelection,
 ) -> Result<ResolvedModel, ApiError> {
     if state.operating_mode == crate::state::OperatingMode::Internal {
@@ -923,19 +922,9 @@ async fn finish_commercial_pooled_selection(
     let api_key = open_vendor_credential(cipher, route.vendor.id, &route.credential_ciphertext)?;
     let mut model = stored_model(&route)?;
     if model.pricing.is_none() {
-        let fallback = match state
-            .store
-            .active_provider_offer_text_pricing(&route.model.alias)
-            .await
-            .map_err(ApiError::from_inference_store)?
-        {
-            Some(offer) => Some(offer),
-            None => state
-                .store
-                .platform_retail_text_pricing(alias)
-                .await
-                .map_err(ApiError::from_inference_store)?,
-        };
+        let fallback = selection
+            .active_offer_text_pricing
+            .or(selection.platform_retail_text_pricing);
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {
                 currency,
@@ -1159,27 +1148,20 @@ async fn resolve_published(
         model.pricing = None;
         model.public_catalog = false;
     } else if model.pricing.is_none() {
-        let fallback = match state
-            .store
-            .active_provider_offer_text_pricing(&route.model.alias)
-            .await
-            .map_err(ApiError::from_inference_store)?
-        {
-            Some(offer) => Some(offer),
-            None => match state
+        let fallback = if let Some(offer) = live.active_offer_text_pricing {
+            Some(offer)
+        } else if route.model.alias == alias {
+            live.platform_retail_text_pricing
+        } else {
+            match state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
                 .map_err(ApiError::from_inference_store)?
             {
                 Some(price) => Some(price),
-                None if route.model.alias != alias => state
-                    .store
-                    .platform_retail_text_pricing(&route.model.alias)
-                    .await
-                    .map_err(ApiError::from_inference_store)?,
-                None => None,
-            },
+                None => live.platform_retail_text_pricing,
+            }
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {

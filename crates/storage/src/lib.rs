@@ -386,6 +386,7 @@ pub struct Store {
     route_compiler: Option<std::sync::Arc<dyn RouteRegistryCompiler>>,
     branding_cache: BrandingCache,
     platform_currency_cache: std::sync::Arc<std::sync::OnceLock<String>>,
+    vendor_model_health_ready: std::sync::Arc<std::sync::OnceLock<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -838,7 +839,23 @@ impl Store {
             route_compiler: None,
             branding_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             platform_currency_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
+            vendor_model_health_ready: std::sync::Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    pub(crate) async fn has_vendor_model_health_table(&self) -> Result<bool, StoreError> {
+        if self.vendor_model_health_ready.get().is_some() {
+            return Ok(true);
+        }
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
+                .fetch_one(&self.pool)
+                .await?;
+        if exists.is_some() {
+            let _ = self.vendor_model_health_ready.set(());
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub async fn ready(&self) -> Result<(), StoreError> {
@@ -1171,13 +1188,48 @@ impl Store {
         task_id: Option<&str>,
         revision: &str,
     ) -> Result<(), StoreError> {
+        Self::insert_gateway_attempt_with_dispatch_metadata(
+            executor,
+            scope,
+            operation_id,
+            attempt_id,
+            model,
+            task_id,
+            revision,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn insert_gateway_attempt_with_dispatch_metadata<'e>(
+        executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        scope: TenantScope,
+        operation_id: Uuid,
+        attempt_id: Uuid,
+        model: &str,
+        task_id: Option<&str>,
+        revision: &str,
+        dispatch_provider: Option<&str>,
+        api_key_id: Option<Uuid>,
+    ) -> Result<(), StoreError> {
+        if let Some(provider) = dispatch_provider
+            && (provider.is_empty()
+                || provider.len() > 200
+                || provider.chars().any(char::is_control))
+        {
+            return Err(StoreError::Conflict);
+        }
         let _: (Uuid, Uuid) = sqlx::query_as(
             "WITH new_operation AS (\
                 INSERT INTO operations (id, organization_id, project_id, model_alias, task_id) \
                 VALUES ($1, $2, $3, $4, $5) RETURNING id\
              ), new_attempt AS (\
-                INSERT INTO attempts (id, organization_id, project_id, operation_id, resource_id, offer_revision) \
-                SELECT $6, $2, $3, new_operation.id, $4, $7 FROM new_operation RETURNING id\
+                INSERT INTO attempts (id, organization_id, project_id, operation_id, resource_id, offer_revision, dispatch_provider, api_key_id) \
+                SELECT $6, $2, $3, new_operation.id, $4, $7, $8, \
+                       (SELECT k.id FROM api_keys k WHERE k.organization_id = $2 AND k.project_id = $3 AND k.id = $9) \
+                FROM new_operation RETURNING id\
              ) \
              SELECT (SELECT id FROM new_operation), (SELECT id FROM new_attempt)",
         )
@@ -1188,6 +1240,8 @@ impl Store {
         .bind(task_id)
         .bind(attempt_id)
         .bind(revision)
+        .bind(dispatch_provider)
+        .bind(api_key_id)
         .fetch_one(executor)
         .await?;
         Ok(())

@@ -226,10 +226,9 @@ impl Store {
         scope: TenantScope,
         key: uuid::Uuid,
     ) -> Result<Option<GuardrailSnapshot>, StoreError> {
-        let mut snapshot = self.begin_bounded_read_snapshot().await?;
-        let result = Self::guardrail_snapshot_using(&mut *snapshot, scope, key).await?;
-        crate::commit_tx(snapshot).await?;
-        Ok(result)
+        // Single read-only statement executes on one atomic MVCC snapshot without
+        // paying explicit BEGIN + SET LOCAL + COMMIT round-trips.
+        Self::guardrail_snapshot_using(&self.pool, scope, key).await
     }
     pub(crate) async fn guardrail_snapshot_using<'e, E>(
         executor: E,

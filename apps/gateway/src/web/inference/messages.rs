@@ -1308,6 +1308,7 @@ pub(super) async fn execute_messages_attempt(
         deadline,
         retry,
         resolved,
+        prefetched_guardrails,
         extra,
     } = request;
     let interleaved_thinking = extra.messages_interleaved_thinking;
@@ -1358,13 +1359,14 @@ pub(super) async fn execute_messages_attempt(
             "This route does not declare reasoning support",
         ));
     }
-    let snapshot = inspect_request_input(
+    let snapshot = inspect_request_input_with_prefetched(
         state,
         principal,
         public_model,
         model,
         Protocol::Messages,
         &mut body,
+        prefetched_guardrails,
     )
     .await?;
     if snapshot.input_outcome.as_deref() == Some("redacted") {
