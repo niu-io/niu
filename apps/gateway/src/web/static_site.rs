@@ -123,6 +123,7 @@ fn from_directories<S: Clone + Send + Sync + 'static>(
         "/supplier-accounts",
         "/activity",
         "/models",
+        "/pricing",
     ] {
         let slash_prefix = format!("{prefix}/");
         app = app

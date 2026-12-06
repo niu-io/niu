@@ -62,6 +62,7 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
   const loginArea = normalizedPath === '/login' || normalizedPath === '/register' || normalizedPath === '/reset-password' || normalizedPath === '/setup';
   const publicModelsArea = normalizedPath === '/models' || normalizedPath.startsWith('/models/');
+  const publicPricingArea = normalizedPath === '/pricing' || normalizedPath.startsWith('/pricing/');
   const inviteArea = location.pathname === '/invite' || location.pathname.startsWith('/invite/');
   const activityArea = location.pathname === '/activity' || location.pathname.startsWith('/activity/');
 
@@ -168,6 +169,8 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
                     ? t('Key', '密钥')
                     : activePath === 'events' || activePath.startsWith('events/')
                       ? t('Event subscriptions', '事件订阅')
+                      : activePath === 'pricing'
+                      ? t('Pricing', '定价')
                       : activePath === 'models'
                       ? t('Models', '模型')
                       : activePath.startsWith('models/')
@@ -217,6 +220,7 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
     usesSelectedWorkspace,
     loginArea,
     publicModelsArea,
+    publicPricingArea,
     inviteArea,
     activityArea,
     activePath,

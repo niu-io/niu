@@ -173,6 +173,9 @@ export default function PublicModelsRoute() {
               </Link>
             </Button>
             <Button asChild variant="ghost" size="sm">
+              <Link to="/pricing">{t('Pricing', '定价')}</Link>
+            </Button>
+            <Button asChild variant="ghost" size="sm">
               <a href="/docs/">{t('Docs', '文档')}</a>
             </Button>
           </nav>

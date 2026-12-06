@@ -399,9 +399,32 @@ impl Store {
             .fetch_optional(&mut **tx)
             .await?;
             if let Some(revision) = pinned {
-                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_tariff_revisions r JOIN customer_tariffs t ON t.id=r.tariff_id WHERE r.id=$1 AND t.organization_id=$2 AND t.project_id=$3 AND t.model_alias=$4)")
-                    .bind(revision).bind(scope.organization_id).bind(scope.project_id).bind(tariff_alias)
-                    .fetch_one(&mut **tx).await?;
+                let valid: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM customer_tariff_revisions r \
+                         JOIN customer_tariffs t ON t.id=r.tariff_id \
+                         WHERE r.id=$1 AND t.organization_id=$2 AND t.project_id=$3 \
+                           AND ( \
+                               t.model_alias=$4 \
+                               OR EXISTS ( \
+                                   SELECT 1 FROM model_route_pools pool \
+                                   WHERE pool.alias=$5 \
+                                     AND pool.billing_mode='candidate_tariff' \
+                                     AND EXISTS ( \
+                                         SELECT 1 FROM jsonb_array_elements(pool.candidates) c \
+                                         WHERE c->>'alias'=t.model_alias \
+                                     ) \
+                               ) \
+                           ) \
+                     )",
+                )
+                .bind(revision)
+                .bind(scope.organization_id)
+                .bind(scope.project_id)
+                .bind(tariff_alias)
+                .bind(operation_alias)
+                .fetch_one(&mut **tx)
+                .await?;
                 if !valid {
                     return Err(StoreError::Conflict);
                 }
