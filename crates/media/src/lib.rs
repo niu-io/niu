@@ -852,6 +852,21 @@ pub fn has_non_chat_modality_token(identifier: &str) -> bool {
         })
 }
 
+pub fn has_embedding_modality_token(identifier: &str) -> bool {
+    let mut has_embed = false;
+    for token in identifier
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+    {
+        match token.to_ascii_lowercase().as_str() {
+            "rerank" | "reranker" => return false,
+            "embedding" | "embeddings" | "embed" => has_embed = true,
+            _ => {}
+        }
+    }
+    has_embed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

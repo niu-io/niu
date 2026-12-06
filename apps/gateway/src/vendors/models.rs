@@ -38,11 +38,11 @@ pub(super) struct Capabilities {
     supports_tool_calls: Option<bool>,
     supports_streaming_tool_calls: Option<bool>,
     supports_structured_output: Option<bool>,
-    supports_responses: bool,
-    supports_messages: bool,
-    supports_messages_streaming: bool,
-    supports_messages_tools: bool,
-    supports_messages_streaming_tools: bool,
+    supports_responses: Option<bool>,
+    supports_messages: Option<bool>,
+    supports_messages_streaming: Option<bool>,
+    supports_messages_tools: Option<bool>,
+    supports_messages_streaming_tools: Option<bool>,
     supports_generate_content: bool,
     supports_generate_content_streaming: bool,
 }
@@ -531,6 +531,7 @@ pub(super) fn make_model(
         && !niu_media::has_non_chat_modality_token(upstream_model)
         && (caps.catalog.output_modalities.is_empty()
             || caps.catalog.output_modalities.iter().any(|m| m == "text"));
+    let default_openrouter_chat = adapter == "openrouter" && default_openai_chat;
     let supports_tool_calls = caps.supports_tool_calls.unwrap_or(default_openai_chat);
     let supports_streaming_tool_calls = caps
         .supports_streaming_tool_calls
@@ -538,6 +539,17 @@ pub(super) fn make_model(
     let supports_structured_output = caps
         .supports_structured_output
         .unwrap_or(default_openai_chat);
+    let supports_responses = caps.supports_responses.unwrap_or(default_openrouter_chat);
+    let supports_messages = caps.supports_messages.unwrap_or(default_openrouter_chat);
+    let supports_messages_streaming = caps
+        .supports_messages_streaming
+        .unwrap_or(supports_messages && default_openrouter_chat);
+    let supports_messages_tools = caps
+        .supports_messages_tools
+        .unwrap_or(supports_messages && supports_tool_calls && default_openrouter_chat);
+    let supports_messages_streaming_tools = caps.supports_messages_streaming_tools.unwrap_or(
+        supports_messages_streaming && supports_messages_tools && default_openrouter_chat,
+    );
     Ok(ModelConfig {
         catalog: caps.catalog,
         provider: adapter.to_owned(),
@@ -552,11 +564,11 @@ pub(super) fn make_model(
         supports_tool_calls,
         supports_streaming_tool_calls,
         supports_structured_output,
-        supports_responses: caps.supports_responses,
-        supports_messages: caps.supports_messages,
-        supports_messages_streaming: caps.supports_messages_streaming,
-        supports_messages_tools: caps.supports_messages_tools,
-        supports_messages_streaming_tools: caps.supports_messages_streaming_tools,
+        supports_responses,
+        supports_messages,
+        supports_messages_streaming,
+        supports_messages_tools,
+        supports_messages_streaming_tools,
         supports_generate_content: caps.supports_generate_content,
         supports_generate_content_streaming: caps.supports_generate_content_streaming,
     })

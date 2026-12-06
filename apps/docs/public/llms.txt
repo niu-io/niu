@@ -19,6 +19,7 @@ All paths below are deployment-relative against your active Niu origin (`{ORIGIN
 - `GET /v1/credits` — Current organization credit accounts under `data[]` (`currency`, `balance_nanos`, `available_nanos`, `reserved_nanos`, `outstanding_nanos`, `credit_limit_nanos`; `10^9 nanos = 1` currency unit).
 - `GET /v1/models` & `GET /v1/models/{id}` — Authorized callable workspace models and single-model pricing/capability lookup (`{id}` accepts both raw `/` and `%2F`).
 - `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/messages`, `POST /v1beta/models/{model}:generateContent`, `POST /v1/images/generations`, `POST /v1/embeddings` — Multi-protocol drop-in inference.
+- `POST /mcp` (Streamable HTTP MCP) — Zero-install stateless hosted MCP endpoint (`https://niu.io/mcp`, optional `?toolsets=all`) authenticating with `Authorization: Bearer niu_...` or `x-niu-api-key`.
 - `GET /v1/generations/{id}` — Request diagnostics, token breakdown, and settled customer charge (`{id}` accepts either the `x-niu-attempt-id` / `x-niu-generation-id` response header UUID or the response body completion ID).
 
 ## Connection tracks & lean MCP toolsets
@@ -39,6 +40,6 @@ All paths below are deployment-relative against your active Niu origin (`{ORIGIN
 ## Human guides and machine specs
 
 - [OpenAPI specification](/docs/openapi/public.json): Machine-readable OpenAPI schema for public REST endpoints.
-- [MCP guide](/docs/guides/mcp/): Local stdio MCP tool and resource reference (`@niu-io/mcp`).
+- [MCP guide](/docs/guides/mcp/): Zero-install hosted Streamable HTTP MCP (`/mcp`) and local stdio MCP (`@niu-io/mcp`) reference.
 - [Build with Niu](/docs/guides/personal-assistant/): End-to-end coding-agent walkthrough and runnable sample app.
 - [TypeScript SDK](/docs/api/sdk/): Generated SDK reference.
