@@ -22433,6 +22433,65 @@ paths:
           - console_key_selection
         required_capability: inference
         scope: workspace
+  /v1/messages/count_tokens:
+    post:
+      operationId: countMessageTokens
+      summary: Count input tokens for an Anthropic Messages payload
+      description: Requires a workspace API key authorized for the messages protocol
+        and target model. Accepts Authorization Bearer, x-api-key, or
+        X-Niu-API-Key headers. Proxies to native Anthropic
+        /v1/messages/count_tokens when supported by the upstream route, or
+        returns a bounded local token estimate for OpenAI-compatible routes.
+      security:
+        - bearerAuth: []
+        - niuApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - model
+                - messages
+              properties:
+                model:
+                  type: string
+                messages:
+                  type: array
+                system:
+                  description: Optional system prompt string or Anthropic content block array.
+                tools:
+                  type: array
+      responses:
+        "200":
+          description: Input token count for the request payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - input_tokens
+                properties:
+                  input_tokens:
+                    type: integer
+                    minimum: 0
+        "400":
+          description: Invalid count_tokens request.
+        "401":
+          description: Missing or invalid workspace API key.
+        "403":
+          description: Key is not allowed to invoke this protocol or model.
+      x-niu-implementation: implemented
+      tags:
+        - Messages and GenerateContent
+      x-niu-authority:
+        audience: model
+        principals:
+          - workspace_api_key
+          - console_key_selection
+        required_capability: inference
+        scope: workspace
   /v1/responses:
     post:
       operationId: createResponse
@@ -26123,7 +26182,7 @@ paths:
                         description: Current source-IP allowlist, or null for no allowlist restriction.
                       management_capabilities:
                         type: array
-                        maxItems: 6
+                        maxItems: 7
                         uniqueItems: true
                         items:
                           type: string
@@ -26134,9 +26193,47 @@ paths:
                             - events:write
                             - evaluations:read
                             - evaluations:write
+                            - activity:read
                         description: Additional workspace management rights, requiring explicit browser
                           approval. Empty by default; no platform
                           administration.
+        "401":
+          description: Missing, revoked, expired or invalid key.
+      x-niu-implementation: implemented
+      tags:
+        - API keys
+      x-niu-authority:
+        audience: model
+        principals:
+          - workspace_api_key
+          - console_key_selection
+        required_capability: read
+        scope: workspace
+  /v1/auth/key:
+    get:
+      operationId: inspectAuthKey
+      summary: OpenRouter-compatible alias for GET /v1/key
+      description: Requires a current workspace API key. Returns the same key
+        metadata, spending limits, rate limits, usage counters, and management
+        capabilities payload as GET /v1/key.
+      security:
+        - bearerAuth: []
+        - niuApiKeyAuth: []
+      responses:
+        "200":
+          description: Current API key metadata, limits and recent usage window counters.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - data
+                properties:
+                  data:
+                    type: object
+                    description: Same workspace API key introspection object returned by GET
+                      /v1/key.
         "401":
           description: Missing, revoked, expired or invalid key.
       x-niu-implementation: implemented

@@ -981,6 +981,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1beta~1models~1{model_action}'
   /v1/messages:
     $ref: './generated/handler-operations.json#/paths/~1v1~1messages'
+  /v1/messages/count_tokens:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1messages~1count_tokens'
   /v1/responses:
     $ref: './generated/handler-operations.json#/paths/~1v1~1responses'
   /api/v1/workspaces/{workspace}/media/asset-operation-models:
@@ -2506,6 +2508,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1routing~1{slug}~1selections'
   /v1/key:
     $ref: './generated/handler-operations.json#/paths/~1v1~1key'
+  /v1/auth/key:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1auth~1key'
   /v1/generations:
     $ref: './generated/handler-operations.json#/paths/~1v1~1generations'
   /v1/generations/{id}:

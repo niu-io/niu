@@ -155,12 +155,28 @@ impl Store {
         // before default-allow Chat capability semantics (niu-lb2h). Runs once
         // inside the published routing-registry transaction so future explicit
         // operator disable overrides are never overwritten on restart.
-        // Guard against rolling upgrades where migration 0457 has not applied yet.
+        // Guard against rolling upgrades where migrations 0457 / 0463 have not
+        // applied yet so the backfill never fires `supplier_model_requires_new_review`
+        // and invalidates active commercial provider offers.
         let has_backfills_table: Option<String> =
             sqlx::query_scalar("SELECT to_regclass('registry_capability_backfills')::text")
                 .fetch_one(&mut *tx)
                 .await?;
-        let backfill_inserted: Option<String> = if has_backfills_table.is_some() {
+        let has_backfill_trigger_guard: bool = if has_backfills_table.is_some() {
+            sqlx::query_scalar(
+                "SELECT CASE \
+                     WHEN to_regprocedure('niu_invalidate_supplier_model_qualification()') IS NOT NULL \
+                     THEN pg_get_functiondef(to_regprocedure('niu_invalidate_supplier_model_qualification()')) \
+                          LIKE '%niu.capability_backfill%' \
+                     ELSE FALSE \
+                 END",
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            false
+        };
+        let backfill_inserted: Option<String> = if has_backfill_trigger_guard {
             sqlx::query_scalar(
                 "INSERT INTO registry_capability_backfills(name) \
                  VALUES('openai_chat_default_capabilities_v2') \
@@ -172,6 +188,9 @@ impl Store {
             None
         };
         if backfill_inserted.is_some() {
+            sqlx::query("SELECT set_config('niu.capability_backfill', 'v2', true)")
+                .execute(&mut *tx)
+                .await?;
             let candidates: Vec<(String, String, Value)> = sqlx::query_as(
                 "SELECT vm.alias, vm.upstream_model, vm.capabilities \
                  FROM vendor_models vm \

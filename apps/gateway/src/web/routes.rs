@@ -1163,7 +1163,7 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
     .route("/v1/models", get(public_models))
     .route("/v1/models/{*id}", get(public_model_by_id))
     .route("/v1/key", get(inspect_key))
-    .route("/v1/auth/key", get(inspect_key))
+    .route("/v1/auth/key", get(inspect_auth_key))
     .route("/v1/credits", get(key_credits))
     .route("/v1/generations", get(list_generations))
     .route("/v1/generations/{id}", get(get_generation))
@@ -3005,7 +3005,7 @@ fn commercial_model_readiness(
 ///                     },
 ///                     "management_capabilities": {
 ///                       "type": "array",
-///                       "maxItems": 6,
+///                       "maxItems": 7,
 ///                       "uniqueItems": true,
 ///                       "items": {
 ///                         "type": "string",
@@ -3015,7 +3015,8 @@ fn commercial_model_readiness(
 ///                           "events:read",
 ///                           "events:write",
 ///                           "evaluations:read",
-///                           "evaluations:write"
+///                           "evaluations:write",
+///                           "activity:read"
 ///                         ]
 ///                       },
 ///                       "description": "Additional workspace management rights, requiring explicit browser approval. Empty by default; no platform administration."
@@ -3055,6 +3056,58 @@ async fn inspect_key(
             .map_err(ApiError::from_store)?
     );
     Ok(Json(json!({ "data": data })))
+}
+
+/// ```openapi
+/// {
+///   "path": "/v1/auth/key",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "inspectAuthKey",
+///     "summary": "OpenRouter-compatible alias for GET /v1/key",
+///     "description": "Requires a current workspace API key. Returns the same key metadata, spending limits, rate limits, usage counters, and management capabilities payload as GET /v1/key.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       },
+///       {
+///         "niuApiKeyAuth": []
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Current API key metadata, limits and recent usage window counters.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": [
+///                 "data"
+///               ],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "description": "Same workspace API key introspection object returned by GET /v1/key."
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": {
+///         "description": "Missing, revoked, expired or invalid key."
+///       }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+async fn inspect_auth_key(
+    state: State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    inspect_key(state, headers).await
 }
 
 /// ```openapi

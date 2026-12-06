@@ -37197,6 +37197,86 @@ Niu operation UUID grouping the request execution. Distinct from the attempt UUI
 }
 ```
 
+## Count input tokens for an Anthropic Messages payload
+
+`POST /v1/messages/count_tokens`
+
+Requires a workspace API key authorized for the messages protocol and target model. Accepts Authorization Bearer, x-api-key, or X-Niu-API-Key headers. Proxies to native Anthropic /v1/messages/count_tokens when supported by the upstream route, or returns a bounded local token estimate for OpenAI-compatible routes.
+
+Implementation: `implemented`. Operation: `countMessageTokens`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "model",
+    "messages"
+  ],
+  "properties": {
+    "model": {
+      "type": "string"
+    },
+    "messages": {
+      "type": "array"
+    },
+    "system": {
+      "description": "Optional system prompt string or Anthropic content block array."
+    },
+    "tools": {
+      "type": "array"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Input token count for the request payload.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "input_tokens"
+  ],
+  "properties": {
+    "input_tokens": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
+```
+
+HTTP 400: Invalid count_tokens request.
+
+HTTP 401: Missing or invalid workspace API key.
+
+HTTP 403: Key is not allowed to invoke this protocol or model.
+
 ## Create a native OpenAI Response
 
 `POST /v1/responses`
@@ -43099,7 +43179,7 @@ Content type: `application/json`.
         },
         "management_capabilities": {
           "type": "array",
-          "maxItems": 6,
+          "maxItems": 7,
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -43109,12 +43189,60 @@ Content type: `application/json`.
               "events:read",
               "events:write",
               "evaluations:read",
-              "evaluations:write"
+              "evaluations:write",
+              "activity:read"
             ]
           },
           "description": "Additional workspace management rights, requiring explicit browser approval. Empty by default; no platform administration."
         }
       }
+    }
+  }
+}
+```
+
+HTTP 401: Missing, revoked, expired or invalid key.
+
+## OpenRouter-compatible alias for GET /v1/key
+
+`GET /v1/auth/key`
+
+Requires a current workspace API key. Returns the same key metadata, spending limits, rate limits, usage counters, and management capabilities payload as GET /v1/key.
+
+Implementation: `implemented`. Operation: `inspectAuthKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Current API key metadata, limits and recent usage window counters.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "description": "Same workspace API key introspection object returned by GET /v1/key."
     }
   }
 }

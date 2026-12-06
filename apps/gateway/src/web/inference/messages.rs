@@ -961,6 +961,84 @@ pub(in crate::web) async fn messages(
     anthropic_error_response(response).await
 }
 
+/// ```openapi
+/// {
+///   "path": "/v1/messages/count_tokens",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "countMessageTokens",
+///     "summary": "Count input tokens for an Anthropic Messages payload",
+///     "description": "Requires a workspace API key authorized for the messages protocol and target model. Accepts Authorization Bearer, x-api-key, or X-Niu-API-Key headers. Proxies to native Anthropic /v1/messages/count_tokens when supported by the upstream route, or returns a bounded local token estimate for OpenAI-compatible routes.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       },
+///       {
+///         "niuApiKeyAuth": []
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "required": [
+///               "model",
+///               "messages"
+///             ],
+///             "properties": {
+///               "model": {
+///                 "type": "string"
+///               },
+///               "messages": {
+///                 "type": "array"
+///               },
+///               "system": {
+///                 "description": "Optional system prompt string or Anthropic content block array."
+///               },
+///               "tools": {
+///                 "type": "array"
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Input token count for the request payload.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": [
+///                 "input_tokens"
+///               ],
+///               "properties": {
+///                 "input_tokens": {
+///                   "type": "integer",
+///                   "minimum": 0
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid count_tokens request."
+///       },
+///       "401": {
+///         "description": "Missing or invalid workspace API key."
+///       },
+///       "403": {
+///         "description": "Key is not allowed to invoke this protocol or model."
+///       }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
 pub(in crate::web) async fn count_tokens(
     State(state): State<AppState>,
     headers: HeaderMap,

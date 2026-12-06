@@ -13,12 +13,12 @@ Each model call is a normal Niu request and uses the exact model or workspace ro
 
 ## Install a pinned server
 
-For any coding agent (including Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, or Zed), start with the [machine-readable installation contract](/docs/install.md), which covers universal `/connect` browser device-auth and native host bundles (where model invocation is off by default and management scopes are selected explicitly).
+For any coding agent (including Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, or Zed), start with the [machine-readable installation contract](/docs/install.md), which covers universal `/connect` browser device-auth and native host bundles (where model invocation defaults to enabled across workspace models with explicit narrowing or discovery-only opt-out, and management scopes are selected explicitly).
 
-Verify the release identity (`SHA256SUMS` and `SOURCE_COMMIT`) from [Niu v0.4.4](https://github.com/niu-io/niu/releases/tag/v0.4.4), then install the standalone MCP package with npm:
+Verify the release identity (`SHA256SUMS` and `SOURCE_COMMIT`) from [Niu v0.4.6](https://github.com/niu-io/niu/releases/tag/v0.4.6), then install the standalone MCP package with npm:
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.4/niu-io-mcp-0.4.4.tgz
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.6/niu-io-mcp-0.4.6.tgz
 ```
 
 Use `niu-mcp` as the command in your agent's MCP configuration. It can start from your application's workspace. If the editor does not inherit your shell's PATH, replace the command with the absolute executable path returned by `command -v niu-mcp`; JSON configuration does not expand shell variables or `~`. Do not use a path relative to the Niu repository.
@@ -112,17 +112,21 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 - `NIU_LOG_PAYLOADS` (optional): `false` to opt out of 24-hour request/response payload capture by default (`x-niu-log-payloads: false`), or `true`. Individual tool calls can also pass `log_payloads`.
 - `NIU_TASK_ID` (optional): Default `X-Niu-Task-ID` correlation tag (1–200 printable ASCII characters) to group agent requests in workspace activity.
 - `NIU_EVENT_SECRET_DIR` (optional): Private owner-only (`0700`) directory where `set_event_subscription` persists one-time webhook signing secrets (`niu_whsec_...`) on creation or rotation (default `~/.config/niu/events`). Must be outside the repository.
+- `NIU_MCP_TOOLSETS` (optional, or `--toolsets=<groups|all>`): Comma-separated MCP toolset groups exposed in `tools/list`. Defaults to `core` (14 essential Tier 1 tools) to keep agent tool context compact. Opt into additional groups from `core`, `pools` (alias: `routing`), `native_protocols`, `video`, `media`, `evaluations`, `events`, or `all`.
 - `NIU_MCP_OUTPUT_DIR` (optional): Allowed root directory for binary media files saved by `download_video_result` (default: current working directory). Paths escaping this directory or using disallowed extensions are rejected.
 
 ## Tools
 
-### Profiles, key introspection, model discovery & telemetry
+### Onboarding, profiles, key & credit introspection, model discovery & telemetry
+- `connect_guide` — Works even before authentication; inspects active profile/auth status and prints exact `npx @niu-io/agent-connect login` / `niu-login` (including project-local `--local` `.niu-profile`) onboarding steps without exposing secrets.
 - `list_profiles` — Lists saved `niu-login` environment profiles (for example `production` and `staging`), their gateway origins, the active profile, and whether live switching is permitted. Never exposes tokens.
 - `switch_profile` — Switches the active Niu environment profile live in this MCP session without restarting or copying API keys. Respects `--hosted`, `NIU_BASE_URL`, and static `NIU_API_KEY` boundaries. Never exposes tokens.
-- `inspect_key` — Reads `GET /v1/key` for the key's label, `invocation_allowed` (whether inference calls are permitted; off by default for `/connect` agent credentials), `allowed_models` (fixed model checklist or wildcard), `management_capabilities` (`pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`), `expires_at_ms` (Unix milliseconds; null means no automatic expiration), `spending_limits` (including `remaining_nanos`), rate_limits (requests_per_minute, tokens_per_minute, max_concurrent_requests, active_requests), 60-second `usage_window` (requests, known_usage_requests, unknown_usage_requests, known_prompt_tokens, known_completion_tokens), and `allowed_cidrs`.
+- `inspect_key` — Reads `GET /v1/key` (alias: `GET /v1/auth/key`) for the key's label, `invocation_allowed`, `allowed_models` (fixed model checklist or wildcard), `management_capabilities` (`pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`, `activity:read`), `expires_at_ms` (Unix milliseconds; null means no automatic expiration), `spending_limits` (including `remaining_nanos`), rate_limits (requests_per_minute, tokens_per_minute, max_concurrent_requests, active_requests), 60-second `usage_window` (requests, known_usage_requests, unknown_usage_requests, known_prompt_tokens, known_completion_tokens), and `allowed_cidrs`.
+- `get_credits` — Reads `GET /v1/credits` for current organization credit balances, reserved amounts, usage totals, and available spending capacity per currency (never exposing Provider purchase costs or margins).
 - `list_models` — Reads `GET /v1/models` for accessible models and published `customer_pricing`, with optional `search` and `priced_only` filters.
-- `list_catalog_models` — Reads `GET /catalog/v1/models` for public catalog metadata and protocol `capabilities` (`chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`), with optional `search` and `capability` filters.
-- `get_generation` — Reads `GET /v1/generations/{id}` using the `attempt_id` returned by inference calls to inspect token breakdowns (cached input, cache write, reasoning output), phase latency timings, `output_guardrail_outcome`, and settled `customer_charge`.
+- `list_catalog_models` — Reads `GET /catalog/v1/models` for public catalog metadata and protocol `capabilities` (`chat_completions`, `streaming`, `tool_calls`, `streaming_tool_calls`, `structured_output`, `image_generation`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`), with optional `search` and `capability` filters.
+- `list_recent_requests` — Reads `GET /v1/generations` for recent API key (or workspace, when `activity:read` is granted) request summaries, filterable by `task_id`, `model`, and status.
+- `get_generation` — Reads `GET /v1/generations/{id}` (or `/v1/generation?id=`) using the `attempt_id` or returned completion ID (`chatcmpl-...`, `resp_...`, `msg_...`) to inspect token breakdowns (cached input, cache write, reasoning output), phase latency timings, `output_guardrail_outcome`, and settled `customer_charge`.
 
 ### Workspace routing policies (`pools:read` / `pools:write`)
 - `list_pools` & `get_pool` — List workspace routing policies (`GET /v1/routing`, optional `after` cursor) or read a specific policy (`GET /v1/routing/{slug}`), including ordered candidate tiers, weights, request-trait rules, strategy, and current revision.
@@ -167,7 +171,7 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 
 ## Resources & prompts
 
-- **Resources (`resources/list` & `resources/read`)**: `niu://key`, `niu://models`, `niu://catalog/models`, `niu://video/models`, `niu://media/capabilities`, `niu://branding`, plus dynamic templates `niu://generations/{id}` and `niu://video/jobs/{id}`.
+- **Resources (`resources/list` & `resources/read`)**: `niu://key`, `niu://credits`, `niu://models`, `niu://catalog/models`, `niu://video/models`, `niu://media/capabilities`, `niu://branding`, plus dynamic templates `niu://generations/{id}` and `niu://video/jobs/{id}`.
 - **Prompts (`prompts/list` & `prompts/get`)**: `consult_model`, `compare_models`, `check_key_budget`, and `generate_video_workflow`.
 
 </div>
@@ -182,12 +186,12 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 
 ## 安装已发布的服务器
 
-对于任意编程智能体（包括 Claude Code、Codex、DeepSeek Harness、Cursor、Windsurf 或 Zed），建议优先遵循[机器可读安装规范](/docs/install.md)，通过通用 `/connect` 浏览器设备授权或原生宿主扩展包完成接入（其中模型调用权限默认关闭，管理权限范围可按需勾选）。
+对于任意编程智能体（包括 Claude Code、Codex、DeepSeek Harness、Cursor、Windsurf 或 Zed），建议优先遵循[机器可读安装规范](/docs/install.md)，通过通用 `/connect` 浏览器设备授权或原生宿主扩展包完成接入（默认开启工作空间全模型调用权限，审阅时可按需缩小范围或切为只读/仅管理，管理权限范围亦可按需勾选）。
 
-验证来自 [Niu v0.4.4](https://github.com/niu-io/niu/releases/tag/v0.4.4) 的发布版本标识（`SHA256SUMS` 与 `SOURCE_COMMIT`）后，可通过 npm 安装独立 MCP 软件包：
+验证来自 [Niu v0.4.6](https://github.com/niu-io/niu/releases/tag/v0.4.6) 的发布版本标识（`SHA256SUMS` 与 `SOURCE_COMMIT`）后，可通过 npm 安装独立 MCP 软件包：
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.4/niu-io-mcp-0.4.4.tgz
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.6/niu-io-mcp-0.4.6.tgz
 ```
 
 在智能体的 MCP 配置中将命令设置为 `niu-mcp`。它可以从你的应用程序工作区直接启动。如果编辑器未继承你终端 Shell 的 `PATH`，请将该命令替换为 `command -v niu-mcp` 返回的可执行文件绝对路径；JSON 配置文件不会展开 Shell 变量或 `~`。请勿使用相对于 Niu 代码仓库的相对路径。
@@ -281,17 +285,21 @@ pnpm --dir sdks/mcp build
 - `NIU_LOG_PAYLOADS`（可选）：设为 `false` 可默认退出 24 小时请求/响应载荷采集（即发送 `x-niu-log-payloads: false`），或设为 `true`。单次工具调用也可以单独传入 `log_payloads`。
 - `NIU_TASK_ID`（可选）：默认的 `X-Niu-Task-ID` 关联标签（1–200 个可打印 ASCII 字符），用于在工作空间活动记录中对智能体请求进行分组。
 - `NIU_EVENT_SECRET_DIR`（可选）：仅当前用户私有（`0700`）的目录，供 `set_event_subscription` 在创建或轮换订阅时保存一次性 Webhook 签名密钥（`niu_whsec_...`，默认 `~/.config/niu/events`），且必须位于代码仓库外部。
+- `NIU_MCP_TOOLSETS`（可选，或命令行 `--toolsets=<groups|all>`）：以逗号分隔的 `tools/list` 暴露工具集列表。默认为精简的 `core`（14 个核心 Tier 1 工具），避免膨胀智能体上下文；可按需启用 `pools`（别名 `routing`）、`native_protocols`、`video`、`media`、`evaluations`、`events` 或 `all`。
 - `NIU_MCP_OUTPUT_DIR`（可选）：允许 `download_video_result` 保存二进制媒体文件的根目录（默认当前工作目录）。超出该目录范围或扩展名不受支持的路径将被拒绝。
 
 ## 工具列表（Tools）
 
-### 环境 Profile、密钥自省、模型发现与遥测
+### 接入引导、环境 Profile、密钥与余额自省、模型发现与遥测
+- `connect_guide` — 未认证状态下也可调用；检查当前 Profile/认证状态并输出可直接执行的 `npx @niu-io/agent-connect login` / `niu-login`（含项目级 `--local` `.niu-profile`）接入命令，绝不暴露密钥。
 - `list_profiles` — 列出通过 `niu-login` 保存的 Niu 环境 Profile（如 `production`、`staging`）、对应网关源站、当前生效环境以及是否允许热切换；绝不返回密钥原文。
 - `switch_profile` — 在当前 MCP 会话中实时切换生效的 Niu 环境 Profile，无需重启 MCP 或拷贝 API 密钥；严格遵守 `--hosted`、`NIU_BASE_URL` 和静态 `NIU_API_KEY` 边界，绝不返回密钥原文。
-- `inspect_key` — 读取 `GET /v1/key`，获取密钥标签、`invocation_allowed`（是否允许发起模型推理；通过 `/connect` 签发的 Agent 凭证默认关闭）、`allowed_models`（固定勾选的模型白名单或通配符）、`management_capabilities`（委托管理权限：`pools:read`、`pools:write`、`evaluations:read`、`evaluations:write`、`events:read`、`events:write`）、`expires_at_ms`（Unix 毫秒时间戳；`null` 表示不会自动过期）、`spending_limits`（消费限额，含 `remaining_nanos` 剩余额度）、`rate_limits`（速率限制：`requests_per_minute`、`tokens_per_minute`、`max_concurrent_requests`、`active_requests`）、60 秒 `usage_window`（用量窗口：`requests`、`known_usage_requests`、`unknown_usage_requests`、`known_prompt_tokens`、`known_completion_tokens`）以及 `allowed_cidrs`。
+- `inspect_key` — 读取 `GET /v1/key`（别名 `GET /v1/auth/key`），获取密钥标签、`invocation_allowed`、`allowed_models`（固定勾选的模型白名单或通配符）、`management_capabilities`（委托管理权限：`pools:read`、`pools:write`、`evaluations:read`、`evaluations:write`、`events:read`、`events:write`、`activity:read`）、`expires_at_ms`（Unix 毫秒时间戳；`null` 表示不会自动过期）、`spending_limits`（消费限额，含 `remaining_nanos` 剩余额度）、`rate_limits`（速率限制：`requests_per_minute`、`tokens_per_minute`、`max_concurrent_requests`、`active_requests`）、60 秒 `usage_window`（用量窗口：`requests`、`known_usage_requests`、`unknown_usage_requests`、`known_prompt_tokens`、`known_completion_tokens`）以及 `allowed_cidrs`。
+- `get_credits` — 读取 `GET /v1/credits`，查看当前组织各币种预付余额、冻结额度、用量累计与可用消费余额（绝不暴露供应商采购价或平台利润）。
 - `list_models` — 读取 `GET /v1/models`，获取当前可访问的模型及已发布的 `customer_pricing`（客户定价），支持可选的 `search` 和 `priced_only` 过滤条件。
-- `list_catalog_models` — 读取 `GET /catalog/v1/models`，获取公开模型目录元数据与协议 `capabilities`（`chat_completions`、`streaming`、`embeddings`、`messages`、`messages_streaming`、`generate_content`、`responses`），支持可选的 `search` 和 `capability` 过滤条件。
-- `get_generation` — 使用推理调用返回的 `attempt_id` 读取 `GET /v1/generations/{id}`，查看 Token 细分（缓存命中输入、缓存写入、推理思考输出）、各阶段延迟耗时、`output_guardrail_outcome`（输出护栏结果）以及已结算的 `customer_charge`（客户费用）。
+- `list_catalog_models` — 读取 `GET /catalog/v1/models`，获取公开模型目录元数据与协议 `capabilities`（`chat_completions`、`streaming`、`tool_calls`、`streaming_tool_calls`、`structured_output`、`image_generation`、`embeddings`、`messages`、`messages_streaming`、`generate_content`、`responses`），支持可选的 `search` 和 `capability` 过滤条件。
+- `list_recent_requests` — 读取 `GET /v1/generations`，列出当前密钥（或已授予 `activity:read` 时整个工作空间）的近期请求摘要，支持按 `task_id`、`model` 与状态过滤。
+- `get_generation` — 使用 `attempt_id` 或响应返回的 completion ID（`chatcmpl-...`、`resp_...`、`msg_...`）读取 `GET /v1/generations/{id}`（或 `/v1/generation?id=`），查看 Token 细分（缓存命中输入、缓存写入、推理思考输出）、各阶段延迟耗时、`output_guardrail_outcome`（输出护栏结果）以及已结算的 `customer_charge`（客户费用）。
 
 ### 工作空间路由策略（`pools:read` / `pools:write`）
 - `list_pools` 与 `get_pool` — 列出工作空间路由策略（`GET /v1/routing`，可选 `after` 游标）或读取指定策略（`GET /v1/routing/{slug}`），包含候选模型优先级分层、权重、请求特征匹配规则、调度策略及当前修订版本号。
@@ -336,7 +344,7 @@ pnpm --dir sdks/mcp build
 
 ## 资源与提示词模板（Resources & Prompts）
 
-- **资源（`resources/list` 与 `resources/read`）**：`niu://key`、`niu://models`、`niu://catalog/models`、`niu://video/models`、`niu://media/capabilities`、`niu://branding`，以及动态模板 `niu://generations/{id}` 和 `niu://video/jobs/{id}`。
+- **资源（`resources/list` 与 `resources/read`）**：`niu://key`、`niu://credits`、`niu://models`、`niu://catalog/models`、`niu://video/models`、`niu://media/capabilities`、`niu://branding`，以及动态模板 `niu://generations/{id}` 和 `niu://video/jobs/{id}`。
 - **提示词模板（`prompts/list` 与 `prompts/get`）**：`consult_model`、`compare_models`、`check_key_budget` 和 `generate_video_workflow`。
 
 </div>

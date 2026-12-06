@@ -36,6 +36,12 @@ export const DEFAULT_TOOLSETS: readonly ToolsetGroup[] = ["core"] as const;
 
 const VALID_TOOLSET_GROUPS = new Set<string>(ALL_TOOLSET_GROUPS);
 
+// Friendly aliases accepted alongside canonical group names (e.g. docs/CLI users
+// specifying `routing` for workspace routing policies in the `pools` toolset).
+const TOOLSET_ALIASES: Readonly<Record<string, ToolsetGroup>> = {
+  routing: "pools",
+};
+
 export function parseToolsets(spec: string | undefined): ToolsetGroup[] {
   const trimmed = spec?.trim() ?? "";
   if (trimmed === "") return [...DEFAULT_TOOLSETS];
@@ -50,12 +56,13 @@ export function parseToolsets(spec: string | undefined): ToolsetGroup[] {
   const seen = new Set<ToolsetGroup>();
   const resolved: ToolsetGroup[] = [];
   for (const token of tokens) {
-    if (!VALID_TOOLSET_GROUPS.has(token)) {
+    const canonical = TOOLSET_ALIASES[token] ?? token;
+    if (!VALID_TOOLSET_GROUPS.has(canonical)) {
       throw new Error(
-        `Unknown toolset "${token}". Valid toolsets: ${ALL_TOOLSET_GROUPS.join(", ")}, all`,
+        `Unknown toolset "${token}". Valid toolsets: ${ALL_TOOLSET_GROUPS.join(", ")} (alias: routing), all`,
       );
     }
-    const group = token as ToolsetGroup;
+    const group = canonical as ToolsetGroup;
     if (!seen.has(group)) {
       seen.add(group);
       resolved.push(group);

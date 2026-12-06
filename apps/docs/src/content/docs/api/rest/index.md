@@ -11,6 +11,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 
 ## Model APIs
 
+- [`GET /v1/auth/key` — OpenRouter-compatible alias for GET /v1/key](/docs/api/rest/inspectauthkey/)
 - [`POST /v1/chat/completions` — Create an OpenAI-compatible chat completion](/docs/api/rest/createchatcompletion/)
 - [`GET /v1/credits` — Read customer-facing balance summary for the authenticated API key's organization](/docs/api/rest/getkeycredits/)
 - [`POST /v1/decisions` — Create one validated structured decision](/docs/api/rest/createdecision/)
@@ -39,6 +40,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /v1/incidents/{reference}` — Reconcile an incident event in the current workspace](/docs/api/rest/getworkspaceincidentevent/)
 - [`GET /v1/key` — Inspect the current workspace API key](/docs/api/rest/getcurrentkey/)
 - [`POST /v1/messages` — Create a native Message, optionally streamed](/docs/api/rest/createmessage/)
+- [`POST /v1/messages/count_tokens` — Count input tokens for an Anthropic Messages payload](/docs/api/rest/countmessagetokens/)
 - [`GET /v1/models` — List key-accessible model aliases and workspace customer prices](/docs/api/rest/listmodels/)
 - [`GET /v1/models/{id}` — Retrieve one accessible model by ID](/docs/api/rest/getmodel/)
 - [`POST /v1/responses` — Create a native OpenAI Response](/docs/api/rest/createresponse/)

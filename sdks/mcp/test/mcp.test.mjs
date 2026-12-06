@@ -1189,6 +1189,8 @@ test('lean default core toolset exposes <= 16 tools while NIU_MCP_TOOLSETS and -
   assert.deepEqual(parseToolsets(''), ['core']);
   assert.deepEqual(parseToolsets('all'), [...ALL_TOOLSET_GROUPS]);
   assert.deepEqual(parseToolsets('core,video'), ['core', 'video']);
+  assert.deepEqual(parseToolsets('core,routing'), ['core', 'pools']);
+  assert.deepEqual(parseToolsets('pools,routing'), ['pools']);
   assert.throws(() => parseToolsets('core,unknown_group'), /Unknown toolset/);
 
   const defaultConfig = resolveConfig({ NIU_API_KEY: 'k', NIU_BASE_URL: 'https://niu.io/v1' }, []);
