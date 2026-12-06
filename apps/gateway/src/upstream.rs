@@ -15,8 +15,7 @@ pub(crate) async fn configured_client_for_endpoint(
     let read_timeout = std::time::Duration::from_secs(
         server
             .request_timeout_seconds
-            .min(DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS)
-            .max(1),
+            .clamp(1, DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS),
     )
     .min(timeout);
     let limits = niu_upstream::EndpointTimeouts::new(
@@ -39,8 +38,7 @@ pub(crate) async fn configured_streaming_client_for_endpoint(
     let read_timeout = std::time::Duration::from_secs(
         server
             .request_timeout_seconds
-            .min(DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS)
-            .max(1),
+            .clamp(1, DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS),
     );
     let connect = std::time::Duration::from_secs(server.provider_connect_timeout_seconds.max(1));
     let resolution = std::time::Duration::from_secs(server.provider_dns_timeout_seconds.max(1));

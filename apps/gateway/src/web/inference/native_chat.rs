@@ -833,17 +833,16 @@ fn map_stop_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
+type NativeChatResponseParts = (
+    Value,
+    Option<(u64, u64)>,
+    Option<niu_storage::RequestTokenCategories>,
+);
+
 fn translate_anthropic_response(
     raw: &Value,
     public_model: &str,
-) -> Result<
-    (
-        Value,
-        Option<(u64, u64)>,
-        Option<niu_storage::RequestTokenCategories>,
-    ),
-    ApiError,
-> {
+) -> Result<NativeChatResponseParts, ApiError> {
     let content = raw
         .get("content")
         .and_then(Value::as_array)
@@ -968,14 +967,7 @@ fn translate_anthropic_response(
 fn translate_bedrock_response(
     raw: &Value,
     public_model: &str,
-) -> Result<
-    (
-        Value,
-        Option<(u64, u64)>,
-        Option<niu_storage::RequestTokenCategories>,
-    ),
-    ApiError,
-> {
+) -> Result<NativeChatResponseParts, ApiError> {
     let content = raw
         .pointer("/output/message/content")
         .and_then(Value::as_array)

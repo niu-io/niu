@@ -714,6 +714,7 @@ pub(crate) fn validate(
             );
         }
     }
+    let _ = max_output_tokens;
 
     Ok(ValidatedResponsesRequest {
         input_bytes,

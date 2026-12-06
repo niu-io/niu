@@ -726,7 +726,8 @@ impl Store {
         scope: TenantScope,
         key_id: Uuid,
     ) -> Result<Option<KeyRateLimitSnapshot>, StoreError> {
-        let policy: Option<(Uuid, Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        type KeyRateLimitPolicyRow = (Uuid, Option<i64>, Option<i64>, Option<i64>);
+        let policy: Option<KeyRateLimitPolicyRow> = sqlx::query_as(
             "SELECT k.spending_root_id, rpm.requests_per_minute, tpm.tokens_per_minute, conc.max_concurrent_requests \
              FROM api_keys k \
              LEFT JOIN key_request_rate_limits rpm ON rpm.spending_root_id=k.spending_root_id \

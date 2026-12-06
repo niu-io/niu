@@ -1567,7 +1567,7 @@ impl Store {
         let unit =
             Self::reserve_customer_unit_text_in_tx(tx, scope, attempt_id, reservation).await?;
         if prepaid && !unit {
-            let rates: Option<(
+            type PrepaidTariffRatesRow = (
                 i64,
                 i64,
                 Option<i64>,
@@ -1576,7 +1576,8 @@ impl Store {
                 i64,
                 i64,
                 serde_json::Value,
-            )> = sqlx::query_as(
+            );
+            let rates: Option<PrepaidTariffRatesRow> = sqlx::query_as(
                 "SELECT r.prompt_rate, r.completion_rate, r.cached_prompt_rate, \
                  r.cache_write_prompt_rate, r.reasoning_completion_rate, \
                  r.minimum_charge_nanos, r.request_fee_nanos, r.context_tiers \
