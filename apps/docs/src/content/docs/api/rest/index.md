@@ -324,6 +324,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`PUT /api/v1/organizations/{organization}/billing/accounts/{currency}/warning-threshold` — Set company low-balance warning threshold](/docs/api/rest/setcustomerbalancewarning/)
 - [`GET /api/v1/organizations/{organization}/billing/balance` — Read shared company account balances](/docs/api/rest/getcustomerbalance/)
 - [`GET /api/v1/organizations/{organization}/billing/charge-reconciliation` — Compare customer charge records with prepaid ledger debits](/docs/api/rest/getcustomerchargereconciliation/)
+- [`GET /api/v1/organizations/{organization}/billing/conversions` — List cross-currency customer balance conversions](/docs/api/rest/listcustomerbalanceconversions/)
+- [`POST /api/v1/organizations/{organization}/billing/conversions` — Convert spendable legacy customer balance into another currency](/docs/api/rest/convertcustomerbalance/)
 - [`POST /api/v1/organizations/{organization}/billing/entries/{entry}/reversal` — Record a balance refund or settled-funding reversal](/docs/api/rest/reversecustomerbalanceentry/)
 - [`POST /api/v1/organizations/{organization}/billing/funding/settled` — Record settled customer account top-up](/docs/api/rest/recordsettledcustomerfunding/)
 - [`GET /api/v1/organizations/{organization}/billing/media-rate-models` — Read named qualified commercial video configuration choices](/docs/api/rest/listcustomermediaratemodels/)

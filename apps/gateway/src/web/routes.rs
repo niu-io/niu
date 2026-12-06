@@ -410,6 +410,12 @@ fn billing_and_pricing_routes(app: Router<AppState>) -> Router<AppState> {
         axum::routing::post(crate::billing::noncash_grants::correct_unused)
             .layer(axum::extract::DefaultBodyLimit::max(4096)),
     )
+    .route(
+        "/api/v1/organizations/{organization}/billing/conversions",
+        get(crate::billing::conversions::list)
+            .post(crate::billing::conversions::convert)
+            .layer(axum::extract::DefaultBodyLimit::max(4096)),
+    )
     .route("/api/v1/organizations/{organization}/billing/balance",
         get(crate::billing::account_balance),
     )
@@ -1113,6 +1119,8 @@ fn api_cors_layer() -> CorsLayer {
             HeaderName::from_static("x-niu-attempt-id"),
             HeaderName::from_static("x-niu-generation-id"),
             HeaderName::from_static("x-niu-billing-currency"),
+            HeaderName::from_static("x-niu-cost-currency"),
+            HeaderName::from_static("x-niu-cost-nanos"),
             HeaderName::from_static("x-niu-model"),
             HeaderName::from_static("x-niu-error-code"),
             HeaderName::from_static("x-ratelimit-limit-requests"),
@@ -2130,9 +2138,23 @@ async fn enterprise_ready(
 ///                         "type": "string",
 ///                         "const": "model"
 ///                       },
+///                       "created": {
+///                         "type": "integer",
+///                         "format": "int64"
+///                       },
 ///                       "owned_by": {
 ///                         "type": "string",
 ///                         "const": "niu"
+///                       },
+///                       "name": {
+///                         "type": "string",
+///                         "description": "Human-readable display name."
+///                       },
+///                       "description": {
+///                         "type": [
+///                           "string",
+///                           "null"
+///                         ]
 ///                       },
 ///                       "callable": {
 ///                         "type": "boolean"
@@ -2145,8 +2167,43 @@ async fn enterprise_ready(
 ///                         "minimum": 1
 ///                       },
 ///                       "max_output_tokens": {
-///                         "type": "integer",
-///                         "minimum": 1
+///                         "type": [
+///                           "integer",
+///                           "null"
+///                         ],
+///                         "minimum": 1,
+///                         "description": "Effective maximum output tokens for text/chat routes, or null for video-only and embedding-only models."
+///                       },
+///                       "catalog": {
+///                         "type": "object",
+///                         "description": "Customer-safe catalog metadata (display name, description, modalities, and advertised parameters)."
+///                       },
+///                       "architecture": {
+///                         "type": "object",
+///                         "description": "OpenRouter-compatible modality summary (modality, input_modalities, output_modalities).",
+///                         "required": [
+///                           "modality",
+///                           "input_modalities",
+///                           "output_modalities"
+///                         ],
+///                         "properties": {
+///                           "modality": { "type": "string" },
+///                           "input_modalities": {
+///                             "type": "array",
+///                             "items": { "type": "string" }
+///                           },
+///                           "output_modalities": {
+///                             "type": "array",
+///                             "items": { "type": "string" }
+///                           }
+///                         }
+///                       },
+///                       "pricing": {
+///                         "type": [
+///                           "object",
+///                           "null"
+///                         ],
+///                         "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
 ///                       },
 ///                       "customer_pricing": {
 ///                         "anyOf": [
@@ -2164,15 +2221,58 @@ async fn enterprise_ready(
 ///                           "null"
 ///                         ]
 ///                       },
+///                       "generation_capabilities": {
+///                         "type": "object",
+///                         "description": "Resolved interactive generation workflows (chat, video, image) for this model."
+///                       },
 ///                       "capabilities": {
 ///                         "type": "object",
 ///                         "additionalProperties": false,
-///                         "required": ["tool_calls", "streaming_tool_calls", "structured_output", "image_generation"],
+///                         "required": [
+///                           "chat_completions",
+///                           "streaming",
+///                           "tool_calls",
+///                           "streaming_tool_calls",
+///                           "structured_output",
+///                           "image_generation",
+///                           "embeddings",
+///                           "messages",
+///                           "messages_streaming",
+///                           "messages_tools",
+///                           "messages_streaming_tools",
+///                           "responses",
+///                           "generate_content",
+///                           "generate_content_streaming",
+///                           "video",
+///                           "reasoning",
+///                           "input_modalities",
+///                           "output_modalities"
+///                         ],
 ///                         "properties": {
+///                           "chat_completions": {"type": "boolean"},
+///                           "streaming": {"type": "boolean"},
 ///                           "tool_calls": {"type": "boolean"},
 ///                           "streaming_tool_calls": {"type": "boolean"},
 ///                           "structured_output": {"type": "boolean"},
-///                           "image_generation": {"type": "boolean"}
+///                           "image_generation": {"type": "boolean"},
+///                           "embeddings": {"type": "boolean"},
+///                           "messages": {"type": "boolean"},
+///                           "messages_streaming": {"type": "boolean"},
+///                           "messages_tools": {"type": "boolean"},
+///                           "messages_streaming_tools": {"type": "boolean"},
+///                           "responses": {"type": "boolean"},
+///                           "generate_content": {"type": "boolean"},
+///                           "generate_content_streaming": {"type": "boolean"},
+///                           "video": {"type": "boolean"},
+///                           "reasoning": {"type": "boolean"},
+///                           "input_modalities": {
+///                             "type": "array",
+///                             "items": {"type": "string"}
+///                           },
+///                           "output_modalities": {
+///                             "type": "array",
+///                             "items": {"type": "string"}
+///                           }
 ///                         }
 ///                       }
 ///                     }
@@ -2478,10 +2578,12 @@ async fn build_public_model_list(
         .iter()
         .filter(|(name, _)| principal.allows_model(name))
         .filter_map(|(model, route)| {
-            let is_video = catalog
+            let video_configuration = catalog
                 .routes
                 .get(model)
-                .is_some_and(|r| r.model.capabilities.get("video_schema").is_some());
+                .filter(|r| r.model.capabilities.get("video_schema").is_some())
+                .map(super::inference::video_models::configured_preview);
+            let is_video = video_configuration.is_some();
             let is_own_api_key = own_api_key_models.contains(model)
                 || model.starts_with("codex/")
                 || catalog
@@ -2536,15 +2638,31 @@ async fn build_public_model_list(
                 None
             };
             let created = route.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
+            let capabilities = full_model_capabilities(model, route, is_video);
+            let chat_completions = capabilities["chat_completions"].as_bool().unwrap_or(false);
+            let max_output_tokens = if is_video || route.supports_embeddings || !chat_completions {
+                Value::Null
+            } else {
+                json!(crate::vendors::effective_max_output_tokens(route))
+            };
+            let architecture = model_architecture(model, route, is_video);
+            let pricing = openrouter_compatible_pricing(customer_pricing.as_ref());
+            let display_name = route.catalog.name.as_deref().unwrap_or(model.as_str());
             Some(json!({
                 "id": model,
                 "object": "model",
                 "created": created,
                 "owned_by": "niu",
+                "name": display_name,
+                "description": route.catalog.description,
                 "callable": true,
                 "context_length": route.catalog.context_length,
-                "max_output_tokens": crate::vendors::effective_max_output_tokens(route),
-                "capabilities": chat_tool_capabilities(model, route),
+                "max_output_tokens": max_output_tokens,
+                "catalog": route.catalog.customer_metadata(),
+                "architecture": architecture,
+                "pricing": pricing,
+                "capabilities": capabilities,
+                "generation_capabilities": configured_generation_capabilities(model, route, video_configuration),
                 "customer_pricing": customer_pricing,
                 "customer_unit_pricing": customer_unit_pricing
             }))
@@ -2587,19 +2705,154 @@ async fn public_model_by_id(
     Ok(Json(entry))
 }
 
-fn chat_tool_capabilities(alias: &str, model: &crate::config::ModelConfig) -> Value {
-    let tools = model.protocol().is_openai_compatible()
-        && model.protocol().supports_chat_completions()
-        && model.supports_tool_calls;
-    let structured_output = model.protocol().is_openai_compatible()
-        && model.protocol().supports_chat_completions()
-        && model.supports_structured_output;
-    let image_generation = super::inference::model_supports_image_output_for_alias(alias, model);
+fn format_nanos_per_million_as_per_token(nanos_per_million: i64) -> String {
+    const NANOS_PER_TOKEN_UNIT: u128 = 1_000_000_000_000_000;
+    let negative = nanos_per_million < 0;
+    let absolute = nanos_per_million.unsigned_abs() as u128;
+    let whole = absolute / NANOS_PER_TOKEN_UNIT;
+    let remainder = absolute % NANOS_PER_TOKEN_UNIT;
+    let sign = if negative { "-" } else { "" };
+    if remainder == 0 {
+        format!("{sign}{whole}")
+    } else {
+        let frac = format!("{remainder:015}");
+        let trimmed = frac.trim_end_matches('0');
+        format!("{sign}{whole}.{trimmed}")
+    }
+}
+
+fn openrouter_compatible_pricing(customer_pricing: Option<&Value>) -> Value {
+    let Some(obj) = customer_pricing.and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    let Some(currency) = obj.get("currency").and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    let Some(prompt_rate) = parse_rate_i64(obj, "prompt_rate") else {
+        return Value::Null;
+    };
+    let Some(completion_rate) = parse_rate_i64(obj, "completion_rate") else {
+        return Value::Null;
+    };
+    let mut pricing = serde_json::Map::new();
+    pricing.insert("currency".to_owned(), Value::String(currency.to_owned()));
+    pricing.insert(
+        "prompt".to_owned(),
+        Value::String(format_nanos_per_million_as_per_token(prompt_rate)),
+    );
+    pricing.insert(
+        "completion".to_owned(),
+        Value::String(format_nanos_per_million_as_per_token(completion_rate)),
+    );
+    if let Some(request_fee) = parse_rate_i64(obj, "request_fee_nanos")
+        && request_fee > 0
+    {
+        pricing.insert(
+            "request".to_owned(),
+            Value::String(crate::customer_response::format_nanos_decimal(request_fee)),
+        );
+    }
+    if let Some(cached) = parse_rate_i64(obj, "cached_prompt_rate") {
+        pricing.insert(
+            "input_cache_read".to_owned(),
+            Value::String(format_nanos_per_million_as_per_token(cached)),
+        );
+    }
+    if let Some(cache_write) = parse_rate_i64(obj, "cache_write_prompt_rate") {
+        pricing.insert(
+            "input_cache_write".to_owned(),
+            Value::String(format_nanos_per_million_as_per_token(cache_write)),
+        );
+    }
+    Value::Object(pricing)
+}
+
+fn model_modalities(
+    alias: &str,
+    model: &crate::config::ModelConfig,
+    is_video: bool,
+) -> (Vec<String>, Vec<String>) {
+    let input_modalities = if !model.catalog.input_modalities.is_empty() {
+        model.catalog.input_modalities.clone()
+    } else {
+        vec!["text".to_owned()]
+    };
+    let output_modalities = if is_video {
+        vec!["video".to_owned()]
+    } else if model.supports_embeddings {
+        vec!["embeddings".to_owned()]
+    } else if !model.catalog.output_modalities.is_empty() {
+        model.catalog.output_modalities.clone()
+    } else if super::inference::model_supports_image_output_for_alias(alias, model) {
+        vec!["text".to_owned(), "image".to_owned()]
+    } else {
+        vec!["text".to_owned()]
+    };
+    (input_modalities, output_modalities)
+}
+
+fn model_architecture(alias: &str, model: &crate::config::ModelConfig, is_video: bool) -> Value {
+    let (input_modalities, output_modalities) = model_modalities(alias, model, is_video);
+    let modality = format!(
+        "{}->{}",
+        input_modalities.join("+"),
+        output_modalities.join("+")
+    );
     json!({
+        "modality": modality,
+        "input_modalities": input_modalities,
+        "output_modalities": output_modalities,
+    })
+}
+
+fn model_supports_reasoning(model: &crate::config::ModelConfig, is_video: bool) -> bool {
+    !is_video
+        && model.catalog.supported_parameters.iter().any(|param| {
+            param.eq_ignore_ascii_case("reasoning")
+                || param.eq_ignore_ascii_case("include_reasoning")
+        })
+}
+
+fn full_model_capabilities(
+    alias: &str,
+    model: &crate::config::ModelConfig,
+    is_video: bool,
+) -> Value {
+    let (input_modalities, output_modalities) = model_modalities(alias, model, is_video);
+    let chat_completions = !is_video
+        && !model.supports_embeddings
+        && model.protocol().supports_chat_completions()
+        && !niu_media::has_non_chat_modality_token(&model.upstream_model);
+    let streaming =
+        !is_video && !model.supports_embeddings && model.protocol().supports_streaming();
+    let tools =
+        chat_completions && model.protocol().is_openai_compatible() && model.supports_tool_calls;
+    let streaming_tool_calls = tools && streaming && model.supports_streaming_tool_calls;
+    let structured_output = chat_completions
+        && model.protocol().is_openai_compatible()
+        && model.supports_structured_output;
+    let image_generation =
+        !is_video && super::inference::model_supports_image_output_for_alias(alias, model);
+    let reasoning = model_supports_reasoning(model, is_video);
+    json!({
+        "chat_completions": chat_completions,
+        "streaming": streaming,
         "tool_calls": tools,
-        "streaming_tool_calls": tools && model.protocol().supports_streaming() && model.supports_streaming_tool_calls,
+        "streaming_tool_calls": streaming_tool_calls,
         "structured_output": structured_output,
-        "image_generation": image_generation
+        "image_generation": image_generation,
+        "embeddings": !is_video && model.supports_embeddings,
+        "messages": !is_video && model.supports_messages,
+        "messages_streaming": !is_video && model.supports_messages_streaming,
+        "messages_tools": !is_video && model.supports_messages_tools,
+        "messages_streaming_tools": !is_video && model.supports_messages_streaming_tools,
+        "responses": !is_video && model.supports_responses,
+        "generate_content": !is_video && model.supports_generate_content,
+        "generate_content_streaming": !is_video && model.supports_generate_content_streaming,
+        "video": is_video,
+        "reasoning": reasoning,
+        "input_modalities": input_modalities,
+        "output_modalities": output_modalities,
     })
 }
 
@@ -3174,6 +3427,23 @@ async fn inspect_auth_key(
 ///   }
 /// }
 /// ```
+fn annotate_credits_platform_currency(
+    mut summary: Vec<Value>,
+    platform_currency: Option<&str>,
+) -> Vec<Value> {
+    for entry in &mut summary {
+        if let Some(obj) = entry.as_object_mut() {
+            let entry_currency = obj.get("currency").and_then(Value::as_str);
+            let spendable = platform_currency.is_none_or(|pc| entry_currency == Some(pc));
+            obj.insert(
+                "spendable_in_platform_currency".to_owned(),
+                Value::Bool(spendable),
+            );
+        }
+    }
+    summary
+}
+
 async fn key_credits(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3181,12 +3451,21 @@ async fn key_credits(
     let principal = state
         .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
         .await?;
+    let platform_currency = state
+        .store
+        .platform_currency()
+        .await
+        .map_err(ApiError::from_store)?;
     let summary = state
         .store
         .customer_balance_summary(principal.scope().organization_id)
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": summary })))
+    let data = annotate_credits_platform_currency(summary, platform_currency.as_deref());
+    Ok(Json(json!({
+        "platform_currency": platform_currency,
+        "data": data
+    })))
 }
 
 #[derive(Deserialize)]
@@ -3280,12 +3559,21 @@ async fn admin_credits(
     if !auth.permits_billing_account(organization) {
         return Err(ApiError::not_found());
     }
+    let platform_currency = state
+        .store
+        .platform_currency()
+        .await
+        .map_err(ApiError::from_store)?;
     let summary = state
         .store
         .customer_balance_summary(organization)
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": summary })))
+    let data = annotate_credits_platform_currency(summary, platform_currency.as_deref());
+    Ok(Json(json!({
+        "platform_currency": platform_currency,
+        "data": data
+    })))
 }
 
 /// ```openapi
@@ -3815,47 +4103,84 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
                 None
             };
             let created = model.catalog.created.unwrap_or(DEFAULT_MODEL_CREATED_UNIX);
-            let tools = chat_tool_capabilities(name, model);
+            let is_video = video_configuration.is_some();
+            let base_caps = full_model_capabilities(name, model, is_video);
+            let chat_completions = base_caps["chat_completions"].as_bool().unwrap_or(false);
+            let max_output_tokens = if is_video || model.supports_embeddings || !chat_completions {
+                Value::Null
+            } else {
+                json!(crate::vendors::effective_max_output_tokens(model))
+            };
+            let architecture = model_architecture(name, model, is_video);
+            let pricing = openrouter_compatible_pricing(customer_pricing.as_ref());
+            let display_name = model.catalog.name.as_deref().unwrap_or(name.as_str());
+            let catalog_capabilities = {
+                let mut caps = base_caps
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                caps.insert("supports_embeddings".to_owned(), json!(model.supports_embeddings));
+                caps.insert(
+                    "supports_embedding_dimensions".to_owned(),
+                    json!(model.supports_embedding_dimensions),
+                );
+                caps.insert(
+                    "supports_embedding_base64".to_owned(),
+                    json!(model.supports_embedding_base64),
+                );
+                caps.insert("supports_tool_calls".to_owned(), json!(model.supports_tool_calls));
+                caps.insert(
+                    "supports_streaming_tool_calls".to_owned(),
+                    json!(model.supports_streaming_tool_calls),
+                );
+                caps.insert(
+                    "supports_structured_output".to_owned(),
+                    json!(model.supports_structured_output),
+                );
+                caps.insert("supports_messages".to_owned(), json!(model.supports_messages));
+                caps.insert(
+                    "supports_messages_streaming".to_owned(),
+                    json!(model.supports_messages_streaming),
+                );
+                caps.insert(
+                    "supports_messages_tools".to_owned(),
+                    json!(model.supports_messages_tools),
+                );
+                caps.insert(
+                    "supports_messages_streaming_tools".to_owned(),
+                    json!(model.supports_messages_streaming_tools),
+                );
+                caps.insert(
+                    "supports_generate_content".to_owned(),
+                    json!(model.supports_generate_content),
+                );
+                caps.insert(
+                    "supports_generate_content_streaming".to_owned(),
+                    json!(model.supports_generate_content_streaming),
+                );
+                caps.insert("supports_responses".to_owned(), json!(model.supports_responses));
+                Value::Object(caps)
+            };
             Some(json!({
                 "id": name,
                 "object": "model",
                 "created": created,
                 "owned_by": "niu",
+                "name": display_name,
+                "description": model.catalog.description,
                 "public_catalog": model.public_catalog,
                 "callable": true,
+                "context_length": model.catalog.context_length,
+                "max_output_tokens": max_output_tokens,
                 "catalog": model.catalog.customer_metadata(),
+                "architecture": architecture,
+                "pricing": pricing,
                 "billing_mode": billing_mode,
                 "billing_source": billing_source,
                 "customer_pricing": customer_pricing,
                 "customer_unit_pricing": customer_unit_pricing,
                 "generation_capabilities": configured_generation_capabilities(name, model, video_configuration),
-                "capabilities": {
-                    "chat_completions": video_configuration.is_none() && model.protocol().supports_chat_completions(),
-                    "streaming": model.protocol().supports_streaming(),
-                    "tool_calls": tools["tool_calls"],
-                    "streaming_tool_calls": tools["streaming_tool_calls"],
-                    "structured_output": tools["structured_output"],
-                    "image_generation": tools["image_generation"],
-                    "embeddings": model.supports_embeddings,
-                    "messages": model.supports_messages,
-                    "messages_streaming": model.supports_messages_streaming,
-                    "generate_content": model.supports_generate_content,
-                    "generate_content_streaming": model.supports_generate_content_streaming,
-                    "responses": model.supports_responses,
-                    "supports_embeddings": model.supports_embeddings,
-                    "supports_embedding_dimensions": model.supports_embedding_dimensions,
-                    "supports_embedding_base64": model.supports_embedding_base64,
-                    "supports_tool_calls": model.supports_tool_calls,
-                    "supports_streaming_tool_calls": model.supports_streaming_tool_calls,
-                    "supports_structured_output": model.supports_structured_output,
-                    "supports_messages": model.supports_messages,
-                    "supports_messages_streaming": model.supports_messages_streaming,
-                    "supports_messages_tools": model.supports_messages_tools,
-                    "supports_messages_streaming_tools": model.supports_messages_streaming_tools,
-                    "supports_generate_content": model.supports_generate_content,
-                    "supports_generate_content_streaming": model.supports_generate_content_streaming,
-                    "supports_responses": model.supports_responses
-                }
+                "capabilities": catalog_capabilities
             }))
         })
         .collect();

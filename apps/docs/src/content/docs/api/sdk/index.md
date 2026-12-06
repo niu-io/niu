@@ -65,6 +65,8 @@ The reference is emitted from the TypeScript SDK source, including inferred retu
 - [ContextPriceTier](/docs/api/sdk/contextpricetier/)
 - [CreatedCompany](/docs/api/sdk/createdcompany/)
 - [CustomerBalance](/docs/api/sdk/customerbalance/)
+- [CustomerBalanceConversionInput](/docs/api/sdk/customerbalanceconversioninput/)
+- [CustomerBalanceConversionReceipt](/docs/api/sdk/customerbalanceconversionreceipt/)
 - [CustomerBalanceGiftCorrectionInput](/docs/api/sdk/customerbalancegiftcorrectioninput/)
 - [CustomerBalanceGrantInput](/docs/api/sdk/customerbalancegrantinput/)
 - [CustomerBalancePolicyHistory](/docs/api/sdk/customerbalancepolicyhistory/)

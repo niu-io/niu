@@ -92,9 +92,23 @@ Content type: `application/json`.
             "type": "string",
             "const": "model"
           },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
           "owned_by": {
             "type": "string",
             "const": "niu"
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable display name."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "callable": {
             "type": "boolean"
@@ -107,8 +121,49 @@ Content type: `application/json`.
             "minimum": 1
           },
           "max_output_tokens": {
-            "type": "integer",
-            "minimum": 1
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Effective maximum output tokens for text/chat routes, or null for video-only and embedding-only models."
+          },
+          "catalog": {
+            "type": "object",
+            "description": "Customer-safe catalog metadata (display name, description, modalities, and advertised parameters)."
+          },
+          "architecture": {
+            "type": "object",
+            "description": "OpenRouter-compatible modality summary (modality, input_modalities, output_modalities).",
+            "required": [
+              "modality",
+              "input_modalities",
+              "output_modalities"
+            ],
+            "properties": {
+              "modality": {
+                "type": "string"
+              },
+              "input_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "output_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "pricing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
           },
           "customer_pricing": {
             "anyOf": [
@@ -270,16 +325,40 @@ Content type: `application/json`.
               "null"
             ]
           },
+          "generation_capabilities": {
+            "type": "object",
+            "description": "Resolved interactive generation workflows (chat, video, image) for this model."
+          },
           "capabilities": {
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "chat_completions",
+              "streaming",
               "tool_calls",
               "streaming_tool_calls",
               "structured_output",
-              "image_generation"
+              "image_generation",
+              "embeddings",
+              "messages",
+              "messages_streaming",
+              "messages_tools",
+              "messages_streaming_tools",
+              "responses",
+              "generate_content",
+              "generate_content_streaming",
+              "video",
+              "reasoning",
+              "input_modalities",
+              "output_modalities"
             ],
             "properties": {
+              "chat_completions": {
+                "type": "boolean"
+              },
+              "streaming": {
+                "type": "boolean"
+              },
               "tool_calls": {
                 "type": "boolean"
               },
@@ -291,6 +370,48 @@ Content type: `application/json`.
               },
               "image_generation": {
                 "type": "boolean"
+              },
+              "embeddings": {
+                "type": "boolean"
+              },
+              "messages": {
+                "type": "boolean"
+              },
+              "messages_streaming": {
+                "type": "boolean"
+              },
+              "messages_tools": {
+                "type": "boolean"
+              },
+              "messages_streaming_tools": {
+                "type": "boolean"
+              },
+              "responses": {
+                "type": "boolean"
+              },
+              "generate_content": {
+                "type": "boolean"
+              },
+              "generate_content_streaming": {
+                "type": "boolean"
+              },
+              "video": {
+                "type": "boolean"
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "input_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "output_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             }
           }

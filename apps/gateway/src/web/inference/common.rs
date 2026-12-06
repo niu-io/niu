@@ -1854,13 +1854,27 @@ pub(super) async fn finalize_response(
                 .await
             {
                 if let Some(value) = buffered_value.as_mut() {
-                    crate::customer_response::inject_customer_cost(value, charge.amount_nanos);
+                    crate::customer_response::inject_customer_cost(
+                        value,
+                        charge.amount_nanos,
+                        &charge.currency,
+                    );
                 }
                 if let Ok(currency) = HeaderValue::from_str(&charge.currency) {
                     result
                         .response
                         .headers_mut()
-                        .insert("x-niu-billing-currency", currency);
+                        .insert("x-niu-billing-currency", currency.clone());
+                    result
+                        .response
+                        .headers_mut()
+                        .insert("x-niu-cost-currency", currency);
+                }
+                if let Ok(nanos) = HeaderValue::from_str(&charge.amount_nanos.to_string()) {
+                    result
+                        .response
+                        .headers_mut()
+                        .insert("x-niu-cost-nanos", nanos);
                 }
             }
             if let Some(value) = buffered_value {
@@ -1892,7 +1906,11 @@ pub(super) async fn finalize_response(
                 result
                     .response
                     .headers_mut()
-                    .insert("x-niu-billing-currency", currency);
+                    .insert("x-niu-billing-currency", currency.clone());
+                result
+                    .response
+                    .headers_mut()
+                    .insert("x-niu-cost-currency", currency);
             }
             result.response
         }
