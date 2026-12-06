@@ -59,6 +59,7 @@ impl Store {
         let next =
             Self::set_key_ip_policy_in_tx(&mut tx, scope, key, networks, expected, actor).await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_scope(scope);
         Ok(next)
     }
 

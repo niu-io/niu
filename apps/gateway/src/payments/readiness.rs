@@ -578,11 +578,16 @@ pub(crate) async fn gate(
         && !credential_maintenance(&path, request.method())
         && !saved_history(&path, request.method())
     {
-        let base_readiness = inspect(&state).await;
-        if matches!(base_readiness, Ok(Readiness { ready: true, .. })) {
+        if state.operating_mode == crate::state::OperatingMode::Internal {
             return next.run(request).await;
         }
-        let scope = if path.starts_with("/v1") {
+        // Hot-path optimization for `/v1/*` inference: funded commercial
+        // organizations qualify immediately via cached auth + cached funding
+        // arrangement without paying a per-request `payment_readiness_facts`
+        // round-trip on every call. Unfunded or unauthenticated requests fall
+        // through to the authoritative live `inspect(&state)` gate below.
+        let mut cached_v1_auth = None;
+        if path.starts_with("/v1") {
             let auth = if path == "/v1/messages" || path == "/v1/messages/count_tokens" {
                 state
                     .authorize_invocation_headers(request.headers(), "messages")
@@ -594,7 +599,22 @@ pub(crate) async fn gate(
             } else {
                 state.authorize_api_headers(request.headers()).await
             };
-            auth.map(|principal| Some(principal.scope().organization_id))
+            if let Ok(ref principal) = auth
+                && matches!(
+                    organization_has_funding(&state, Some(principal.scope().organization_id)).await,
+                    Ok(true)
+                )
+            {
+                return next.run(request).await;
+            }
+            cached_v1_auth = Some(auth.map(|principal| Some(principal.scope().organization_id)));
+        }
+        let base_readiness = inspect(&state).await;
+        if matches!(base_readiness, Ok(Readiness { ready: true, .. })) {
+            return next.run(request).await;
+        }
+        let scope = if let Some(auth) = cached_v1_auth {
+            auth
         } else {
             match state
                 .authorize_admin_headers(request.headers(), niu_storage::AdminPermission::Read)
@@ -646,10 +666,17 @@ pub(crate) async fn gate(
             Ok(value) => value,
             Err(error) => return error.into_response(),
         };
-        let reason = match inspect_organization(&state, organization).await {
-            Ok(Readiness { ready: true, .. }) => return next.run(request).await,
-            Ok(readiness) => readiness.reason.unwrap_or("readiness_unavailable"),
-            Err(_) => "readiness_unavailable",
+        let reason = if path.starts_with("/v1") {
+            match base_readiness {
+                Ok(readiness) => readiness.reason.unwrap_or("readiness_unavailable"),
+                Err(_) => "readiness_unavailable",
+            }
+        } else {
+            match inspect_organization(&state, organization).await {
+                Ok(Readiness { ready: true, .. }) => return next.run(request).await,
+                Ok(readiness) => readiness.reason.unwrap_or("readiness_unavailable"),
+                Err(_) => "readiness_unavailable",
+            }
         };
         let message = match reason {
             "currency_required" => {
@@ -662,8 +689,12 @@ pub(crate) async fn gate(
                 "Payment readiness could not be checked. Retry shortly. If the problem persists, contact your service administrator."
             }
         };
+        let status = match reason {
+            "payment_setup_required" => axum::http::StatusCode::PAYMENT_REQUIRED,
+            _ => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        };
         return (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            status,
             Json(json!({"error":{
                 "type":"payment_setup_required", "code":reason, "message":message
             }})),
@@ -2073,7 +2104,8 @@ mod tests {
         }
         // Non-spending workspace setup (creating API keys, reading guardrails/limits)
         // remains available while the installation awaits payment setup or funding,
-        // whereas actual model invocation and paid dispatch stay 503-gated.
+        // whereas actual model invocation and paid dispatch return 402 Payment Required
+        // (non-retryable billing stop rather than a transient 503 outage).
         let create_key = app
             .clone()
             .oneshot(
@@ -2154,10 +2186,127 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 response.status(),
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::http::StatusCode::PAYMENT_REQUIRED,
+                "{method} {path}"
+            );
+            let err_body: serde_json::Value = serde_json::from_slice(
+                &http_body_util::BodyExt::collect(response.into_body())
+                    .await
+                    .unwrap()
+                    .to_bytes(),
+            )
+            .unwrap();
+            assert_eq!(
+                err_body["error"]["type"],
+                json!("payment_setup_required"),
+                "{method} {path}"
+            );
+            assert_eq!(
+                err_body["error"]["code"],
+                json!("payment_setup_required"),
                 "{method} {path}"
             );
         }
+
+        // GET /v1/credits remains readable and reports low_balance: true, insufficient_funds: true,
+        // and service_readiness.ready: false when the organization has $0 available.
+        let credits_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/credits")
+                    .header("authorization", format!("Bearer {issued_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(credits_res.status(), axum::http::StatusCode::OK);
+        let credits_body: serde_json::Value = serde_json::from_slice(
+            &http_body_util::BodyExt::collect(credits_res.into_body())
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(credits_body["service_readiness"]["ready"], json!(false));
+        assert_eq!(
+            credits_body["service_readiness"]["reason"],
+            json!("payment_setup_required")
+        );
+        let usd_row = credits_body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["currency"] == "USD");
+        if let Some(row) = usd_row {
+            assert_eq!(row["insufficient_funds"], json!(true));
+            assert_eq!(row["low_balance"], json!(true));
+        }
+
+        // Ensure an explicit zero-balance USD account also reports low_balance: true & insufficient_funds: true,
+        // then clears both once credit is granted.
+        store
+            .configure_customer_balance_policy(scope.organization_id, "USD", 0, None, 0)
+            .await
+            .unwrap();
+        let zero_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/credits")
+                    .header("authorization", format!("Bearer {issued_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(zero_res.status(), axum::http::StatusCode::OK);
+        let zero_body: serde_json::Value = serde_json::from_slice(
+            &http_body_util::BodyExt::collect(zero_res.into_body())
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(zero_body["service_readiness"]["ready"], json!(false));
+        assert_eq!(zero_body["data"][0]["available_nanos"], json!("0"));
+        assert_eq!(zero_body["data"][0]["insufficient_funds"], json!(true));
+        assert_eq!(zero_body["data"][0]["low_balance"], json!(true));
+
+        store
+            .configure_customer_balance_policy(
+                scope.organization_id,
+                "USD",
+                25_000_000_000,
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+        let funded_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/credits")
+                    .header("authorization", format!("Bearer {issued_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(funded_res.status(), axum::http::StatusCode::OK);
+        let funded_body: serde_json::Value = serde_json::from_slice(
+            &http_body_util::BodyExt::collect(funded_res.into_body())
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(funded_body["service_readiness"]["ready"], json!(true));
+        assert_eq!(funded_body["service_readiness"]["reason"], json!(null));
+        assert_eq!(funded_body["data"][0]["insufficient_funds"], json!(false));
+        assert_eq!(funded_body["data"][0]["low_balance"], json!(false));
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]

@@ -226,9 +226,16 @@ impl Store {
         scope: TenantScope,
         key: uuid::Uuid,
     ) -> Result<Option<GuardrailSnapshot>, StoreError> {
+        if let Some(cached) = self.hot_cache.get_guardrail(scope, key) {
+            return Ok(Some(cached));
+        }
         // Single read-only statement executes on one atomic MVCC snapshot without
         // paying explicit BEGIN + SET LOCAL + COMMIT round-trips.
-        Self::guardrail_snapshot_using(&self.pool, scope, key).await
+        let snapshot = Self::guardrail_snapshot_using(&self.pool, scope, key).await?;
+        if let Some(ref found) = snapshot {
+            self.hot_cache.put_guardrail(scope, key, found.clone());
+        }
+        Ok(snapshot)
     }
     pub(crate) async fn guardrail_snapshot_using<'e, E>(
         executor: E,
@@ -404,6 +411,7 @@ impl Store {
         sqlx::query("INSERT INTO key_guardrail_assignment_events (organization_id,project_id,key_id,assignment_revision,policy_revision,actor,mode) VALUES ($1,$2,$3,$4,$5,$6,$7)")
             .bind(scope.organization_id).bind(scope.project_id).bind(key).bind(revision).bind(policy_revision).bind(actor).bind(mode.as_str()).execute(&mut *tx).await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_guardrail_key(scope, key);
         Ok(revision)
     }
 
@@ -501,6 +509,7 @@ impl Store {
             .bind(scope.organization_id).bind(scope.project_id).bind(revision).bind(policy).bind(actor).bind(restored_from_revision)
             .execute(&mut *tx).await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_guardrail_scope(scope);
         Ok(revision)
     }
 

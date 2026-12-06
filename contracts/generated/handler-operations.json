@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu annotated handler operations",
-    "version": "0.4.8"
+    "version": "0.4.9"
   },
   "paths": {
     "/api/v1/auth/agents": {
@@ -215,6 +215,26 @@
         ],
         "x-niu-implementation": "implemented",
         "responses": {
+          "200": {
+            "description": "OAuth-linked authorization decision persisted; returns the verified client redirect URI",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "redirect_to"
+                  ],
+                  "properties": {
+                    "redirect_to": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "204": {
             "description": "Decision persisted"
           },
@@ -38676,6 +38696,528 @@
         "x-niu-implementation": "implemented"
       }
     },
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "operationId": "getOAuthProtectedResourceMetadata",
+        "summary": "RFC 9728 OAuth 2.0 Protected Resource Metadata for hosted MCP",
+        "description": "Publishes RFC 9728 protected-resource discovery metadata for the hosted Niu Streamable HTTP MCP server (/mcp), enabling 1-click OAuth 2.1 + PKCE login from MCP clients such as Claude Desktop, Cursor, and VS Code while keeping direct Bearer API key authentication supported.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protected resource metadata document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "resource",
+                    "authorization_servers",
+                    "bearer_methods_supported",
+                    "scopes_supported"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_servers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "uri"
+                      }
+                    },
+                    "bearer_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "resource_documentation": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp": {
+      "get": {
+        "operationId": "getMcpOAuthProtectedResourceMetadata",
+        "summary": "RFC 9728 path-scoped OAuth Protected Resource Metadata for /mcp",
+        "description": "Path-scoped RFC 9728 protected-resource metadata endpoint corresponding directly to the hosted /mcp resource.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protected resource metadata document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "resource",
+                    "authorization_servers",
+                    "bearer_methods_supported",
+                    "scopes_supported"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_servers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "uri"
+                      }
+                    },
+                    "bearer_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "resource_documentation": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "operationId": "getOAuthAuthorizationServerMetadata",
+        "summary": "RFC 8414 OAuth 2.0 Authorization Server Metadata for hosted MCP",
+        "description": "Publishes RFC 8414 OAuth 2.1 authorization server metadata for MCP clients, advertising /oauth/authorize, /oauth/token, /oauth/register, and mandatory S256 PKCE.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Authorization server metadata document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "issuer",
+                    "authorization_endpoint",
+                    "token_endpoint",
+                    "registration_endpoint",
+                    "response_types_supported",
+                    "grant_types_supported",
+                    "code_challenge_methods_supported"
+                  ],
+                  "properties": {
+                    "issuer": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "token_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "registration_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "response_types_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "response_modes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "grant_types_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "token_endpoint_auth_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "code_challenge_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "service_documentation": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/oauth/register": {
+      "post": {
+        "operationId": "registerMcpOAuthClient",
+        "summary": "RFC 7591 Dynamic Client Registration for public PKCE MCP clients",
+        "description": "Registers a public OAuth 2.1 PKCE client for connecting to Niu's hosted MCP endpoint. Accepts HTTPS, RFC 8252 loopback HTTP (localhost / 127.0.0.1 / [::1]), and native IDE URI schemes. Rate-limited per trusted source IP. No grants or credentials are issued by registration.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "redirect_uris"
+                ],
+                "properties": {
+                  "client_name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "redirect_uris": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "grant_types": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "response_types": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "token_endpoint_auth_method": {
+                    "type": "string",
+                    "enum": [
+                      "none"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Client registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "client_id",
+                    "client_name",
+                    "redirect_uris",
+                    "grant_types",
+                    "response_types",
+                    "token_endpoint_auth_method",
+                    "client_id_issued_at"
+                  ],
+                  "properties": {
+                    "client_id": {
+                      "type": "string"
+                    },
+                    "client_name": {
+                      "type": "string"
+                    },
+                    "redirect_uris": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "grant_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "response_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "token_endpoint_auth_method": {
+                      "type": "string"
+                    },
+                    "client_id_issued_at": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid client metadata or disallowed redirect URI"
+          },
+          "429": {
+            "description": "Registration rate limit reached"
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "operationId": "authorizeMcpOAuthClient",
+        "summary": "OAuth 2.1 authorization endpoint bridged to Niu /connect review",
+        "description": "Validates the registered public MCP client, exact redirect_uri, and S256 PKCE code_challenge, creates a scoped 10-minute /connect authorization request, and redirects the browser to /connect?code=<USER_CODE> for explicit human workspace/model approval.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirects browser to /connect?code=<USER_CODE> for human consent or returns an OAuth error redirect to the verified redirect_uri."
+          },
+          "400": {
+            "description": "Unknown client_id or unregistered redirect_uri (never redirected)."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "operationId": "exchangeMcpOAuthToken",
+        "summary": "OAuth 2.1 PKCE authorization code exchange for hosted MCP",
+        "description": "Exchanges a single-use authorization code approved on /connect and its matching PKCE S256 code_verifier for a scoped workspace Niu Bearer credential. Accepts both application/x-www-form-urlencoded and application/json request bodies.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri",
+                  "client_id",
+                  "code_verifier"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "enum": [
+                      "authorization_code"
+                    ]
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri",
+                  "client_id",
+                  "code_verifier"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "enum": [
+                      "authorization_code"
+                    ]
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped workspace Bearer access token issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "access_token",
+                    "token_type",
+                    "scope"
+                  ],
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    },
+                    "token_type": {
+                      "type": "string",
+                      "const": "Bearer"
+                    },
+                    "expires_in": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid grant, PKCE mismatch, expired/replayed code, or unsupported grant_type"
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
     "/api/v1/members/{operator}": {
       "patch": {
         "operationId": "updateOperatorRole",
@@ -42280,7 +42822,7 @@
       "get": {
         "operationId": "getKeyCredits",
         "summary": "Read customer-facing balance summary for the authenticated API key's organization",
-        "description": "Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.",
+        "description": "Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.",
         "security": [
           {
             "bearerAuth": []
@@ -42291,7 +42833,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Customer balance accounts for the authenticated key's organization.",
+            "description": "Customer balance accounts and service readiness for the authenticated key's organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -42300,6 +42842,30 @@
                     "data"
                   ],
                   "properties": {
+                    "platform_currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_readiness": {
+                      "type": "object",
+                      "required": [
+                        "ready",
+                        "reason"
+                      ],
+                      "properties": {
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
                     "data": {
                       "type": "array",
                       "items": {
@@ -42310,6 +42876,15 @@
                         "properties": {
                           "currency": {
                             "type": "string"
+                          },
+                          "insufficient_funds": {
+                            "type": "boolean"
+                          },
+                          "low_balance": {
+                            "type": "boolean"
+                          },
+                          "spendable_in_platform_currency": {
+                            "type": "boolean"
                           }
                         }
                       }
@@ -42330,7 +42905,7 @@
       "get": {
         "operationId": "getOrganizationCredits",
         "summary": "Read customer-facing balance summary for the active or selected organization",
-        "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.",
+        "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.",
         "security": [
           {
             "bearerAuth": []
@@ -42349,7 +42924,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Customer balance summary for the resolved organization.",
+            "description": "Customer balance summary and service readiness for the resolved organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -42358,6 +42933,30 @@
                     "data"
                   ],
                   "properties": {
+                    "platform_currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_readiness": {
+                      "type": "object",
+                      "required": [
+                        "ready",
+                        "reason"
+                      ],
+                      "properties": {
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
                     "data": {
                       "type": "array",
                       "items": {
@@ -42368,6 +42967,15 @@
                         "properties": {
                           "currency": {
                             "type": "string"
+                          },
+                          "insufficient_funds": {
+                            "type": "boolean"
+                          },
+                          "low_balance": {
+                            "type": "boolean"
+                          },
+                          "spendable_in_platform_currency": {
+                            "type": "boolean"
                           }
                         }
                       }
@@ -52719,8 +53327,7 @@
           "api_completion_rate",
           "cash_prompt_rate",
           "cash_completion_rate",
-          "max_input_tokens",
-          "max_output_tokens"
+          "max_input_tokens"
         ],
         "properties": {
           "currency": {
@@ -52758,13 +53365,16 @@
             "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
           },
           "max_output_tokens": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 1,
-            "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
+            "description": "Optional explicit maximum output token override. When omitted or null, inherits catalog.max_completion_tokens (defaulting to 16384 when absent)."
           }
         },
-        "description": "Confidential route procurement configuration, separate from customer selling tariffs. All fields are required when non-null. Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
+        "description": "Confidential route procurement configuration, separate from customer selling tariffs. max_output_tokens is optional (null/omitted inherits catalog.max_completion_tokens). Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
       },
       "ProviderCatalogModel": {
         "type": "object",

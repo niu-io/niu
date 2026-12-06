@@ -1003,7 +1003,7 @@ pub(super) async fn execute_chat_attempt(
                 "Explicit reasoning controls on priced Chat routes require an OpenAI-compatible, Anthropic, or Bedrock protocol",
             ));
         }
-        validate_priced_request(&mut body, price)?;
+        validate_priced_request(&mut body, price, model.catalog.max_completion_tokens)?;
     }
     if protocol.is_openai_compatible() {
         super::priced_chat::normalize_openai_compatible_chat_request(&mut body, model);

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Platform & Provider Administration API",
-    "version": "0.4.8",
+    "version": "0.4.9",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session,\nplatform authority, explicit delegated workspace capability or Provider membership stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` path segments refer to workspaces; legacy `provider` paths refer to Providers.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units; Provider purchase rates and customer charges are separate.\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -29529,8 +29529,7 @@
           "api_completion_rate",
           "cash_prompt_rate",
           "cash_completion_rate",
-          "max_input_tokens",
-          "max_output_tokens"
+          "max_input_tokens"
         ],
         "properties": {
           "currency": {
@@ -29568,13 +29567,16 @@
             "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
           },
           "max_output_tokens": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
             "minimum": 1,
-            "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
+            "description": "Optional explicit maximum output token override. When omitted or null, inherits catalog.max_completion_tokens (defaulting to 16384 when absent)."
           }
         },
-        "description": "Confidential route procurement configuration, separate from customer selling tariffs. All fields are required when non-null. Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
+        "description": "Confidential route procurement configuration, separate from customer selling tariffs. max_output_tokens is optional (null/omitted inherits catalog.max_completion_tokens). Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
       },
       "MemberRoleUpdate": {
         "type": "object",

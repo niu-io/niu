@@ -87,7 +87,7 @@ export function confirmedKeyValidationFailure(error: unknown) {
   if (!(error instanceof KeyRequestError)) return false;
   // This structured response is emitted by the readiness middleware before it
   // dispatches to a key mutation handler. Generic 503s remain ambiguous.
-  if (error.status === 503 && error.errorType === 'payment_setup_required'
+  if ((error.status === 402 || error.status === 503) && error.errorType === 'payment_setup_required'
       && ['currency_required', 'payment_setup_required', 'readiness_unavailable'].includes(error.code ?? '')) return true;
   // Authentication, conflict, transport, parsing and other server errors retain
   // recovery identity. They must not silently authorize a fresh mutation.

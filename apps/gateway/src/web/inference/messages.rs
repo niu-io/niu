@@ -1374,7 +1374,7 @@ pub(super) async fn execute_messages_attempt(
     }
     let bound = validated.bound;
     if let Some(price) = &model.pricing
-        && (bound > price.max_output_tokens
+        && (bound > model.effective_max_output_tokens()
             || validated.estimated_input_bound > price.max_input_tokens as usize)
     {
         return Err(ApiError::invalid_request(

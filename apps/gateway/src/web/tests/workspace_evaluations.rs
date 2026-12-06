@@ -440,7 +440,7 @@ async fn priced_evaluation_receipt_uses_customer_tariff_and_preserves_settled_sn
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: 64,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     let store = state.store.clone();
     let organization = store

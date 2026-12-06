@@ -374,6 +374,26 @@ Content type: `application/json`.
 
 ### Responses
 
+HTTP 200: OAuth-linked authorization decision persisted; returns the verified client redirect URI
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "redirect_to"
+  ],
+  "properties": {
+    "redirect_to": {
+      "type": "string",
+      "format": "uri"
+    }
+  }
+}
+```
+
 HTTP 204: Decision persisted
 
 HTTP 400: Invalid code, grant or lifetime
@@ -40353,6 +40373,548 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 HTTP 204: Session acknowledged as closed.
 
+## RFC 9728 OAuth 2.0 Protected Resource Metadata for hosted MCP
+
+`GET /.well-known/oauth-protected-resource`
+
+Publishes RFC 9728 protected-resource discovery metadata for the hosted Niu Streamable HTTP MCP server (/mcp), enabling 1-click OAuth 2.1 + PKCE login from MCP clients such as Claude Desktop, Cursor, and VS Code while keeping direct Bearer API key authentication supported.
+
+Implementation: `implemented`. Operation: `getOAuthProtectedResourceMetadata`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Responses
+
+HTTP 200: Protected resource metadata document
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "resource",
+    "authorization_servers",
+    "bearer_methods_supported",
+    "scopes_supported"
+  ],
+  "properties": {
+    "resource": {
+      "type": "string",
+      "format": "uri"
+    },
+    "authorization_servers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      }
+    },
+    "bearer_methods_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "scopes_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resource_documentation": {
+      "type": "string",
+      "format": "uri"
+    }
+  }
+}
+```
+
+## RFC 9728 path-scoped OAuth Protected Resource Metadata for /mcp
+
+`GET /.well-known/oauth-protected-resource/mcp`
+
+Path-scoped RFC 9728 protected-resource metadata endpoint corresponding directly to the hosted /mcp resource.
+
+Implementation: `implemented`. Operation: `getMcpOAuthProtectedResourceMetadata`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Responses
+
+HTTP 200: Protected resource metadata document
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "resource",
+    "authorization_servers",
+    "bearer_methods_supported",
+    "scopes_supported"
+  ],
+  "properties": {
+    "resource": {
+      "type": "string",
+      "format": "uri"
+    },
+    "authorization_servers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      }
+    },
+    "bearer_methods_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "scopes_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resource_documentation": {
+      "type": "string",
+      "format": "uri"
+    }
+  }
+}
+```
+
+## RFC 8414 OAuth 2.0 Authorization Server Metadata for hosted MCP
+
+`GET /.well-known/oauth-authorization-server`
+
+Publishes RFC 8414 OAuth 2.1 authorization server metadata for MCP clients, advertising /oauth/authorize, /oauth/token, /oauth/register, and mandatory S256 PKCE.
+
+Implementation: `implemented`. Operation: `getOAuthAuthorizationServerMetadata`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Responses
+
+HTTP 200: Authorization server metadata document
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "issuer",
+    "authorization_endpoint",
+    "token_endpoint",
+    "registration_endpoint",
+    "response_types_supported",
+    "grant_types_supported",
+    "code_challenge_methods_supported"
+  ],
+  "properties": {
+    "issuer": {
+      "type": "string",
+      "format": "uri"
+    },
+    "authorization_endpoint": {
+      "type": "string",
+      "format": "uri"
+    },
+    "token_endpoint": {
+      "type": "string",
+      "format": "uri"
+    },
+    "registration_endpoint": {
+      "type": "string",
+      "format": "uri"
+    },
+    "response_types_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "response_modes_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "grant_types_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "token_endpoint_auth_methods_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "code_challenge_methods_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "scopes_supported": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "service_documentation": {
+      "type": "string",
+      "format": "uri"
+    }
+  }
+}
+```
+
+## RFC 7591 Dynamic Client Registration for public PKCE MCP clients
+
+`POST /oauth/register`
+
+Registers a public OAuth 2.1 PKCE client for connecting to Niu's hosted MCP endpoint. Accepts HTTPS, RFC 8252 loopback HTTP (localhost / 127.0.0.1 / [::1]), and native IDE URI schemes. Rate-limited per trusted source IP. No grants or credentials are issued by registration.
+
+Implementation: `implemented`. Operation: `registerMcpOAuthClient`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "redirect_uris"
+  ],
+  "properties": {
+    "client_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "redirect_uris": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "string"
+      }
+    },
+    "grant_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "response_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "token_endpoint_auth_method": {
+      "type": "string",
+      "enum": [
+        "none"
+      ]
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 201: Client registered
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "client_id",
+    "client_name",
+    "redirect_uris",
+    "grant_types",
+    "response_types",
+    "token_endpoint_auth_method",
+    "client_id_issued_at"
+  ],
+  "properties": {
+    "client_id": {
+      "type": "string"
+    },
+    "client_name": {
+      "type": "string"
+    },
+    "redirect_uris": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "grant_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "response_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "token_endpoint_auth_method": {
+      "type": "string"
+    },
+    "client_id_issued_at": {
+      "type": "integer",
+      "format": "int64"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid client metadata or disallowed redirect URI
+
+HTTP 429: Registration rate limit reached
+
+## OAuth 2.1 authorization endpoint bridged to Niu /connect review
+
+`GET /oauth/authorize`
+
+Validates the registered public MCP client, exact redirect_uri, and S256 PKCE code_challenge, creates a scoped 10-minute /connect authorization request, and redirects the browser to /connect?code=<USER_CODE> for explicit human workspace/model approval.
+
+Implementation: `implemented`. Operation: `authorizeMcpOAuthClient`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Parameters
+
+`response_type` (query, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "code"
+  ]
+}
+```
+
+`client_id` (query, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`redirect_uri` (query, required)
+
+```json
+{
+  "type": "string",
+  "format": "uri"
+}
+```
+
+`code_challenge` (query, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`code_challenge_method` (query, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "S256"
+  ]
+}
+```
+
+`state` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`scope` (query, optional)
+
+```json
+{
+  "type": "string"
+}
+```
+
+`resource` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "uri"
+}
+```
+
+### Responses
+
+HTTP 302: Redirects browser to /connect?code=<USER_CODE> for human consent or returns an OAuth error redirect to the verified redirect_uri.
+
+HTTP 400: Unknown client_id or unregistered redirect_uri (never redirected).
+
+## OAuth 2.1 PKCE authorization code exchange for hosted MCP
+
+`POST /oauth/token`
+
+Exchanges a single-use authorization code approved on /connect and its matching PKCE S256 code_verifier for a scoped workspace Niu Bearer credential. Accepts both application/x-www-form-urlencoded and application/json request bodies.
+
+Implementation: `implemented`. Operation: `exchangeMcpOAuthToken`.
+
+### Authentication
+
+No OpenAPI security scheme is required. Signature and other request validation still apply as described above.
+
+### Request body
+
+Required.
+
+Content type: `application/x-www-form-urlencoded`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "grant_type",
+    "code",
+    "redirect_uri",
+    "client_id",
+    "code_verifier"
+  ],
+  "properties": {
+    "grant_type": {
+      "type": "string",
+      "enum": [
+        "authorization_code"
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "redirect_uri": {
+      "type": "string",
+      "format": "uri"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "code_verifier": {
+      "type": "string"
+    }
+  }
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "grant_type",
+    "code",
+    "redirect_uri",
+    "client_id",
+    "code_verifier"
+  ],
+  "properties": {
+    "grant_type": {
+      "type": "string",
+      "enum": [
+        "authorization_code"
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "redirect_uri": {
+      "type": "string",
+      "format": "uri"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "code_verifier": {
+      "type": "string"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Scoped workspace Bearer access token issued
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "access_token",
+    "token_type",
+    "scope"
+  ],
+  "properties": {
+    "access_token": {
+      "type": "string"
+    },
+    "token_type": {
+      "type": "string",
+      "const": "Bearer"
+    },
+    "expires_in": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "scope": {
+      "type": "string"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid grant, PKCE mismatch, expired/replayed code, or unsupported grant_type
+
 ## Change a scoped customer member role
 
 `PATCH /api/v1/members/{operator}`
@@ -43947,7 +44509,7 @@ HTTP 401: Missing, revoked, expired or invalid key.
 
 `GET /v1/credits`
 
-Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.
+Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.
 
 Implementation: `implemented`. Operation: `getKeyCredits`.
 
@@ -43968,7 +44530,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Customer balance accounts for the authenticated key's organization.
+HTTP 200: Customer balance accounts and service readiness for the authenticated key's organization.
 
 Content type: `application/json`.
 
@@ -43979,6 +44541,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "platform_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service_readiness": {
+      "type": "object",
+      "required": [
+        "ready",
+        "reason"
+      ],
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -43989,6 +44575,15 @@ Content type: `application/json`.
         "properties": {
           "currency": {
             "type": "string"
+          },
+          "insufficient_funds": {
+            "type": "boolean"
+          },
+          "low_balance": {
+            "type": "boolean"
+          },
+          "spendable_in_platform_currency": {
+            "type": "boolean"
           }
         }
       }
@@ -44003,7 +44598,7 @@ HTTP 401: Missing, revoked, expired or invalid key.
 
 `GET /api/v1/credits`
 
-Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.
+Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.
 
 Implementation: `implemented`. Operation: `getOrganizationCredits`.
 
@@ -44034,7 +44629,7 @@ Optional organization UUID. Defaults to the active session organization.
 
 ### Responses
 
-HTTP 200: Customer balance summary for the resolved organization.
+HTTP 200: Customer balance summary and service readiness for the resolved organization.
 
 Content type: `application/json`.
 
@@ -44045,6 +44640,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "platform_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service_readiness": {
+      "type": "object",
+      "required": [
+        "ready",
+        "reason"
+      ],
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -44055,6 +44674,15 @@ Content type: `application/json`.
         "properties": {
           "currency": {
             "type": "string"
+          },
+          "insufficient_funds": {
+            "type": "boolean"
+          },
+          "low_balance": {
+            "type": "boolean"
+          },
+          "spendable_in_platform_currency": {
+            "type": "boolean"
           }
         }
       }
@@ -57021,8 +57649,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "api_completion_rate",
     "cash_prompt_rate",
     "cash_completion_rate",
-    "max_input_tokens",
-    "max_output_tokens"
+    "max_input_tokens"
   ],
   "properties": {
     "currency": {
@@ -57060,13 +57687,16 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
     },
     "max_output_tokens": {
-      "type": "integer",
+      "type": [
+        "integer",
+        "null"
+      ],
       "format": "int64",
       "minimum": 1,
-      "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
+      "description": "Optional explicit maximum output token override. When omitted or null, inherits catalog.max_completion_tokens (defaulting to 16384 when absent)."
     }
   },
-  "description": "Confidential route procurement configuration, separate from customer selling tariffs. All fields are required when non-null. Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
+  "description": "Confidential route procurement configuration, separate from customer selling tariffs. max_output_tokens is optional (null/omitted inherits catalog.max_completion_tokens). Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
 }
 ```
 

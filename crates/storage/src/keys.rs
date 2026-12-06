@@ -281,6 +281,8 @@ impl Store {
         Self::record_key_request_in_tx(&mut tx, scope, request, "rotate", &digest, issued.id)
             .await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_key(old);
+        self.hot_cache.invalidate_guardrail_key(scope, old);
         Ok(KeyMutationResult {
             id: issued.id,
             token: Some(issued.token),
@@ -357,6 +359,7 @@ impl Store {
         }
         Self::apply_key_policies_in_tx(&mut tx, scope, id, policies, actor).await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_scope(scope);
         Ok(())
     }
 
@@ -459,9 +462,15 @@ impl Store {
         if token.len() != 68 || !token.starts_with("niu_") {
             return Err(StoreError::Unauthorized);
         }
-        let hash = Sha256::digest(token.as_bytes()).to_vec();
+        let hash_bytes: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        if let Some(principal) = self.hot_cache.get_auth(hash_bytes, source) {
+            return Ok(principal);
+        }
         let row = sqlx::query(
             "SELECT k.id, k.organization_id, k.project_id, k.allowed_models, k.invocation_allowed, k.invocation_protocols, \
+             CASE WHEN k.expires_at = 'infinity'::timestamptz THEN NULL \
+                  ELSE floor(EXTRACT(EPOCH FROM k.expires_at) * 1000.0)::bigint \
+             END AS expires_at_ms, \
              CASE WHEN p.revision IS NULL OR p.allowed_cidrs IS NULL THEN true \
                   WHEN $2::text IS NULL THEN false \
                   ELSE EXISTS(SELECT 1 FROM unnest(p.allowed_cidrs) n WHERE $2::text::inet <<= n::cidr) \
@@ -470,7 +479,7 @@ impl Store {
              LEFT JOIN key_ip_policies p ON p.spending_root_id = k.spending_root_id \
              WHERE k.token_hash = $1 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp()",
         )
-        .bind(hash)
+        .bind(hash_bytes.as_slice())
         .bind(source.map(|ip| ip.to_string()))
         .fetch_optional(&self.pool)
         .await?;
@@ -479,7 +488,8 @@ impl Store {
         if !ip_allowed {
             return Err(StoreError::KeyIpDenied);
         }
-        Ok(Principal {
+        let expires_at_ms: Option<i64> = row.get("expires_at_ms");
+        let principal = Principal {
             allowed_models: row.get("allowed_models"),
             invocation_allowed: row.get("invocation_allowed"),
             invocation_protocols: row.get("invocation_protocols"),
@@ -488,7 +498,10 @@ impl Store {
                 organization_id: row.get("organization_id"),
                 project_id: row.get("project_id"),
             },
-        })
+        };
+        self.hot_cache
+            .put_auth(hash_bytes, source, principal.clone(), expires_at_ms);
+        Ok(principal)
     }
 
     /// Resolve a selected key only after the caller authorizes administrative
@@ -1422,6 +1435,7 @@ impl Store {
         )
         .await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_key(id);
         Ok(next)
     }
 
@@ -1486,6 +1500,8 @@ impl Store {
         let mut tx = self.begin_bounded_recording().await?;
         let issued = Self::rotate_key_in_tx(&mut tx, scope, old, sealer).await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_key(old);
+        self.hot_cache.invalidate_guardrail_key(scope, old);
         Ok(issued)
     }
 
@@ -1537,6 +1553,8 @@ impl Store {
                 .bind(Uuid::new_v4()).bind(scope.organization_id).bind(scope.project_id).bind(id).execute(&mut *tx).await?;
         }
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_key(id);
+        self.hot_cache.invalidate_guardrail_key(scope, id);
         Ok(())
     }
 
@@ -1637,8 +1655,21 @@ impl Store {
     /// future admissions; it cannot unsend work already admitted upstream.
     pub async fn mark_dispatched(&self, principal: &Principal, id: Uuid) -> Result<(), StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
-        let outcome =
-            Self::mark_dispatched_with_rate_denial_audit(&mut tx, principal, id, true).await?;
+        let outcome = match Self::mark_dispatched_with_rate_denial_audit(
+            &mut tx, principal, id, true,
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if matches!(err, StoreError::Unauthorized) {
+                    self.hot_cache.invalidate_auth_key(principal.key_id());
+                    self.hot_cache
+                        .invalidate_guardrail_key(principal.scope(), principal.key_id());
+                }
+                return Err(err);
+            }
+        };
         match outcome {
             1 => {
                 crate::commit_tx(tx).await?;
@@ -1646,6 +1677,8 @@ impl Store {
             }
             -1 => {
                 crate::commit_tx(tx).await?;
+                self.hot_cache
+                    .invalidate_guardrail_key(principal.scope(), principal.key_id());
                 // The audited denial committed without authorizing transport.
                 Err(StoreError::GuardrailAdmissionConflict)
             }

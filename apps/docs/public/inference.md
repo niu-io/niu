@@ -109,5 +109,6 @@ Key response fields under `data`:
 
 - **`401 Unauthorized`**: Invalid, expired, or revoked key (`inspect_key` or prompt re-connection at `/connect`).
 - **`403 Forbidden`**: Missing `invocation_allowed`, protocol omitted from `invocation_protocols`, or model outside `allowed_models`. Never attempt workarounds or model substitution; inspect `/v1/key` and inform the user which permission is missing.
-- **`402` / `429`**: Spending limit or rate limit (`requests_per_minute`, `tokens_per_minute`, `max_concurrent_requests`) reached. Respect `Retry-After` if present; do not tighten limits silently.
+- **`402 Payment Required`**: Insufficient organization balance, unfunded `payment_setup_required`, or spending limit reached (non-retryable billing stop — inspect `GET /v1/credits` and prompt the user/admin to fund the organization rather than auto-retrying).
+- **`429 Too Many Requests`**: Rate limit (`requests_per_minute`, `tokens_per_minute`, `max_concurrent_requests`) reached. Respect `Retry-After` if present; do not tighten limits silently.
 - **`5xx` / timeout**: Because upstream Provider charges may already exist, **do not blindly replay paid inference**. Reconcile first via `GET /v1/generations/{id}` (when you have `attempt_id`), `GET /v1/evaluations/{slug}/attempts` (for tagged evaluation attempts), or `GET /v1/video/jobs` (for video jobs).

@@ -153,13 +153,15 @@ export default function AgentConnection({
           <p role="alert">{t('Select and copy the instructions below.', '请选择并复制下方安装说明。')}</p>
           <Textarea readOnly aria-label={t('Installation instructions', '安装说明')} value={activeSnippet} />
         </div>}
-        <DialogFooter className="flex-wrap gap-2 sm:justify-between">
-          <Button asChild variant="outline">
-            <Link to={connectHref} onClick={() => setOpen(false)}>
-              <IconExternalLink size={15} aria-hidden="true" />
-              {t('Approve device login', '浏览器授权页面')}
-            </Link>
-          </Button>
+        <DialogFooter className={workspaceSlug ? 'flex-wrap gap-2 sm:justify-between' : undefined}>
+          {workspaceSlug && (
+            <Button asChild variant="outline">
+              <Link to={connectHref} onClick={() => setOpen(false)}>
+                <IconExternalLink size={15} aria-hidden="true" />
+                {t('Approve device login', '浏览器授权页面')}
+              </Link>
+            </Button>
+          )}
           <Button
             onClick={() => {
               setCopied(false);

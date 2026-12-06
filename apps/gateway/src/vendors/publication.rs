@@ -54,6 +54,12 @@ impl Compiler {
 
 static LOCAL_COMPILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Force the next `snapshot` call to re-verify the active routing registry
+/// generation against PostgreSQL (called when admission reports a stale route).
+pub(crate) fn invalidate_local_snapshot() {
+    LOCAL_COMPILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
 impl RouteRegistryCompiler for Compiler {
     fn static_identity(&self) -> &str {
         &self.identity
@@ -135,7 +141,7 @@ pub(crate) async fn snapshot(
     if let Some(cached) = state.route_registry.read().await.as_ref()
         && let Ok(checked) = cached.checked.lock()
         && checked.0 == compile_seq
-        && checked.1.elapsed() < std::time::Duration::from_millis(100)
+        && checked.1.elapsed() < std::time::Duration::from_secs(3)
     {
         return Ok(Some(cached.clone()));
     }

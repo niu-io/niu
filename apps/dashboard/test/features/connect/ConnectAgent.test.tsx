@@ -277,3 +277,35 @@ it('copies deployment-specific MCP installation instructions without starting a 
   expect(text).not.toMatch(/connect\?|authorize|llms\.txt|capability|workspace=/);
   expect(screen.queryByRole('link')).toBeNull();
 });
+
+it('shows workspace balance status in the /connect picker and links unfunded warnings to the selected workspace billing page', async () => {
+  mockContext.workspaces = [
+    { id: 'workspace-one', name: 'Empty Org Workspace', slug: 'empty-ws', organization_id: 'org-empty', organization_name: 'Empty Org', active_key_count: 0 },
+    { id: 'workspace-two', name: 'Funded Org Workspace', slug: 'funded-ws', organization_id: 'org-funded', organization_name: 'Funded Org', active_key_count: 1 },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path.startsWith('/api/v1/payments/readiness')) {
+      return Response.json({
+        data: path.includes('org-empty')
+          ? { ready: false, reason: 'payment_setup_required' }
+          : { ready: true, reason: null },
+      });
+    }
+    if (path.includes('/organizations/org-empty/billing/balance')) {
+      return Response.json({ data: [{ currency: 'CNY', available_nanos: '0', balance_nanos: '0', unlimited_credit: false }] });
+    }
+    if (path.includes('/organizations/org-funded/billing/balance')) {
+      return Response.json({ data: [{ currency: 'CNY', available_nanos: '50000000000', balance_nanos: '50000000000', unlimited_credit: false }] });
+    }
+    if (path.startsWith('/api/v1/models?')) {
+      return Response.json({ data: [{ id: 'qwen/qwen3.8-flash' }] });
+    }
+    return Response.json({ data: { client_name: 'Supen', state: 'pending', capabilities: [] } });
+  }));
+  render(<MemoryRouter initialEntries={['/connect?code=ABCDEF123456&workspace=empty-ws']}><ConnectAgent /></MemoryRouter>);
+  const banner = await screen.findByTestId('workspace-funding-banner');
+  expect(within(banner).getByRole('link', { name: 'Open Billing' }).getAttribute('href')).toBe('/workspaces/empty-ws/billing');
+  expect(await screen.findByText(/Unfunded/i)).toBeTruthy();
+  expect(await screen.findByText(/Funded Org Workspace.*has available balance/i)).toBeTruthy();
+});

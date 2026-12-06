@@ -1,7 +1,10 @@
 use std::env;
 
 use axum::{
-    Router, middleware,
+    Router,
+    extract::State,
+    http::HeaderMap,
+    middleware,
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -12,6 +15,28 @@ use tower_http::{
 
 use crate::state::AppState;
 
+mod public_ssr;
+
+#[cfg(test)]
+pub(in crate::web) async fn render_public_page_for_test(
+    state: &AppState,
+    dashboard_index: &std::path::Path,
+    pricing: bool,
+) -> Response {
+    let ssr = public_ssr::PublicSsrService::new(dashboard_index.to_path_buf());
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::HOST,
+        axum::http::HeaderValue::from_static("niu.io"),
+    );
+    let page = if pricing {
+        public_ssr::PublicSsrPage::Pricing
+    } else {
+        public_ssr::PublicSsrPage::Models
+    };
+    ssr.render(state, &headers, page).await
+}
+
 pub fn router() -> Router<AppState> {
     let site_dir = env::var("NIU_SITE_DIR")
         .ok()
@@ -21,7 +46,49 @@ pub fn router() -> Router<AppState> {
     let docs_dir = env::var("NIU_DOCS_DIR").unwrap_or_else(|_| "apps/docs/dist".to_owned());
     let dashboard_dir =
         env::var("NIU_DASHBOARD_DIR").unwrap_or_else(|_| "apps/dashboard/dist".to_owned());
-    from_directories(site_dir.as_deref(), &catalog_dir, &docs_dir, &dashboard_dir)
+    let ssr = public_ssr::PublicSsrService::new(format!("{dashboard_dir}/index.html"));
+    let ssr_pricing = ssr.clone();
+    let ssr_pricing_slash = ssr.clone();
+    let ssr_models = ssr.clone();
+    let ssr_models_slash = ssr;
+
+    let ssr_routes: Router<AppState> = Router::new()
+        .route(
+            "/pricing",
+            get(move |state: State<AppState>, headers: HeaderMap| {
+                let ssr = ssr_pricing.clone();
+                async move { public_ssr::serve_pricing(state, headers, ssr).await }
+            }),
+        )
+        .route(
+            "/pricing/",
+            get(move |state: State<AppState>, headers: HeaderMap| {
+                let ssr = ssr_pricing_slash.clone();
+                async move { public_ssr::serve_pricing(state, headers, ssr).await }
+            }),
+        )
+        .route(
+            "/models",
+            get(move |state: State<AppState>, headers: HeaderMap| {
+                let ssr = ssr_models.clone();
+                async move { public_ssr::serve_models(state, headers, ssr).await }
+            }),
+        )
+        .route(
+            "/models/",
+            get(move |state: State<AppState>, headers: HeaderMap| {
+                let ssr = ssr_models_slash.clone();
+                async move { public_ssr::serve_models(state, headers, ssr).await }
+            }),
+        );
+
+    from_directories_with_public_overrides(
+        site_dir.as_deref(),
+        &catalog_dir,
+        &docs_dir,
+        &dashboard_dir,
+        Some(ssr_routes),
+    )
 }
 
 // Canonicalize public directory entries without losing filters or login return context.
@@ -52,11 +119,22 @@ async fn redirect_legacy_help(uri: axum::http::Uri) -> Redirect {
     Redirect::permanent(&destination)
 }
 
+#[cfg(test)]
 fn from_directories<S: Clone + Send + Sync + 'static>(
     site_dir: Option<&str>,
     catalog_dir: &str,
     docs_dir: &str,
     dashboard_dir: &str,
+) -> Router<S> {
+    from_directories_with_public_overrides(site_dir, catalog_dir, docs_dir, dashboard_dir, None)
+}
+
+fn from_directories_with_public_overrides<S: Clone + Send + Sync + 'static>(
+    site_dir: Option<&str>,
+    catalog_dir: &str,
+    docs_dir: &str,
+    dashboard_dir: &str,
+    public_ssr_routes: Option<Router<S>>,
 ) -> Router<S> {
     let dashboard_index = format!("{dashboard_dir}/index.html");
 
@@ -122,8 +200,6 @@ fn from_directories<S: Clone + Send + Sync + 'static>(
         "/suppliers",
         "/supplier-accounts",
         "/activity",
-        "/models",
-        "/pricing",
     ] {
         let slash_prefix = format!("{prefix}/");
         app = app
@@ -133,6 +209,29 @@ fn from_directories<S: Clone + Send + Sync + 'static>(
                 prefix,
                 Router::new().fallback_service(ServeFile::new(dashboard_index.clone())),
             );
+    }
+    if let Some(ssr_routes) = public_ssr_routes {
+        app = app
+            .merge(ssr_routes)
+            .nest(
+                "/models",
+                Router::new().fallback_service(ServeFile::new(dashboard_index.clone())),
+            )
+            .nest(
+                "/pricing",
+                Router::new().fallback_service(ServeFile::new(dashboard_index.clone())),
+            );
+    } else {
+        for prefix in ["/models", "/pricing"] {
+            let slash_prefix = format!("{prefix}/");
+            app = app
+                .route_service(prefix, ServeFile::new(dashboard_index.clone()))
+                .route_service(&slash_prefix, ServeFile::new(dashboard_index.clone()))
+                .nest(
+                    prefix,
+                    Router::new().fallback_service(ServeFile::new(dashboard_index.clone())),
+                );
+        }
     }
     let app = app
         .route_service("/llms.txt", ServeFile::new(format!("{docs_dir}/llms.txt")))

@@ -171,6 +171,7 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_all_org_funding();
         Ok(result)
     }
 }

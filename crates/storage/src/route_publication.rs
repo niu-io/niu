@@ -284,6 +284,38 @@ impl Store {
                 }
             }
         }
+        // One-time backfill clearing untouched legacy default `max_output_tokens`
+        // (4096 / 16384) stored in `vendor_models.pricing` JSONB so routes inherit
+        // `catalog.max_completion_tokens` instead of clamping 131K-943K models to 16K
+        // while preserving any explicit operator override (niu-e8z1.45).
+        let nullable_max_out_backfill: Option<String> = if has_backfills_table.is_some() {
+            sqlx::query_scalar(
+                "INSERT INTO registry_capability_backfills(name) \
+                 VALUES('nullable_route_max_output_tokens_v1') \
+                 ON CONFLICT (name) DO NOTHING RETURNING name",
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
+        if nullable_max_out_backfill.is_some() {
+            let cleared = sqlx::query(
+                "UPDATE vendor_models \
+                 SET pricing = pricing - 'max_output_tokens', \
+                     revision = revision + 1, \
+                     updated_at = now() \
+                 WHERE pricing IS NOT NULL \
+                   AND pricing ? 'max_output_tokens' \
+                   AND (pricing->>'max_output_tokens') IN ('4096', '16384')",
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if cleared > 0 {
+                changed = true;
+            }
+        }
         // Validate before either publication or an idempotent restart succeeds.
         // The pure compiler also validates required static credential references.
         let compiled = compiler.compile(Self::routing_registry_inputs_in_tx(&mut tx).await?)?;

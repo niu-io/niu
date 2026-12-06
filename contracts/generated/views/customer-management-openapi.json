@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Customer Workspace & Billing Management API",
-    "version": "0.4.8",
+    "version": "0.4.9",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session or explicit delegated workspace capability stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` field names refer to workspaces.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units;\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -16547,7 +16547,7 @@
       "get": {
         "operationId": "getOrganizationCredits",
         "summary": "Read customer-facing balance summary for the active or selected organization",
-        "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.",
+        "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.",
         "security": [
           {
             "bearerAuth": []
@@ -16566,7 +16566,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Customer balance summary for the resolved organization.",
+            "description": "Customer balance summary and service readiness for the resolved organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16575,6 +16575,30 @@
                     "data"
                   ],
                   "properties": {
+                    "platform_currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_readiness": {
+                      "type": "object",
+                      "required": [
+                        "ready",
+                        "reason"
+                      ],
+                      "properties": {
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
                     "data": {
                       "type": "array",
                       "items": {
@@ -16585,6 +16609,15 @@
                         "properties": {
                           "currency": {
                             "type": "string"
+                          },
+                          "insufficient_funds": {
+                            "type": "boolean"
+                          },
+                          "low_balance": {
+                            "type": "boolean"
+                          },
+                          "spendable_in_platform_currency": {
+                            "type": "boolean"
                           }
                         }
                       }

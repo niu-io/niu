@@ -35,6 +35,82 @@ impl Store {
         let attempt = admission.attempt_id;
         let is_retry_successor =
             matches!(retry, Some(crate::GatewayRetryAdmission::Successor { .. }));
+        if retry.is_none()
+            && admission.evaluation.is_none()
+            && let Some(route) = admission.managed_route.as_ref()
+            && route.pool_alias.is_none()
+        {
+            if admission.dispatch_provider.is_empty()
+                || admission.dispatch_provider.len() > 200
+                || admission.dispatch_provider.chars().any(char::is_control)
+            {
+                return Err(StoreError::Conflict);
+            }
+            let guardrails = admission.inspected_guardrails.as_ref();
+            let empty_decisions: Vec<Uuid> = Vec::new();
+            let usage = reservation.token_usage;
+            let status: String = sqlx::query_scalar(
+                "SELECT niu_admit_priced_gateway_fast(\
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,\
+                    $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,\
+                    $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31\
+                 )",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(principal.key_id())
+            .bind(admission.operation_id)
+            .bind(attempt)
+            .bind(&admission.model)
+            .bind(admission.task_id.as_deref())
+            .bind(&admission.revision)
+            .bind(&admission.dispatch_provider)
+            .bind(admission.route_generation)
+            .bind(route.vendor_id)
+            .bind(route.model_alias.as_str())
+            .bind(route.vendor_revision)
+            .bind(route.model_revision)
+            .bind(&admission.upstream_model)
+            .bind(admission.api_base.as_deref())
+            .bind(admission.token_bound)
+            .bind(admission.token_bound_estimator.as_str())
+            .bind(guardrails.is_some())
+            .bind(guardrails.and_then(|s| s.workspace_revision))
+            .bind(guardrails.and_then(|s| s.key_policy_revision))
+            .bind(guardrails.and_then(|s| s.key_assignment_revision))
+            .bind(guardrails.and_then(|s| s.input_outcome.as_deref()))
+            .bind(guardrails.and_then(|s| s.input_elapsed_ms))
+            .bind(guardrails.map_or(&empty_decisions, |s| &s.input_detector_decision_ids))
+            .bind(reservation.price_revision_id)
+            .bind(reservation.prompt_bound)
+            .bind(reservation.completion_bound)
+            .bind(usage.reasoning_output)
+            .bind(usage.cached_input)
+            .bind(usage.cache_write_input)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|err| {
+                let mapped = crate::accounting::map_gateway_admission_error(err);
+                if matches!(mapped, StoreError::Unauthorized) {
+                    self.hot_cache.invalidate_auth_key(principal.key_id());
+                    self.hot_cache
+                        .invalidate_guardrail_key(scope, principal.key_id());
+                }
+                mapped
+            })?;
+            match status.as_str() {
+                "dispatched" => return Ok((admission.operation_id, attempt)),
+                "guardrail_conflict" => {
+                    self.hot_cache
+                        .invalidate_guardrail_key(scope, principal.key_id());
+                    return Err(StoreError::GuardrailAdmissionConflict);
+                }
+                "rate_disabled" => return Err(StoreError::KeyRequestRateDisabled),
+                "rate_exceeded" => return Err(StoreError::KeyRequestRateExceeded),
+                "fallback" => {}
+                _ => return Err(StoreError::Conflict),
+            }
+        }
         let mut tx = self.begin_bounded_recording().await?;
         // Acquire shared locks in canonical order (customer_unit_configuration ->
         // organizations -> projects) in a single round-trip and reuse `billing_mode`.
@@ -335,12 +411,21 @@ impl Store {
                 let _ = crate::commit_tx(tx).await;
                 return Err(err);
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                if matches!(err, StoreError::Unauthorized) {
+                    self.hot_cache.invalidate_auth_key(principal.key_id());
+                    self.hot_cache
+                        .invalidate_guardrail_key(scope, principal.key_id());
+                }
+                return Err(err);
+            }
         };
         crate::commit_tx(tx).await?;
         if dispatched {
             Ok((admission.operation_id, attempt))
         } else {
+            self.hot_cache
+                .invalidate_guardrail_key(scope, principal.key_id());
             // False is returned only after the audited Guardrail denial.
             Err(StoreError::GuardrailAdmissionConflict)
         }

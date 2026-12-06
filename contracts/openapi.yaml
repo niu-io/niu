@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.8
+  version: 0.4.9
   description: |
     Model inference and management APIs for Niu. Browse the resource groups in the sidebar,
     search by operation or path, and expand the request and response schemas for exact fields.
@@ -35,6 +35,18 @@ servers:
 paths:
   /mcp:
     $ref: './generated/handler-operations.json#/paths/~1mcp'
+  /.well-known/oauth-protected-resource:
+    $ref: './generated/handler-operations.json#/paths/~1.well-known~1oauth-protected-resource'
+  /.well-known/oauth-protected-resource/mcp:
+    $ref: './generated/handler-operations.json#/paths/~1.well-known~1oauth-protected-resource~1mcp'
+  /.well-known/oauth-authorization-server:
+    $ref: './generated/handler-operations.json#/paths/~1.well-known~1oauth-authorization-server'
+  /oauth/register:
+    $ref: './generated/handler-operations.json#/paths/~1oauth~1register'
+  /oauth/authorize:
+    $ref: './generated/handler-operations.json#/paths/~1oauth~1authorize'
+  /oauth/token:
+    $ref: './generated/handler-operations.json#/paths/~1oauth~1token'
   /api/v1/admin/providers/presets:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1presets'
   /api/v1/admin/providers/{provider}/metadata:

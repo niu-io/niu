@@ -41,6 +41,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import { catalogTitle } from '@/lib/providers';
+import { money } from '@/lib/money';
+import { usePlatformCurrency } from '@/shell/platform-currency';
 import { request } from '@/lib/api-client';
 
 type Grant = { client_name: string; state: string; capabilities?: string[]; task?: string | null };
@@ -82,6 +84,17 @@ type WorkspaceModelSummary =
   | { status: 'ready'; count: number }
   | { status: 'error' };
 
+type OrgBalanceAccount = {
+  currency: string;
+  available_nanos: string;
+  balance_nanos?: string;
+  unlimited_credit?: boolean;
+};
+
+type OrgBalanceSummary =
+  | { status: 'ready'; label: string; funded: boolean }
+  | { status: 'unavailable' };
+
 type BlockerAction = {
   label: string;
   onClick?: () => void;
@@ -101,6 +114,7 @@ type BlockerItem = {
 export default function ConnectAgent() {
   const context = useDashboardContext();
   const { settings, logo } = useBranding();
+  const { currency: platformCurrency } = usePlatformCurrency();
   const { locale, setLocale, t, isZh } = useLocale();
   const location = useLocation();
   const navigate = useNavigate();
@@ -113,6 +127,7 @@ export default function ConnectAgent() {
 
   const [manualCode, setManualCode] = useState('');
   const [grant, setGrant] = useState<Grant | null>(null);
+  const [oauthRedirectTo, setOauthRedirectTo] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState('');
   const [consent, setConsent] = useState(false);
   const [invocationAllowed, setInvocationAllowed] = useState(true);
@@ -129,6 +144,7 @@ export default function ConnectAgent() {
     models: [],
   });
   const [workspaceModelCounts, setWorkspaceModelCounts] = useState<Record<string, WorkspaceModelSummary>>({});
+  const [orgBalances, setOrgBalances] = useState<Record<string, OrgBalanceSummary>>({});
   const [modelRetry, setModelRetry] = useState(0);
   const [modelQuery, setModelQuery] = useState('');
   const [pending, setPending] = useState(false);
@@ -184,6 +200,9 @@ export default function ConnectAgent() {
   const workspaceModelsHref = workspace
     ? `/workspaces/${workspacePathSegment(workspace, context.workspaces)}/models`
     : '/models';
+  const workspaceBillingHref = workspace
+    ? `/workspaces/${workspacePathSegment(workspace, context.workspaces)}/billing`
+    : '/settings/billing';
   const configureModelsHref = isPlatformAdmin ? '/admin/providers' : workspaceModelsHref;
 
   // Load authorization request metadata.
@@ -310,6 +329,64 @@ export default function ConnectAgent() {
     return () => controller.abort();
   }, [grant?.state, context.workspaces, context.token, modelRetry, workspaceId]);
 
+  // Silently preflight organization balances (deduped up to 10 orgs) so the workspace
+  // picker surfaces funded vs unfunded status before approval.
+  useEffect(() => {
+    void modelRetry;
+    if (grant?.state !== 'pending' || !context.token || context.workspaces.length === 0) return;
+    const distinctOrgIds = [...new Set(context.workspaces.map(item => item.organization_id).filter(Boolean))].slice(0, 10);
+    if (distinctOrgIds.length === 0) return;
+    const controller = new AbortController();
+    for (const orgId of distinctOrgIds) {
+      void request<{ data: OrgBalanceAccount[] }>(
+        context.token,
+        `/api/v1/organizations/${encodeURIComponent(orgId)}/billing/balance`,
+        'GET',
+        undefined,
+        controller.signal,
+      )
+        .then(result => {
+          if (controller.signal.aborted || !Array.isArray(result?.data)) return;
+          const primary =
+            (platformCurrency ? result.data.find(acct => acct.currency === platformCurrency) : undefined)
+            ?? result.data[0]
+            ?? null;
+          if (!primary) {
+            setOrgBalances(prev => ({
+              ...prev,
+              [orgId]: { status: 'ready', label: isZh ? '未入账' : 'Unfunded', funded: false },
+            }));
+            return;
+          }
+          if (primary.unlimited_credit) {
+            setOrgBalances(prev => ({
+              ...prev,
+              [orgId]: { status: 'ready', label: isZh ? '无限授信' : 'Unlimited credit', funded: true },
+            }));
+            return;
+          }
+          let available = 0n;
+          try {
+            available = BigInt(primary.available_nanos);
+          } catch {
+            available = 0n;
+          }
+          const funded = available > 0n;
+          const formatted = money(primary.available_nanos, primary.currency);
+          setOrgBalances(prev => ({
+            ...prev,
+            [orgId]: { status: 'ready', label: formatted, funded },
+          }));
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setOrgBalances(prev => ({ ...prev, [orgId]: { status: 'unavailable' } }));
+          }
+        });
+    }
+    return () => controller.abort();
+  }, [grant?.state, context.workspaces, context.token, platformCurrency, modelRetry, isZh]);
+
   // Preselect hinted workspace or the sole workspace automatically.
   useEffect(() => {
     if (grant?.state !== 'pending' || workspaceId) return;
@@ -372,6 +449,17 @@ export default function ConnectAgent() {
           ),
         );
       }
+      let redirectTo: string | null = null;
+      if (response.status === 200) {
+        try {
+          const payload = (await response.json()) as { redirect_to?: unknown };
+          if (typeof payload?.redirect_to === 'string' && payload.redirect_to.trim()) {
+            redirectTo = payload.redirect_to.trim();
+          }
+        } catch {
+          // Non-JSON 200 response falls back to standard confirmation state.
+        }
+      }
       if (approve && workspace) {
         setApprovedSummary({
           clientName: grant.client_name,
@@ -385,6 +473,10 @@ export default function ConnectAgent() {
         });
       }
       setGrant({ ...grant, state: approve ? 'approved' : 'denied' });
+      if (redirectTo) {
+        setOauthRedirectTo(redirectTo);
+        window.location.assign(redirectTo);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('Could not save your decision.', '无法保存决定。'));
     } finally {
@@ -641,7 +733,11 @@ export default function ConnectAgent() {
       <div className="dashboard-login-stage">
         <div className="w-full max-w-[600px] space-y-4">
           {grant && !terminal && workspace && (
-            <WorkspaceFundingBanner organizationId={workspace.organization_id} openInNewTab />
+            <WorkspaceFundingBanner
+              organizationId={workspace.organization_id}
+              billingHref={workspaceBillingHref}
+              openInNewTab
+            />
           )}
 
           <section
@@ -829,6 +925,22 @@ export default function ConnectAgent() {
                   </dl>
                 )}
 
+                {oauthRedirectTo && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 px-6 py-4 text-sm">
+                    <span className="text-muted-foreground">
+                      {t(
+                        `Redirecting back to ${grant.client_name}…`,
+                        `正在返回 ${grant.client_name}…`,
+                      )}
+                    </span>
+                    <Button asChild size="sm">
+                      <a href={oauthRedirectTo}>
+                        {t(`Return to ${grant.client_name}`, `返回 ${grant.client_name}`)}
+                      </a>
+                    </Button>
+                  </div>
+                )}
+
                 {grant.state === 'approved' && workspace && (
                   <div className="flex flex-wrap items-center justify-end gap-2 bg-muted/30 px-6 py-4">
                     <Button asChild variant="ghost" size="sm">
@@ -888,7 +1000,7 @@ export default function ConnectAgent() {
                           <ChevronsUpDown className="size-4 shrink-0 opacity-60" aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
+                      <DropdownMenuContent align="start" className="min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-sm">
                         <DropdownMenuRadioGroup
                           value={workspaceId}
                           onValueChange={value => {
@@ -898,12 +1010,21 @@ export default function ConnectAgent() {
                         >
                           {context.workspaces.map(item => {
                             const countText = workspaceCountLabel(item.id);
+                            const bal = orgBalances[item.organization_id];
                             return (
-                              <DropdownMenuRadioItem key={item.id} value={item.id}>
-                                <span className="flex w-full items-center justify-between gap-3 pr-4">
-                                  <span className="truncate">{item.name}</span>
-                                  {countText && (
-                                    <span className="shrink-0 text-xs text-muted-foreground">{countText}</span>
+                              <DropdownMenuRadioItem key={item.id} value={item.id} className="items-start py-2">
+                                <span className="flex min-w-0 flex-col gap-0.5 pr-4">
+                                  <span className="truncate font-medium">{item.name}</span>
+                                  {(countText || bal?.status === 'ready') && (
+                                    <span className="flex flex-wrap items-center gap-x-1.5 text-xs tabular-nums text-muted-foreground">
+                                      {countText && <span>{countText}</span>}
+                                      {countText && bal?.status === 'ready' && <span aria-hidden="true">·</span>}
+                                      {bal?.status === 'ready' && (
+                                        <span className={bal.funded ? 'text-muted-foreground' : 'text-destructive'}>
+                                          {bal.funded ? bal.label : `${bal.label}（${t('Unfunded', '余额不足')}）`}
+                                        </span>
+                                      )}
+                                    </span>
                                   )}
                                 </span>
                               </DropdownMenuRadioItem>
@@ -912,11 +1033,53 @@ export default function ConnectAgent() {
                         </DropdownMenuRadioGroup>
                       </DropdownMenuContent>
                     </DropdownMenu>
-                    <p className="text-xs text-muted-foreground">
-                      {workspace?.organization_name
-                        ? `${t('Organization', '组织')}: ${organizationDisplayName(workspace.organization_name)}`
-                        : t('Scoped to one workspace only.', '仅限授权所选工作空间。')}
-                    </p>
+                    {(() => {
+                      const activeBalance = workspace ? orgBalances[workspace.organization_id] : undefined;
+                      const otherFundedWorkspace =
+                        activeBalance?.status === 'ready' && !activeBalance.funded
+                          ? context.workspaces.find(
+                              item =>
+                                item.organization_id !== workspace?.organization_id
+                                && orgBalances[item.organization_id]?.status === 'ready'
+                                && (orgBalances[item.organization_id] as { status: 'ready'; funded: boolean }).funded,
+                            )
+                          : undefined;
+                      return (
+                        <div className="space-y-1 text-xs text-muted-foreground">
+                          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>
+                              {workspace?.organization_name
+                                ? `${t('Organization', '组织')}: ${organizationDisplayName(workspace.organization_name)}`
+                                : t('Scoped to one workspace only.', '仅限授权所选工作空间。')}
+                            </span>
+                            {activeBalance?.status === 'ready' && (
+                              <span className={activeBalance.funded ? 'tabular-nums text-foreground/80' : 'tabular-nums text-destructive'}>
+                                · {t('Balance', '余额')}: {activeBalance.label}
+                                {!activeBalance.funded && ` (${t('Unfunded', '余额不足')})`}
+                              </span>
+                            )}
+                            {workspace && activeBalance?.status === 'ready' && !activeBalance.funded && (
+                              <Link
+                                to={workspaceBillingHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="underline underline-offset-4 hover:text-foreground"
+                              >
+                                {t('Workspace billing', '工作空间账单')}
+                              </Link>
+                            )}
+                          </p>
+                          {otherFundedWorkspace && (
+                            <p className="text-foreground/80">
+                              {t(
+                                `Workspace "${otherFundedWorkspace.name}" has available balance — you can switch above.`,
+                                `工作空间「${otherFundedWorkspace.name}」已有可用余额，可在上方切换。`,
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="grid content-start gap-2">

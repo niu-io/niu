@@ -7,6 +7,7 @@ import { TriangleAlert } from 'lucide-react';
 import { currencySymbol } from '@/lib/money';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { IconChevronDown, IconRefresh, IconReceipt } from '@tabler/icons-react';
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
@@ -117,7 +118,30 @@ function checkoutLink(order: Topup) {
 }
 
 /** Company payment workflow; the backend owns intent, history and settlement. */
-export default function TopupFunding({ token, organization, canCreate, unitSnapshot, onPaid }: { token: string; organization: string; canCreate: boolean; currencies?: string[]; unitSnapshot?: UnitBalanceSnapshot | null; onPaid: () => void }) {
+export default function TopupFunding({
+  token,
+  organization,
+  organizationName,
+  isPlatformAdmin = false,
+  workspaceBillingHref,
+  canCreate,
+  unitSnapshot,
+  onPaid,
+  onAvailabilityChange,
+  className,
+}: {
+  token: string;
+  organization: string;
+  organizationName?: string;
+  isPlatformAdmin?: boolean;
+  workspaceBillingHref?: string;
+  canCreate: boolean;
+  currencies?: string[];
+  unitSnapshot?: UnitBalanceSnapshot | null;
+  onPaid: () => void;
+  onAvailabilityChange?: (available: boolean | null) => void;
+  className?: string;
+}) {
   const { t: uiT, format: uiF } = useUILocale();
  const { t } = useLocale();
   const {currency, billingMode: platformBillingMode, unit: platformUnit} = usePlatformCurrency();
@@ -148,6 +172,9 @@ export default function TopupFunding({ token, organization, canCreate, unitSnaps
   const initialAvailability = readCachedAvailability();
   const initialTopups = readCachedTopups();
   const [availability, setAvailability] = useState<Availability | null>(() => initialAvailability);
+  useEffect(() => {
+    onAvailabilityChange?.(availability ? availability.available : null);
+  }, [availability, onAvailabilityChange]);
   const activeRule = unitSnapshot?.purchase_rules?.find(r => r.payment_currency === (availability?.currency || currency)) ?? null;
   const [orders, setOrders] = useState<Topup[]>(() => initialTopups?.data ?? []);
   const [next, setNext] = useState<string | null>(() => initialTopups?.next_cursor ?? null);
@@ -404,17 +431,91 @@ export default function TopupFunding({ token, organization, canCreate, unitSnaps
     }
     return t(`The active rule does not produce a whole-unit rate for 1 ${activeRule.payment_currency}.`, `当前规则无法为 1 ${activeRule.payment_currency} 得出整数单位汇率。`);
   })();
-  return <section aria-label={t("Account top-ups")} className="billing-topups grid min-w-0 gap-3" aria-busy={loading}>
-    <div className={open ? "hidden" : "grid min-w-0 gap-3"}>
-    <div className="flex flex-wrap items-center gap-3">
-      {canCreate && availability?.available && <Button disabled={busy} onClick={event => { opener.current = event.currentTarget; begin(); }}>{effectiveBillingMode === 'credits' && activeUnit ? t(`Buy ${activeUnit.name}`, `购买 ${activeUnit.name}`) : t("Add credits")}</Button>}
-      {canCreate && availability && !availability.available && <p className="text-sm text-muted-foreground">{availability.unavailable_reason === 'currency_account_missing' ? t(`Online top-ups require a ${availability.currency} account.`, `在线充值需要 ${availability.currency} 账户。`) : <>{t("Online top-ups are currently unavailable.")}{" "}{t("This can mean no payment gateway is configured or the payment service is unavailable. Ask an installation administrator to check payment configuration, then refresh. Existing orders remain available.")}</>}</p>}
-    </div>
+  return <section aria-label={t("Account top-ups")} className={className ? `billing-topups grid w-full min-w-0 gap-4 ${className}` : "billing-topups grid w-full min-w-0 gap-4"} aria-busy={loading}>
+    <div className={open ? "hidden" : "grid w-full min-w-0 gap-4"}>
+    {canCreate && availability?.available && (
+      <div className="flex flex-wrap items-center gap-3">
+        <Button disabled={busy} onClick={event => { opener.current = event.currentTarget; begin(); }}>{effectiveBillingMode === 'credits' && activeUnit ? t(`Buy ${activeUnit.name}`, `购买 ${activeUnit.name}`) : t("Add credits")}</Button>
+      </div>
+    )}
+    {canCreate && availability && !availability.available && (
+      <div className="w-full space-y-3 rounded-lg border border-border/70 px-4 py-3.5" data-testid="topup-unavailable-panel">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          {availability.unavailable_reason === 'currency_account_missing'
+            ? t(`Online top-ups require a ${availability.currency} account.`, `在线充值需要 ${availability.currency} 账户。`)
+            : <>
+                {t("Online top-ups are currently unavailable.")}{" "}
+                {isPlatformAdmin
+                  ? organizationName
+                    ? t(
+                        `Configure an online payment gateway or arrange funding/credit directly for ${organizationName}. Existing orders remain available.`,
+                        `你可以前往支付设置配置在线支付网关，或直接为「${organizationName}」入账/授信。已有充值订单仍可查看。`,
+                      )
+                    : t(
+                        "Configure an online payment gateway or arrange organization funding/credit directly. Existing orders remain available.",
+                        "你可以前往支付设置配置在线支付网关，或直接为该组织入账/授信。已有充值订单仍可查看。",
+                      )
+                  : t("This can mean no payment gateway is configured or the payment service is unavailable. Ask an installation administrator to check payment configuration, then refresh. Existing orders remain available.")}
+              </>}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {isPlatformAdmin && (
+            <Button asChild size="sm" variant="default">
+              <Link to={`/admin/customers/${encodeURIComponent(organization)}`}>
+                {t("Arrange funding / grants", "去入账 / 授信")}
+              </Link>
+            </Button>
+          )}
+          {isPlatformAdmin && (
+            <Button asChild size="sm" variant="outline">
+              <Link to="/admin/settings?tab=payments">
+                {t("Payment settings", "配置在线支付")}
+              </Link>
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy || loading}
+            onClick={() => setRevision(value => value + 1)}
+          >
+            <IconRefresh size={14} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+            <span>{t("Check again", "重新检查")}</span>
+          </Button>
+          {!isPlatformAdmin && workspaceBillingHref && (
+            <Button asChild size="sm" variant="ghost">
+              <Link to={workspaceBillingHref}>
+                {t("Workspace billing", "工作空间账单")}
+              </Link>
+            </Button>
+          )}
+        </div>
+      </div>
+    )}
     <CustomerBankDetails key={organization + token} token={token} organization={organization} revision={revision}/>
     {(mockEnabled || orders.some(order => order.simulated || (import.meta.env.DEV && order.checkout_url?.startsWith('http://127.0.0.1:')))) && <Alert className="mock-payment-warning"><TriangleAlert aria-hidden="true"/><AlertTitle className="line-clamp-none">{t("Mock payments · Real model costs")}</AlertTitle><AlertDescription>{t("Top-ups are simulated. LLM requests still incur upstream Provider charges. Do not share this environment’s API keys publicly.")}</AlertDescription></Alert>}
     {loadError && <Alert variant="destructive"><AlertDescription>{t(loadError)}<Button variant="outline" disabled={busy} onClick={() => loadFailure === 'older' ? void loadOlder() : setRevision(value => value + 1)}>{t("Retry top-ups")}</Button></AlertDescription></Alert>}
     {loading && !availability && <TableSkeleton columns={3} rows={3} label={t("Loading payments…")} />}
-    {!loading && !loadError && orders.length === 0 && <section aria-labelledby="topup-history-title" className="flex min-h-60 flex-1 flex-col gap-3"><div className="flex items-center justify-between gap-2"><h3 id="topup-history-title" className="font-medium">{t("Payment orders")}</h3><Button variant="ghost" size="icon-sm" aria-label={t("Refresh top-ups")} title={t("Refresh top-ups")} disabled={busy || loading} onClick={() => setRevision(value => value + 1)}><IconRefresh size={15} className={loading ? 'animate-spin' : undefined} /></Button></div><Empty><EmptyHeader><EmptyMedia variant="icon"><IconReceipt aria-hidden="true"/></EmptyMedia><EmptyTitle>{t("No top-ups yet")}</EmptyTitle><EmptyDescription>{t("Track pending, completed and unsuccessful top-ups here.")}</EmptyDescription></EmptyHeader></Empty></section>}
+    {!loading && !loadError && orders.length === 0 && (
+      <section aria-labelledby="topup-history-title" className="grid w-full min-w-0 gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 id="topup-history-title" className="font-medium">{t("Payment orders")}</h3>
+          <Button variant="ghost" size="icon-sm" aria-label={t("Refresh top-ups")} title={t("Refresh top-ups")} disabled={busy || loading} onClick={() => setRevision(value => value + 1)}>
+            <IconRefresh size={15} className={loading ? 'animate-spin' : undefined} />
+          </Button>
+        </div>
+        <div className="w-full rounded-lg border border-dashed border-border/70">
+          <Empty className="py-8">
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><IconReceipt aria-hidden="true"/></EmptyMedia>
+              <EmptyTitle>{t("No top-ups yet")}</EmptyTitle>
+              <EmptyDescription>{t("Track pending, completed and unsuccessful top-ups here.")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </div>
+      </section>
+    )}
     {orders.length > 0 && <><div className="flex items-center justify-between gap-2"><h3 className="font-medium">{t("Payment orders")}</h3><Button variant="ghost" size="icon-sm" aria-label={t("Refresh top-ups")} title={t("Refresh top-ups")} disabled={busy || loading} onClick={() => setRevision(value => value + 1)}><IconRefresh size={15} className={loading ? 'animate-spin' : undefined} /></Button></div><Table className="table-fixed max-sm:[&_th]:px-2 max-sm:[&_td]:px-2" aria-label={t("Payment orders")}><TableHeader><TableRow><TableHead className="hidden sm:table-cell">{t("Date (UTC)")}</TableHead><TableHead className="text-right">{t("Amount")}</TableHead><TableHead>{t("Status")}</TableHead><TableHead className="text-right">{t("Actions")}</TableHead></TableRow></TableHeader><TableBody>{orders.map(order => <TableRow key={order.id}><TableCell className="hidden sm:table-cell">{order.created_at ? new Date(order.created_at).toLocaleDateString(readUILocale(), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : '—'}</TableCell><TableCell className="whitespace-normal text-right tabular-nums [overflow-wrap:anywhere]"><div>{money(order.amount_nanos, order.currency)}</div>{order.credits && <div className="mt-0.5 text-xs text-muted-foreground">{t("Issued:")} {formatUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision)}{formatExactUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision) !== formatUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision) && <> ({formatExactUnitAtoms(order.credits.credit_atoms, order.credits.name, order.credits.display_precision)})</>}</div>}<div className="mt-1 text-xs text-muted-foreground sm:hidden"><span className="whitespace-nowrap">{order.created_at ? new Date(order.created_at).toLocaleDateString(readUILocale(), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : '—'}</span>{" "}{uiT("(UTC)")}</div></TableCell><TableCell className="whitespace-normal"><span>{t(names[order.status])}{order.simulated && t(' · Simulated', ' · 模拟')}</span></TableCell><TableCell className="text-right"><Button variant="ghost" size="sm" className="h-auto max-w-full whitespace-normal py-2 text-left" disabled={busy} onClick={event => { opener.current = event.currentTarget; resume(order); }}>{checkoutLink(order) ? t("Continue payment") : t("View details")}</Button></TableCell></TableRow>)}</TableBody></Table>{next && <Button variant="ghost" disabled={busy} onClick={() => void loadOlder()}>{t("Older top-ups")}</Button>}</>}
     </div>
     {open && <section
@@ -449,7 +550,7 @@ export default function TopupFunding({ token, organization, canCreate, unitSnaps
         {error && <Alert variant="destructive"><AlertDescription>{t(error)}</AlertDescription></Alert>}
         <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="ghost" data-settings-back disabled={busy} onClick={() => setOpen(false)}>{t("Close")}</Button>{intent.current ? <Button type="button" variant="outline" disabled={busy} onClick={() => { setOpen(false); setRevision(value => value + 1); }}>{busy ? t("Preparing checkout…") : t("Check saved top-ups")}</Button> : <Button type="submit" disabled={busy || !canCreate || !availability?.available || (effectiveBillingMode === 'credits' && !activeRule)}>{t("Continue")}</Button>}</div>
       </form>}
-      {result && <Button variant="outline" data-settings-back disabled={busy} onClick={() => setOpen(false)}>{t("Back to payment orders", "返回支付订单")}</Button>}
+      {result && <Button variant="outline" data-settings-back disabled={busy} onClick={() => setOpen(false)}>{t("Back to payment orders", "返回充值订单")}</Button>}
     </section>}
   </section>;
 }

@@ -404,7 +404,7 @@ pub(in crate::web) async fn images(
             if let Some(obj) = synthetic_chat.as_object_mut() {
                 obj.insert(
                     "max_completion_tokens".to_owned(),
-                    json!(price.max_output_tokens.max(1)),
+                    json!(model.effective_max_output_tokens().max(1)),
                 );
             }
         }

@@ -342,6 +342,7 @@ impl Store {
                 if unique { StoreError::Conflict } else { crate::trigger_error::map(error) }
             })?;
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_org_funding(organization);
         Ok(id)
     }
 

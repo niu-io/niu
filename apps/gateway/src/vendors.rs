@@ -9,6 +9,7 @@ pub(crate) mod asset_reads;
 pub(crate) mod asset_updates;
 mod bootstrap;
 mod catalog_compiler;
+pub(crate) mod catalog_sync;
 pub(crate) mod crypto;
 mod models;
 pub(crate) mod publication;
