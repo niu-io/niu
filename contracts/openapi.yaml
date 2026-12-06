@@ -33,6 +33,8 @@ info:
 servers:
   - url: /
 paths:
+  /mcp:
+    $ref: './generated/handler-operations.json#/paths/~1mcp'
   /api/v1/admin/providers/presets:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1presets'
   /api/v1/admin/providers/{provider}/metadata:

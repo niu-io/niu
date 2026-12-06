@@ -503,6 +503,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /catalog/v1/models` — List published public catalog models](/docs/api/rest/listpubliccatalogmodels/)
 - [`GET /enterprise/readyz` — Check Enterprise module readiness](/docs/api/rest/getenterprisereadiness/)
 - [`GET /healthz` — Check process health](/docs/api/rest/gethealth/)
+- [`DELETE /mcp` — Stateless Streamable HTTP MCP session termination](/docs/api/rest/mcpclosesession/)
+- [`POST /mcp` — Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint](/docs/api/rest/mcpstreamablehttp/)
 - [`GET /openapi.json` — Download the public OpenAPI 3.1 JSON specification](/docs/api/rest/getopenapijson/)
 - [`GET /openapi.yaml` — Download the public OpenAPI 3.1 YAML specification](/docs/api/rest/getopenapiyaml/)
 - [`GET /payments/epay/notify` — Receive a signed classic EPay query notification](/docs/api/rest/receiveepayquerynotification/)

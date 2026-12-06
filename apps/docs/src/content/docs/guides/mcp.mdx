@@ -11,6 +11,33 @@ A coding agent (such as Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, 
 
 Each model call is a normal Niu request and uses the exact model or workspace routing policy (`pool/<slug>`) the agent specifies. The server never guesses or substitutes another model, does not sign in to the dashboard, and never exposes Provider purchase costs or platform margins.
 
+## Zero-install hosted MCP (Streamable HTTP)
+
+Connect directly to Niu's stateless Streamable HTTP MCP endpoint at `https://niu.io/mcp` with zero local package installation. Authenticate with a standard workspace API key (`Authorization: Bearer niu_...` or `x-niu-api-key`).
+
+**Claude Code:**
+
+```sh
+claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: Bearer $NIU_API_KEY"
+```
+
+**Cursor / Windsurf / standard `mcpServers` JSON:**
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "url": "https://niu.io/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NIU_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+By default, `tools/list` exposes the lean `core` toolset (`connect_guide`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `get_generation`, `list_recent_requests`, `create_chat_completion`, `compare_models`). Append `?toolsets=all` (or pass header `X-Niu-Mcp-Toolsets: all`) to expose Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Discovery calls (`initialize`, `tools/list`, `connect_guide`, `list_catalog_models`) also work without a key.
+
 ## Install `@niu-io/mcp`
 
 For any coding agent (including Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, or Zed), start with the [machine-readable installation contract](/docs/install.md), which covers universal `/connect` browser device-auth and native host bundles (where model invocation defaults to enabled across workspace models with explicit narrowing or discovery-only opt-out, and management scopes are selected explicitly).
@@ -189,6 +216,33 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 编程智能体（如 Claude Code、Codex、DeepSeek Harness、Cursor、Windsurf 或 Zed）可以通过本地 stdio MCP 服务器 `@niu-io/mcp`（`niu-mcp`）连接到 Niu。借助按任务授权的 Agent 凭证或工作空间 API 密钥，智能体可以检查密钥限额与已委托的 `management_capabilities`（管理能力）、发现模型及协议能力、配置并预演工作空间路由策略（`pool/<slug>`）、通过规范化请求指纹记录任务评估、订阅带签名的工作空间资源事件、在启用 `invocation_allowed` 时运行多协议推理、查看单次生成的 Token 细分与客户账单费用，以及执行端到端的视频与媒体素材工作流。
 
 每次模型调用都是一次标准的 Niu 请求，并严格使用智能体显式指定的模型或工作空间路由策略（`pool/<slug>`）。服务器绝不会猜测或替换为其他模型，不会登录控制台，也绝不会暴露模型供应商采购成本或平台利润率。
+
+## 零安装托管 MCP（Streamable HTTP）
+
+无需本地安装任何软件包，直接连接 Niu 托管的无状态 Streamable HTTP MCP 端点 `https://niu.io/mcp`，并使用标准工作空间 API 密钥（`Authorization: Bearer niu_...` 或 `x-niu-api-key`）认证。
+
+**Claude Code：**
+
+```sh
+claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: Bearer $NIU_API_KEY"
+```
+
+**Cursor / Windsurf / 标准 `mcpServers` JSON：**
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "url": "https://niu.io/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NIU_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+`tools/list` 默认返回精简的 `core` 核心工具集（`connect_guide`、`inspect_key`、`get_credits`、`list_models`、`list_catalog_models`、`get_generation`、`list_recent_requests`、`create_chat_completion`、`compare_models`）。追加 `?toolsets=all`（或请求头 `X-Niu-Mcp-Toolsets: all`）即可启用完整二层工具集（`native_protocols`、`video`、`pools`、`evaluations`、`events`）。发现类方法（`initialize`、`tools/list`、`connect_guide`、`list_catalog_models`）无需密钥即可调用。
 
 ## 安装 `@niu-io/mcp`
 

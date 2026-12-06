@@ -40221,6 +40221,138 @@ HTTP 409: Invitation was already accepted; manage the member instead.
 
 HTTP 503: Storage unavailable.
 
+## Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint
+
+`POST /mcp`
+
+Zero-install stateless MCP Streamable HTTP endpoint (protocol versions 2025-06-18, 2025-03-26, 2024-11-05). Discovery methods (initialize, ping, tools/list, resources/list, prompts/list) and public tools (connect_guide, list_catalog_models) work unauthenticated; workspace tools and resources authenticate via Authorization: Bearer niu_... or x-niu-api-key and enforce the exact key grants, guardrails, rate limits, and spending caps of the Niu REST API. Pass ?toolsets=all or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols, video, pools, evaluations, events) alongside core tools.
+
+Implementation: `implemented`. Operation: `mcpStreamableHttp`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {},
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`toolsets` (query, optional)
+
+Comma-separated MCP toolsets to advertise in tools/list (core, native_protocols, video, pools, evaluations, events, or all). Defaults to core.
+
+```json
+{
+  "type": "string"
+}
+```
+
+`MCP-Protocol-Version` (header, optional)
+
+Negotiated MCP protocol version (e.g. 2025-03-26 or 2025-06-18).
+
+```json
+{
+  "type": "string"
+}
+```
+
+`X-Niu-Mcp-Toolsets` (header, optional)
+
+Optional header alternative to the toolsets query parameter.
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "oneOf": [
+    {
+      "type": "object"
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  ]
+}
+```
+
+### Responses
+
+HTTP 200: JSON-RPC 2.0 response object or batch response array.
+
+Content type: `application/json`.
+
+```json
+{
+  "oneOf": [
+    {
+      "type": "object"
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  ]
+}
+```
+
+HTTP 202: Accepted JSON-RPC notification(s) requiring no response payload.
+
+HTTP 400: Malformed JSON or invalid MCP request payload.
+
+## Stateless Streamable HTTP MCP session termination
+
+`DELETE /mcp`
+
+Acknowledges MCP Streamable HTTP session termination cleanly with HTTP 204. The hosted Niu MCP endpoint is stateless and does not retain server-side sessions.
+
+Implementation: `implemented`. Operation: `mcpCloseSession`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {},
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 204: Session acknowledged as closed.
+
 ## Change a scoped customer member role
 
 `PATCH /api/v1/members/{operator}`

@@ -3180,14 +3180,30 @@ fn plan_imported_model_aliases(prefix: &str, upstreams: &[&str]) -> Vec<(String,
 /// Chat capability flags off.
 fn imported_model_capabilities(adapter: &str, upstream_model: &str, catalog: &Value) -> Value {
     let openai_compatible_adapter = matches!(adapter, "openai" | "openrouter");
+    let declares_embedding_output = catalog["output_modalities"]
+        .as_array()
+        .is_some_and(|modes| {
+            modes.iter().any(|m| {
+                m.as_str().is_some_and(|value| {
+                    matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "embedding" | "embeddings"
+                    )
+                })
+            })
+        });
+    let is_embedding_model = openai_compatible_adapter
+        && (declares_embedding_output || niu_media::has_embedding_modality_token(upstream_model));
     let non_text_output = catalog["output_modalities"]
         .as_array()
         .is_some_and(|modes| {
             !modes.is_empty() && !modes.iter().any(|m| m.as_str() == Some("text"))
         });
     let openai_compatible_chat = openai_compatible_adapter
+        && !is_embedding_model
         && !non_text_output
         && !niu_media::has_non_chat_modality_token(upstream_model);
+    let openrouter_chat = adapter == "openrouter" && openai_compatible_chat;
     let declared_parameters = catalog["supported_parameters"]
         .as_array()
         .filter(|parameters| !parameters.is_empty());
@@ -3203,10 +3219,26 @@ fn imported_model_capabilities(adapter: &str, upstream_model: &str, catalog: &Va
     let tool_calls = openai_compatible_chat;
     let streaming_tool_calls = openai_compatible_chat;
     let structured_output = openai_compatible_chat;
-    // `/responses` is a distinct endpoint and is not established by Chat
-    // metadata; only an explicit upstream declaration enables it.
-    let responses = openai_compatible_adapter && advertised("responses");
-    json!({"catalog":catalog,"supports_tool_calls":tool_calls,"supports_streaming_tool_calls":streaming_tool_calls,"supports_structured_output":structured_output,"supports_embeddings":false,"supports_embedding_dimensions":false,"supports_embedding_base64":false,"supports_responses":responses})
+    // OpenRouter natively serves `/api/v1/responses` and `/api/v1/messages`
+    // across text Chat models even though `/v1/models` omits them from
+    // `supported_parameters`. Generic OpenAI-compatible gateways still require
+    // an explicit upstream declaration for `/responses`.
+    let responses = openrouter_chat
+        || (openai_compatible_adapter && !is_embedding_model && advertised("responses"));
+    json!({
+        "catalog": catalog,
+        "supports_tool_calls": tool_calls,
+        "supports_streaming_tool_calls": streaming_tool_calls,
+        "supports_structured_output": structured_output,
+        "supports_embeddings": is_embedding_model,
+        "supports_embedding_dimensions": is_embedding_model,
+        "supports_embedding_base64": is_embedding_model,
+        "supports_responses": responses,
+        "supports_messages": openrouter_chat,
+        "supports_messages_streaming": openrouter_chat,
+        "supports_messages_tools": openrouter_chat,
+        "supports_messages_streaming_tools": openrouter_chat
+    })
 }
 
 #[derive(Deserialize, Default)]

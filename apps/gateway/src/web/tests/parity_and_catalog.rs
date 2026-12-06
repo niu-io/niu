@@ -2509,3 +2509,778 @@ async fn round5_wave1_cny_cost_legacy_budget_reconciliation_balance_conversion_a
 
     upstream_task.abort();
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool: PgPool) {
+    use axum::routing::get;
+    use niu_storage::CustomerBalanceGrantPublication;
+
+    let upstream = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        {
+                            "id": "qwen/qwen3.8-flash",
+                            "name": "Qwen 3.8 Flash",
+                            "context_length": 131072,
+                            "architecture": {
+                                "modality": "text->text",
+                                "input_modalities": ["text"],
+                                "output_modalities": ["text"]
+                            },
+                            "supported_parameters": ["tools", "structured_outputs", "max_tokens"]
+                        },
+                        {
+                            "id": "openai/text-embedding-3-small",
+                            "name": "Text Embedding 3 Small",
+                            "context_length": 8191,
+                            "architecture": {
+                                "modality": "text->embeddings",
+                                "input_modalities": ["text"],
+                                "output_modalities": ["embeddings"]
+                            }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                Json(json!({
+                    "id": "chatcmpl-mcp-1",
+                    "object": "chat.completion",
+                    "created": 1750000000,
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hello from chat"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
+                }))
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(|Json(body): Json<Value>| async move {
+                Json(json!({
+                    "id": "resp_or_1",
+                    "object": "response",
+                    "status": "completed",
+                    "model": body["model"],
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "hello from responses"}]
+                    }],
+                    "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+                }))
+            }),
+        )
+        .route(
+            "/v1/messages",
+            post(|Json(body): Json<Value>| async move {
+                Json(json!({
+                    "id": "msg_or_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": body["model"],
+                    "content": [{"type": "text", "text": "hello from messages"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 11, "output_tokens": 6}
+                }))
+            }),
+        )
+        .route(
+            "/v1/embeddings",
+            post(|Json(body): Json<Value>| async move {
+                Json(json!({
+                    "object": "list",
+                    "model": body["model"],
+                    "data": [{
+                        "object": "embedding",
+                        "index": 0,
+                        "embedding": [0.1, 0.2, 0.3]
+                    }],
+                    "usage": {"prompt_tokens": 4, "total_tokens": 4}
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    let compiler = crate::vendors::publication::Compiler::new(
+        state.config.models.clone(),
+        std::iter::once("PROVIDER_KEY".to_owned()).collect(),
+    )
+    .expect("compile static catalog");
+    state.store = state.store.clone().with_route_compiler(Arc::new(compiler));
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("CNY")
+        .await
+        .unwrap();
+    state.vendor_cipher = Some(test_cipher());
+    let app = router(state.clone());
+
+    let supplier = state
+        .store
+        .create_provider_business("OpenRouter")
+        .await
+        .unwrap();
+    let (status, vendor) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        json!({
+            "name": "OpenRouter Multi-Protocol",
+            "adapter": "openrouter",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "openrouter-live-secret"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vendor}");
+    let vendor_id: Uuid = vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+    let vendor_rev: i64 = sqlx::query_scalar("SELECT revision FROM vendors WHERE id=$1")
+        .bind(vendor_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    state
+        .store
+        .associate_vendor_supplier(vendor_id, supplier, vendor_rev)
+        .await
+        .unwrap();
+
+    // 1. Import models from OpenRouter /v1/models (which omits "responses" & "messages" from supported_parameters)
+    let (status, import_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/import"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{import_resp}");
+    assert_eq!(import_resp["data"]["imported"], 2);
+
+    let saved = state.store.vendor_models(vendor_id).await.unwrap();
+    let chat_model = saved
+        .iter()
+        .find(|m| m.upstream_model == "qwen/qwen3.8-flash")
+        .expect("chat model imported");
+    let embed_model = saved
+        .iter()
+        .find(|m| m.upstream_model == "openai/text-embedding-3-small")
+        .expect("embedding model imported");
+
+    for flag in [
+        "supports_tool_calls",
+        "supports_streaming_tool_calls",
+        "supports_structured_output",
+        "supports_responses",
+        "supports_messages",
+        "supports_messages_streaming",
+        "supports_messages_tools",
+        "supports_messages_streaming_tools",
+    ] {
+        assert_eq!(chat_model.capabilities[flag], true, "chat {flag}");
+    }
+    assert_eq!(chat_model.capabilities["supports_embeddings"], false);
+    assert_eq!(embed_model.capabilities["supports_embeddings"], true);
+    assert_eq!(
+        embed_model.capabilities["supports_embedding_dimensions"],
+        true
+    );
+    assert_eq!(embed_model.capabilities["supports_embedding_base64"], true);
+    assert_eq!(embed_model.capabilities["supports_messages"], false);
+    assert_eq!(embed_model.capabilities["supports_responses"], false);
+
+    // 2. Publish commercial offers + retail prices for both models so they are live & callable
+    let org = state
+        .store
+        .create_organization("multi-proto-org")
+        .await
+        .unwrap();
+    let scope = state
+        .store
+        .create_project(org, "multi-proto-ws")
+        .await
+        .unwrap();
+    state
+        .store
+        .create_budget(scope, "CNY", 100_000_000_000)
+        .await
+        .unwrap();
+    state
+        .store
+        .publish_customer_balance_grant(
+            org,
+            CustomerBalanceGrantPublication {
+                currency: "CNY",
+                amount_nanos: 50_000_000_000,
+                reason: "Multi-protocol test credits",
+                idempotency_key: Uuid::new_v4(),
+            },
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // Enable imported models via the real admin API before commercial offer authorization.
+    for m in [&chat_model, &embed_model] {
+        let (status, enabled_resp) = admin_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+            json!({
+                "alias": m.alias,
+                "upstream_model": m.upstream_model,
+                "public_catalog": true,
+                "enabled": true,
+                "capabilities": m.capabilities,
+                "expected_revision": m.revision
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{enabled_resp}");
+    }
+
+    for alias in [&chat_model.alias, &embed_model.alias] {
+        let offer_rates = ProviderOfferInput {
+            model_alias: alias.clone(),
+            currency: "CNY".into(),
+            prompt_rate: "500000000".into(),
+            completion_rate: "1000000000".into(),
+            expected_revision: None,
+        };
+        let offer_rev = state
+            .store
+            .publish_provider_offer(supplier, &offer_rates)
+            .await
+            .unwrap();
+        let offer_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias=$2",
+        )
+        .bind(supplier)
+        .bind(alias)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (status, auth_resp) = admin_json(
+            &app,
+            Method::PUT,
+            &format!("/api/v1/admin/providers/{supplier}/offers/{offer_id}/authorization"),
+            json!({"rate_revision": offer_rev}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{auth_resp}");
+
+        let retail = ProviderOfferInput {
+            model_alias: alias.clone(),
+            currency: "CNY".into(),
+            prompt_rate: "1000000000".into(),
+            completion_rate: "2000000000".into(),
+            expected_revision: None,
+        };
+        state
+            .store
+            .publish_customer_tariff(scope, &retail)
+            .await
+            .unwrap();
+    }
+
+    // 3. Simulate a legacy OpenRouter row (supports_responses=false, no supports_messages) via the
+    //    real admin API, re-authorize its offer, then clear the v3 backfill marker so
+    //    bootstrap_route_registry re-runs the one-time v3 backfill and upgrades it WITHOUT
+    //    invalidating its active commercial offer!
+    let latest_rev: i64 = sqlx::query_scalar("SELECT revision FROM vendor_models WHERE alias=$1")
+        .bind(&chat_model.alias)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut legacy_caps = chat_model.capabilities.clone();
+    if let Some(obj) = legacy_caps.as_object_mut() {
+        obj.insert("supports_responses".into(), json!(false));
+        obj.remove("supports_messages");
+        obj.remove("supports_messages_streaming");
+        obj.remove("supports_messages_tools");
+        obj.remove("supports_messages_streaming_tools");
+    }
+    let (status, downgrade_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": chat_model.alias,
+            "upstream_model": chat_model.upstream_model,
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": legacy_caps,
+            "expected_revision": latest_rev
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{downgrade_resp}");
+    sqlx::query("DELETE FROM registry_capability_backfills WHERE name = 'openrouter_multi_protocol_capabilities_v3'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Re-authorize offer after manual test SQL mutation, then run bootstrap_route_registry
+    let chat_offer_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias=$2",
+    )
+    .bind(supplier)
+    .bind(&chat_model.alias)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let chat_offer_rev: Uuid =
+        sqlx::query_scalar("SELECT current_revision FROM provider_offers WHERE id=$1")
+            .bind(chat_offer_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (status, _) = admin_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/providers/{supplier}/offers/{chat_offer_id}/authorization"),
+        json!({"rate_revision": chat_offer_rev}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    state
+        .store
+        .bootstrap_route_registry(Vec::new(), None)
+        .await
+        .unwrap();
+    let offer_still_active: bool =
+        sqlx::query_scalar("SELECT active FROM provider_offers WHERE id=$1")
+            .bind(chat_offer_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        offer_still_active,
+        "v3 capability backfill must preserve active commercial offer"
+    );
+
+    let key = state
+        .store
+        .issue_key(
+            scope,
+            "Multi-Protocol + MCP Key",
+            &[chat_model.alias.clone(), embed_model.alias.clone()],
+            3600,
+        )
+        .await
+        .unwrap();
+
+    // 4. Verify live /v1/messages, /v1/responses, and /v1/embeddings ALL succeed 200 OK out of the box!
+    let msg_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/messages")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": chat_model.alias,
+                        "max_tokens": 64,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let msg_status = msg_resp.status();
+    let msg_body: Value =
+        serde_json::from_slice(&to_bytes(msg_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(msg_status, StatusCode::OK, "POST /v1/messages: {msg_body}");
+    assert_eq!(msg_body["content"][0]["text"], "hello from messages");
+
+    let responses_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": chat_model.alias,
+                        "input": "hi"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let resp_status = responses_resp.status();
+    let resp_body: Value =
+        serde_json::from_slice(&to_bytes(responses_resp.into_body(), 65536).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        resp_status,
+        StatusCode::OK,
+        "POST /v1/responses: {resp_body}"
+    );
+
+    let embed_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/embeddings")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": embed_model.alias,
+                        "input": "semantic search query"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let embed_status = embed_resp.status();
+    let embed_body: Value =
+        serde_json::from_slice(&to_bytes(embed_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(
+        embed_status,
+        StatusCode::OK,
+        "POST /v1/embeddings: {embed_body}"
+    );
+    assert_eq!(embed_body["data"][0]["embedding"], json!([0.1, 0.2, 0.3]));
+
+    // 5. Verify Hosted Streamable HTTP MCP endpoint (/mcp) end-to-end
+    // 5a. CORS preflight
+    let preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/mcp")
+                .header("origin", "https://claude.ai")
+                .header("access-control-request-method", "POST")
+                .header(
+                    "access-control-request-headers",
+                    "authorization, content-type, mcp-protocol-version",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        preflight.status(),
+        StatusCode::OK | StatusCode::NO_CONTENT
+    ));
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+
+    // 5b. GET -> 405, DELETE -> 204
+    let get_mcp = app
+        .clone()
+        .oneshot(Request::get("/mcp").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(get_mcp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let del_mcp = app
+        .clone()
+        .oneshot(Request::delete("/mcp").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(del_mcp.status(), StatusCode::NO_CONTENT);
+
+    // 5c. Unauthenticated initialize + notification (202) + tools/list (core vs all) + connect_guide
+    let init_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": { "protocolVersion": "2025-06-18" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(init_resp.status(), StatusCode::OK);
+    assert_eq!(init_resp.headers()["mcp-protocol-version"], "2025-06-18");
+    let init_json: Value =
+        serde_json::from_slice(&to_bytes(init_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(init_json["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init_json["result"]["serverInfo"]["name"], "niu");
+
+    let notif_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/initialized"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(notif_resp.status(), StatusCode::ACCEPTED);
+
+    let list_core = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list_core_json: Value =
+        serde_json::from_slice(&to_bytes(list_core.into_body(), 65536).await.unwrap()).unwrap();
+    let core_names: Vec<&str> = list_core_json["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(core_names.contains(&"create_chat_completion"));
+    assert!(core_names.contains(&"get_credits"));
+    assert!(!core_names.contains(&"create_embeddings"));
+
+    let list_all = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp?toolsets=all")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list_all_json: Value =
+        serde_json::from_slice(&to_bytes(list_all.into_body(), 65536).await.unwrap()).unwrap();
+    let all_names: Vec<&str> = list_all_json["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(all_names.contains(&"create_message"));
+    assert!(all_names.contains(&"create_response"));
+    assert!(all_names.contains(&"create_embeddings"));
+    assert!(all_names.contains(&"list_video_models"));
+
+    // 5d. Unauthenticated call to protected tool surfaces clean isError + 401 guidance
+    let unauth_key = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "inspect_key", "arguments": {}}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let unauth_json: Value =
+        serde_json::from_slice(&to_bytes(unauth_key.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(unauth_json["result"]["isError"], true);
+    assert!(
+        unauth_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("HTTP 401")
+    );
+
+    // 5e. Authenticated MCP tool calls: get_credits, list_models, create_chat_completion, get_generation, resources/read, prompts/get
+    let mcp_credits = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "get_credits", "arguments": {}}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_credits_json: Value =
+        serde_json::from_slice(&to_bytes(mcp_credits.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        mcp_credits_json["result"].get("isError").is_none(),
+        "{mcp_credits_json}"
+    );
+    let credits_data = &mcp_credits_json["result"]["structuredContent"]["data"];
+    let first_acct = credits_data["accounts"]
+        .as_array()
+        .or_else(|| credits_data.as_array())
+        .and_then(|arr| arr.first())
+        .expect("credits account");
+    assert_eq!(first_acct["currency"], "CNY", "{mcp_credits_json}");
+
+    let mcp_recent = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 55,
+                        "method": "tools/call",
+                        "params": {"name": "list_recent_requests", "arguments": {"limit": 5}}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_recent_json: Value =
+        serde_json::from_slice(&to_bytes(mcp_recent.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        mcp_recent_json["result"].get("isError").is_none(),
+        "{mcp_recent_json}"
+    );
+
+    let mcp_chat = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "create_chat_completion",
+                            "arguments": {
+                                "model": chat_model.alias,
+                                "messages": [{"role": "user", "content": "ping via mcp"}]
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_chat_json: Value =
+        serde_json::from_slice(&to_bytes(mcp_chat.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        mcp_chat_json["result"].get("isError").is_none(),
+        "{mcp_chat_json}"
+    );
+    let chat_struct = &mcp_chat_json["result"]["structuredContent"];
+    assert_eq!(
+        chat_struct["response"]["choices"][0]["message"]["content"],
+        "hello from chat"
+    );
+    let attempt_id = chat_struct["attempt_id"].as_str().expect("attempt_id");
+
+    // Verify resources/read on niu://generations/{attempt_id} and prompts/get
+    let res_gen = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "resources/read",
+                        "params": {"uri": format!("niu://generations/{attempt_id}")}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let res_gen_json: Value =
+        serde_json::from_slice(&to_bytes(res_gen.into_body(), 65536).await.unwrap()).unwrap();
+    let gen_text = res_gen_json["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(gen_text.contains(attempt_id), "{gen_text}");
+    assert!(!gen_text.contains("openrouter-live-secret"));
+
+    let prompt_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 8,
+                        "method": "prompts/get",
+                        "params": {
+                            "name": "consult_model",
+                            "arguments": {"model": chat_model.alias, "prompt": "Review this diff"}
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let prompt_json: Value =
+        serde_json::from_slice(&to_bytes(prompt_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        prompt_json["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&chat_model.alias)
+    );
+
+    upstream_task.abort();
+}

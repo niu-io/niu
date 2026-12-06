@@ -13,6 +13,7 @@ const groups = [
     ['Embeddings', 'Embedding requests and supported response encodings.', '^/v1/embeddings$'],
     ['Image generation', 'OpenAI-compatible image generation via /v1/images/generations and OpenRouter chat image output.', '^/v1/images/generations$'],
     ['Video generation', 'Discover video models, estimate a request, submit a job, and retrieve its status and results.', '/video/(?:models|estimate|jobs)'],
+    ['Hosted MCP', 'Zero-install stateless Streamable HTTP Model Context Protocol (MCP) endpoint for coding agents.', '^/mcp$'],
   ]],
   ['Providers and routing', [
     ['Connection incidents', 'Qualified upstream access failures and verified operational recovery.', '^/api/v1/admin/incidents(?:/|$)'],
@@ -74,6 +75,14 @@ export function deriveOperationAuthority(path, method, operation) {
   }
   if (/^\/v1\/routing(?:\/|$)/.test(path)) {
     return { audience: 'model', principals: ['workspace_api_key'], required_capability: ['put','delete'].includes(method) ? 'pools:write' : 'pools:read', scope: 'workspace' };
+  }
+  if (path === '/mcp') {
+    return {
+      audience: 'model',
+      principals: ['anonymous', 'workspace_api_key'],
+      required_capability: method === 'delete' ? 'public' : 'inference',
+      scope: 'workspace',
+    };
   }
   if (/^\/(?:v1|v1beta)(?:\/|$)/.test(path)) {
     return {

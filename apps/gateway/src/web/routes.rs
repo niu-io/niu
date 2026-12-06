@@ -1111,9 +1111,14 @@ fn api_cors_layer() -> CorsLayer {
             HeaderName::from_static("idempotency-key"),
             HeaderName::from_static("http-referer"),
             HeaderName::from_static("x-title"),
+            HeaderName::from_static("mcp-protocol-version"),
+            HeaderName::from_static("mcp-session-id"),
+            HeaderName::from_static("x-niu-mcp-toolsets"),
         ])
         .expose_headers([
             axum::http::header::RETRY_AFTER,
+            HeaderName::from_static("mcp-protocol-version"),
+            HeaderName::from_static("mcp-session-id"),
             HeaderName::from_static("x-niu-request-id"),
             HeaderName::from_static("x-niu-operation-id"),
             HeaderName::from_static("x-niu-attempt-id"),
@@ -1840,10 +1845,17 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/enterprise/readyz", get(enterprise_ready))
         .route("/plugins/readyz", get(enterprise_ready));
 
-    // Mount CORS strictly on API-key and public catalog subtrees (/v1/*, /v1beta/*, /catalog/v1/*)
+    // Mount CORS strictly on API-key, MCP, and public catalog subtrees (/v1/*, /v1beta/*, /catalog/v1/*, /mcp)
     // while keeping cookie-authenticated /api/v1/* console/admin endpoints strictly same-origin.
     let api_public_routes = media_and_inference_routes(Router::new())
         .merge(api_key_management_routes)
+        .route(
+            "/mcp",
+            post(super::mcp::handle_post)
+                .delete(super::mcp::handle_delete)
+                .get(super::mcp::handle_get)
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/v1", any(api_not_found))
         .route("/v1/{*path}", any(api_not_found))
         .route("/v1beta", any(api_not_found))
