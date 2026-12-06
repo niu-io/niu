@@ -37,14 +37,38 @@ pub fn nanos_to_json_number(nanos: i64) -> Value {
         .unwrap_or_else(|_| Value::from((nanos as f64) / 1_000_000_000.0))
 }
 
-/// Inject Niu's own customer-billed charge into `usage.cost` (or `response.usage.cost`
-/// for Responses SSE terminal envelopes). Callers MUST run `sanitize(value)` first so
-/// upstream supplier costs can never leak; this function also sanitizes defensively.
-pub fn inject_customer_cost(value: &mut Value, amount_nanos: i64) -> bool {
+/// Inject Niu's own customer-billed charge and explicit currency metadata into
+/// `usage` (or `response.usage` for Responses SSE terminal envelopes).
+///
+/// Callers MUST run `sanitize(value)` first so upstream supplier costs can never
+/// leak; this function also sanitizes defensively.
+///
+/// OpenRouter-ecosystem clients (LiteLLM, Cline, Roo Code, Helicone, Langfuse,
+/// Decken) unconditionally treat unlabeled `usage.cost` as USD. To prevent silent
+/// 7.2x CNY-as-USD corruption on non-USD deployments:
+/// - Always emit `usage.cost_currency` (e.g. `"USD"` or `"CNY"`) and
+///   `usage.niu_cost: { amount, amount_nanos, currency }`.
+/// - Never reuse upstream `cost_details` so the commercial-boundary guarantee
+///   that upstream `cost_details` / `upstream_inference_cost` are stripped stays airtight.
+/// - Only emit unlabeled `usage.cost` when `currency` is `"USD"`.
+pub fn inject_customer_cost(value: &mut Value, amount_nanos: i64, currency: &str) -> bool {
     sanitize(value);
     let cost_value = nanos_to_json_number(amount_nanos);
+    let is_usd = currency.eq_ignore_ascii_case("USD");
+    let niu_cost = serde_json::json!({
+        "amount": cost_value,
+        "amount_nanos": amount_nanos.to_string(),
+        "currency": currency,
+    });
     if let Some(usage) = value.get_mut("usage").and_then(Value::as_object_mut) {
-        usage.insert("cost".to_owned(), cost_value);
+        if is_usd {
+            usage.insert("cost".to_owned(), cost_value);
+        }
+        usage.insert(
+            "cost_currency".to_owned(),
+            Value::String(currency.to_owned()),
+        );
+        usage.insert("niu_cost".to_owned(), niu_cost);
         return true;
     }
     if let Some(usage) = value
@@ -52,7 +76,14 @@ pub fn inject_customer_cost(value: &mut Value, amount_nanos: i64) -> bool {
         .and_then(|resp| resp.get_mut("usage"))
         .and_then(Value::as_object_mut)
     {
-        usage.insert("cost".to_owned(), cost_value);
+        if is_usd {
+            usage.insert("cost".to_owned(), cost_value);
+        }
+        usage.insert(
+            "cost_currency".to_owned(),
+            Value::String(currency.to_owned()),
+        );
+        usage.insert("niu_cost".to_owned(), niu_cost);
         return true;
     }
     false
@@ -351,7 +382,7 @@ impl CustomerSse {
                     None
                 };
                 if let Some(amount_nanos) = computed_nanos {
-                    changed |= inject_customer_cost(&mut value, amount_nanos);
+                    changed |= inject_customer_cost(&mut value, amount_nanos, &tariff.currency);
                 }
             }
             if let Err(err) = observer(&value) {
@@ -654,12 +685,43 @@ mod tests {
                 "is_byok": false
             }
         });
-        assert!(inject_customer_cost(&mut response, 1_500_000));
+        assert!(inject_customer_cost(&mut response, 1_500_000, "USD"));
         assert!(response["usage"].get("cost_details").is_none());
         assert!(response["usage"].get("is_byok").is_none());
         assert_eq!(response["usage"]["cost"].to_string(), "0.0015");
+        assert_eq!(response["usage"]["cost_currency"], "USD");
+        assert_eq!(response["usage"]["niu_cost"]["currency"], "USD");
+        assert_eq!(response["usage"]["niu_cost"]["amount_nanos"], "1500000");
+        assert_eq!(
+            response["usage"]["niu_cost"]["amount"].to_string(),
+            "0.0015"
+        );
 
-        // Streaming Chat SSE: upstream supplier cost stripped, customer tariff charge injected.
+        // Non-USD (CNY): must NOT emit unlabeled OpenRouter USD `usage.cost`,
+        // preventing silent 7.2x USD ledger corruption while preserving exact currency-tagged cost.
+        let mut cny_response = json!({
+            "id": "chatcmpl-cny",
+            "choices": [{"message": {"content": "你好"}}],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 500,
+                "cost": 0.999,
+                "cost_details": {"upstream_inference_cost": 0.42},
+                "is_byok": false
+            }
+        });
+        assert!(inject_customer_cost(&mut cny_response, 528_759, "CNY"));
+        assert!(cny_response["usage"].get("cost").is_none());
+        assert!(cny_response["usage"].get("cost_details").is_none());
+        assert_eq!(cny_response["usage"]["cost_currency"], "CNY");
+        assert_eq!(cny_response["usage"]["niu_cost"]["currency"], "CNY");
+        assert_eq!(cny_response["usage"]["niu_cost"]["amount_nanos"], "528759");
+        assert_eq!(
+            cny_response["usage"]["niu_cost"]["amount"].to_string(),
+            "0.000528759"
+        );
+
+        // Streaming Chat SSE (USD): upstream supplier cost stripped, customer tariff charge injected.
         let tariff = niu_storage::AttemptCustomerTariff {
             currency: "USD".into(),
             // $2/M prompt, $4/M completion => 1000 prompt = 2_000_000 nanos, 500 completion = 2_000_000 nanos => 4_000_000 nanos = 0.004
@@ -686,6 +748,41 @@ mod tests {
         assert!(
             out.contains("\"cost\":0.004"),
             "expected customer cost in SSE frame: {out}"
+        );
+        assert!(
+            out.contains("\"cost_currency\":\"USD\""),
+            "expected cost_currency in SSE frame: {out}"
+        );
+        assert!(
+            out.contains("\"niu_cost\":"),
+            "expected niu_cost in SSE frame: {out}"
+        );
+
+        // Streaming Chat SSE (CNY): omits unlabeled USD `cost`, emits explicit CNY `cost_currency` + `niu_cost`.
+        let cny_tariff = niu_storage::AttemptCustomerTariff {
+            currency: "CNY".into(),
+            prompt_rate: 1_000_000_000,
+            completion_rate: 2_000_000_000,
+            cached_prompt_rate: None,
+            reasoning_completion_rate: None,
+            cache_write_prompt_rate: None,
+            context_tiers: vec![],
+            minimum_charge_nanos: 0,
+            request_fee_nanos: 0,
+        };
+        let mut cny_sse =
+            CustomerSse::with_protocol(false, None).with_customer_tariff(Some(cny_tariff));
+        let cny_out = String::from_utf8(cny_sse.feed(wire.as_bytes()).unwrap()).unwrap();
+        assert!(!cny_out.contains("0.999"));
+        assert!(!cny_out.contains("cost_details"));
+        assert!(!cny_out.contains("\"cost\":"));
+        assert!(
+            cny_out.contains("\"cost_currency\":\"CNY\""),
+            "expected CNY cost_currency in SSE frame: {cny_out}"
+        );
+        assert!(
+            cny_out.contains("\"amount_nanos\":\"2000000\""),
+            "expected CNY niu_cost in SSE frame: {cny_out}"
         );
     }
 

@@ -1865,3 +1865,647 @@ async fn auto_decider_fences_reasoning_disable_and_decision_timeout_cleanup(pool
 
     upstream_task.abort();
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn round5_wave1_cny_cost_legacy_budget_reconciliation_balance_conversion_and_v1_models_metadata(
+    pool: PgPool,
+) {
+    use axum::response::IntoResponse;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+            if stream {
+                let sse = concat!(
+                    "data: {\"id\":\"chatcmpl-cny-sse\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你好\"}}]}\n\n",
+                    "data: {\"id\":\"chatcmpl-cny-sse\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":500,\"total_tokens\":1500,\"cost\":0.999,\"cost_details\":{\"upstream_inference_cost\":0.5},\"is_byok\":false}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            } else {
+                Json(json!({
+                    "id": "chatcmpl-cny-buf",
+                    "object": "chat.completion",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 500,
+                        "total_tokens": 1500,
+                        "cost": 0.999,
+                        "cost_details": {"upstream_inference_cost": 0.5},
+                        "is_byok": false
+                    }
+                }))
+                .into_response()
+            }
+        }),
+    );
+    let upstream_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream_app).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state.vendor_cipher = Some(test_cipher());
+    let app = router(state.clone());
+
+    // Create org + workspace and seed legacy pre-CNY USD balance ($97.93) and
+    // legacy USD project_budgets row BEFORE configuring platform_currency = CNY
+    // (reproducing the exact production upgrade sequence on https://niu.io).
+    let org = state.store.create_organization("wave1-org").await.unwrap();
+    let scope = state.store.create_project(org, "wave1-ws").await.unwrap();
+    let scope_held = state
+        .store
+        .create_project(org, "wave1-ws-held")
+        .await
+        .unwrap();
+    state
+        .store
+        .publish_customer_balance_grant(
+            org,
+            niu_storage::CustomerBalanceGrantPublication {
+                currency: "USD",
+                amount_nanos: 97_930_000_000,
+                reason: "Legacy USD deposit",
+                idempotency_key: Uuid::new_v4(),
+            },
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .create_budget(scope, "USD", 10_000_000_000)
+        .await
+        .unwrap();
+    state
+        .store
+        .create_budget(scope_held, "USD", 10_000_000_000)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE project_budgets SET reserved_nanos=100 \
+         WHERE organization_id=$1 AND project_id=$2",
+    )
+    .bind(org)
+    .bind(scope_held.project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Configure CNY as platform currency (matching https://niu.io production).
+    state
+        .store
+        .configure_platform_currency("CNY")
+        .await
+        .unwrap();
+
+    let (status, vendor) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        json!({
+            "name": "Wave1 OpenRouter CNY",
+            "adapter": "openrouter",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "fixture-secret-key"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vendor}");
+    let vendor_id: Uuid = vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    // 1) Add rich multimodal Chat model with reasoning + messages + responses
+    let (status, qwen_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": "qwen/qwen3.8-flash",
+            "upstream_model": "qwen/qwen3.8-flash",
+            "enabled": true,
+            "capabilities": {
+                "supports_messages": true,
+                "supports_messages_streaming": true,
+                "supports_messages_tools": true,
+                "supports_messages_streaming_tools": true,
+                "supports_responses": true,
+                "catalog": {
+                    "name": "Qwen 3.8 Flash",
+                    "description": "Fast multimodal coding and reasoning model",
+                    "context_length": 1_000_000,
+                    "max_completion_tokens": 65_536,
+                    "input_modalities": ["text", "image", "file"],
+                    "output_modalities": ["text"],
+                    "supported_parameters": ["tools", "structured_outputs", "reasoning"]
+                }
+            },
+            "pricing": {
+                "currency": "CNY",
+                "api_prompt_rate": 500_000_000,
+                "api_completion_rate": 1_000_000_000,
+                "cash_prompt_rate": 500_000_000,
+                "cash_completion_rate": 1_000_000_000,
+                "max_input_tokens": 1_000_000,
+                "max_output_tokens": 65_536
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{qwen_resp}");
+
+    // 2) Add a video-only model (like fastrouter/seedance-2.0) to verify niu-e8z1.42
+    let (status, vid_vendor) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        json!({
+            "name": "Wave1 FastRouter Video",
+            "adapter": "openai",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "fixture-secret-key"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vid_vendor}");
+    let vid_vendor_id: Uuid = vid_vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+    let (status, vid_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vid_vendor_id}/models"),
+        json!({
+            "alias": "fastrouter/seedance-2.0",
+            "upstream_model": "seedance-2.0",
+            "enabled": true,
+            "capabilities": {
+                "catalog": {
+                    "name": "Seedance 2.0",
+                    "description": "Video generation model",
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["video"]
+                },
+                "video_schema": {
+                    "version": 1,
+                    "revision": "seedance-v1",
+                    "model_alias": "fastrouter/seedance-2.0",
+                    "upstream_model": "seedance-2.0",
+                    "channel": "ark-direct-v1",
+                    "maximum_body_bytes": 16384,
+                    "maximum_content_items": 8,
+                    "inputs": {
+                        "text": {
+                            "maximum_items": 2,
+                            "maximum_bytes": 1024,
+                            "https": false,
+                            "data_mime_types": [],
+                            "roles": [],
+                            "role_required": false
+                        },
+                        "image_url": {
+                            "maximum_items": 4,
+                            "maximum_bytes": 512,
+                            "https": true,
+                            "data_mime_types": ["image/png"],
+                            "roles": ["first_frame", "reference_image"],
+                            "role_required": false
+                        },
+                        "video_url": {
+                            "maximum_items": 2,
+                            "maximum_bytes": 512,
+                            "https": true,
+                            "data_mime_types": [],
+                            "roles": ["reference_video"],
+                            "role_required": false
+                        },
+                        "audio_url": {
+                            "maximum_items": 2,
+                            "maximum_bytes": 512,
+                            "https": true,
+                            "data_mime_types": [],
+                            "roles": ["reference_audio"],
+                            "role_required": false
+                        }
+                    },
+                    "controls": {
+                        "resolution": {"kind": "choice", "values": ["720p"], "default": "720p"},
+                        "ratio": {"kind": "choice", "values": ["16:9"], "default": "16:9"},
+                        "duration": {"kind": "integer", "minimum": 1, "maximum": 10, "default": 5},
+                        "frames_per_second": {"kind": "integer", "minimum": 24, "maximum": 60, "default": 24}
+                    },
+                    "required_controls": [],
+                    "exclusive_controls": [],
+                    "callbacks_qualified": false,
+                    "output": {
+                        "specifications": [{"resolution": "720p", "ratio": "16:9", "width": 1280, "height": 720}],
+                        "estimator": "SeedancePixelsV1",
+                        "estimator_revision": "pixels-v1"
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vid_resp}");
+
+    let supplier = state
+        .store
+        .create_provider_business("Wave1 Supplier")
+        .await
+        .unwrap();
+    let vendor_rev: i64 = sqlx::query_scalar("SELECT revision FROM vendors WHERE id=$1")
+        .bind(vendor_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    state
+        .store
+        .associate_vendor_supplier(vendor_id, supplier, vendor_rev)
+        .await
+        .unwrap();
+
+    let mut offer_rates = ProviderOfferInput {
+        model_alias: "qwen/qwen3.8-flash".into(),
+        currency: "CNY".into(),
+        prompt_rate: "500000000".into(),
+        completion_rate: "1000000000".into(),
+        expected_revision: None,
+    };
+    let offer_rev = state
+        .store
+        .publish_provider_offer(supplier, &offer_rates)
+        .await
+        .unwrap();
+    let offer_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias='qwen/qwen3.8-flash'",
+    )
+    .bind(supplier)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, auth_resp) = admin_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/providers/{supplier}/offers/{offer_id}/authorization"),
+        json!({"rate_revision": offer_rev}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auth_resp}");
+
+    // Publish CNY customer selling price: 1 CNY/M prompt, 2 CNY/M completion.
+    // For 1000 prompt + 500 completion => 1_000_000 + 1_000_000 = 2_000_000 nanos = 0.002 CNY.
+    offer_rates.prompt_rate = "1000000000".into();
+    offer_rates.completion_rate = "2000000000".into();
+    state
+        .store
+        .publish_customer_tariff(scope, &offer_rates)
+        .await
+        .unwrap();
+    state
+        .store
+        .publish_customer_tariff(scope_held, &offer_rates)
+        .await
+        .unwrap();
+
+    // Seed an active CNY prepaid balance (5 CNY) alongside the legacy stranded USD balance.
+    state
+        .store
+        .publish_customer_balance_grant(
+            org,
+            niu_storage::CustomerBalanceGrantPublication {
+                currency: "CNY",
+                amount_nanos: 5_000_000_000,
+                reason: "Initial CNY balance",
+                idempotency_key: Uuid::new_v4(),
+            },
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let key = state
+        .store
+        .issue_key(scope, "wave1-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    // --- Test 1 (niu-e8z1.42): GET /v1/models and GET /v1/models/{id} full metadata ---
+    let models_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json: Value =
+        serde_json::from_slice(&to_bytes(models_resp.into_body(), 256 * 1024).await.unwrap())
+            .unwrap();
+    let models = models_json["data"].as_array().unwrap();
+    let qwen = models
+        .iter()
+        .find(|m| m["id"] == "qwen/qwen3.8-flash")
+        .expect("qwen/qwen3.8-flash must be in /v1/models");
+    assert_eq!(qwen["name"], "Qwen 3.8 Flash");
+    assert_eq!(
+        qwen["description"],
+        "Fast multimodal coding and reasoning model"
+    );
+    assert_eq!(qwen["max_output_tokens"], 65_536);
+    assert_eq!(qwen["architecture"]["modality"], "text+image+file->text");
+    assert_eq!(
+        qwen["architecture"]["input_modalities"],
+        json!(["text", "image", "file"])
+    );
+    assert_eq!(qwen["architecture"]["output_modalities"], json!(["text"]));
+    assert_eq!(qwen["pricing"]["currency"], "CNY");
+    assert_eq!(qwen["pricing"]["prompt"], "0.000001");
+    assert_eq!(qwen["pricing"]["completion"], "0.000002");
+    assert_eq!(qwen["capabilities"]["chat_completions"], true);
+    assert_eq!(qwen["capabilities"]["messages"], true);
+    assert_eq!(qwen["capabilities"]["responses"], true);
+    assert_eq!(qwen["capabilities"]["reasoning"], true);
+    assert_eq!(qwen["capabilities"]["video"], false);
+    assert_eq!(
+        qwen["capabilities"]["input_modalities"],
+        json!(["text", "image", "file"])
+    );
+
+    // Seedance video model (when visible in internal/own-key or media-priced mode):
+    // verify direct video capability projection helper never emits max_output_tokens: 16384.
+    let detail_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models/qwen%2Fqwen3.8-flash")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail_resp.status(), StatusCode::OK);
+    let detail_json: Value =
+        serde_json::from_slice(&to_bytes(detail_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(detail_json["id"], "qwen/qwen3.8-flash");
+    assert_eq!(detail_json["pricing"]["prompt"], "0.000001");
+    assert_eq!(detail_json["capabilities"]["messages"], true);
+
+    // Make fastrouter/seedance-2.0 callable in Internal mode and confirm max_output_tokens is null
+    let mut internal_state = state.clone();
+    internal_state.operating_mode = crate::state::OperatingMode::Internal;
+    let internal_app = router(internal_state);
+    let video_detail = internal_app
+        .oneshot(
+            Request::get("/v1/models/fastrouter%2Fseedance-2.0")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(video_detail.status(), StatusCode::OK);
+    let video_json: Value =
+        serde_json::from_slice(&to_bytes(video_detail.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        video_json["max_output_tokens"].is_null(),
+        "video model must not fabricate max_output_tokens: {video_json}"
+    );
+    assert_eq!(video_json["capabilities"]["video"], true);
+    assert_eq!(video_json["capabilities"]["chat_completions"], false);
+    assert_eq!(
+        video_json["architecture"]["output_modalities"],
+        json!(["video"])
+    );
+
+    // --- Test 2 (niu-ey6a + niu-e8z1.40): CNY buffered & streaming dispatch ---
+    // Must auto-reconcile stale legacy USD project_budgets row (reserved_nanos = 0) -> 200 OK!
+    let buf_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "qwen/qwen3.8-flash",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(buf_resp.status(), StatusCode::OK);
+    assert_eq!(
+        buf_resp.headers()["x-niu-billing-currency"]
+            .to_str()
+            .unwrap(),
+        "CNY"
+    );
+    assert_eq!(
+        buf_resp.headers()["x-niu-cost-currency"].to_str().unwrap(),
+        "CNY"
+    );
+    assert_eq!(
+        buf_resp.headers()["x-niu-cost-nanos"].to_str().unwrap(),
+        "2000000"
+    );
+    let buf_bytes = to_bytes(buf_resp.into_body(), 65536).await.unwrap();
+    let buf_str = String::from_utf8(buf_bytes.to_vec()).unwrap();
+    assert!(!buf_str.contains("cost_details"));
+    assert!(!buf_str.contains("upstream_inference_cost"));
+    let buf_json: Value = serde_json::from_str(&buf_str).unwrap();
+    assert!(
+        buf_json["usage"].get("cost").is_none(),
+        "CNY response must omit unlabeled OpenRouter USD usage.cost: {buf_json}"
+    );
+    assert_eq!(buf_json["usage"]["cost_currency"], "CNY");
+    assert_eq!(buf_json["usage"]["niu_cost"]["currency"], "CNY");
+    assert_eq!(buf_json["usage"]["niu_cost"]["amount_nanos"], "2000000");
+    assert_eq!(buf_json["usage"]["niu_cost"]["amount"].to_string(), "0.002");
+
+    // Verify project_budgets row was reconciled to CNY
+    let reconciled_cur: String = sqlx::query_scalar(
+        "SELECT currency FROM project_budgets WHERE organization_id=$1 AND project_id=$2",
+    )
+    .bind(org)
+    .bind(scope.project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reconciled_cur, "CNY");
+
+    // Streaming SSE on CNY must ALSO omit unlabeled usage.cost and emit cost_currency + niu_cost
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "qwen/qwen3.8-flash",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 64,
+                        "stream": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sse_resp.headers()["x-niu-cost-currency"].to_str().unwrap(),
+        "CNY"
+    );
+    let sse_text = String::from_utf8(
+        to_bytes(sse_resp.into_body(), 65536)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!sse_text.contains("\"cost\":"));
+    assert!(!sse_text.contains("cost_details"));
+    assert!(sse_text.contains("\"cost_currency\":\"CNY\""));
+    assert!(sse_text.contains("\"amount_nanos\":\"2000000\""));
+
+    // Verify niu-ey6a fail-closed invariant: if legacy USD budget has active reserved_nanos > 0,
+    // dispatch MUST still fail closed (503) rather than clobbering active holds!
+    let held_key = state
+        .store
+        .issue_key(scope_held, "wave1-held-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+    let blocked_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", held_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "qwen/qwen3.8-flash",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // --- Test 3 (niu-e8z1.40): /v1/credits currency flags & atomic USD->CNY conversion ---
+    let credits_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/credits")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(credits_resp.status(), StatusCode::OK);
+    let credits_json: Value =
+        serde_json::from_slice(&to_bytes(credits_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(credits_json["platform_currency"], "CNY");
+    let accounts = credits_json["data"].as_array().unwrap();
+    let usd_acct = accounts.iter().find(|a| a["currency"] == "USD").unwrap();
+    let cny_acct = accounts.iter().find(|a| a["currency"] == "CNY").unwrap();
+    assert_eq!(usd_acct["spendable_in_platform_currency"], false);
+    assert_eq!(cny_acct["spendable_in_platform_currency"], true);
+
+    let idem_key = Uuid::new_v4();
+    let conv_payload = json!({
+        "source_currency": "USD",
+        "target_currency": "CNY",
+        "exchange_rate": "7.0",
+        "reason": "Migrate legacy USD balance to CNY platform currency",
+        "idempotency_key": idem_key
+    });
+    let (status, conv_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org}/billing/conversions"),
+        conv_payload.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{conv_resp}");
+    assert_eq!(conv_resp["data"]["source_amount_nanos"], "97930000000");
+    assert_eq!(conv_resp["data"]["target_amount_nanos"], "685510000000");
+    assert_eq!(conv_resp["data"]["source_balance_after_nanos"], "0");
+
+    // Exact idempotent replay returns the exact same receipt without double-crediting
+    let (status, replay_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org}/billing/conversions"),
+        conv_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay_resp}");
+    assert_eq!(replay_resp["data"]["id"], conv_resp["data"]["id"]);
+
+    // Conflicting idempotency key reuse returns 409 Conflict
+    let (status, _) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org}/billing/conversions"),
+        json!({
+            "source_currency": "USD",
+            "target_currency": "CNY",
+            "exchange_rate": "7.2",
+            "reason": "Different rate",
+            "idempotency_key": idem_key
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Trying to convert again now that USD balance is 0 returns 402
+    let (status, _) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org}/billing/conversions"),
+        json!({
+            "source_currency": "USD",
+            "target_currency": "CNY",
+            "exchange_rate": "7.0",
+            "reason": "No funds left",
+            "idempotency_key": Uuid::new_v4()
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+
+    // Listing conversions returns the immutable receipt
+    let (status, list_resp) = admin_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/organizations/{org}/billing/conversions"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list_resp}");
+    assert_eq!(list_resp["data"].as_array().unwrap().len(), 1);
+    assert_eq!(list_resp["data"][0]["id"], conv_resp["data"]["id"]);
+
+    upstream_task.abort();
+}

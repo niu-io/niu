@@ -22,6 +22,8 @@ pub use agent_authorizations::{
     AgentAuthorizationRequest, AgentAuthorizationView, INVOCATION_PROTOCOLS,
     valid_agent_capabilities, valid_agent_client_name, valid_invocation_protocols,
 };
+mod customer_balance_conversions;
+pub use customer_balance_conversions::{CustomerBalanceConversionInput, ExactExchangeRate};
 mod customer_unit_grants;
 mod customer_unit_limits;
 mod customer_unit_modes;

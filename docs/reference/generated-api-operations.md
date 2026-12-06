@@ -11360,6 +11360,152 @@ HTTP 403: Platform administration required
 
 HTTP 401: Invalid credentials
 
+## Convert spendable legacy customer balance into another currency
+
+`POST /api/v1/organizations/{organization}/billing/conversions`
+
+Explicit platform administration required. Atomically debits genuinely available positive posted balance (never borrowing credit limits or touching active reservations) from source_currency and credits the exact integer-converted amount into target_currency using paired immutable adjustment ledger entries. Exact retries with the same organization-scoped idempotency_key and matching payload return the original receipt; differing reuse returns 409 Conflict.
+
+Implementation: `implemented`. Operation: `convertCustomerBalance`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_currency",
+    "target_currency",
+    "exchange_rate",
+    "reason",
+    "idempotency_key"
+  ],
+  "properties": {
+    "source_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "target_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "source_amount_nanos": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[1-9][0-9]{0,18}$",
+      "description": "Optional exact positive nanounits to debit from source_currency. Omit to convert the entire positive spendable posted balance."
+    },
+    "exchange_rate": {
+      "type": "string",
+      "pattern": "^[0-9]{1,12}(\\.[0-9]{1,9})?$",
+      "description": "Exact decimal target-per-source multiplier (for example '7.0' or '7.25'). Computed with exact integer arithmetic."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Immutable balance conversion receipt
+
+HTTP 400: Invalid currency, amount, exchange rate, or reason
+
+HTTP 401: Authentication required
+
+HTTP 402: Insufficient spendable source currency balance
+
+HTTP 403: Explicit platform administration required
+
+HTTP 409: Unknown organization or conflicting idempotency key
+
+## List cross-currency customer balance conversions
+
+`GET /api/v1/organizations/{organization}/billing/conversions`
+
+Requires platform administration or scoped customer billing read authority. Lists immutable balance conversion receipts for the organization newest first.
+
+Implementation: `implemented`. Operation: `listCustomerBalanceConversions`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 100
+}
+```
+
+### Responses
+
+HTTP 200: List of balance conversion receipts
+
+HTTP 401: Authentication required
+
+HTTP 404: Organization missing or outside authorized scope
+
 ## Read platform customer revenue and cash receipt summary
 
 `GET /api/v1/admin/finance/summary`
@@ -43107,9 +43253,23 @@ Content type: `application/json`.
             "type": "string",
             "const": "model"
           },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
           "owned_by": {
             "type": "string",
             "const": "niu"
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable display name."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "callable": {
             "type": "boolean"
@@ -43122,8 +43282,49 @@ Content type: `application/json`.
             "minimum": 1
           },
           "max_output_tokens": {
-            "type": "integer",
-            "minimum": 1
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Effective maximum output tokens for text/chat routes, or null for video-only and embedding-only models."
+          },
+          "catalog": {
+            "type": "object",
+            "description": "Customer-safe catalog metadata (display name, description, modalities, and advertised parameters)."
+          },
+          "architecture": {
+            "type": "object",
+            "description": "OpenRouter-compatible modality summary (modality, input_modalities, output_modalities).",
+            "required": [
+              "modality",
+              "input_modalities",
+              "output_modalities"
+            ],
+            "properties": {
+              "modality": {
+                "type": "string"
+              },
+              "input_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "output_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "pricing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
           },
           "customer_pricing": {
             "anyOf": [
@@ -43141,16 +43342,40 @@ Content type: `application/json`.
               "null"
             ]
           },
+          "generation_capabilities": {
+            "type": "object",
+            "description": "Resolved interactive generation workflows (chat, video, image) for this model."
+          },
           "capabilities": {
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "chat_completions",
+              "streaming",
               "tool_calls",
               "streaming_tool_calls",
               "structured_output",
-              "image_generation"
+              "image_generation",
+              "embeddings",
+              "messages",
+              "messages_streaming",
+              "messages_tools",
+              "messages_streaming_tools",
+              "responses",
+              "generate_content",
+              "generate_content_streaming",
+              "video",
+              "reasoning",
+              "input_modalities",
+              "output_modalities"
             ],
             "properties": {
+              "chat_completions": {
+                "type": "boolean"
+              },
+              "streaming": {
+                "type": "boolean"
+              },
               "tool_calls": {
                 "type": "boolean"
               },
@@ -43162,6 +43387,48 @@ Content type: `application/json`.
               },
               "image_generation": {
                 "type": "boolean"
+              },
+              "embeddings": {
+                "type": "boolean"
+              },
+              "messages": {
+                "type": "boolean"
+              },
+              "messages_streaming": {
+                "type": "boolean"
+              },
+              "messages_tools": {
+                "type": "boolean"
+              },
+              "messages_streaming_tools": {
+                "type": "boolean"
+              },
+              "responses": {
+                "type": "boolean"
+              },
+              "generate_content": {
+                "type": "boolean"
+              },
+              "generate_content_streaming": {
+                "type": "boolean"
+              },
+              "video": {
+                "type": "boolean"
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "input_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "output_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             }
           }

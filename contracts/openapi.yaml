@@ -283,6 +283,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1finance~1summary'
   /api/v1/organizations/{organization}/billing/accounts/{currency}/grants:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1accounts~1{currency}~1grants'
+  /api/v1/organizations/{organization}/billing/conversions:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1conversions'
   /api/v1/admin/finance/position:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1finance~1position'
   /api/v1/workspaces/{workspace}/media/operations:

@@ -10447,6 +10447,128 @@ paths:
           - installation_admin
         required_capability: read
         scope: workspace
+  /api/v1/organizations/{organization}/billing/conversions:
+    post:
+      operationId: convertCustomerBalance
+      summary: Convert spendable legacy customer balance into another currency
+      description: Explicit platform administration required. Atomically debits
+        genuinely available positive posted balance (never borrowing credit
+        limits or touching active reservations) from source_currency and credits
+        the exact integer-converted amount into target_currency using paired
+        immutable adjustment ledger entries. Exact retries with the same
+        organization-scoped idempotency_key and matching payload return the
+        original receipt; differing reuse returns 409 Conflict.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - source_currency
+                - target_currency
+                - exchange_rate
+                - reason
+                - idempotency_key
+              properties:
+                source_currency:
+                  type: string
+                  pattern: ^[A-Z]{3}$
+                target_currency:
+                  type: string
+                  pattern: ^[A-Z]{3}$
+                source_amount_nanos:
+                  type:
+                    - string
+                    - "null"
+                  pattern: ^[1-9][0-9]{0,18}$
+                  description: Optional exact positive nanounits to debit from source_currency.
+                    Omit to convert the entire positive spendable posted
+                    balance.
+                exchange_rate:
+                  type: string
+                  pattern: ^[0-9]{1,12}(\.[0-9]{1,9})?$
+                  description: Exact decimal target-per-source multiplier (for example '7.0' or
+                    '7.25'). Computed with exact integer arithmetic.
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                idempotency_key:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Immutable balance conversion receipt
+        "400":
+          description: Invalid currency, amount, exchange rate, or reason
+        "401":
+          description: Authentication required
+        "402":
+          description: Insufficient spendable source currency balance
+        "403":
+          description: Explicit platform administration required
+        "409":
+          description: Unknown organization or conflicting idempotency key
+      x-niu-implementation: implemented
+      tags:
+        - Customer prices and statements
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
+        scope: organization
+    get:
+      operationId: listCustomerBalanceConversions
+      summary: List cross-currency customer balance conversions
+      description: Requires platform administration or scoped customer billing read
+        authority. Lists immutable balance conversion receipts for the
+        organization newest first.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: List of balance conversion receipts
+        "401":
+          description: Authentication required
+        "404":
+          description: Organization missing or outside authorized scope
+      x-niu-implementation: implemented
+      tags:
+        - Customer prices and statements
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: read
+        scope: organization
   /api/v1/workspaces/{workspace}/media/operations:
     get:
       operationId: listHistoricalWorkspaceProviderAssetOperations
@@ -20165,9 +20287,19 @@ paths:
                         object:
                           type: string
                           const: model
+                        created:
+                          type: integer
+                          format: int64
                         owned_by:
                           type: string
                           const: niu
+                        name:
+                          type: string
+                          description: Human-readable display name.
+                        description:
+                          type:
+                            - string
+                            - "null"
                         callable:
                           type: boolean
                         context_length:
@@ -20176,8 +20308,41 @@ paths:
                             - "null"
                           minimum: 1
                         max_output_tokens:
-                          type: integer
+                          type:
+                            - integer
+                            - "null"
                           minimum: 1
+                          description: Effective maximum output tokens for text/chat routes, or null for
+                            video-only and embedding-only models.
+                        catalog:
+                          type: object
+                          description: Customer-safe catalog metadata (display name, description,
+                            modalities, and advertised parameters).
+                        architecture:
+                          type: object
+                          description: OpenRouter-compatible modality summary (modality, input_modalities,
+                            output_modalities).
+                          required:
+                            - modality
+                            - input_modalities
+                            - output_modalities
+                          properties:
+                            modality:
+                              type: string
+                            input_modalities:
+                              type: array
+                              items:
+                                type: string
+                            output_modalities:
+                              type: array
+                              items:
+                                type: string
+                        pricing:
+                          type:
+                            - object
+                            - "null"
+                          description: OpenRouter-compatible per-token decimal string pricing derived from
+                            customer_pricing, always tagged with currency.
                         customer_pricing:
                           anyOf:
                             - $ref: "#/components/schemas/WorkspaceCustomerModelPrice"
@@ -20186,15 +20351,37 @@ paths:
                           type:
                             - object
                             - "null"
+                        generation_capabilities:
+                          type: object
+                          description: Resolved interactive generation workflows (chat, video, image) for
+                            this model.
                         capabilities:
                           type: object
                           additionalProperties: false
                           required:
+                            - chat_completions
+                            - streaming
                             - tool_calls
                             - streaming_tool_calls
                             - structured_output
                             - image_generation
+                            - embeddings
+                            - messages
+                            - messages_streaming
+                            - messages_tools
+                            - messages_streaming_tools
+                            - responses
+                            - generate_content
+                            - generate_content_streaming
+                            - video
+                            - reasoning
+                            - input_modalities
+                            - output_modalities
                           properties:
+                            chat_completions:
+                              type: boolean
+                            streaming:
+                              type: boolean
                             tool_calls:
                               type: boolean
                             streaming_tool_calls:
@@ -20203,6 +20390,34 @@ paths:
                               type: boolean
                             image_generation:
                               type: boolean
+                            embeddings:
+                              type: boolean
+                            messages:
+                              type: boolean
+                            messages_streaming:
+                              type: boolean
+                            messages_tools:
+                              type: boolean
+                            messages_streaming_tools:
+                              type: boolean
+                            responses:
+                              type: boolean
+                            generate_content:
+                              type: boolean
+                            generate_content_streaming:
+                              type: boolean
+                            video:
+                              type: boolean
+                            reasoning:
+                              type: boolean
+                            input_modalities:
+                              type: array
+                              items:
+                                type: string
+                            output_modalities:
+                              type: array
+                              items:
+                                type: string
         "401":
           description: Missing, revoked, expired or invalid key.
         "403":
