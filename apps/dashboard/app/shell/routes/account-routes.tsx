@@ -17,6 +17,14 @@ export const accountRoutes: RouteObject[] = [
     }),
   },
   {
+    id: 'public-pricing',
+    path: 'pricing',
+    lazy: bindLazy(routeImporters.publicPricing, {
+      destination: 'Global',
+      title: { en: 'Pricing', zh: '定价' },
+    }),
+  },
+  {
     id: 'account-settings',
     path: 'settings/:section?',
     lazy: bindLazy(routeImporters.accountSettings, {

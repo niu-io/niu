@@ -909,6 +909,7 @@ pub(super) async fn execute_generate_content_attempt(
         deadline,
         retry,
         resolved,
+        prefetched_guardrails,
         extra,
     } = request;
     let sse = extra.generate_content_sse;
@@ -974,13 +975,14 @@ pub(super) async fn execute_generate_content_attempt(
             "This route has an unsupported native Gemini model ID",
         ));
     }
-    let snapshot = inspect_request_input(
+    let snapshot = inspect_request_input_with_prefetched(
         state,
         principal,
         public_model,
         model,
         Protocol::GenerateContent,
         &mut body,
+        prefetched_guardrails,
     )
     .await?;
     if snapshot.input_outcome.as_deref() == Some("redacted") {

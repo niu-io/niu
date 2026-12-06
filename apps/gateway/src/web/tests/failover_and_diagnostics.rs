@@ -2788,3 +2788,377 @@ async fn wave_c_dropin_limits_allowlists_referee_and_sanitized_errors_suite(pool
         "503 credential cooldown must include retry_after_seconds in JSON: {cd_err}"
     );
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn multi_provider_commercial_pool_failover_on_403_404_503_zero_double_charge(pool: PgPool) {
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+
+    // Primary provider dynamically returns 403 -> 404 -> 503 depending on primary_status.
+    let primary_status = Arc::new(AtomicU16::new(403));
+    let primary_hits = Arc::new(AtomicUsize::new(0));
+    let backup_hits = Arc::new(AtomicUsize::new(0));
+
+    let p_status = primary_status.clone();
+    let p_hits = primary_hits.clone();
+    let primary_upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let status_code = p_status.load(Ordering::SeqCst);
+            p_hits.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match status_code {
+                    403 => (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": {
+                                "message": "Model is not available in your region",
+                                "type": "permission_error"
+                            }
+                        })),
+                    )
+                        .into_response(),
+                    404 => (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({
+                            "error": {
+                                "message": "Model not found on upstream provider",
+                                "type": "invalid_request_error"
+                            }
+                        })),
+                    )
+                        .into_response(),
+                    _ => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({
+                            "error": {
+                                "message": "Upstream overloaded",
+                                "type": "server_error"
+                            }
+                        })),
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    );
+    let primary_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary_base = format!("http://{}/v1", primary_listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(primary_listener, primary_upstream).await;
+    });
+
+    let b_hits = backup_hits.clone();
+    let backup_upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            b_hits.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Json(json!({
+                    "id": "chatcmpl-backup-ok",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "from:backup-provider" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18 }
+                }))
+            }
+        }),
+    );
+    let backup_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backup_base = format!("http://{}/v1", backup_listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(backup_listener, backup_upstream).await;
+    });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    Arc::make_mut(&mut state.config).models.clear();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(MASTER_A).unwrap(),
+    ));
+    let compiler = Arc::new(
+        crate::vendors::publication::Compiler::new(
+            state.config.models.clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap(),
+    );
+    state.store = state.store.with_route_compiler(compiler);
+    state
+        .store
+        .bootstrap_route_registry(vec![], None)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let scope = state.store.default_workspace().await.unwrap();
+    let workspace_key = state
+        .store
+        .issue_key(scope, "multi-provider-failover-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    // Fund customer prepaid balance (finite, non-unlimited) to prove reservations release cleanly.
+    let (status, _, funded) = json_call(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/organizations/{}/billing/funding/settled",
+            scope.organization_id
+        ),
+        Some(ADMIN),
+        Some(json!({
+            "currency": "USD",
+            "amount_nanos": "10000000000",
+            "channel": "test-bank-settlement",
+            "payment_reference": format!("failover-seed-{}", Uuid::new_v4())
+        })),
+    )
+    .await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "funding failed: {status} {funded}"
+    );
+
+    // Provision two distinct commercial Providers with active offers & standard prices.
+    let mut vendor_ids = Vec::new();
+    for (prov_name, base_url, alias) in [
+        ("Primary Supplier", &primary_base, "primary/failover-chat"),
+        ("Backup Supplier", &backup_base, "backup/failover-chat"),
+    ] {
+        let (_, _, prov) = json_call(
+            &app,
+            Method::POST,
+            "/api/v1/admin/providers",
+            Some(ADMIN),
+            Some(json!({ "name": prov_name })),
+        )
+        .await;
+        let prov_id = prov["data"]["id"].as_str().unwrap().to_owned();
+
+        let (status, _, conn) = json_call(
+            &app,
+            Method::POST,
+            "/api/v1/admin/providers/connections",
+            Some(ADMIN),
+            Some(json!({
+                "name": format!("{prov_name} Key"),
+                "adapter": "openai",
+                "api_base": base_url,
+                "api_key": format!("sk-{prov_name}"),
+                "enabled": true,
+                "supplier_id": prov_id
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{status} {conn}"
+        );
+        let conn_id = conn["data"]["id"].as_str().unwrap().to_owned();
+        vendor_ids.push(Uuid::parse_str(&conn_id).unwrap());
+
+        let (status, _, model_res) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/connections/{conn_id}/models"),
+            Some(ADMIN),
+            Some(json!({
+                "alias": alias,
+                "upstream_model": "gpt-failover-v1",
+                "public_catalog": true,
+                "enabled": true
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{status} {model_res}"
+        );
+
+        let (status, _, offer) = json_call(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/offers"),
+            Some(ADMIN),
+            Some(json!({
+                "model_alias": alias,
+                "currency": "USD",
+                "prompt_rate": "500000000",
+                "completion_rate": "1000000000",
+                "activate": true
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{status} {offer}"
+        );
+
+        let (status, _, retail) = json_call(
+            &app,
+            Method::POST,
+            "/api/v1/admin/pricing/standard-prices",
+            Some(ADMIN),
+            Some(json!({
+                "model_alias": alias,
+                "currency": "USD",
+                "schedule": {
+                    "kind": "text",
+                    "prompt_rate": "1000000000",
+                    "completion_rate": "2000000000",
+                    "cached_prompt_rate": null,
+                    "cache_write_prompt_rate": null,
+                    "reasoning_completion_rate": null,
+                    "request_fee_nanos": "0",
+                    "minimum_charge_nanos": "0",
+                    "context_tiers": []
+                },
+                "expected_version": "0",
+                "idempotency_key": Uuid::new_v4(),
+                "reason": format!("Retail price for {alias}")
+            })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CREATED,
+            "{status} {retail}"
+        );
+    }
+
+    // Create multi-provider commercial route pool: Primary (priority 100) -> Backup (priority 50).
+    let (status, _, pool_res) = json_call(
+        &app,
+        Method::PUT,
+        "/api/v1/admin/routing",
+        Some(ADMIN),
+        Some(json!({
+            "alias": "multi/failover-chat",
+            "organization_id": null,
+            "public_catalog": true,
+            "billing_mode": "candidate_tariff",
+            "enabled": true,
+            "expected_revision": 0,
+            "candidates": [
+                { "alias": "primary/failover-chat", "priority": 100, "weight": 1, "enabled": true },
+                { "alias": "backup/failover-chat", "priority": 50, "weight": 1, "enabled": true }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pool_res}");
+
+    // Verify transparent same-request multi-provider failover across HTTP 403, 404, and 503.
+    for (idx, fail_status) in [403_u16, 404_u16, 503_u16].into_iter().enumerate() {
+        // Reset per-model health and cooldown between cases so Primary is always attempted first.
+        sqlx::query("DELETE FROM vendor_model_health")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM vendor_cooldowns")
+            .execute(&pool)
+            .await
+            .unwrap();
+        primary_status.store(fail_status, Ordering::SeqCst);
+
+        let (status, _, body) = json_call(
+            &app,
+            Method::POST,
+            "/v1/chat/completions",
+            Some(&workspace_key.token),
+            Some(json!({
+                "model": "multi/failover-chat",
+                "messages": [{ "role": "user", "content": format!("failover-{fail_status}") }]
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "HTTP {fail_status} on primary must fail over transparently to backup provider: {body}"
+        );
+        assert_eq!(
+            body["choices"][0]["message"]["content"],
+            "from:backup-provider"
+        );
+        assert_eq!(
+            primary_hits.load(Ordering::SeqCst),
+            idx + 1,
+            "primary should have been attempted for HTTP {fail_status}"
+        );
+        assert_eq!(
+            backup_hits.load(Ordering::SeqCst),
+            idx + 1,
+            "backup should have served HTTP {fail_status} failover"
+        );
+    }
+
+    // Confirm zero unreleased balance reservations and exact single-billing (3 operations -> 6 attempts, 3 charges).
+    let open_holds: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM customer_balance_reservations WHERE organization_id=$1 AND released_at IS NULL",
+    )
+    .bind(scope.organization_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        open_holds, 0,
+        "all failed attempt reservations must be released"
+    );
+
+    let charge_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM customer_charges WHERE organization_id=$1")
+            .bind(scope.organization_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        charge_count, 3,
+        "each failed-over request must produce exactly one customer charge (zero double billing)"
+    );
+
+    let failed_attempt_charges: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM customer_charges c \
+         JOIN gateway_retry_attempts g ON g.attempt_id = c.attempt_id \
+         WHERE c.organization_id=$1 AND g.ordinal = 1",
+    )
+    .bind(scope.organization_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        failed_attempt_charges, 0,
+        "ordinal=1 failed primary attempts must never be charged"
+    );
+
+    let retry_chains: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM gateway_retry_attempts WHERE ordinal = 2")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        retry_chains, 3,
+        "all three failure modes (403, 404, 503) must record an ordinal=2 successor chain"
+    );
+
+    // Ensure two distinct provider connections were recorded across ordinal 1 and ordinal 2.
+    let distinct_vendors: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT m.vendor_id) FROM managed_attempt_routes m \
+         JOIN gateway_retry_attempts g ON g.attempt_id = m.attempt_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(distinct_vendors, 2);
+    assert_eq!(vendor_ids.len(), 2);
+}

@@ -11360,6 +11360,152 @@ HTTP 403: Platform administration required
 
 HTTP 401: Invalid credentials
 
+## Convert spendable legacy customer balance into another currency
+
+`POST /api/v1/organizations/{organization}/billing/conversions`
+
+Explicit platform administration required. Atomically debits genuinely available positive posted balance (never borrowing credit limits or touching active reservations) from source_currency and credits the exact integer-converted amount into target_currency using paired immutable adjustment ledger entries. Exact retries with the same organization-scoped idempotency_key and matching payload return the original receipt; differing reuse returns 409 Conflict.
+
+Implementation: `implemented`. Operation: `convertCustomerBalance`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_currency",
+    "target_currency",
+    "exchange_rate",
+    "reason",
+    "idempotency_key"
+  ],
+  "properties": {
+    "source_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "target_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "source_amount_nanos": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[1-9][0-9]{0,18}$",
+      "description": "Optional exact positive nanounits to debit from source_currency. Omit to convert the entire positive spendable posted balance."
+    },
+    "exchange_rate": {
+      "type": "string",
+      "pattern": "^[0-9]{1,12}(\\.[0-9]{1,9})?$",
+      "description": "Exact decimal target-per-source multiplier (for example '7.0' or '7.25'). Computed with exact integer arithmetic."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Immutable balance conversion receipt
+
+HTTP 400: Invalid currency, amount, exchange rate, or reason
+
+HTTP 401: Authentication required
+
+HTTP 402: Insufficient spendable source currency balance
+
+HTTP 403: Explicit platform administration required
+
+HTTP 409: Unknown organization or conflicting idempotency key
+
+## List cross-currency customer balance conversions
+
+`GET /api/v1/organizations/{organization}/billing/conversions`
+
+Requires platform administration or scoped customer billing read authority. Lists immutable balance conversion receipts for the organization newest first.
+
+Implementation: `implemented`. Operation: `listCustomerBalanceConversions`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`organization` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`limit` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 100
+}
+```
+
+### Responses
+
+HTTP 200: List of balance conversion receipts
+
+HTTP 401: Authentication required
+
+HTTP 404: Organization missing or outside authorized scope
+
 ## Read platform customer revenue and cash receipt summary
 
 `GET /api/v1/admin/finance/summary`
@@ -40070,6 +40216,138 @@ HTTP 409: Invitation was already accepted; manage the member instead.
 
 HTTP 503: Storage unavailable.
 
+## Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint
+
+`POST /mcp`
+
+Zero-install stateless MCP Streamable HTTP endpoint (protocol versions 2025-06-18, 2025-03-26, 2024-11-05). Discovery methods (initialize, ping, tools/list, resources/list, prompts/list) and public tools (connect_guide, list_catalog_models) work unauthenticated; workspace tools and resources authenticate via Authorization: Bearer niu_... or x-niu-api-key and enforce the exact key grants, guardrails, rate limits, and spending caps of the Niu REST API. Pass ?toolsets=all or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols, video, pools, evaluations, events) alongside core tools.
+
+Implementation: `implemented`. Operation: `mcpStreamableHttp`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {},
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`toolsets` (query, optional)
+
+Comma-separated MCP toolsets to advertise in tools/list (core, native_protocols, video, pools, evaluations, events, or all). Defaults to core.
+
+```json
+{
+  "type": "string"
+}
+```
+
+`MCP-Protocol-Version` (header, optional)
+
+Negotiated MCP protocol version (e.g. 2025-03-26 or 2025-06-18).
+
+```json
+{
+  "type": "string"
+}
+```
+
+`X-Niu-Mcp-Toolsets` (header, optional)
+
+Optional header alternative to the toolsets query parameter.
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "oneOf": [
+    {
+      "type": "object"
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  ]
+}
+```
+
+### Responses
+
+HTTP 200: JSON-RPC 2.0 response object or batch response array.
+
+Content type: `application/json`.
+
+```json
+{
+  "oneOf": [
+    {
+      "type": "object"
+    },
+    {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  ]
+}
+```
+
+HTTP 202: Accepted JSON-RPC notification(s) requiring no response payload.
+
+HTTP 400: Malformed JSON or invalid MCP request payload.
+
+## Stateless Streamable HTTP MCP session termination
+
+`DELETE /mcp`
+
+Acknowledges MCP Streamable HTTP session termination cleanly with HTTP 204. The hosted Niu MCP endpoint is stateless and does not retain server-side sessions.
+
+Implementation: `implemented`. Operation: `mcpCloseSession`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {},
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 204: Session acknowledged as closed.
+
 ## Change a scoped customer member role
 
 `PATCH /api/v1/members/{operator}`
@@ -43107,9 +43385,23 @@ Content type: `application/json`.
             "type": "string",
             "const": "model"
           },
+          "created": {
+            "type": "integer",
+            "format": "int64"
+          },
           "owned_by": {
             "type": "string",
             "const": "niu"
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable display name."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "callable": {
             "type": "boolean"
@@ -43122,8 +43414,49 @@ Content type: `application/json`.
             "minimum": 1
           },
           "max_output_tokens": {
-            "type": "integer",
-            "minimum": 1
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Effective maximum output tokens for text/chat routes, or null for video-only and embedding-only models."
+          },
+          "catalog": {
+            "type": "object",
+            "description": "Customer-safe catalog metadata (display name, description, modalities, and advertised parameters)."
+          },
+          "architecture": {
+            "type": "object",
+            "description": "OpenRouter-compatible modality summary (modality, input_modalities, output_modalities).",
+            "required": [
+              "modality",
+              "input_modalities",
+              "output_modalities"
+            ],
+            "properties": {
+              "modality": {
+                "type": "string"
+              },
+              "input_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "output_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "pricing": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "OpenRouter-compatible per-token decimal string pricing derived from customer_pricing, always tagged with currency."
           },
           "customer_pricing": {
             "anyOf": [
@@ -43141,16 +43474,40 @@ Content type: `application/json`.
               "null"
             ]
           },
+          "generation_capabilities": {
+            "type": "object",
+            "description": "Resolved interactive generation workflows (chat, video, image) for this model."
+          },
           "capabilities": {
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "chat_completions",
+              "streaming",
               "tool_calls",
               "streaming_tool_calls",
               "structured_output",
-              "image_generation"
+              "image_generation",
+              "embeddings",
+              "messages",
+              "messages_streaming",
+              "messages_tools",
+              "messages_streaming_tools",
+              "responses",
+              "generate_content",
+              "generate_content_streaming",
+              "video",
+              "reasoning",
+              "input_modalities",
+              "output_modalities"
             ],
             "properties": {
+              "chat_completions": {
+                "type": "boolean"
+              },
+              "streaming": {
+                "type": "boolean"
+              },
               "tool_calls": {
                 "type": "boolean"
               },
@@ -43162,6 +43519,48 @@ Content type: `application/json`.
               },
               "image_generation": {
                 "type": "boolean"
+              },
+              "embeddings": {
+                "type": "boolean"
+              },
+              "messages": {
+                "type": "boolean"
+              },
+              "messages_streaming": {
+                "type": "boolean"
+              },
+              "messages_tools": {
+                "type": "boolean"
+              },
+              "messages_streaming_tools": {
+                "type": "boolean"
+              },
+              "responses": {
+                "type": "boolean"
+              },
+              "generate_content": {
+                "type": "boolean"
+              },
+              "generate_content_streaming": {
+                "type": "boolean"
+              },
+              "video": {
+                "type": "boolean"
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "input_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "output_modalities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             }
           }

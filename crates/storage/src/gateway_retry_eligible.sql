@@ -1,5 +1,7 @@
--- Run only while holding the parent operation lock. No observation inferred
--- from a timeout, mid-stream disconnect or uncertain commit can satisfy this predicate.
+-- Run only while holding the parent operation lock. Only failures that
+-- `save_request_failure` proved pre-execution (`confirmed_not_executed`, with
+-- holds already released) can satisfy this predicate; post-connect request
+-- timeouts, mid-stream disconnects, and uncertain commits never qualify.
 SELECT EXISTS (
     SELECT 1
     FROM attempts a
@@ -11,8 +13,13 @@ SELECT EXISTS (
         AND a.execution='confirmed_not_executed'
         AND a.usage_confidence='unknown'
         AND (
-            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 429, 502, 503, 504, 529))
-            OR f.kind='upstream_connection_error'
+            (f.kind='upstream_http_error' AND f.upstream_http_status IN (401, 403, 404, 429, 502, 503, 504, 529))
+            OR f.kind IN (
+                'upstream_connection_error',
+                'upstream_region_unavailable',
+                'upstream_account_restricted'
+            )
+            OR (f.kind='upstream_timeout' AND f.transport_phase='connection')
         )
         AND m.vendor_id<>$3
         AND (

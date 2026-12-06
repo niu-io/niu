@@ -397,6 +397,28 @@ static OBSERVED_INSPECTION_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync
         std::sync::Arc::new(tokio::sync::Semaphore::new(slots))
     });
 
+pub(super) async fn inspect_request_input_with_prefetched(
+    state: &AppState,
+    principal: &niu_storage::Principal,
+    public_model: &str,
+    model: &crate::config::ModelConfig,
+    protocol: crate::guardrails::input::Protocol,
+    body: &mut Value,
+    prefetched: Option<Result<Option<niu_storage::GuardrailSnapshot>, niu_storage::StoreError>>,
+) -> Result<niu_storage::GuardrailSnapshot, ApiError> {
+    inspect_request_input_inner(
+        state,
+        principal,
+        public_model,
+        &model.provider,
+        protocol,
+        body,
+        false,
+        prefetched,
+    )
+    .await
+}
+
 pub(super) async fn inspect_request_input(
     state: &AppState,
     principal: &niu_storage::Principal,
@@ -482,22 +504,50 @@ pub(super) async fn inspect_request_input_with_image_requirements(
     body: &mut Value,
     allow_image_requirements: bool,
 ) -> Result<niu_storage::GuardrailSnapshot, ApiError> {
+    inspect_request_input_inner(
+        state,
+        principal,
+        public_model,
+        provider,
+        protocol,
+        body,
+        allow_image_requirements,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn inspect_request_input_inner(
+    state: &AppState,
+    principal: &niu_storage::Principal,
+    public_model: &str,
+    provider: &str,
+    protocol: crate::guardrails::input::Protocol,
+    body: &mut Value,
+    allow_image_requirements: bool,
+    prefetched: Option<Result<Option<niu_storage::GuardrailSnapshot>, niu_storage::StoreError>>,
+) -> Result<niu_storage::GuardrailSnapshot, ApiError> {
     if allow_image_requirements && protocol != crate::guardrails::input::Protocol::VideoText {
         return Err(ApiError::permission_denied_message(
             "Image guardrail requirements are only supported on video text admission requests",
         ));
     }
     let scope = principal.scope();
-    let mut snapshot = state
-        .store
-        .guardrail_snapshot(scope, principal.key_id())
-        .await
-        .map_err(ApiError::from_store)?
-        .ok_or_else(|| {
-            ApiError::permission_denied_message(
-                "This API key is no longer authorized for workspace inference",
-            )
-        })?;
+    let fetched = match prefetched {
+        Some(result) => result,
+        None => {
+            state
+                .store
+                .guardrail_snapshot(scope, principal.key_id())
+                .await
+        }
+    };
+    let mut snapshot = fetched.map_err(ApiError::from_store)?.ok_or_else(|| {
+        ApiError::permission_denied_message(
+            "This API key is no longer authorized for workspace inference",
+        )
+    })?;
     let mut rules = Vec::new();
     let mut detectors = Vec::new();
     let mut output_rule_count = 0usize;
@@ -1854,13 +1904,27 @@ pub(super) async fn finalize_response(
                 .await
             {
                 if let Some(value) = buffered_value.as_mut() {
-                    crate::customer_response::inject_customer_cost(value, charge.amount_nanos);
+                    crate::customer_response::inject_customer_cost(
+                        value,
+                        charge.amount_nanos,
+                        &charge.currency,
+                    );
                 }
                 if let Ok(currency) = HeaderValue::from_str(&charge.currency) {
                     result
                         .response
                         .headers_mut()
-                        .insert("x-niu-billing-currency", currency);
+                        .insert("x-niu-billing-currency", currency.clone());
+                    result
+                        .response
+                        .headers_mut()
+                        .insert("x-niu-cost-currency", currency);
+                }
+                if let Ok(nanos) = HeaderValue::from_str(&charge.amount_nanos.to_string()) {
+                    result
+                        .response
+                        .headers_mut()
+                        .insert("x-niu-cost-nanos", nanos);
                 }
             }
             if let Some(value) = buffered_value {
@@ -1892,7 +1956,11 @@ pub(super) async fn finalize_response(
                 result
                     .response
                     .headers_mut()
-                    .insert("x-niu-billing-currency", currency);
+                    .insert("x-niu-billing-currency", currency.clone());
+                result
+                    .response
+                    .headers_mut()
+                    .insert("x-niu-cost-currency", currency);
             }
             result.response
         }

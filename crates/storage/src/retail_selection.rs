@@ -28,13 +28,6 @@ struct Head {
     schedule: Value,
 }
 #[derive(sqlx::FromRow)]
-struct Promotion {
-    id: Uuid,
-    baseline_revision: Uuid,
-    customer_organization_id: Option<Uuid>,
-    schedule: Value,
-}
-#[derive(sqlx::FromRow)]
 struct BatchHead {
     id: Uuid,
     model_alias: String,
@@ -154,21 +147,80 @@ impl Store {
         customer: Uuid,
         at: Option<i64>,
     ) -> Result<RetailSelection, StoreError> {
-        let price:Head=sqlx::query_as("SELECT h.model_alias,h.currency,h.version,h.current_revision,s.schedule FROM platform_retail_price_heads h JOIN platform_retail_standard_revisions s ON s.id=h.current_revision WHERE h.id=$1 FOR SHARE OF h")
-            .bind(head).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
-        // Obtain time after the identity lock, so waiting on publication cannot
-        // retain a preview timestamp across an expiry boundary.
-        let at = match at {
-            Some(at) if at >= 0 => at,
-            Some(_) => return Err(StoreError::InvalidPrice),
-            None => {
-                sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
-                    .fetch_one(&mut **tx)
-                    .await?
-            }
+        if let Some(at) = at
+            && at < 0
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        #[derive(sqlx::FromRow)]
+        struct SelectionRow {
+            model_alias: String,
+            currency: String,
+            version: i64,
+            current_revision: Uuid,
+            schedule: Value,
+            selected_at: i64,
+            promotions_json: Value,
+        }
+        #[derive(serde::Deserialize)]
+        struct PromotionJson {
+            id: Uuid,
+            baseline_revision: Uuid,
+            customer_organization_id: Option<Uuid>,
+            schedule: Value,
+        }
+        // Lock the price head FOR SHARE first in a materialized CTE, then evaluate
+        // clock_timestamp() and active promotions in the same single round-trip.
+        let row: SelectionRow = sqlx::query_as(
+            "WITH locked_head AS MATERIALIZED (\
+                SELECT h.id, h.model_alias, h.currency, h.version, h.current_revision, s.schedule \
+                FROM platform_retail_price_heads h \
+                JOIN platform_retail_standard_revisions s ON s.id = h.current_revision \
+                WHERE h.id = $1 \
+                FOR SHARE OF h\
+             ), ts AS (\
+                SELECT COALESCE($3::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) AS selected_at\
+             ) \
+             SELECT lh.model_alias, lh.currency, lh.version, lh.current_revision, lh.schedule, \
+                    ts.selected_at, \
+                    COALESCE((\
+                        SELECT jsonb_agg(jsonb_build_object(\
+                            'id', p.id, \
+                            'baseline_revision', p.baseline_revision, \
+                            'customer_organization_id', p.customer_organization_id, \
+                            'schedule', p.schedule\
+                        ) ORDER BY (p.customer_organization_id IS NOT NULL) DESC) \
+                        FROM (\
+                            SELECT p.id, p.baseline_revision, p.customer_organization_id, p.schedule \
+                            FROM platform_retail_promotions p \
+                            LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id \
+                            WHERE p.head_id = lh.id \
+                              AND (p.customer_organization_id IS NULL OR p.customer_organization_id = $2) \
+                              AND p.effective_from <= ts.selected_at \
+                              AND LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)) > ts.selected_at \
+                            ORDER BY (p.customer_organization_id IS NOT NULL) DESC \
+                            LIMIT 3\
+                        ) p\
+                    ), '[]'::jsonb) AS promotions_json \
+             FROM locked_head lh \
+             CROSS JOIN ts",
+        )
+        .bind(head)
+        .bind(customer)
+        .bind(at)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(StoreError::Conflict)?;
+        let price = Head {
+            model_alias: row.model_alias,
+            currency: row.currency,
+            version: row.version,
+            current_revision: row.current_revision,
+            schedule: row.schedule,
         };
-        let promotions:Vec<Promotion>=sqlx::query_as("SELECT p.id,p.baseline_revision,p.customer_organization_id,p.schedule FROM platform_retail_promotions p LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id=p.id WHERE p.head_id=$1 AND (p.customer_organization_id IS NULL OR p.customer_organization_id=$2) AND p.effective_from<=$3 AND LEAST(p.effective_until,COALESCE(r.effective_until,p.effective_until))>$3 ORDER BY (p.customer_organization_id IS NOT NULL) DESC LIMIT 3")
-            .bind(head).bind(customer).bind(at).fetch_all(&mut **tx).await?;
+        let at = row.selected_at;
+        let promotions: Vec<PromotionJson> =
+            serde_json::from_value(row.promotions_json).map_err(|_| StoreError::InvalidPrice)?;
         if promotions
             .iter()
             .filter(|p| p.customer_organization_id.is_some())

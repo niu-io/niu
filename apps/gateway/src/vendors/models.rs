@@ -38,11 +38,11 @@ pub(super) struct Capabilities {
     supports_tool_calls: Option<bool>,
     supports_streaming_tool_calls: Option<bool>,
     supports_structured_output: Option<bool>,
-    supports_responses: bool,
-    supports_messages: bool,
-    supports_messages_streaming: bool,
-    supports_messages_tools: bool,
-    supports_messages_streaming_tools: bool,
+    supports_responses: Option<bool>,
+    supports_messages: Option<bool>,
+    supports_messages_streaming: Option<bool>,
+    supports_messages_tools: Option<bool>,
+    supports_messages_streaming_tools: Option<bool>,
     supports_generate_content: bool,
     supports_generate_content_streaming: bool,
 }
@@ -223,7 +223,7 @@ pub(crate) async fn resolve_scoped_model_excluding(
                 pooled_key_count: selection.pool_size,
             });
         }
-        return finish_commercial_pooled_selection(state, alias, selection).await;
+        return finish_commercial_pooled_selection(state, selection).await;
     }
     if !excluded_vendors.is_empty() {
         return Err(ApiError::route_pool_unavailable());
@@ -531,6 +531,7 @@ pub(super) fn make_model(
         && !niu_media::has_non_chat_modality_token(upstream_model)
         && (caps.catalog.output_modalities.is_empty()
             || caps.catalog.output_modalities.iter().any(|m| m == "text"));
+    let default_openrouter_chat = adapter == "openrouter" && default_openai_chat;
     let supports_tool_calls = caps.supports_tool_calls.unwrap_or(default_openai_chat);
     let supports_streaming_tool_calls = caps
         .supports_streaming_tool_calls
@@ -538,6 +539,17 @@ pub(super) fn make_model(
     let supports_structured_output = caps
         .supports_structured_output
         .unwrap_or(default_openai_chat);
+    let supports_responses = caps.supports_responses.unwrap_or(default_openrouter_chat);
+    let supports_messages = caps.supports_messages.unwrap_or(default_openrouter_chat);
+    let supports_messages_streaming = caps
+        .supports_messages_streaming
+        .unwrap_or(supports_messages && default_openrouter_chat);
+    let supports_messages_tools = caps
+        .supports_messages_tools
+        .unwrap_or(supports_messages && supports_tool_calls && default_openrouter_chat);
+    let supports_messages_streaming_tools = caps.supports_messages_streaming_tools.unwrap_or(
+        supports_messages_streaming && supports_messages_tools && default_openrouter_chat,
+    );
     Ok(ModelConfig {
         catalog: caps.catalog,
         provider: adapter.to_owned(),
@@ -552,11 +564,11 @@ pub(super) fn make_model(
         supports_tool_calls,
         supports_streaming_tool_calls,
         supports_structured_output,
-        supports_responses: caps.supports_responses,
-        supports_messages: caps.supports_messages,
-        supports_messages_streaming: caps.supports_messages_streaming,
-        supports_messages_tools: caps.supports_messages_tools,
-        supports_messages_streaming_tools: caps.supports_messages_streaming_tools,
+        supports_responses,
+        supports_messages,
+        supports_messages_streaming,
+        supports_messages_tools,
+        supports_messages_streaming_tools,
         supports_generate_content: caps.supports_generate_content,
         supports_generate_content_streaming: caps.supports_generate_content_streaming,
     })
@@ -876,14 +888,13 @@ pub(crate) async fn resolve_model(
         .await
         .map_err(ApiError::from_store)?
     {
-        return finish_commercial_pooled_selection(state, alias, selection).await;
+        return finish_commercial_pooled_selection(state, selection).await;
     }
     resolve_static_model(state, alias)
 }
 
 async fn finish_commercial_pooled_selection(
     state: &AppState,
-    alias: &str,
     selection: niu_storage::PooledRouteSelection,
 ) -> Result<ResolvedModel, ApiError> {
     if state.operating_mode == crate::state::OperatingMode::Internal {
@@ -923,19 +934,9 @@ async fn finish_commercial_pooled_selection(
     let api_key = open_vendor_credential(cipher, route.vendor.id, &route.credential_ciphertext)?;
     let mut model = stored_model(&route)?;
     if model.pricing.is_none() {
-        let fallback = match state
-            .store
-            .active_provider_offer_text_pricing(&route.model.alias)
-            .await
-            .map_err(ApiError::from_inference_store)?
-        {
-            Some(offer) => Some(offer),
-            None => state
-                .store
-                .platform_retail_text_pricing(alias)
-                .await
-                .map_err(ApiError::from_inference_store)?,
-        };
+        let fallback = selection
+            .active_offer_text_pricing
+            .or(selection.platform_retail_text_pricing);
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {
                 currency,
@@ -1159,27 +1160,20 @@ async fn resolve_published(
         model.pricing = None;
         model.public_catalog = false;
     } else if model.pricing.is_none() {
-        let fallback = match state
-            .store
-            .active_provider_offer_text_pricing(&route.model.alias)
-            .await
-            .map_err(ApiError::from_inference_store)?
-        {
-            Some(offer) => Some(offer),
-            None => match state
+        let fallback = if let Some(offer) = live.active_offer_text_pricing {
+            Some(offer)
+        } else if route.model.alias == alias {
+            live.platform_retail_text_pricing
+        } else {
+            match state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
                 .map_err(ApiError::from_inference_store)?
             {
                 Some(price) => Some(price),
-                None if route.model.alias != alias => state
-                    .store
-                    .platform_retail_text_pricing(&route.model.alias)
-                    .await
-                    .map_err(ApiError::from_inference_store)?,
-                None => None,
-            },
+                None => live.platform_retail_text_pricing,
+            }
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {

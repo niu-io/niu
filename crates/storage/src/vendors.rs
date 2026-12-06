@@ -184,6 +184,8 @@ pub struct PooledRouteSelection {
     pub all_disabled: bool,
     pub all_excluded: bool,
     pub all_cooling_down: bool,
+    pub active_offer_text_pricing: Option<(String, i64, i64)>,
+    pub platform_retail_text_pricing: Option<(String, i64, i64)>,
 }
 
 impl VendorCatalogRoute {
@@ -343,6 +345,28 @@ impl VendorPoolMemberRow {
 }
 
 #[derive(FromRow)]
+struct PooledRouteJoinedRow {
+    #[sqlx(flatten)]
+    base: SharedVendorRouteRow,
+    offer_currency: Option<String>,
+    offer_prompt_rate: Option<i64>,
+    offer_completion_rate: Option<i64>,
+    retail_currency: Option<String>,
+    retail_prompt_rate: Option<i64>,
+    retail_completion_rate: Option<i64>,
+    cand_id: Option<Uuid>,
+    cand_name: Option<String>,
+    cand_adapter: Option<String>,
+    cand_api_base: Option<String>,
+    cand_enabled: Option<bool>,
+    cand_revision: Option<i64>,
+    cand_has_credential: Option<bool>,
+    cand_credential_ciphertext: Option<Vec<u8>>,
+    cand_cooling_down: Option<bool>,
+    cand_rate_limited: Option<bool>,
+    cand_unhealthy: Option<bool>,
+}
+
 struct PooledCandidateRow {
     id: Uuid,
     name: String,
@@ -354,6 +378,7 @@ struct PooledCandidateRow {
     credential_ciphertext: Vec<u8>,
     cooling_down: bool,
     rate_limited: bool,
+    unhealthy: bool,
 }
 
 static POOL_ROUND_ROBIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1309,82 +1334,237 @@ impl Store {
         alias: &str,
         excluded_vendors: &[Uuid],
     ) -> Result<Option<PooledRouteSelection>, StoreError> {
-        let mut tx = self.begin_bounded_read_snapshot().await?;
-        let selection =
-            Self::resolve_pooled_vendor_route_in_tx(&mut tx, alias, excluded_vendors).await?;
-        crate::commit_tx(tx).await?;
-        Ok(selection)
+        let has_model_health = self.has_vendor_model_health_table().await?;
+        Self::resolve_pooled_vendor_route_with_executor(
+            &self.pool,
+            has_model_health,
+            alias,
+            excluded_vendors,
+        )
+        .await
     }
 
-    async fn resolve_pooled_vendor_route_in_tx(
-        tx: &mut Transaction<'_, Postgres>,
+    async fn resolve_pooled_vendor_route_with_executor<'e>(
+        executor: impl sqlx::Executor<'e, Database = Postgres>,
+        has_model_health: bool,
         alias: &str,
         excluded_vendors: &[Uuid],
     ) -> Result<Option<PooledRouteSelection>, StoreError> {
+        let unhealthy_expr = if has_model_health {
+            "EXISTS(SELECT 1 FROM vendor_model_health mh \
+                    WHERE mh.vendor_id = v.id AND mh.model_alias = pr.alias \
+                      AND mh.unhealthy_until > statement_timestamp())"
+        } else {
+            "false"
+        };
         let query = format!(
-            "SELECT route.*,niu_supplier_model_route_available(route.alias) AS supplier_available, \
-             EXISTS(SELECT 1 FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision \
-             WHERE o.model_alias=route.alias AND r.rate_kind='media') AS uses_media_offer, \
-             EXISTS(SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=route.vendor_id AND c.cooldown_until>statement_timestamp()) AS cooling_down \
-             FROM ({}) route",
+            "WITH primary_route AS (\
+                SELECT route.*, \
+                       niu_supplier_model_route_available(route.alias) AS supplier_available, \
+                       EXISTS(SELECT 1 FROM provider_offers o \
+                              JOIN provider_offer_revisions r ON r.id = o.current_revision \
+                              WHERE o.model_alias = route.alias AND r.rate_kind = 'media') AS uses_media_offer, \
+                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
+                              WHERE c.vendor_id = route.vendor_id \
+                                AND c.cooldown_until > statement_timestamp()) AS cooling_down \
+                FROM ({}) route\
+             ) \
+             SELECT pr.*, \
+                    offer_price.currency AS offer_currency, \
+                    offer_price.prompt_rate AS offer_prompt_rate, \
+                    offer_price.completion_rate AS offer_completion_rate, \
+                    retail_price.currency AS retail_currency, \
+                    retail_price.prompt_rate AS retail_prompt_rate, \
+                    retail_price.completion_rate AS retail_completion_rate, \
+                    cand.id AS cand_id, \
+                    cand.name AS cand_name, \
+                    cand.adapter AS cand_adapter, \
+                    cand.api_base AS cand_api_base, \
+                    cand.enabled AS cand_enabled, \
+                    cand.revision AS cand_revision, \
+                    cand.has_credential AS cand_has_credential, \
+                    cand.credential_ciphertext AS cand_credential_ciphertext, \
+                    cand.cooling_down AS cand_cooling_down, \
+                    cand.rate_limited AS cand_rate_limited, \
+                    cand.unhealthy AS cand_unhealthy \
+             FROM primary_route pr \
+             LEFT JOIN LATERAL (\
+                SELECT r.currency, r.prompt_rate, r.completion_rate \
+                FROM provider_offers o \
+                JOIN provider_offer_revisions r ON r.id = o.current_revision \
+                WHERE pr.pricing IS NULL \
+                  AND pr.personal_organization_id IS NULL \
+                  AND pr.supplier_available \
+                  AND o.model_alias = pr.alias \
+                  AND r.rate_kind = 'text' \
+                  AND o.active \
+                  AND (\
+                    NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                    OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency)\
+                  ) \
+                ORDER BY o.id \
+                LIMIT 1\
+             ) offer_price ON true \
+             LEFT JOIN LATERAL (\
+                SELECT h.currency, \
+                       (r.schedule->>'prompt_rate')::bigint AS prompt_rate, \
+                       (r.schedule->>'completion_rate')::bigint AS completion_rate \
+                FROM platform_retail_price_heads h \
+                JOIN platform_retail_standard_revisions r ON r.id = h.current_revision \
+                WHERE pr.pricing IS NULL \
+                  AND pr.personal_organization_id IS NULL \
+                  AND offer_price.currency IS NULL \
+                  AND h.model_alias = pr.alias \
+                  AND h.rate_kind = 'text' \
+                  AND (\
+                    NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                    OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency)\
+                  ) \
+                ORDER BY h.id \
+                LIMIT 1\
+             ) retail_price ON true \
+             LEFT JOIN LATERAL (\
+                SELECT v.id, v.name, v.adapter, v.api_base, v.enabled, v.revision, \
+                       (octet_length(v.credential_ciphertext) > 0) AS has_credential, \
+                       v.credential_ciphertext, \
+                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
+                              WHERE c.vendor_id = v.id \
+                                AND c.cooldown_until > statement_timestamp()) AS cooling_down, \
+                       EXISTS(SELECT 1 FROM vendor_request_rate_limits rl \
+                              WHERE rl.vendor_id = v.id AND rl.requests_per_minute IS NOT NULL \
+                                AND (SELECT count(*) FROM vendor_request_rate_admissions ra \
+                                     WHERE ra.vendor_id = v.id \
+                                       AND ra.admitted_at > statement_timestamp() - INTERVAL '60 seconds') \
+                                    >= rl.requests_per_minute) AS rate_limited, \
+                       {unhealthy_expr} AS unhealthy \
+                FROM vendors v \
+                LEFT JOIN personal_vendor_ownership po_v ON po_v.vendor_id = v.id \
+                WHERE v.enabled \
+                  AND octet_length(v.credential_ciphertext) > 0 \
+                  AND (\
+                      v.id = pr.vendor_id \
+                      OR (\
+                          pr.provider_id IS NOT NULL \
+                          AND v.adapter = pr.adapter \
+                          AND rtrim(v.api_base, '/') = rtrim(pr.api_base, '/') \
+                          AND EXISTS (\
+                              SELECT 1 FROM vendor_supplier_ownership own \
+                              WHERE own.vendor_id = v.id AND own.provider_id = pr.provider_id\
+                          ) \
+                          AND po_v.organization_id IS NOT DISTINCT FROM pr.personal_organization_id \
+                          AND po_v.access_scope IS NOT DISTINCT FROM \
+                              CASE WHEN pr.personal_organization_id IS NULL THEN NULL \
+                                   ELSE COALESCE(pr.access_scope, 'personal') END\
+                      )\
+                  ) \
+                ORDER BY v.id\
+             ) cand ON true",
             route_query("WHERE m.alias=$1")
         );
-        let Some(row) = sqlx::query_as::<_, SharedVendorRouteRow>(&query)
+        let rows = sqlx::query_as::<_, PooledRouteJoinedRow>(&query)
             .bind(alias)
-            .fetch_optional(&mut **tx)
-            .await?
-        else {
+            .fetch_all(executor)
+            .await?;
+        let mut iter = rows.into_iter();
+        let Some(first) = iter.next() else {
             return Ok(None);
         };
-        let supplier_available = row.supplier_available;
-        let uses_media_offer = row.uses_media_offer;
-        let mut route = row.route.into_route();
+        let supplier_available = first.base.supplier_available;
+        let uses_media_offer = first.base.uses_media_offer;
+        let active_offer_text_pricing = first
+            .offer_currency
+            .zip(first.offer_prompt_rate)
+            .zip(first.offer_completion_rate)
+            .map(|((c, p), comp)| (c, p, comp));
+        let platform_retail_text_pricing = first
+            .retail_currency
+            .zip(first.retail_prompt_rate)
+            .zip(first.retail_completion_rate)
+            .map(|((c, p), comp)| (c, p, comp));
+        let mut route = first.base.route.into_route();
         let primary_vendor_id = route.vendor.id;
         let primary_vendor_revision = route.vendor.revision;
-        let personal_scope_str = route
-            .personal_organization_id
-            .map(|_| route.access_scope().as_str());
 
-        let candidates = sqlx::query_as::<_, PooledCandidateRow>(
-            "SELECT v.id, v.name, v.adapter, v.api_base, v.enabled, v.revision, \
-                    (octet_length(v.credential_ciphertext) > 0) AS has_credential, \
-                    v.credential_ciphertext, \
-                    EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                           WHERE c.vendor_id = v.id AND c.cooldown_until > statement_timestamp()) AS cooling_down, \
-                    EXISTS(SELECT 1 FROM vendor_request_rate_limits rl \
-                           WHERE rl.vendor_id = v.id AND rl.requests_per_minute IS NOT NULL \
-                             AND (SELECT count(*) FROM vendor_request_rate_admissions ra \
-                                  WHERE ra.vendor_id = v.id \
-                                    AND ra.admitted_at > statement_timestamp() - INTERVAL '60 seconds') \
-                                 >= rl.requests_per_minute) AS rate_limited \
-             FROM vendors v \
-             LEFT JOIN personal_vendor_ownership po_v ON po_v.vendor_id = v.id \
-             WHERE v.enabled \
-               AND octet_length(v.credential_ciphertext) > 0 \
-               AND ( \
-                   v.id = $1 \
-                   OR ( \
-                       $2::uuid IS NOT NULL \
-                       AND v.adapter = $3 \
-                       AND rtrim(v.api_base, '/') = rtrim($4, '/') \
-                       AND EXISTS ( \
-                           SELECT 1 FROM vendor_supplier_ownership own \
-                           WHERE own.vendor_id = v.id AND own.provider_id = $2 \
-                       ) \
-                       AND po_v.organization_id IS NOT DISTINCT FROM $5 \
-                       AND po_v.access_scope IS NOT DISTINCT FROM $6 \
-                   ) \
-               ) \
-             ORDER BY v.id",
-        )
-        .bind(primary_vendor_id)
-        .bind(route.provider_id)
-        .bind(&route.vendor.adapter)
-        .bind(&route.vendor.api_base)
-        .bind(route.personal_organization_id)
-        .bind(personal_scope_str)
-        .fetch_all(&mut **tx)
-        .await?;
+        let mut candidates = Vec::new();
+        let mut push_candidate = |id: Option<Uuid>,
+                                  name: Option<String>,
+                                  adapter: Option<String>,
+                                  api_base: Option<String>,
+                                  enabled: Option<bool>,
+                                  revision: Option<i64>,
+                                  has_credential: Option<bool>,
+                                  credential_ciphertext: Option<Vec<u8>>,
+                                  cooling_down: Option<bool>,
+                                  rate_limited: Option<bool>,
+                                  unhealthy: Option<bool>| {
+            if let (
+                Some(id),
+                Some(name),
+                Some(adapter),
+                Some(api_base),
+                Some(enabled),
+                Some(revision),
+                Some(has_credential),
+                Some(credential_ciphertext),
+                Some(cooling_down),
+                Some(rate_limited),
+                Some(unhealthy),
+            ) = (
+                id,
+                name,
+                adapter,
+                api_base,
+                enabled,
+                revision,
+                has_credential,
+                credential_ciphertext,
+                cooling_down,
+                rate_limited,
+                unhealthy,
+            ) {
+                candidates.push(PooledCandidateRow {
+                    id,
+                    name,
+                    adapter,
+                    api_base,
+                    enabled,
+                    revision,
+                    has_credential,
+                    credential_ciphertext,
+                    cooling_down,
+                    rate_limited,
+                    unhealthy,
+                });
+            }
+        };
+        push_candidate(
+            first.cand_id,
+            first.cand_name,
+            first.cand_adapter,
+            first.cand_api_base,
+            first.cand_enabled,
+            first.cand_revision,
+            first.cand_has_credential,
+            first.cand_credential_ciphertext,
+            first.cand_cooling_down,
+            first.cand_rate_limited,
+            first.cand_unhealthy,
+        );
+        for row in iter {
+            push_candidate(
+                row.cand_id,
+                row.cand_name,
+                row.cand_adapter,
+                row.cand_api_base,
+                row.cand_enabled,
+                row.cand_revision,
+                row.cand_has_credential,
+                row.cand_credential_ciphertext,
+                row.cand_cooling_down,
+                row.cand_rate_limited,
+                row.cand_unhealthy,
+            );
+        }
 
         let pool_size = candidates.len();
         if candidates.is_empty() {
@@ -1398,6 +1578,8 @@ impl Store {
                 all_disabled: true,
                 all_excluded: false,
                 all_cooling_down: false,
+                active_offer_text_pricing,
+                platform_retail_text_pricing,
             }));
         }
 
@@ -1416,6 +1598,8 @@ impl Store {
                 all_disabled: false,
                 all_excluded: true,
                 all_cooling_down: false,
+                active_offer_text_pricing,
+                platform_retail_text_pricing,
             }));
         }
 
@@ -1434,39 +1618,20 @@ impl Store {
                 all_disabled: false,
                 all_excluded: false,
                 all_cooling_down: true,
+                active_offer_text_pricing,
+                platform_retail_text_pricing,
             }));
         }
 
-        let has_model_health: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
-                .fetch_one(&mut **tx)
-                .await?;
-        let unhealthy_vendor_ids: std::collections::BTreeSet<Uuid> = if has_model_health.is_some() {
-            sqlx::query_scalar(
-                "SELECT vendor_id FROM vendor_model_health \
-                 WHERE model_alias = $1 AND unhealthy_until > statement_timestamp()",
-            )
-            .bind(alias)
-            .fetch_all(&mut **tx)
-            .await?
-            .into_iter()
-            .collect()
-        } else {
-            std::collections::BTreeSet::new()
-        };
-
-        let healthy_non_cooling: Vec<PooledCandidateRow> = if !unhealthy_vendor_ids.is_empty()
-            && non_cooling
-                .iter()
-                .any(|candidate| !unhealthy_vendor_ids.contains(&candidate.id))
-        {
-            non_cooling
-                .into_iter()
-                .filter(|candidate| !unhealthy_vendor_ids.contains(&candidate.id))
-                .collect()
-        } else {
-            non_cooling
-        };
+        let healthy_non_cooling: Vec<PooledCandidateRow> =
+            if non_cooling.iter().any(|candidate| !candidate.unhealthy) {
+                non_cooling
+                    .into_iter()
+                    .filter(|candidate| !candidate.unhealthy)
+                    .collect()
+            } else {
+                non_cooling
+            };
 
         let has_unthrottled = healthy_non_cooling
             .iter()
@@ -1503,6 +1668,8 @@ impl Store {
             all_disabled: false,
             all_excluded: false,
             all_cooling_down: false,
+            active_offer_text_pricing,
+            platform_retail_text_pricing,
         }))
     }
 
@@ -1604,11 +1771,16 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
 
+        let has_model_health = self.has_vendor_model_health_table().await?;
         let mut routes = Vec::with_capacity(candidate_aliases.len());
         for candidate_alias in candidate_aliases {
-            if let Some(selection) =
-                Self::resolve_pooled_vendor_route_in_tx(&mut tx, &candidate_alias, excluded_vendors)
-                    .await?
+            if let Some(selection) = Self::resolve_pooled_vendor_route_with_executor(
+                &mut *tx,
+                has_model_health,
+                &candidate_alias,
+                excluded_vendors,
+            )
+            .await?
                 && !selection.all_disabled
                 && !selection.all_excluded
                 && !selection.all_cooling_down

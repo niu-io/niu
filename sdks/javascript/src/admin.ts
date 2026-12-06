@@ -977,6 +977,34 @@ export type IssuedCustomerBalanceGrant = {
   id: string; amount_nanos: string; reason: string; currency: string; created_at: string;
   correction: { id: string; amount_nanos: string; reason: string; created_at: string; actor_kind: 'installation' | 'operator'; actor_label: string } | null;
 };
+/** Atomic cross-currency balance conversion request; retain idempotency_key on retries. */
+export type CustomerBalanceConversionInput = {
+  source_currency: string;
+  target_currency: string;
+  source_amount_nanos?: string | null;
+  exchange_rate: string;
+  reason: string;
+  idempotency_key: string;
+};
+
+/** Immutable audited receipt returned by convertCustomerBalance and listCustomerBalanceConversions. */
+export type CustomerBalanceConversionReceipt = {
+  id: string;
+  organization_id: string;
+  source_currency: string;
+  target_currency: string;
+  source_amount_nanos: string;
+  target_amount_nanos: string;
+  exchange_rate: string;
+  reason: string;
+  idempotency_key: string;
+  debit_entry_id: string;
+  credit_entry_id: string;
+  source_balance_after_nanos?: string;
+  target_balance_after_nanos?: string;
+  created_at: string;
+};
+
 /** Noncash gift; issuance is neither a receipt nor revenue. */
 export type CustomerBalanceGrantInput = { amount_nanos: string; reason: string; idempotency_key: string; application_policy?: 'future_only' | 'unpaid_credit_first' };
 function checkedBalanceGrantInput(currency: string, input: CustomerBalanceGrantInput): CustomerBalanceGrantInput {
@@ -3081,6 +3109,68 @@ export class NiuAdminClient {
   getIssuedCustomerBalanceGrant(organizationId:string,currency:string,grantId:string,options?:RequestOptions):Promise<{data:IssuedCustomerBalanceGrant}> {
     if(!/^[A-Z]{3}$/.test(currency))throw new TypeError('Use an uppercase currency code');
     return this.request(`/organizations/${uuid(organizationId)}/billing/accounts/${encodeURIComponent(currency)}/grants/${uuid(grantId)}`,undefined,options);
+  }
+
+  /** Platform-only cross-currency balance conversion. Debits genuinely spendable posted funds and credits target currency atomically. */
+  convertCustomerBalance(
+    organizationId: string,
+    input: CustomerBalanceConversionInput,
+    options?: RequestOptions,
+  ): Promise<{ data: CustomerBalanceConversionReceipt }> {
+    if (!/^[A-Z]{3}$/.test(input.source_currency) || !/^[A-Z]{3}$/.test(input.target_currency)) {
+      throw new TypeError('Use uppercase 3-letter currency codes');
+    }
+    if (input.source_currency === input.target_currency) {
+      throw new TypeError('source_currency and target_currency must differ');
+    }
+    if (
+      input.source_amount_nanos !== undefined &&
+      input.source_amount_nanos !== null &&
+      (!/^[1-9][0-9]{0,18}$/.test(input.source_amount_nanos) || BigInt(input.source_amount_nanos) > 9223372036854775807n)
+    ) {
+      throw new TypeError('Use an exact positive source_amount_nanos');
+    }
+    if (typeof input.exchange_rate !== 'string' || !/^[0-9]{1,12}(\.[0-9]{1,9})?$/.test(input.exchange_rate)) {
+      throw new TypeError('Use an exact positive decimal exchange_rate');
+    }
+    if (
+      typeof input.reason !== 'string' ||
+      input.reason !== input.reason.trim() ||
+      [...input.reason].length < 1 ||
+      [...input.reason].length > 500 ||
+      /[\u0000-\u001f\u007f-\u009f]/.test(input.reason)
+    ) {
+      throw new TypeError('Use a trimmed reason without control characters');
+    }
+    const body = {
+      source_currency: input.source_currency,
+      target_currency: input.target_currency,
+      ...(input.source_amount_nanos === undefined ? {} : { source_amount_nanos: input.source_amount_nanos }),
+      exchange_rate: input.exchange_rate,
+      reason: input.reason,
+      idempotency_key: uuid(input.idempotency_key),
+    };
+    return this.request(`/organizations/${uuid(organizationId)}/billing/conversions`, body, options, 'POST');
+  }
+
+  /** List audited cross-currency balance conversions for an organization, newest first. */
+  listCustomerBalanceConversions(
+    organizationId: string,
+    page: { limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<{ data: CustomerBalanceConversionReceipt[] }> {
+    const query = new URLSearchParams();
+    if (page.limit !== undefined) {
+      if (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 100) {
+        throw new TypeError('Choose a page size from 1 to 100');
+      }
+      query.set('limit', String(page.limit));
+    }
+    return this.request(
+      `/organizations/${uuid(organizationId)}/billing/conversions${query.size ? '?' + query : ''}`,
+      undefined,
+      options,
+    );
   }
 
   /** Platform-only original gifts with separate correction history; internal references are not display labels. */

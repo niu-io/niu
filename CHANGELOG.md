@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-06
+
+### Added
+
+- **Zero-install hosted Streamable HTTP MCP (`/mcp`)**: Serve a stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint directly on the gateway (`POST /mcp`, `DELETE /mcp`, CORS preflight, protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05`) with lean `core` tools by default and `?toolsets=all` / `X-Niu-Mcp-Toolsets: all` for Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`), dispatching every authenticated tool and resource in-process through Niu's REST router with identical key grants, guardrails, limits, and commercial boundaries.
+- **Public `/pricing` page**: Serve an unauthenticated, bilingual (English / Simplified Chinese) live pricing page at `/pricing` powered by `GET /catalog/v1/models`, supporting currency and Credits billing modes, shadcn `DropdownMenu` capability/sort filters, responsive mobile rate columns, and direct links from `/models`, `/login`, and `/register`.
+- **Organization currency balance conversions (`POST|GET /api/v1/organizations/{org}/billing/conversions`)**: Provide an auditable, idempotent ledger conversion workflow to migrate legacy non-platform currency balances (such as `USD` balances after switching platform billing currency to `CNY`) into spendable platform-currency balance, alongside `platform_currency` and `spendable_in_platform_currency` metadata on `/v1/credits`.
+- **npm OIDC Trusted Publishing**: Retire the outdated `@niu-io/collector` package and publish `@niu-io/sdk`, `@niu-io/agent-connect`, and `@niu-io/mcp` automatically on `v*.*.*` tags via `.github/workflows/publish-npm.yml` using GitHub Actions OIDC with provenance and zero long-lived npm tokens.
+
+### Changed
+
+- **>70% lower commercial pre-dispatch latency**: Consolidate pooled vendor routing, per-model health checks, live route eligibility, parallel guardrail snapshots (`tokio::join!`), and atomic priced-admission writes from ~48 sequential database round-trips down to ~13–14 round-trips, guarded by an automated PG17 dispatch-latency SLO regression test.
+- **OpenRouter multi-protocol defaults & rich `/v1/models` metadata**: Default OpenRouter chat routes to expose `/v1/responses` and `/v1/messages` (including streaming and tools) while preserving explicit operator `false` overrides, auto-detect OpenAI-compatible embedding models during catalog import, add guarded startup capability backfill (`0467`) preserving active commercial offers, and project full OpenRouter-compatible pricing, `context_length`, `architecture`, and `supported_parameters` on `/v1/models` without mislabeling video models as chat models.
+
+### Fixed
+
+- **Multi-provider commercial pool failover**: Align `gateway_retry_eligible.sql`, `retry.rs`, and `retail_text_bindings.rs` (`candidate_tariff` retries) so multi-provider commercial route pools transparently fail over within the same request across HTTP `401/403/404/429/502/503/504/529`, region/account restrictions, connection errors, and connection-phase timeouts with automatic hold release and zero double billing, while keeping post-connect request timeouts strictly non-retried.
+- **Currency-explicit `usage.cost` & legacy prepaid budget reconciliation**: Report explicit currency metadata alongside `usage.cost` across Chat, Responses, and Messages, and add migration `0465` to automatically reconcile legacy zero-cap cross-currency `project_budgets` rows and release stale reservations.
+
 ## [0.4.7] - 2026-12-06
 
 ### Added

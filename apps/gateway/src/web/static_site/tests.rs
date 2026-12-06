@@ -95,6 +95,8 @@ async fn separate_artifacts_share_one_origin_without_route_or_asset_collisions()
         ("/models/", "workspace shell"),
         ("/models", "workspace shell"),
         ("/models/openai/example", "workspace shell"),
+        ("/pricing", "workspace shell"),
+        ("/pricing/", "workspace shell"),
         ("/docs/", "public docs"),
         ("/llms.txt", "llms index"),
         ("/docs/llms.txt", "llms index"),

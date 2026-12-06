@@ -83,16 +83,20 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
     let mut previous_response: Option<Response> = None;
     let mut fallbacks = std::collections::VecDeque::from(fallback_models);
     loop {
-        let resolved = match crate::vendors::resolve_scoped_model_excluding(
-            &state,
-            principal.scope().organization_id,
-            &public_model,
-            protocol,
-            Some(&requirements),
-            &excluded,
-        )
-        .await
-        {
+        let (resolved_result, prefetched_guardrails) = tokio::join!(
+            crate::vendors::resolve_scoped_model_excluding(
+                &state,
+                principal.scope().organization_id,
+                &public_model,
+                protocol,
+                Some(&requirements),
+                &excluded,
+            ),
+            state
+                .store
+                .guardrail_snapshot(principal.scope(), principal.key_id()),
+        );
+        let resolved = match resolved_result {
             Ok(resolved) => resolved,
             Err(error) => {
                 if allow_transport_retry
@@ -159,6 +163,7 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             deadline,
             retry,
             resolved,
+            prefetched_guardrails: Some(prefetched_guardrails),
             extra: &extra,
         };
         let outcome = match protocol {
@@ -293,6 +298,9 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                         | niu_storage::RequestFailureKind::UpstreamRegionUnavailable
                         | niu_storage::RequestFailureKind::UpstreamAccountRestricted
                 )
+                || (failure.kind == niu_storage::RequestFailureKind::UpstreamTimeout
+                    && failure.transport_phase
+                        == Some(niu_storage::RequestTransportPhase::Connection))
         });
         if rejected
             && qualified
@@ -343,5 +351,7 @@ pub(super) struct ProtocolAttempt<'a> {
     pub(super) deadline: std::time::Instant,
     pub(super) retry: Option<(Uuid, niu_storage::GatewayRetryAdmission)>,
     pub(super) resolved: crate::vendors::ResolvedModel,
+    pub(super) prefetched_guardrails:
+        Option<Result<Option<niu_storage::GuardrailSnapshot>, niu_storage::StoreError>>,
     pub(super) extra: &'a ProtocolExtra,
 }

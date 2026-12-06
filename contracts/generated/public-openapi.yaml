@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.7
+  version: 0.4.8
   description: >
     Model inference and management APIs for Niu. Browse the resource groups in
     the sidebar,
@@ -96,6 +96,9 @@ tags:
   - name: Video generation
     description: Discover video models, estimate a request, submit a job, and
       retrieve its status and results.
+  - name: Hosted MCP
+    description: Zero-install stateless Streamable HTTP Model Context Protocol (MCP)
+      endpoint for coding agents.
   - name: Member invitations
     description: Purpose-bound one-time invitations to join an organization or
       workspace. Acceptance requires an existing signed-in account with the
@@ -165,6 +168,7 @@ x-tagGroups:
       - Embeddings
       - Image generation
       - Video generation
+      - Hosted MCP
   - name: Authentication and access
     tags:
       - Member invitations
@@ -193,6 +197,102 @@ x-tagGroups:
       - Branding and settings
       - Service health
 paths:
+  /mcp:
+    post:
+      operationId: mcpStreamableHttp
+      summary: Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint
+      description: "Zero-install stateless MCP Streamable HTTP endpoint (protocol
+        versions 2025-06-18, 2025-03-26, 2024-11-05). Discovery methods
+        (initialize, ping, tools/list, resources/list, prompts/list) and public
+        tools (connect_guide, list_catalog_models) work unauthenticated;
+        workspace tools and resources authenticate via Authorization: Bearer
+        niu_... or x-niu-api-key and enforce the exact key grants, guardrails,
+        rate limits, and spending caps of the Niu REST API. Pass ?toolsets=all
+        or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols,
+        video, pools, evaluations, events) alongside core tools."
+      security:
+        - {}
+        - bearerAuth: []
+        - niuApiKeyAuth: []
+      parameters:
+        - name: toolsets
+          in: query
+          required: false
+          description: Comma-separated MCP toolsets to advertise in tools/list (core,
+            native_protocols, video, pools, evaluations, events, or all).
+            Defaults to core.
+          schema:
+            type: string
+        - name: MCP-Protocol-Version
+          in: header
+          required: false
+          description: Negotiated MCP protocol version (e.g. 2025-03-26 or 2025-06-18).
+          schema:
+            type: string
+        - name: X-Niu-Mcp-Toolsets
+          in: header
+          required: false
+          description: Optional header alternative to the toolsets query parameter.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                - type: array
+                  items:
+                    type: object
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response object or batch response array.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                  - type: array
+                    items:
+                      type: object
+        "202":
+          description: Accepted JSON-RPC notification(s) requiring no response payload.
+        "400":
+          description: Malformed JSON or invalid MCP request payload.
+      x-niu-implementation: implemented
+      tags:
+        - Hosted MCP
+      x-niu-authority:
+        audience: model
+        principals:
+          - anonymous
+          - workspace_api_key
+        required_capability: inference
+        scope: workspace
+    delete:
+      operationId: mcpCloseSession
+      summary: Stateless Streamable HTTP MCP session termination
+      description: Acknowledges MCP Streamable HTTP session termination cleanly with
+        HTTP 204. The hosted Niu MCP endpoint is stateless and does not retain
+        server-side sessions.
+      security:
+        - {}
+        - bearerAuth: []
+        - niuApiKeyAuth: []
+      responses:
+        "204":
+          description: Session acknowledged as closed.
+      x-niu-implementation: implemented
+      tags:
+        - Hosted MCP
+      x-niu-authority:
+        audience: model
+        principals:
+          - anonymous
+          - workspace_api_key
+        required_capability: public
+        scope: workspace
   /api/v1/workspaces/{workspace}/routing:
     get:
       x-niu-implementation: implemented
@@ -10447,6 +10547,128 @@ paths:
           - installation_admin
         required_capability: read
         scope: workspace
+  /api/v1/organizations/{organization}/billing/conversions:
+    post:
+      operationId: convertCustomerBalance
+      summary: Convert spendable legacy customer balance into another currency
+      description: Explicit platform administration required. Atomically debits
+        genuinely available positive posted balance (never borrowing credit
+        limits or touching active reservations) from source_currency and credits
+        the exact integer-converted amount into target_currency using paired
+        immutable adjustment ledger entries. Exact retries with the same
+        organization-scoped idempotency_key and matching payload return the
+        original receipt; differing reuse returns 409 Conflict.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - source_currency
+                - target_currency
+                - exchange_rate
+                - reason
+                - idempotency_key
+              properties:
+                source_currency:
+                  type: string
+                  pattern: ^[A-Z]{3}$
+                target_currency:
+                  type: string
+                  pattern: ^[A-Z]{3}$
+                source_amount_nanos:
+                  type:
+                    - string
+                    - "null"
+                  pattern: ^[1-9][0-9]{0,18}$
+                  description: Optional exact positive nanounits to debit from source_currency.
+                    Omit to convert the entire positive spendable posted
+                    balance.
+                exchange_rate:
+                  type: string
+                  pattern: ^[0-9]{1,12}(\.[0-9]{1,9})?$
+                  description: Exact decimal target-per-source multiplier (for example '7.0' or
+                    '7.25'). Computed with exact integer arithmetic.
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                idempotency_key:
+                  type: string
+                  format: uuid
+      responses:
+        "200":
+          description: Immutable balance conversion receipt
+        "400":
+          description: Invalid currency, amount, exchange rate, or reason
+        "401":
+          description: Authentication required
+        "402":
+          description: Insufficient spendable source currency balance
+        "403":
+          description: Explicit platform administration required
+        "409":
+          description: Unknown organization or conflicting idempotency key
+      x-niu-implementation: implemented
+      tags:
+        - Customer prices and statements
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: write
+        scope: organization
+    get:
+      operationId: listCustomerBalanceConversions
+      summary: List cross-currency customer balance conversions
+      description: Requires platform administration or scoped customer billing read
+        authority. Lists immutable balance conversion receipts for the
+        organization newest first.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organization
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: List of balance conversion receipts
+        "401":
+          description: Authentication required
+        "404":
+          description: Organization missing or outside authorized scope
+      x-niu-implementation: implemented
+      tags:
+        - Customer prices and statements
+      x-niu-authority:
+        audience: customer-management
+        principals:
+          - operator_session
+          - installation_admin
+        required_capability: read
+        scope: organization
   /api/v1/workspaces/{workspace}/media/operations:
     get:
       operationId: listHistoricalWorkspaceProviderAssetOperations
@@ -20165,9 +20387,19 @@ paths:
                         object:
                           type: string
                           const: model
+                        created:
+                          type: integer
+                          format: int64
                         owned_by:
                           type: string
                           const: niu
+                        name:
+                          type: string
+                          description: Human-readable display name.
+                        description:
+                          type:
+                            - string
+                            - "null"
                         callable:
                           type: boolean
                         context_length:
@@ -20176,8 +20408,41 @@ paths:
                             - "null"
                           minimum: 1
                         max_output_tokens:
-                          type: integer
+                          type:
+                            - integer
+                            - "null"
                           minimum: 1
+                          description: Effective maximum output tokens for text/chat routes, or null for
+                            video-only and embedding-only models.
+                        catalog:
+                          type: object
+                          description: Customer-safe catalog metadata (display name, description,
+                            modalities, and advertised parameters).
+                        architecture:
+                          type: object
+                          description: OpenRouter-compatible modality summary (modality, input_modalities,
+                            output_modalities).
+                          required:
+                            - modality
+                            - input_modalities
+                            - output_modalities
+                          properties:
+                            modality:
+                              type: string
+                            input_modalities:
+                              type: array
+                              items:
+                                type: string
+                            output_modalities:
+                              type: array
+                              items:
+                                type: string
+                        pricing:
+                          type:
+                            - object
+                            - "null"
+                          description: OpenRouter-compatible per-token decimal string pricing derived from
+                            customer_pricing, always tagged with currency.
                         customer_pricing:
                           anyOf:
                             - $ref: "#/components/schemas/WorkspaceCustomerModelPrice"
@@ -20186,15 +20451,37 @@ paths:
                           type:
                             - object
                             - "null"
+                        generation_capabilities:
+                          type: object
+                          description: Resolved interactive generation workflows (chat, video, image) for
+                            this model.
                         capabilities:
                           type: object
                           additionalProperties: false
                           required:
+                            - chat_completions
+                            - streaming
                             - tool_calls
                             - streaming_tool_calls
                             - structured_output
                             - image_generation
+                            - embeddings
+                            - messages
+                            - messages_streaming
+                            - messages_tools
+                            - messages_streaming_tools
+                            - responses
+                            - generate_content
+                            - generate_content_streaming
+                            - video
+                            - reasoning
+                            - input_modalities
+                            - output_modalities
                           properties:
+                            chat_completions:
+                              type: boolean
+                            streaming:
+                              type: boolean
                             tool_calls:
                               type: boolean
                             streaming_tool_calls:
@@ -20203,6 +20490,34 @@ paths:
                               type: boolean
                             image_generation:
                               type: boolean
+                            embeddings:
+                              type: boolean
+                            messages:
+                              type: boolean
+                            messages_streaming:
+                              type: boolean
+                            messages_tools:
+                              type: boolean
+                            messages_streaming_tools:
+                              type: boolean
+                            responses:
+                              type: boolean
+                            generate_content:
+                              type: boolean
+                            generate_content_streaming:
+                              type: boolean
+                            video:
+                              type: boolean
+                            reasoning:
+                              type: boolean
+                            input_modalities:
+                              type: array
+                              items:
+                                type: string
+                            output_modalities:
+                              type: array
+                              items:
+                                type: string
         "401":
           description: Missing, revoked, expired or invalid key.
         "403":

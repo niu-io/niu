@@ -67,11 +67,11 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build and package the standalone SDK and MCP clients
+      - name: Build and package the standalone SDK, Agent Connect, and MCP clients
         run: |
-          pnpm --filter @niu-io/sdk --filter @niu-io/mcp install --frozen-lockfile
+          pnpm --filter @niu-io/sdk --filter @niu-io/agent-connect --filter @niu-io/mcp install --frozen-lockfile
           mkdir -p /tmp/niu-release
-          for package in sdks/javascript sdks/mcp; do
+          for package in sdks/javascript sdks/agent-connect sdks/mcp; do
             pnpm --dir "$package" build
             pnpm --dir "$package" pack --pack-destination /tmp/niu-release
           done

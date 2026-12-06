@@ -11,14 +11,47 @@ A coding agent (such as Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, 
 
 Each model call is a normal Niu request and uses the exact model or workspace routing policy (`pool/<slug>`) the agent specifies. The server never guesses or substitutes another model, does not sign in to the dashboard, and never exposes Provider purchase costs or platform margins.
 
-## Install a pinned server
+## Zero-install hosted MCP (Streamable HTTP)
+
+Connect directly to Niu's stateless Streamable HTTP MCP endpoint at `https://niu.io/mcp` with zero local package installation. Authenticate with a standard workspace API key (`Authorization: Bearer niu_...` or `x-niu-api-key`).
+
+**Claude Code:**
+
+```sh
+claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: Bearer $NIU_API_KEY"
+```
+
+**Cursor / Windsurf / standard `mcpServers` JSON:**
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "url": "https://niu.io/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NIU_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+By default, `tools/list` exposes the lean `core` toolset (`connect_guide`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `get_generation`, `list_recent_requests`, `create_chat_completion`, `compare_models`). Append `?toolsets=all` (or pass header `X-Niu-Mcp-Toolsets: all`) to expose Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Discovery calls (`initialize`, `tools/list`, `connect_guide`, `list_catalog_models`) also work without a key.
+
+## Install `@niu-io/mcp`
 
 For any coding agent (including Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, or Zed), start with the [machine-readable installation contract](/docs/install.md), which covers universal `/connect` browser device-auth and native host bundles (where model invocation defaults to enabled across workspace models with explicit narrowing or discovery-only opt-out, and management scopes are selected explicitly).
 
-Verify the release identity (`SHA256SUMS` and `SOURCE_COMMIT`) from [Niu v0.4.7](https://github.com/niu-io/niu/releases/tag/v0.4.7), then install the standalone MCP package with npm:
+Install `@niu-io/mcp` (and optionally `@niu-io/agent-connect` for `niu-login` / `niu-profile`) directly from npm:
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.7/niu-io-mcp-0.4.7.tgz
+npm install --global @niu-io/mcp @niu-io/agent-connect
+```
+
+Or run on demand with `npx -y @niu-io/mcp` / `npx @niu-io/agent-connect login`. For checksum-pinned offline installation, verify `SHA256SUMS` and `SOURCE_COMMIT` from [Niu v0.4.8](https://github.com/niu-io/niu/releases/tag/v0.4.8) and install the release tarball:
+
+```sh
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.8/niu-io-mcp-0.4.8.tgz
 ```
 
 Use `niu-mcp` as the command in your agent's MCP configuration. It can start from your application's workspace. If the editor does not inherit your shell's PATH, replace the command with the absolute executable path returned by `command -v niu-mcp`; JSON configuration does not expand shell variables or `~`. Do not use a path relative to the Niu repository.
@@ -184,14 +217,47 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 
 每次模型调用都是一次标准的 Niu 请求，并严格使用智能体显式指定的模型或工作空间路由策略（`pool/<slug>`）。服务器绝不会猜测或替换为其他模型，不会登录控制台，也绝不会暴露模型供应商采购成本或平台利润率。
 
-## 安装已发布的服务器
+## 零安装托管 MCP（Streamable HTTP）
+
+无需本地安装任何软件包，直接连接 Niu 托管的无状态 Streamable HTTP MCP 端点 `https://niu.io/mcp`，并使用标准工作空间 API 密钥（`Authorization: Bearer niu_...` 或 `x-niu-api-key`）认证。
+
+**Claude Code：**
+
+```sh
+claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: Bearer $NIU_API_KEY"
+```
+
+**Cursor / Windsurf / 标准 `mcpServers` JSON：**
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "url": "https://niu.io/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NIU_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+`tools/list` 默认返回精简的 `core` 核心工具集（`connect_guide`、`inspect_key`、`get_credits`、`list_models`、`list_catalog_models`、`get_generation`、`list_recent_requests`、`create_chat_completion`、`compare_models`）。追加 `?toolsets=all`（或请求头 `X-Niu-Mcp-Toolsets: all`）即可启用完整二层工具集（`native_protocols`、`video`、`pools`、`evaluations`、`events`）。发现类方法（`initialize`、`tools/list`、`connect_guide`、`list_catalog_models`）无需密钥即可调用。
+
+## 安装 `@niu-io/mcp`
 
 对于任意编程智能体（包括 Claude Code、Codex、DeepSeek Harness、Cursor、Windsurf 或 Zed），建议优先遵循[机器可读安装规范](/docs/install.md)，通过通用 `/connect` 浏览器设备授权或原生宿主扩展包完成接入（默认开启工作空间全模型调用权限，审阅时可按需缩小范围或切为只读/仅管理，管理权限范围亦可按需勾选）。
 
-验证来自 [Niu v0.4.7](https://github.com/niu-io/niu/releases/tag/v0.4.7) 的发布版本标识（`SHA256SUMS` 与 `SOURCE_COMMIT`）后，可通过 npm 安装独立 MCP 软件包：
+直接从 npm 安装 `@niu-io/mcp`（以及可选的 `@niu-io/agent-connect` 用于 `niu-login` / `niu-profile`）：
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.7/niu-io-mcp-0.4.7.tgz
+npm install --global @niu-io/mcp @niu-io/agent-connect
+```
+
+也可以通过 `npx -y @niu-io/mcp` 或 `npx @niu-io/agent-connect login` 按需运行。如需基于校验和的离线固定版本安装，请先验证来自 [Niu v0.4.8](https://github.com/niu-io/niu/releases/tag/v0.4.8) 的 `SHA256SUMS` 与 `SOURCE_COMMIT`，再安装 GitHub Release 压缩包：
+
+```sh
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.8/niu-io-mcp-0.4.8.tgz
 ```
 
 在智能体的 MCP 配置中将命令设置为 `niu-mcp`。它可以从你的应用程序工作区直接启动。如果编辑器未继承你终端 Shell 的 `PATH`，请将该命令替换为 `command -v niu-mcp` 返回的可执行文件绝对路径；JSON 配置文件不会展开 Shell 变量或 `~`。请勿使用相对于 Niu 代码仓库的相对路径。

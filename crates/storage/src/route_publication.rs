@@ -223,6 +223,67 @@ impl Store {
                 }
             }
         }
+        // One-time backfill for legacy imported OpenRouter Chat routes whose
+        // `/v1/models` metadata omitted explicit `responses` / `messages` flags
+        // even though OpenRouter natively serves both `/api/v1/responses` and
+        // `/api/v1/messages` across text Chat models (niu-e8z1.39).
+        let has_v3_backfill_trigger_guard: bool = if has_backfills_table.is_some() {
+            sqlx::query_scalar(
+                "SELECT CASE \
+                     WHEN to_regprocedure('niu_invalidate_supplier_model_qualification()') IS NOT NULL \
+                     THEN pg_get_functiondef(to_regprocedure('niu_invalidate_supplier_model_qualification()')) \
+                          LIKE '%openrouter_multi_protocol_v3%' \
+                     ELSE FALSE \
+                 END",
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            false
+        };
+        let v3_backfill_inserted: Option<String> = if has_v3_backfill_trigger_guard {
+            sqlx::query_scalar(
+                "INSERT INTO registry_capability_backfills(name) \
+                 VALUES('openrouter_multi_protocol_capabilities_v3') \
+                 ON CONFLICT (name) DO NOTHING RETURNING name",
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
+        if v3_backfill_inserted.is_some() {
+            sqlx::query(
+                "SELECT set_config('niu.capability_backfill', 'openrouter_multi_protocol_v3', true)",
+            )
+            .execute(&mut *tx)
+            .await?;
+            let candidates: Vec<(String, String, Value)> = sqlx::query_as(
+                "SELECT vm.alias, vm.upstream_model, vm.capabilities \
+                 FROM vendor_models vm \
+                 JOIN vendors v ON v.id = vm.vendor_id \
+                 WHERE v.adapter = 'openrouter' \
+                 FOR UPDATE OF vm",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (alias, upstream, mut caps) in candidates {
+                if upgrade_legacy_openrouter_multi_protocol_capabilities(
+                    &alias, &upstream, &mut caps,
+                ) {
+                    sqlx::query(
+                        "UPDATE vendor_models \
+                         SET capabilities = $2, revision = revision + 1, updated_at = now() \
+                         WHERE alias = $1",
+                    )
+                    .bind(&alias)
+                    .bind(caps)
+                    .execute(&mut *tx)
+                    .await?;
+                    changed = true;
+                }
+            }
+        }
         // Validate before either publication or an idempotent restart succeeds.
         // The pure compiler also validates required static credential references.
         let compiled = compiler.compile(Self::routing_registry_inputs_in_tx(&mut tx).await?)?;
@@ -301,38 +362,52 @@ impl Store {
     pub async fn route_registry_live_eligibility(
         &self,
     ) -> Result<LiveRouteEligibility, StoreError> {
-        let mut snapshot = self.begin_bounded_read_snapshot().await?;
-        let row: (Vec<String>, Vec<uuid::Uuid>) = sqlx::query_as(
-            "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until>statement_timestamp())"
-        ).fetch_one(&mut *snapshot).await?;
-        // Guard rolling upgrades where migration 0464 has not applied yet.
-        let has_model_health: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
-                .fetch_one(&mut *snapshot)
-                .await?;
+        let has_model_health = self.has_vendor_model_health_table().await?;
+        let health_json_expr = if has_model_health {
+            "COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                'vendor_id', vendor_id, \
+                'model_alias', model_alias, \
+                'status', status, \
+                'http_status', http_status, \
+                'unhealthy_until', to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\
+            )) FROM vendor_model_health WHERE unhealthy_until > statement_timestamp()), '[]'::jsonb)"
+        } else {
+            "'[]'::jsonb"
+        };
+        let query = format!(
+            "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), \
+                    ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until > statement_timestamp()), \
+                    {health_json_expr}"
+        );
+        let row: (Vec<String>, Vec<uuid::Uuid>, Value) =
+            sqlx::query_as(&query).fetch_one(&self.pool).await?;
         let mut unhealthy_models = std::collections::BTreeMap::new();
-        if has_model_health.is_some() {
-            let health_rows: Vec<(uuid::Uuid, String, String, Option<i32>, String)> =
-                sqlx::query_as(
-                    "SELECT vendor_id, model_alias, status, http_status, \
-                            to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-                     FROM vendor_model_health \
-                     WHERE unhealthy_until > statement_timestamp()",
-                )
-                .fetch_all(&mut *snapshot)
-                .await?;
-            for (vendor_id, model_alias, status, http_status, unhealthy_until) in health_rows {
-                unhealthy_models.insert(
-                    (vendor_id, model_alias),
-                    crate::ModelHealthExclusion {
-                        status,
-                        http_status,
-                        unhealthy_until,
-                    },
-                );
+        if let Some(entries) = row.2.as_array() {
+            for entry in entries {
+                if let (Some(vendor_id), Some(model_alias), Some(status), Some(unhealthy_until)) = (
+                    entry
+                        .get("vendor_id")
+                        .and_then(Value::as_str)
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                    entry.get("model_alias").and_then(Value::as_str),
+                    entry.get("status").and_then(Value::as_str),
+                    entry.get("unhealthy_until").and_then(Value::as_str),
+                ) {
+                    let http_status = entry
+                        .get("http_status")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok());
+                    unhealthy_models.insert(
+                        (vendor_id, model_alias.to_owned()),
+                        crate::ModelHealthExclusion {
+                            status: status.to_owned(),
+                            http_status,
+                            unhealthy_until: unhealthy_until.to_owned(),
+                        },
+                    );
+                }
             }
         }
-        crate::commit_tx(snapshot).await?;
         Ok(LiveRouteEligibility {
             unavailable: row.0.into_iter().collect(),
             cooling_down: row.1.into_iter().collect(),
@@ -410,6 +485,56 @@ fn upgrade_legacy_openai_chat_capabilities(
         "supports_tool_calls",
         "supports_streaming_tool_calls",
         "supports_structured_output",
+    ] {
+        if object.get(key).and_then(Value::as_bool) != Some(true) {
+            object.insert(key.into(), Value::Bool(true));
+            modified = true;
+        }
+    }
+    modified
+}
+
+/// Upgrade a legacy imported OpenRouter Chat route so `/v1/responses` and
+/// `/v1/messages` (including streaming and tools) are enabled by default
+/// without invalidating commercial provider offers. Operators can still
+/// explicitly disable individual flags afterwards.
+fn upgrade_legacy_openrouter_multi_protocol_capabilities(
+    alias: &str,
+    upstream_model: &str,
+    capabilities: &mut Value,
+) -> bool {
+    let Some(object) = capabilities.as_object_mut() else {
+        return false;
+    };
+    if object
+        .get("supports_embeddings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || object
+            .get("video_schema")
+            .is_some_and(|schema| !schema.is_null())
+        || niu_media::has_non_chat_modality_token(alias)
+        || niu_media::has_non_chat_modality_token(upstream_model)
+    {
+        return false;
+    }
+    let catalog = object.get("catalog");
+    let non_text_output = catalog
+        .and_then(|c| c.get("output_modalities"))
+        .and_then(Value::as_array)
+        .is_some_and(|modes| {
+            !modes.is_empty() && !modes.iter().any(|m| m.as_str() == Some("text"))
+        });
+    if non_text_output {
+        return false;
+    }
+    let mut modified = false;
+    for key in [
+        "supports_responses",
+        "supports_messages",
+        "supports_messages_streaming",
+        "supports_messages_tools",
+        "supports_messages_streaming_tools",
     ] {
         if object.get(key).and_then(Value::as_bool) != Some(true) {
             object.insert(key.into(), Value::Bool(true));

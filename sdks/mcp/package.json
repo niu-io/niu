@@ -1,8 +1,32 @@
 {
   "name": "@niu-io/mcp",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Stdio MCP server that calls a Niu gateway with a workspace API key",
   "license": "MIT",
+  "homepage": "https://niu.io",
+  "bugs": {
+    "url": "https://github.com/niu-io/niu/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niu-io/niu.git",
+    "directory": "sdks/mcp"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "niu",
+    "mcp",
+    "model-context-protocol",
+    "ai",
+    "llm",
+    "gateway",
+    "coding-agent"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

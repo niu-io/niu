@@ -259,6 +259,7 @@ export default function LoginRoute() {
       </Link>
       <nav aria-label={uiT("Public resources")} className="dashboard-login-nav">
         {hasPublicModels && <Button asChild variant="ghost" size="sm"><Link to="/models">{t('Models', '模型')}</Link></Button>}
+        <Button asChild variant="ghost" size="sm"><Link to="/pricing">{t('Pricing', '定价')}</Link></Button>
         <Button asChild variant="ghost" size="sm"><a href="/docs/">{t('Docs', '文档')}</a></Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

@@ -160,6 +160,17 @@ pub struct GatewayTokenUsageCapabilities {
     pub reasoning_output: bool,
 }
 
+pub(crate) type PrepaidTariffRatesRow = (
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    i64,
+    serde_json::Value,
+);
+
 /// Fixed price revision and worst-case token bounds for a priced gateway dispatch.
 pub struct GatewayReservation {
     pub price_revision_id: Uuid,
@@ -1566,18 +1577,8 @@ impl Store {
         .await?;
         let unit =
             Self::reserve_customer_unit_text_in_tx(tx, scope, attempt_id, reservation).await?;
-        if prepaid && !unit {
-            type PrepaidTariffRatesRow = (
-                i64,
-                i64,
-                Option<i64>,
-                Option<i64>,
-                Option<i64>,
-                i64,
-                i64,
-                serde_json::Value,
-            );
-            let rates: Option<PrepaidTariffRatesRow> = sqlx::query_as(
+        let rates = if prepaid && !unit {
+            sqlx::query_as::<_, PrepaidTariffRatesRow>(
                 "SELECT r.prompt_rate, r.completion_rate, r.cached_prompt_rate, \
                  r.cache_write_prompt_rate, r.reasoning_completion_rate, \
                  r.minimum_charge_nanos, r.request_fee_nanos, r.context_tiers \
@@ -1590,7 +1591,68 @@ impl Store {
             .bind(scope.organization_id)
             .bind(scope.project_id)
             .fetch_optional(&mut **tx)
-            .await?;
+            .await?
+        } else {
+            None
+        };
+        Self::finish_reserve_and_dispatch_gateway_in_tx(
+            tx,
+            principal,
+            attempt_id,
+            reservation,
+            prepaid,
+            unit,
+            rates,
+            false,
+        )
+        .await
+    }
+
+    /// Streamlined variant for `admit_priced_gateway_with_retry`, which already
+    /// holds `organizations FOR SHARE`, the workspace guardrail advisory xact lock,
+    /// `attempts.api_key_id`, `billing_mode`, `prepaid`, and `PrepaidTariffRatesRow`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn reserve_and_dispatch_gateway_prelocked_in_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        principal: &Principal,
+        attempt_id: Uuid,
+        reservation: &GatewayReservation,
+        billing_mode: &str,
+        prepaid: bool,
+        prepaid_rates: Option<PrepaidTariffRatesRow>,
+    ) -> Result<bool, StoreError> {
+        let scope = principal.scope();
+        let unit = if billing_mode == "credits" {
+            Self::reserve_customer_unit_text_in_tx(tx, scope, attempt_id, reservation).await?
+        } else {
+            false
+        };
+        Self::finish_reserve_and_dispatch_gateway_in_tx(
+            tx,
+            principal,
+            attempt_id,
+            reservation,
+            prepaid,
+            unit,
+            prepaid_rates,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_reserve_and_dispatch_gateway_in_tx(
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        principal: &Principal,
+        attempt_id: Uuid,
+        reservation: &GatewayReservation,
+        prepaid: bool,
+        unit: bool,
+        rates: Option<PrepaidTariffRatesRow>,
+        org_prelocked: bool,
+    ) -> Result<bool, StoreError> {
+        let scope = principal.scope();
+        if prepaid && !unit {
             let (
                 base_prompt,
                 base_completion,
@@ -1664,8 +1726,15 @@ impl Store {
                 maximum = 1;
             }
             if maximum > 0 {
-                crate::billing::reserve_customer_balance_in_tx(tx, scope, attempt_id, maximum)
+                if org_prelocked {
+                    crate::billing::reserve_customer_balance_prelocked_org_in_tx(
+                        tx, scope, attempt_id, maximum,
+                    )
                     .await?;
+                } else {
+                    crate::billing::reserve_customer_balance_in_tx(tx, scope, attempt_id, maximum)
+                        .await?;
+                }
             }
         }
         let outcome: i64 = sqlx::query_scalar(

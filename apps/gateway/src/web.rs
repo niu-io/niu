@@ -6,6 +6,7 @@ mod image_sources;
 mod inference;
 mod invitations;
 mod management;
+mod mcp;
 mod media_authorization;
 mod operator_roles;
 mod provider_assets;

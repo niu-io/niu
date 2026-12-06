@@ -1945,6 +1945,26 @@ getIssuedCustomerBalanceGrant(organizationId: string, currency: string, grantId:
 }>;
 ```
 
+### convertCustomerBalance
+
+```typescript
+/** Platform-only cross-currency balance conversion. Debits genuinely spendable posted funds and credits target currency atomically. */
+convertCustomerBalance(organizationId: string, input: CustomerBalanceConversionInput, options?: RequestOptions): Promise<{
+    data: CustomerBalanceConversionReceipt;
+}>;
+```
+
+### listCustomerBalanceConversions
+
+```typescript
+/** List audited cross-currency balance conversions for an organization, newest first. */
+listCustomerBalanceConversions(organizationId: string, page?: {
+    limit?: number;
+}, options?: RequestOptions): Promise<{
+    data: CustomerBalanceConversionReceipt[];
+}>;
+```
+
 ### listIssuedCustomerBalanceGrants
 
 ```typescript

@@ -954,17 +954,19 @@ pub(super) async fn execute_chat_attempt(
         deadline,
         retry,
         resolved,
+        prefetched_guardrails,
         ..
     } = request;
     let model = &resolved.model;
 
-    let inspected_snapshot = inspect_request_input(
+    let inspected_snapshot = inspect_request_input_with_prefetched(
         state,
         principal,
         public_model,
         model,
         crate::guardrails::input::Protocol::Chat,
         &mut body,
+        prefetched_guardrails,
     )
     .await?;
     let messages = body
