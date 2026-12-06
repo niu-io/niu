@@ -352,6 +352,7 @@ SELECT jsonb_build_object(
                 .execute(&mut *tx).await?;
         }
         crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_org_funding(organization);
         Ok(next)
     }
 

@@ -578,11 +578,16 @@ pub(crate) async fn gate(
         && !credential_maintenance(&path, request.method())
         && !saved_history(&path, request.method())
     {
-        let base_readiness = inspect(&state).await;
-        if matches!(base_readiness, Ok(Readiness { ready: true, .. })) {
+        if state.operating_mode == crate::state::OperatingMode::Internal {
             return next.run(request).await;
         }
-        let scope = if path.starts_with("/v1") {
+        // Hot-path optimization for `/v1/*` inference: funded commercial
+        // organizations qualify immediately via cached auth + cached funding
+        // arrangement without paying a per-request `payment_readiness_facts`
+        // round-trip on every call. Unfunded or unauthenticated requests fall
+        // through to the authoritative live `inspect(&state)` gate below.
+        let mut cached_v1_auth = None;
+        if path.starts_with("/v1") {
             let auth = if path == "/v1/messages" || path == "/v1/messages/count_tokens" {
                 state
                     .authorize_invocation_headers(request.headers(), "messages")
@@ -594,7 +599,22 @@ pub(crate) async fn gate(
             } else {
                 state.authorize_api_headers(request.headers()).await
             };
-            auth.map(|principal| Some(principal.scope().organization_id))
+            if let Ok(ref principal) = auth
+                && matches!(
+                    organization_has_funding(&state, Some(principal.scope().organization_id)).await,
+                    Ok(true)
+                )
+            {
+                return next.run(request).await;
+            }
+            cached_v1_auth = Some(auth.map(|principal| Some(principal.scope().organization_id)));
+        }
+        let base_readiness = inspect(&state).await;
+        if matches!(base_readiness, Ok(Readiness { ready: true, .. })) {
+            return next.run(request).await;
+        }
+        let scope = if let Some(auth) = cached_v1_auth {
+            auth
         } else {
             match state
                 .authorize_admin_headers(request.headers(), niu_storage::AdminPermission::Read)
@@ -646,10 +666,17 @@ pub(crate) async fn gate(
             Ok(value) => value,
             Err(error) => return error.into_response(),
         };
-        let reason = match inspect_organization(&state, organization).await {
-            Ok(Readiness { ready: true, .. }) => return next.run(request).await,
-            Ok(readiness) => readiness.reason.unwrap_or("readiness_unavailable"),
-            Err(_) => "readiness_unavailable",
+        let reason = if path.starts_with("/v1") {
+            match base_readiness {
+                Ok(readiness) => readiness.reason.unwrap_or("readiness_unavailable"),
+                Err(_) => "readiness_unavailable",
+            }
+        } else {
+            match inspect_organization(&state, organization).await {
+                Ok(Readiness { ready: true, .. }) => return next.run(request).await,
+                Ok(readiness) => readiness.reason.unwrap_or("readiness_unavailable"),
+                Err(_) => "readiness_unavailable",
+            }
         };
         let message = match reason {
             "currency_required" => {
