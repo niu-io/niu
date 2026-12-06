@@ -123,6 +123,7 @@ export default function AppLayout() {
     usesSelectedWorkspace,
     loginArea,
     publicModelsArea,
+    publicPricingArea,
     inviteArea,
   } = routeMeta;
 
@@ -510,10 +511,10 @@ export default function AppLayout() {
     publicModelsArea && !new URLSearchParams(location.search).get('workspace')?.trim();
 
   useEffect(() => {
-    if (!loginArea && !publicModelsAllowed && !token && sessionChecked) {
+    if (!loginArea && !publicModelsAllowed && !publicPricingArea && !token && sessionChecked) {
       navigate('/login', { state: { from: location.pathname + location.search + location.hash }, replace: true });
     }
-  }, [loginArea, publicModelsAllowed, token, sessionChecked, navigate, location.pathname, location.search, location.hash]);
+  }, [loginArea, publicModelsAllowed, publicPricingArea, token, sessionChecked, navigate, location.pathname, location.search, location.hash]);
 
   const previousPathnameRef = useRef(location.pathname);
   useEffect(() => {
@@ -556,6 +557,15 @@ export default function AppLayout() {
     />
   );
 
+  if (publicPricingArea) {
+    return (
+      <>
+        {gatewayOutage}
+        {signOutFailure}
+        <Outlet context={context} />
+      </>
+    );
+  }
   if (publicModelsAllowed && !token) {
     if (!sessionChecked) {
       return (

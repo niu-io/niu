@@ -80,6 +80,7 @@ export const routeImporters = {
   routePools: memoImport('routePools', () => import('@/features/route-pools/page')),
   models: memoImport('models', () => import('@/features/models/page')),
   publicModels: memoImport('publicModels', () => import('@/features/models/public-page')),
+  publicPricing: memoImport('publicPricing', () => import('@/features/pricing/public-page')),
   accountSettings: memoImport('accountSettings', () => import('@/features/account/settings-page')),
   globalActivity: memoImport('globalActivity', () => import('@/features/activity/global-page')),
   generationsLayout: memoImport('generationsLayout', () => import('@/features/generations/layout')),

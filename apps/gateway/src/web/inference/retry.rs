@@ -298,6 +298,9 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                         | niu_storage::RequestFailureKind::UpstreamRegionUnavailable
                         | niu_storage::RequestFailureKind::UpstreamAccountRestricted
                 )
+                || (failure.kind == niu_storage::RequestFailureKind::UpstreamTimeout
+                    && failure.transport_phase
+                        == Some(niu_storage::RequestTransportPhase::Connection))
         });
         if rejected
             && qualified

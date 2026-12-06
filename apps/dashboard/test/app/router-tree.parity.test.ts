@@ -123,6 +123,7 @@ describe('router-tree parity', () => {
     ['/generations/session-1/runs/run-1', 'generations-session-run'],
     ['/generations/session-1', 'generations-index'],
     ['/models/gpt-5', 'public-models'],
+    ['/pricing', 'public-pricing'],
     ['/workspaces/alpha/models/gpt-5', 'workspace-models'],
     ['/settings/appearance', 'account-settings'],
     ['/workspaces/alpha/unknown/deep', 'workspace-not-found'],
