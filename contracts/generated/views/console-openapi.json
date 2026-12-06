@@ -164,6 +164,26 @@
         ],
         "x-niu-implementation": "implemented",
         "responses": {
+          "200": {
+            "description": "OAuth-linked authorization decision persisted; returns the verified client redirect URI",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "redirect_to"
+                  ],
+                  "properties": {
+                    "redirect_to": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "204": {
             "description": "Decision persisted"
           },

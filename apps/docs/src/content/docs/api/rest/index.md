@@ -493,6 +493,9 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 
 ## Service endpoints
 
+- [`GET /.well-known/oauth-authorization-server` — RFC 8414 OAuth 2.0 Authorization Server Metadata for hosted MCP](/docs/api/rest/getoauthauthorizationservermetadata/)
+- [`GET /.well-known/oauth-protected-resource` — RFC 9728 OAuth 2.0 Protected Resource Metadata for hosted MCP](/docs/api/rest/getoauthprotectedresourcemetadata/)
+- [`GET /.well-known/oauth-protected-resource/mcp` — RFC 9728 path-scoped OAuth Protected Resource Metadata for /mcp](/docs/api/rest/getmcpoauthprotectedresourcemetadata/)
 - [`DELETE /api/v1/invitations/{invitation}` — Cancel a pending member invitation](/docs/api/rest/cancelmemberinvitation/)
 - [`POST /api/v1/invitations/preview` — Preview a signed-in recipient's invitation](/docs/api/rest/previewmemberinvitation/)
 - [`GET /api/v1/payments/readiness` — Read deployment service and payment readiness](/docs/api/rest/getpaymentreadiness/)
@@ -505,6 +508,9 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /healthz` — Check process health](/docs/api/rest/gethealth/)
 - [`DELETE /mcp` — Stateless Streamable HTTP MCP session termination](/docs/api/rest/mcpclosesession/)
 - [`POST /mcp` — Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint](/docs/api/rest/mcpstreamablehttp/)
+- [`GET /oauth/authorize` — OAuth 2.1 authorization endpoint bridged to Niu /connect review](/docs/api/rest/authorizemcpoauthclient/)
+- [`POST /oauth/register` — RFC 7591 Dynamic Client Registration for public PKCE MCP clients](/docs/api/rest/registermcpoauthclient/)
+- [`POST /oauth/token` — OAuth 2.1 PKCE authorization code exchange for hosted MCP](/docs/api/rest/exchangemcpoauthtoken/)
 - [`GET /openapi.json` — Download the public OpenAPI 3.1 JSON specification](/docs/api/rest/getopenapijson/)
 - [`GET /openapi.yaml` — Download the public OpenAPI 3.1 YAML specification](/docs/api/rest/getopenapiyaml/)
 - [`GET /payments/epay/notify` — Receive a signed classic EPay query notification](/docs/api/rest/receiveepayquerynotification/)

@@ -57,7 +57,7 @@
     },
     {
       "name": "Hosted MCP",
-      "description": "Zero-install stateless Streamable HTTP Model Context Protocol (MCP) endpoint for coding agents."
+      "description": "Zero-install stateless Streamable HTTP Model Context Protocol (MCP) endpoint and OAuth 2.1 + PKCE discovery for coding agents."
     },
     {
       "name": "Authentication",
@@ -280,6 +280,594 @@
           ],
           "required_capability": "public",
           "scope": "workspace"
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "operationId": "getOAuthProtectedResourceMetadata",
+        "summary": "RFC 9728 OAuth 2.0 Protected Resource Metadata for hosted MCP",
+        "description": "Publishes RFC 9728 protected-resource discovery metadata for the hosted Niu Streamable HTTP MCP server (/mcp), enabling 1-click OAuth 2.1 + PKCE login from MCP clients such as Claude Desktop, Cursor, and VS Code while keeping direct Bearer API key authentication supported.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protected resource metadata document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "resource",
+                    "authorization_servers",
+                    "bearer_methods_supported",
+                    "scopes_supported"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_servers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "uri"
+                      }
+                    },
+                    "bearer_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "resource_documentation": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Hosted MCP"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp": {
+      "get": {
+        "operationId": "getMcpOAuthProtectedResourceMetadata",
+        "summary": "RFC 9728 path-scoped OAuth Protected Resource Metadata for /mcp",
+        "description": "Path-scoped RFC 9728 protected-resource metadata endpoint corresponding directly to the hosted /mcp resource.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Protected resource metadata document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "resource",
+                    "authorization_servers",
+                    "bearer_methods_supported",
+                    "scopes_supported"
+                  ],
+                  "properties": {
+                    "resource": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_servers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "format": "uri"
+                      }
+                    },
+                    "bearer_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "resource_documentation": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Hosted MCP"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "operationId": "getOAuthAuthorizationServerMetadata",
+        "summary": "RFC 8414 OAuth 2.0 Authorization Server Metadata for hosted MCP",
+        "description": "Publishes RFC 8414 OAuth 2.1 authorization server metadata for MCP clients, advertising /oauth/authorize, /oauth/token, /oauth/register, and mandatory S256 PKCE.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Authorization server metadata document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "issuer",
+                    "authorization_endpoint",
+                    "token_endpoint",
+                    "registration_endpoint",
+                    "response_types_supported",
+                    "grant_types_supported",
+                    "code_challenge_methods_supported"
+                  ],
+                  "properties": {
+                    "issuer": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "authorization_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "token_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "registration_endpoint": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "response_types_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "response_modes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "grant_types_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "token_endpoint_auth_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "code_challenge_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "service_documentation": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Hosted MCP"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/oauth/register": {
+      "post": {
+        "operationId": "registerMcpOAuthClient",
+        "summary": "RFC 7591 Dynamic Client Registration for public PKCE MCP clients",
+        "description": "Registers a public OAuth 2.1 PKCE client for connecting to Niu's hosted MCP endpoint. Accepts HTTPS, RFC 8252 loopback HTTP (localhost / 127.0.0.1 / [::1]), and native IDE URI schemes. Rate-limited per trusted source IP. No grants or credentials are issued by registration.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "redirect_uris"
+                ],
+                "properties": {
+                  "client_name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "redirect_uris": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "grant_types": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "response_types": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "token_endpoint_auth_method": {
+                    "type": "string",
+                    "enum": [
+                      "none"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Client registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "client_id",
+                    "client_name",
+                    "redirect_uris",
+                    "grant_types",
+                    "response_types",
+                    "token_endpoint_auth_method",
+                    "client_id_issued_at"
+                  ],
+                  "properties": {
+                    "client_id": {
+                      "type": "string"
+                    },
+                    "client_name": {
+                      "type": "string"
+                    },
+                    "redirect_uris": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "grant_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "response_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "token_endpoint_auth_method": {
+                      "type": "string"
+                    },
+                    "client_id_issued_at": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid client metadata or disallowed redirect URI"
+          },
+          "429": {
+            "description": "Registration rate limit reached"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Hosted MCP"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "operationId": "authorizeMcpOAuthClient",
+        "summary": "OAuth 2.1 authorization endpoint bridged to Niu /connect review",
+        "description": "Validates the registered public MCP client, exact redirect_uri, and S256 PKCE code_challenge, creates a scoped 10-minute /connect authorization request, and redirects the browser to /connect?code=<USER_CODE> for explicit human workspace/model approval.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirects browser to /connect?code=<USER_CODE> for human consent or returns an OAuth error redirect to the verified redirect_uri."
+          },
+          "400": {
+            "description": "Unknown client_id or unregistered redirect_uri (never redirected)."
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Hosted MCP"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "operationId": "exchangeMcpOAuthToken",
+        "summary": "OAuth 2.1 PKCE authorization code exchange for hosted MCP",
+        "description": "Exchanges a single-use authorization code approved on /connect and its matching PKCE S256 code_verifier for a scoped workspace Niu Bearer credential. Accepts both application/x-www-form-urlencoded and application/json request bodies.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri",
+                  "client_id",
+                  "code_verifier"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "enum": [
+                      "authorization_code"
+                    ]
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri",
+                  "client_id",
+                  "code_verifier"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "enum": [
+                      "authorization_code"
+                    ]
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped workspace Bearer access token issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "access_token",
+                    "token_type",
+                    "scope"
+                  ],
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    },
+                    "token_type": {
+                      "type": "string",
+                      "const": "Bearer"
+                    },
+                    "expires_in": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid grant, PKCE mismatch, expired/replayed code, or unsupported grant_type"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Hosted MCP"
+        ],
+        "x-niu-authority": {
+          "audience": "public",
+          "principals": [
+            "anonymous"
+          ],
+          "required_capability": "public",
+          "scope": "installation"
         }
       }
     },

@@ -54,6 +54,8 @@ const ALL_TOOLSETS: &[&str] = &[
 pub(in crate::web) struct McpQuery {
     #[serde(default)]
     pub toolsets: Option<String>,
+    #[serde(default)]
+    pub auth: Option<String>,
 }
 
 /// ```openapi
@@ -142,6 +144,22 @@ pub(in crate::web) async fn handle_post(
         .and_then(|v| v.to_str().ok())
         .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
         .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+
+    let require_auth = query
+        .auth
+        .as_deref()
+        .is_some_and(|mode| matches!(mode.trim(), "oauth" | "required"));
+    if require_auth && !has_caller_auth(&headers) {
+        return mcp_unauthorized_response(&headers, negotiated_header, None);
+    }
+    if has_caller_auth(&headers)
+        && state
+            .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+            .await
+            .is_err()
+    {
+        return mcp_unauthorized_response(&headers, negotiated_header, Some("invalid_token"));
+    }
 
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -253,6 +271,36 @@ pub(in crate::web) async fn handle_get() -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn mcp_unauthorized_response(
+    headers: &HeaderMap,
+    protocol_version: &str,
+    error: Option<&str>,
+) -> Response {
+    let origin = public_origin(headers);
+    let metadata_url = format!("{origin}/.well-known/oauth-protected-resource");
+    let challenge = match error {
+        Some(err) => format!(
+            "Bearer realm=\"niu-mcp\", resource_metadata=\"{metadata_url}\", error=\"{err}\""
+        ),
+        None => format!("Bearer realm=\"niu-mcp\", resource_metadata=\"{metadata_url}\""),
+    };
+    let mut response = mcp_json_response(
+        StatusCode::UNAUTHORIZED,
+        protocol_version,
+        json!({
+            "error": {
+                "message": "Authentication required for Niu hosted MCP. Authenticate via OAuth 2.1 discovery (/.well-known/oauth-protected-resource) or pass Authorization: Bearer niu_...",
+                "type": "authentication_error",
+                "code": 401
+            }
+        }),
+    );
+    if let Ok(val) = HeaderValue::from_str(&challenge) {
+        response.headers_mut().insert(header::WWW_AUTHENTICATE, val);
+    }
     response
 }
 
@@ -430,7 +478,7 @@ fn handle_initialize(params: &Value) -> Value {
     })
 }
 
-fn public_origin(headers: &HeaderMap) -> String {
+pub(in crate::web) fn public_origin(headers: &HeaderMap) -> String {
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -799,7 +847,10 @@ async fn execute_tool(
             tool_ok(json!({
                 "authenticated_header_present": authenticated,
                 "hosted_mcp_url": format!("{origin}/mcp"),
+                "hosted_mcp_oauth_url": format!("{origin}/mcp?auth=oauth"),
                 "hosted_mcp_all_toolsets_url": format!("{origin}/mcp?toolsets=all"),
+                "oauth_protected_resource_metadata": format!("{origin}/.well-known/oauth-protected-resource"),
+                "oauth_authorization_server_metadata": format!("{origin}/.well-known/oauth-authorization-server"),
                 "transport": "streamable_http",
                 "claude_code_command": format!(
                     "claude mcp add --transport http niu {origin}/mcp --header \"Authorization: Bearer $NIU_API_KEY\""
@@ -1944,6 +1995,7 @@ mod tests {
         let all = resolve_toolsets(
             &McpQuery {
                 toolsets: Some("all".into()),
+                auth: None,
             },
             &headers,
         );

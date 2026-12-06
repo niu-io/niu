@@ -13,7 +13,7 @@ const groups = [
     ['Embeddings', 'Embedding requests and supported response encodings.', '^/v1/embeddings$'],
     ['Image generation', 'OpenAI-compatible image generation via /v1/images/generations and OpenRouter chat image output.', '^/v1/images/generations$'],
     ['Video generation', 'Discover video models, estimate a request, submit a job, and retrieve its status and results.', '/video/(?:models|estimate|jobs)'],
-    ['Hosted MCP', 'Zero-install stateless Streamable HTTP Model Context Protocol (MCP) endpoint for coding agents.', '^/mcp$'],
+    ['Hosted MCP', 'Zero-install stateless Streamable HTTP Model Context Protocol (MCP) endpoint and OAuth 2.1 + PKCE discovery for coding agents.', '^(?:/mcp$|/\\.well-known/oauth-|/oauth/)'],
   ]],
   ['Providers and routing', [
     ['Connection incidents', 'Qualified upstream access failures and verified operational recovery.', '^/api/v1/admin/incidents(?:/|$)'],

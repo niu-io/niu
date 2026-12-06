@@ -127,6 +127,7 @@ export default function ConnectAgent() {
 
   const [manualCode, setManualCode] = useState('');
   const [grant, setGrant] = useState<Grant | null>(null);
+  const [oauthRedirectTo, setOauthRedirectTo] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState('');
   const [consent, setConsent] = useState(false);
   const [invocationAllowed, setInvocationAllowed] = useState(true);
@@ -448,6 +449,17 @@ export default function ConnectAgent() {
           ),
         );
       }
+      let redirectTo: string | null = null;
+      if (response.status === 200) {
+        try {
+          const payload = (await response.json()) as { redirect_to?: unknown };
+          if (typeof payload?.redirect_to === 'string' && payload.redirect_to.trim()) {
+            redirectTo = payload.redirect_to.trim();
+          }
+        } catch {
+          // Non-JSON 200 response falls back to standard confirmation state.
+        }
+      }
       if (approve && workspace) {
         setApprovedSummary({
           clientName: grant.client_name,
@@ -461,6 +473,10 @@ export default function ConnectAgent() {
         });
       }
       setGrant({ ...grant, state: approve ? 'approved' : 'denied' });
+      if (redirectTo) {
+        setOauthRedirectTo(redirectTo);
+        window.location.assign(redirectTo);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('Could not save your decision.', '无法保存决定。'));
     } finally {
@@ -907,6 +923,22 @@ export default function ConnectAgent() {
                       </div>
                     )}
                   </dl>
+                )}
+
+                {oauthRedirectTo && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 px-6 py-4 text-sm">
+                    <span className="text-muted-foreground">
+                      {t(
+                        `Redirecting back to ${grant.client_name}…`,
+                        `正在返回 ${grant.client_name}…`,
+                      )}
+                    </span>
+                    <Button asChild size="sm">
+                      <a href={oauthRedirectTo}>
+                        {t(`Return to ${grant.client_name}`, `返回 ${grant.client_name}`)}
+                      </a>
+                    </Button>
+                  </div>
                 )}
 
                 {grant.state === 'approved' && workspace && (

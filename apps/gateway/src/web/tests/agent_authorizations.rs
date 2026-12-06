@@ -1189,3 +1189,376 @@ async fn agent_authorization_supports_long_and_non_expiring_lifetimes_with_all_m
     assert_eq!(data_never["data"]["invocation_allowed"], json!(true));
     assert_eq!(data_never["data"]["allowed_models"], json!(["*"]));
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn mcp_oauth_discovery_dcr_pkce_approve_deny_and_mcp_challenge(pool: PgPool) {
+    let mut state = test_state(None, pool);
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    let org = state
+        .store
+        .create_organization("MCP OAuth Org")
+        .await
+        .unwrap();
+    let scope = state
+        .store
+        .create_project(org, "MCP OAuth WS")
+        .await
+        .unwrap();
+    let owner = state
+        .store
+        .create_operator(
+            OperatorScope {
+                organization_id: org,
+                project_id: None,
+            },
+            "MCP Owner",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // 1. RFC 9728 Protected Resource Metadata (root + /mcp suffix) and RFC 8414 Authorization Server Metadata
+    for (path, expected_key) in [
+        (
+            "/.well-known/oauth-protected-resource",
+            "authorization_servers",
+        ),
+        (
+            "/.well-known/oauth-protected-resource/mcp",
+            "authorization_servers",
+        ),
+        (
+            "/.well-known/oauth-authorization-server",
+            "registration_endpoint",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("host", "niu.io")
+                    .header("origin", "https://claude.ai")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*"),
+            "CORS must be enabled on {path}"
+        );
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
+        assert!(body.get(expected_key).is_some(), "{path}: {body}");
+    }
+
+    // 2. /mcp?auth=oauth without auth & /mcp with invalid Bearer token both emit 401 + RFC 9728 WWW-Authenticate
+    for (uri, auth_header, expected_err) in [
+        ("/mcp?auth=oauth", None, None),
+        (
+            "/mcp",
+            Some("Bearer niu_invalid_token_value"),
+            Some("invalid_token"),
+        ),
+    ] {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("host", "niu.io")
+            .header("content-type", "application/json");
+        if let Some(auth) = auth_header {
+            builder = builder.header("authorization", auth);
+        }
+        let resp = app
+            .clone()
+            .oneshot(
+                builder
+                    .body(Body::from(
+                        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        let www_auth = resp
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .expect("WWW-Authenticate header required");
+        assert!(
+            www_auth.contains(
+                "resource_metadata=\"https://niu.io/.well-known/oauth-protected-resource\""
+            ),
+            "{www_auth}"
+        );
+        if let Some(err) = expected_err {
+            assert!(www_auth.contains(err), "{www_auth}");
+        }
+    }
+
+    // 3. RFC 7591 Dynamic Client Registration rejects unsafe redirect URIs and registers valid loopback/IDE URIs
+    let bad_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "client_name": "Bad Client",
+                        "redirect_uris": ["javascript:alert(1)"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_reg.status(), StatusCode::BAD_REQUEST);
+
+    let redirect_uri = "http://127.0.0.1:43210/oauth/callback";
+    let reg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "client_name": "Cursor MCP",
+                        "redirect_uris": [redirect_uri, "cursor://anysphere.cursor-mcp/callback"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_resp.status(), StatusCode::CREATED);
+    let reg_json: Value =
+        serde_json::from_slice(&to_bytes(reg_resp.into_body(), 16384).await.unwrap()).unwrap();
+    let client_id = reg_json["client_id"].as_str().unwrap().to_owned();
+    assert_eq!(reg_json["token_endpoint_auth_method"], "none");
+
+    // 4. GET /oauth/authorize rejects unregistered redirect_uri with 400 (never redirects!)
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge = niu_storage::compute_pkce_s256_challenge(verifier);
+    let bad_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=https://evil.example/cb&code_challenge={challenge}&code_challenge_method=S256"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_auth.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Valid GET /oauth/authorize redirects 302 to /connect?code=<USER_CODE>
+    let auth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Foauth%2Fcallback&code_challenge={challenge}&code_challenge_method=S256&state=xyz123&scope=mcp%3Atools+models%3Ainvoke+pools%3Aread&resource=https%3A%2F%2Fniu.io%2Fmcp"
+                ))
+                .header("host", "niu.io")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::FOUND);
+    let location = auth_resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let user_code = location
+        .strip_prefix("/connect?code=")
+        .expect("redirect to /connect?code=")
+        .to_owned();
+    assert_eq!(user_code.len(), 12);
+
+    // 6. Operator approves via POST /api/v1/auth/agents/{code} -> 200 OK with { redirect_to }
+    let (status, _, decision_body) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{user_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({
+            "approve": true,
+            "organization_id": scope.organization_id,
+            "workspace_id": scope.project_id,
+            "allowed_models": ["*"],
+            "ttl_seconds": 3600,
+            "invocation_allowed": true,
+            "invocation_protocols": ["chat", "responses", "messages"],
+            "capabilities": ["pools:read"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{decision_body}");
+    let redirect_to = decision_body["redirect_to"]
+        .as_str()
+        .expect("redirect_to returned on OAuth approval");
+    let parsed_cb = url::Url::parse(redirect_to).unwrap();
+    assert_eq!(parsed_cb.host_str(), Some("127.0.0.1"));
+    assert_eq!(parsed_cb.port(), Some(43210));
+    let cb_params: std::collections::HashMap<String, String> = parsed_cb
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(cb_params.get("state").map(String::as_str), Some("xyz123"));
+    let auth_code = cb_params
+        .get("code")
+        .expect("OAuth code in callback")
+        .clone();
+
+    // 7. POST /oauth/token rejects wrong PKCE code_verifier
+    let wrong_pkce = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={auth_code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Foauth%2Fcallback&client_id={client_id}&code_verifier=wrong_verifier_value_that_is_over_43_characters_long_0000"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_pkce.status(), StatusCode::BAD_REQUEST);
+
+    // 8. POST /oauth/token with exact PKCE verifier succeeds and issues scoped Bearer token
+    let token_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={auth_code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Foauth%2Fcallback&client_id={client_id}&code_verifier={verifier}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(token_resp.status(), StatusCode::OK);
+    let token_json: Value =
+        serde_json::from_slice(&to_bytes(token_resp.into_body(), 16384).await.unwrap()).unwrap();
+    let access_token = token_json["access_token"].as_str().unwrap();
+    assert_eq!(token_json["token_type"], "Bearer");
+    assert_eq!(token_json["expires_in"], 3600);
+    assert!(token_json["scope"].as_str().unwrap().contains("pools:read"));
+
+    // 9. Single-use enforcement: replaying the same code fails 400 invalid_grant
+    let replay_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={auth_code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Foauth%2Fcallback&client_id={client_id}&code_verifier={verifier}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 10. Use the OAuth-issued Bearer token directly against POST /mcp (`inspect_key`)
+    let mcp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {access_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "inspect_key", "arguments": {}}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_resp.status(), StatusCode::OK);
+    let mcp_json: Value =
+        serde_json::from_slice(&to_bytes(mcp_resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(mcp_json["result"].get("isError").is_none(), "{mcp_json}");
+    assert_eq!(
+        mcp_json["result"]["structuredContent"]["data"]["invocation_allowed"],
+        true
+    );
+
+    // 11. Deny path returns 200 OK { redirect_to: "...?error=access_denied&state=deny99" }
+    let deny_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Foauth%2Fcallback&code_challenge={challenge}&code_challenge_method=S256&state=deny99"
+                ))
+                .header("host", "niu.io")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let deny_code = deny_auth
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("/connect?code=")
+        .unwrap()
+        .to_owned();
+    let (status, _, deny_body) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{deny_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({"approve": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deny_body}");
+    let deny_redirect = deny_body["redirect_to"].as_str().unwrap();
+    assert!(
+        deny_redirect.contains("error=access_denied"),
+        "{deny_redirect}"
+    );
+    assert!(deny_redirect.contains("state=deny99"), "{deny_redirect}");
+}

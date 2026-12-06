@@ -1117,6 +1117,7 @@ fn api_cors_layer() -> CorsLayer {
         ])
         .expose_headers([
             axum::http::header::RETRY_AFTER,
+            axum::http::header::WWW_AUTHENTICATE,
             HeaderName::from_static("mcp-protocol-version"),
             HeaderName::from_static("mcp-session-id"),
             HeaderName::from_static("x-niu-request-id"),
@@ -1855,6 +1856,27 @@ pub(crate) fn router(state: AppState) -> Router {
                 .delete(super::mcp::handle_delete)
                 .get(super::mcp::handle_get)
                 .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(super::mcp_oauth::protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(super::mcp_oauth::protected_resource_metadata_mcp),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(super::mcp_oauth::authorization_server_metadata),
+        )
+        .route(
+            "/oauth/register",
+            post(super::mcp_oauth::register_client).layer(DefaultBodyLimit::max(16384)),
+        )
+        .route("/oauth/authorize", get(super::mcp_oauth::authorize))
+        .route(
+            "/oauth/token",
+            post(super::mcp_oauth::token).layer(DefaultBodyLimit::max(16384)),
         )
         .route("/v1", any(api_not_found))
         .route("/v1/{*path}", any(api_not_found))

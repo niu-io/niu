@@ -8,6 +8,7 @@ use axum::{
     Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use niu_storage::{AdminPermission, TenantScope};
 use serde::Deserialize;
@@ -345,6 +346,24 @@ pub async fn view(
 ///     ],
 ///     "x-niu-implementation": "implemented",
 ///     "responses": {
+///       "200": {
+///         "description": "OAuth-linked authorization decision persisted; returns the verified client redirect URI",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "additionalProperties": false,
+///               "required": ["redirect_to"],
+///               "properties": {
+///                 "redirect_to": {
+///                   "type": "string",
+///                   "format": "uri"
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
 ///       "204": {
 ///         "description": "Decision persisted"
 ///       },
@@ -479,7 +498,7 @@ pub async fn decide(
     headers: HeaderMap,
     Path(user_code): Path<String>,
     Json(input): Json<Decision>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     super::passwords::runtime(&state)?.require_origin(&headers)?;
     code(&user_code)?;
     let auth = match (input.organization_id, input.workspace_id) {
@@ -513,7 +532,16 @@ pub async fn decide(
             .deny_agent_authorization(&user_code)
             .await
             .map_err(ApiError::from_store)?;
-        return Ok(StatusCode::NO_CONTENT);
+        if let Some(redirect) = state
+            .store
+            .complete_mcp_oauth_decision(&user_code, false)
+            .await
+            .map_err(ApiError::from_store)?
+        {
+            let url = redirect.build_url().map_err(ApiError::from_store)?;
+            return Ok((StatusCode::OK, Json(json!({ "redirect_to": url }))).into_response());
+        }
+        return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let organization = input
         .organization_id
@@ -586,7 +614,16 @@ pub async fn decide(
         )
         .await
         .map_err(ApiError::from_store)?;
-    Ok(StatusCode::NO_CONTENT)
+    if let Some(redirect) = state
+        .store
+        .complete_mcp_oauth_decision(&user_code, true)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        let url = redirect.build_url().map_err(ApiError::from_store)?;
+        return Ok((StatusCode::OK, Json(json!({ "redirect_to": url }))).into_response());
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// ```openapi
