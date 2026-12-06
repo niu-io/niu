@@ -178,6 +178,28 @@ Location: **header**. **Required.**
 
 ## Responses
 
+### HTTP 200
+
+OAuth-linked authorization decision persisted; returns the verified client redirect URI
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "redirect_to"
+  ],
+  "properties": {
+    "redirect_to": {
+      "type": "string",
+      "format": "uri"
+    }
+  }
+}
+```
+
 ### HTTP 204
 
 Decision persisted

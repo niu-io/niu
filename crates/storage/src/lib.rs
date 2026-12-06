@@ -22,6 +22,11 @@ pub use agent_authorizations::{
     AgentAuthorizationRequest, AgentAuthorizationView, INVOCATION_PROTOCOLS,
     valid_agent_capabilities, valid_agent_client_name, valid_invocation_protocols,
 };
+mod mcp_oauth;
+pub use mcp_oauth::{
+    McpOAuthClient, McpOAuthRedirect, McpOAuthToken, compute_pkce_s256_challenge,
+    valid_mcp_redirect_uri, valid_pkce_code_challenge, valid_pkce_code_verifier,
+};
 mod customer_balance_conversions;
 pub use customer_balance_conversions::{CustomerBalanceConversionInput, ExactExchangeRate};
 mod customer_unit_grants;
