@@ -1079,7 +1079,12 @@ pub(super) async fn begin_retry_attempt(
                 retry.map(|(_, policy)| policy),
             )
             .await
-            .map_err(ApiError::from_inference_store)?;
+            .map_err(|err| {
+                if matches!(err, niu_storage::StoreError::ManagedRouteChanged) {
+                    crate::vendors::publication::invalidate_local_snapshot();
+                }
+                ApiError::from_inference_store(err)
+            })?;
         state
             .store
             .mark_dispatched(principal, attempt)
@@ -1107,7 +1112,12 @@ pub(super) async fn begin_retry_attempt(
                 },
             )
             .await
-            .map_err(ApiError::from_inference_store)?;
+            .map_err(|err| {
+                if matches!(err, niu_storage::StoreError::ManagedRouteChanged) {
+                    crate::vendors::publication::invalidate_local_snapshot();
+                }
+                ApiError::from_inference_store(err)
+            })?;
         state
             .store
             .admit_priced_gateway_with_retry(
@@ -1159,7 +1169,12 @@ pub(super) async fn begin_retry_attempt(
                 retry.map(|(_, policy)| policy),
             )
             .await
-            .map_err(ApiError::from_inference_store)?
+            .map_err(|err| {
+                if matches!(err, niu_storage::StoreError::ManagedRouteChanged) {
+                    crate::vendors::publication::invalidate_local_snapshot();
+                }
+                ApiError::from_inference_store(err)
+            })?
     } else if is_private_codex {
         state
             .gateway_writes

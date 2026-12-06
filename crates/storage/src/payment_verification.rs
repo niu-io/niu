@@ -163,7 +163,10 @@ impl Store {
         organization: Uuid,
         currency: &str,
     ) -> Result<bool, StoreError> {
-        Ok(sqlx::query_scalar(
+        if self.hot_cache.get_org_funding(organization, currency) {
+            return Ok(true);
+        }
+        let funded: bool = sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM customer_balance_accounts a
                 WHERE a.organization_id=$1
@@ -188,7 +191,11 @@ impl Store {
         .bind(organization)
         .bind(currency)
         .fetch_one(&self.pool)
-        .await?)
+        .await?;
+        if funded {
+            self.hot_cache.put_org_funding(organization, currency);
+        }
+        Ok(funded)
     }
 
     /// Batch equivalent of `customer_has_funding_arrangement` for platform administration.

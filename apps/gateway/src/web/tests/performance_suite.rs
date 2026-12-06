@@ -692,16 +692,66 @@ async fn performance_commercial_prepaid_dispatch_latency_slo(pool: sqlx::PgPool)
     assert_eq!(provenance_count, measured as i64);
     assert_eq!(guardrail_count, measured as i64);
 
-    // Debug-build SLO gate: locally idle debug measures ~10ms P50 / ~12ms P95;
+    // Verify hot-path caches invalidate immediately on guardrail activation and key revocation.
+    state
+        .store
+        .activate_workspace_guardrail(
+            scope,
+            0,
+            &json!({
+                "schema_version": 1,
+                "name": "Deny all after perf check",
+                "models": { "mode": "deny_all" },
+                "providers": { "mode": "inherit" }
+            }),
+        )
+        .await
+        .unwrap();
+    let blocked_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        blocked_resp.status(),
+        StatusCode::FORBIDDEN,
+        "workspace guardrail activation must invalidate cached snapshot immediately"
+    );
+
+    state.store.revoke_key(scope, key.id).await.unwrap();
+    let revoked_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        revoked_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "key revocation must invalidate cached authentication immediately"
+    );
+
+    // Debug-build SLO gate: locally idle debug measures ~2-4ms P50 / ~5ms P95;
     // keep generous headroom so shared debug CI runners do not flake while
     // still catching accidental pre-dispatch round-trip regressions.
     assert!(
-        dispatch_p50 < 80.0,
-        "Commercial prepaid dispatch_ms P50 ({dispatch_p50:.2}ms) exceeded 80ms debug SLO"
+        dispatch_p50 < 40.0,
+        "Commercial prepaid dispatch_ms P50 ({dispatch_p50:.2}ms) exceeded 40ms debug SLO"
     );
     assert!(
-        dispatch_p95 < 150.0,
-        "Commercial prepaid dispatch_ms P95 ({dispatch_p95:.2}ms) exceeded 150ms debug SLO"
+        dispatch_p95 < 80.0,
+        "Commercial prepaid dispatch_ms P95 ({dispatch_p95:.2}ms) exceeded 80ms debug SLO"
     );
 
     upstream_task.abort();

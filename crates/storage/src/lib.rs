@@ -139,6 +139,7 @@ mod media_submissions;
 mod personal_admission;
 pub use gateway_retry::{GatewayRetryAdmission, GatewayRetryProtocol};
 mod gateway_admission_denials;
+mod hot_cache;
 mod priced_admission;
 pub use gateway_admission_denials::{GatewayAdmissionDenial, GatewayAdmissionDenialKind};
 mod request_failures;
@@ -389,6 +390,7 @@ pub struct Store {
     branding_cache: BrandingCache,
     platform_currency_cache: std::sync::Arc<std::sync::OnceLock<String>>,
     vendor_model_health_ready: std::sync::Arc<std::sync::OnceLock<()>>,
+    hot_cache: std::sync::Arc<hot_cache::HotPathCaches>,
 }
 
 #[derive(Clone, Copy)]
@@ -842,6 +844,7 @@ impl Store {
             branding_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             platform_currency_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
             vendor_model_health_ready: std::sync::Arc::new(std::sync::OnceLock::new()),
+            hot_cache: std::sync::Arc::new(hot_cache::HotPathCaches::new()),
         }
     }
 
