@@ -9,7 +9,7 @@ import { OrganizationSettings } from '@/features/organization/settings-section';
 import { organizationDisplayName, resolveWorkspacePathSegment, workspaceDisplayName, workspacePathSegment } from '@/shell/workspace-route';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
-import type { DashboardContext } from '@/shell/dashboard-context';
+import { canManagePlatform, type DashboardContext } from '@/shell/dashboard-context';
 import { readTheme, saveTheme, subscribeTheme, type Theme } from '@/shell/theme';
 import { useLocale, type Locale } from '@/shell/ui-locale';
 import { IconChevronDown, IconSun, IconMoon, IconDeviceDesktop, IconLanguage } from '@tabler/icons-react';
@@ -132,10 +132,61 @@ export function SettingsContent({context, section}: {context: DashboardContext; 
       {context.appearance?.saving && <p role="status">{t('Saving color mode…', '保存中…')}</p>}
       {context.appearance?.error && <div role="alert" className="grid justify-items-start gap-2"><p>{uiT(context.appearance.error)}</p><Button variant="outline" onClick={context.appearance.reload}>{t('Reload color mode', '重新加载')}</Button></div>}
     </section>}
-    {['billing', 'payments'].includes(section) && context.organization && <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground"><span>{organizationDisplayName(context.organization.name)} · {t('Shared across workspaces', '跨工作空间共享')}</span>{context.workspace && <Link className="underline underline-offset-4 hover:text-foreground" to={`/workspaces/${encodeURIComponent(workspacePathSegment(context.workspace, context.workspaces))}/billing`}>{t('View workspace billing', '工作空间计费')}</Link>}</p>}
+    {['billing', 'payments'].includes(section) && context.organization && (() => {
+      const orgLabel = organizationDisplayName(context.organization.name);
+      const workspaceBillingHref = context.workspace
+        ? `/workspaces/${encodeURIComponent(workspacePathSegment(context.workspace, context.workspaces))}/billing`
+        : undefined;
+      const otherOrgWorkspaces = context.workspaces.filter(
+        item => item.organization_id !== context.organization?.id,
+      );
+      return (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/70 pb-4 text-sm text-muted-foreground">
+          <div className="min-w-0 space-y-0.5">
+            <p className="font-medium text-foreground">
+              {orgLabel}
+              <span className="ml-2 font-normal text-muted-foreground">
+                · {t('Shared across workspaces', '跨工作空间共享')}
+              </span>
+            </p>
+            {otherOrgWorkspaces.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  `You also have access to ${otherOrgWorkspaces.length} workspace(s) in another organization — switch workspaces in the sidebar to inspect their balance.`,
+                  `你还可访问其他组织的 ${otherOrgWorkspaces.length} 个工作空间，可在侧边栏切换工作空间查看对应余额。`,
+                )}
+              </p>
+            )}
+          </div>
+          {workspaceBillingHref && (
+            <Link
+              className="shrink-0 underline underline-offset-4 hover:text-foreground"
+              to={workspaceBillingHref}
+            >
+              {t('Workspace billing', '工作空间账单')}
+            </Link>
+          )}
+        </div>
+      );
+    })()}
     {['billing', 'payments'].includes(section) && (canViewBilling
       ? context.organization
-        ? <AccountBilling section="all" key={context.token + context.organization.id} token={context.token} organization={context.organization.id} canConfigure={Boolean(context.session?.permissions?.write)}/>
+        ? (
+            <AccountBilling
+              section="all"
+              key={context.token + context.organization.id}
+              token={context.token}
+              organization={context.organization.id}
+              organizationName={organizationDisplayName(context.organization.name)}
+              isPlatformAdmin={canManagePlatform(context.session)}
+              workspaceBillingHref={
+                context.workspace
+                  ? `/workspaces/${encodeURIComponent(workspacePathSegment(context.workspace, context.workspaces))}/billing`
+                  : undefined
+              }
+              canConfigure={Boolean(context.session?.permissions?.write)}
+            />
+          )
         : context.workspaceLoading
           ? <MetricStripSkeleton count={2} label={t('Loading billing account…', '加载账户…')} />
           : <div role="alert" className="space-y-3"><p>{t('Could not load your billing account.', '无法加载账户。')}</p><Button variant="secondary" onClick={context.reloadWorkspaces}>{t('Retry', '重试')}</Button></div>

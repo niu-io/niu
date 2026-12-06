@@ -12,7 +12,7 @@ it('renders account balance and top-up surfaces in Chinese', async () => {
     const view = render(<AccountBilling token="test" organization="org" section="billing" />);
     expect(await screen.findByRole('region', {name: '账户余额'})).toBeTruthy();
     expect(screen.getByText('可用余额')).toBeTruthy();
-    expect(await screen.findByText('暂无交易记录。')).toBeTruthy();
+    expect(await screen.findByText('暂无余额明细。')).toBeTruthy();
     view.rerender(<AccountBilling token="test" organization="org" section="payments" />);
     expect(await screen.findByRole('region', {name: '账户充值'})).toBeTruthy();
   } finally {

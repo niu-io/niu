@@ -18,26 +18,49 @@ const mockContext = vi.hoisted(() => ({
 
 vi.mock('@/shell/dashboard-context', () => ({
   useDashboardContext: () => mockContext,
-  canManagePlatform: () => true,
+  canManagePlatform: (session?: { permissions?: { platform_admin?: boolean } }) =>
+    Boolean(session?.permissions?.platform_admin),
 }));
 
 vi.mock('@/shell/platform-currency', () => ({
   usePlatformCurrency: () => ({ currency: 'CNY', billingMode: 'currency', unit: null }),
 }));
 
-it('shows a prominent funding banner for customers when payment readiness is blocked', async () => {
+it('shows a prominent funding banner with clickable Billing link for customers when payment readiness is blocked', async () => {
+  mockContext.session.permissions.platform_admin = false;
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => Response.json({ data: { ready: false, reason: 'payment_setup_required' } })),
   );
   render(
     <MemoryRouter>
-      <WorkspaceFundingBanner organizationId="org-tiwater" />
+      <WorkspaceFundingBanner organizationId="org-tiwater" billingHref="/workspaces/default/billing" openInNewTab />
     </MemoryRouter>,
   );
   const banner = await screen.findByTestId('workspace-funding-banner');
   expect(within(banner).getByText(/Model calls are paused until this account has funding/i)).toBeTruthy();
-  expect(within(banner).getByRole('link', { name: 'Open Billing' })).toBeTruthy();
+  const billingCta = within(banner).getByRole('link', { name: 'Open Billing' });
+  expect(billingCta.getAttribute('href')).toBe('/workspaces/default/billing');
+  expect(billingCta.getAttribute('target')).toBe('_blank');
+  const inlineBillingLink = within(banner).getByRole('link', { name: 'Workspace billing' });
+  expect(inlineBillingLink.getAttribute('href')).toBe('/workspaces/default/billing');
+});
+
+it('shows 402 guidance and admin funding shortcuts for platform admins when payment readiness is blocked', async () => {
+  mockContext.session.permissions.platform_admin = true;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ data: { ready: false, reason: 'payment_setup_required' } })),
+  );
+  render(
+    <MemoryRouter>
+      <WorkspaceFundingBanner organizationId="org-tiwater" billingHref="/workspaces/default/billing" openInNewTab />
+    </MemoryRouter>,
+  );
+  const banner = await screen.findByTestId('workspace-funding-banner');
+  expect(within(banner).getByText(/will return 402/i)).toBeTruthy();
+  expect(within(banner).getByRole('link', { name: 'Arrange customer funding' }).getAttribute('href')).toBe('/admin/customers/org-tiwater');
+  expect(within(banner).getByRole('link', { name: 'Payment settings' }).getAttribute('href')).toBe('/admin/settings?tab=payments');
 });
 
 it('surfaces blocked customer banner, per-row badge, and blocked filter in Admin Customers', async () => {

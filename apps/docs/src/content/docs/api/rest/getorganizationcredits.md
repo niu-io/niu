@@ -7,7 +7,7 @@ description: "GET /api/v1/credits"
 
 `GET /api/v1/credits`
 
-Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.
+Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.
 
 Operation: `getOrganizationCredits`.
 
@@ -53,7 +53,7 @@ No request body is declared.
 
 ### HTTP 200
 
-Customer balance summary for the resolved organization.
+Customer balance summary and service readiness for the resolved organization.
 
 Content type: `application/json`.
 
@@ -64,6 +64,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "platform_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service_readiness": {
+      "type": "object",
+      "required": [
+        "ready",
+        "reason"
+      ],
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -74,6 +98,15 @@ Content type: `application/json`.
         "properties": {
           "currency": {
             "type": "string"
+          },
+          "insufficient_funds": {
+            "type": "boolean"
+          },
+          "low_balance": {
+            "type": "boolean"
+          },
+          "spendable_in_platform_currency": {
+            "type": "boolean"
           }
         }
       }
@@ -96,6 +129,6 @@ Organization missing or outside authorized scope.
 
 ## Behavior and supported scope
 
-Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.
+Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.
 
 **Supported scope:** implemented

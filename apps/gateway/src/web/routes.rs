@@ -3399,7 +3399,7 @@ async fn inspect_auth_key(
 ///   "operation": {
 ///     "operationId": "getKeyCredits",
 ///     "summary": "Read customer-facing balance summary for the authenticated API key's organization",
-///     "description": "Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.",
+///     "description": "Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -3410,20 +3410,32 @@ async fn inspect_auth_key(
 ///     ],
 ///     "responses": {
 ///       "200": {
-///         "description": "Customer balance accounts for the authenticated key's organization.",
+///         "description": "Customer balance accounts and service readiness for the authenticated key's organization.",
 ///         "content": {
 ///           "application/json": {
 ///             "schema": {
 ///               "type": "object",
 ///               "required": ["data"],
 ///               "properties": {
+///                 "platform_currency": { "type": ["string", "null"] },
+///                 "service_readiness": {
+///                   "type": "object",
+///                   "required": ["ready", "reason"],
+///                   "properties": {
+///                     "ready": { "type": "boolean" },
+///                     "reason": { "type": ["string", "null"] }
+///                   }
+///                 },
 ///                 "data": {
 ///                   "type": "array",
 ///                   "items": {
 ///                     "type": "object",
 ///                     "required": ["currency"],
 ///                     "properties": {
-///                       "currency": { "type": "string" }
+///                       "currency": { "type": "string" },
+///                       "insufficient_funds": { "type": "boolean" },
+///                       "low_balance": { "type": "boolean" },
+///                       "spendable_in_platform_currency": { "type": "boolean" }
 ///                     }
 ///                   }
 ///                 }
@@ -3452,9 +3464,38 @@ fn annotate_credits_platform_currency(
                 "spendable_in_platform_currency".to_owned(),
                 Value::Bool(spendable),
             );
+            let unlimited = obj
+                .get("unlimited_credit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let available_nanos = obj
+                .get("available_nanos")
+                .and_then(Value::as_str)
+                .and_then(|value| value.parse::<i128>().ok());
+            let insufficient_funds = !unlimited && available_nanos.is_some_and(|nanos| nanos <= 0);
+            obj.insert(
+                "insufficient_funds".to_owned(),
+                Value::Bool(insufficient_funds),
+            );
+            if insufficient_funds {
+                obj.insert("low_balance".to_owned(), Value::Bool(true));
+            }
         }
     }
     summary
+}
+
+async fn credits_service_readiness(state: &AppState, organization: uuid::Uuid) -> Value {
+    match crate::payments::readiness::inspect_organization(state, Some(organization)).await {
+        Ok(readiness) => json!({
+            "ready": readiness.ready,
+            "reason": readiness.reason,
+        }),
+        Err(_) => json!({
+            "ready": false,
+            "reason": "readiness_unavailable",
+        }),
+    }
 }
 
 async fn key_credits(
@@ -3464,6 +3505,7 @@ async fn key_credits(
     let principal = state
         .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
         .await?;
+    let organization = principal.scope().organization_id;
     let platform_currency = state
         .store
         .platform_currency()
@@ -3471,12 +3513,14 @@ async fn key_credits(
         .map_err(ApiError::from_store)?;
     let summary = state
         .store
-        .customer_balance_summary(principal.scope().organization_id)
+        .customer_balance_summary(organization)
         .await
         .map_err(ApiError::from_store)?;
     let data = annotate_credits_platform_currency(summary, platform_currency.as_deref());
+    let service_readiness = credits_service_readiness(&state, organization).await;
     Ok(Json(json!({
         "platform_currency": platform_currency,
+        "service_readiness": service_readiness,
         "data": data
     })))
 }
@@ -3494,7 +3538,7 @@ struct CreditsQuery {
 ///   "operation": {
 ///     "operationId": "getOrganizationCredits",
 ///     "summary": "Read customer-facing balance summary for the active or selected organization",
-///     "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.",
+///     "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -3513,20 +3557,32 @@ struct CreditsQuery {
 ///     ],
 ///     "responses": {
 ///       "200": {
-///         "description": "Customer balance summary for the resolved organization.",
+///         "description": "Customer balance summary and service readiness for the resolved organization.",
 ///         "content": {
 ///           "application/json": {
 ///             "schema": {
 ///               "type": "object",
 ///               "required": ["data"],
 ///               "properties": {
+///                 "platform_currency": { "type": ["string", "null"] },
+///                 "service_readiness": {
+///                   "type": "object",
+///                   "required": ["ready", "reason"],
+///                   "properties": {
+///                     "ready": { "type": "boolean" },
+///                     "reason": { "type": ["string", "null"] }
+///                   }
+///                 },
 ///                 "data": {
 ///                   "type": "array",
 ///                   "items": {
 ///                     "type": "object",
 ///                     "required": ["currency"],
 ///                     "properties": {
-///                       "currency": { "type": "string" }
+///                       "currency": { "type": "string" },
+///                       "insufficient_funds": { "type": "boolean" },
+///                       "low_balance": { "type": "boolean" },
+///                       "spendable_in_platform_currency": { "type": "boolean" }
 ///                     }
 ///                   }
 ///                 }
@@ -3583,8 +3639,10 @@ async fn admin_credits(
         .await
         .map_err(ApiError::from_store)?;
     let data = annotate_credits_platform_currency(summary, platform_currency.as_deref());
+    let service_readiness = credits_service_readiness(&state, organization).await;
     Ok(Json(json!({
         "platform_currency": platform_currency,
+        "service_readiness": service_readiness,
         "data": data
     })))
 }

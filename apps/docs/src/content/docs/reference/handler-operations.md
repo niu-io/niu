@@ -43947,7 +43947,7 @@ HTTP 401: Missing, revoked, expired or invalid key.
 
 `GET /v1/credits`
 
-Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.
+Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.
 
 Implementation: `implemented`. Operation: `getKeyCredits`.
 
@@ -43968,7 +43968,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Customer balance accounts for the authenticated key's organization.
+HTTP 200: Customer balance accounts and service readiness for the authenticated key's organization.
 
 Content type: `application/json`.
 
@@ -43979,6 +43979,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "platform_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service_readiness": {
+      "type": "object",
+      "required": [
+        "ready",
+        "reason"
+      ],
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -43989,6 +44013,15 @@ Content type: `application/json`.
         "properties": {
           "currency": {
             "type": "string"
+          },
+          "insufficient_funds": {
+            "type": "boolean"
+          },
+          "low_balance": {
+            "type": "boolean"
+          },
+          "spendable_in_platform_currency": {
+            "type": "boolean"
           }
         }
       }
@@ -44003,7 +44036,7 @@ HTTP 401: Missing, revoked, expired or invalid key.
 
 `GET /api/v1/credits`
 
-Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.
+Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.
 
 Implementation: `implemented`. Operation: `getOrganizationCredits`.
 
@@ -44034,7 +44067,7 @@ Optional organization UUID. Defaults to the active session organization.
 
 ### Responses
 
-HTTP 200: Customer balance summary for the resolved organization.
+HTTP 200: Customer balance summary and service readiness for the resolved organization.
 
 Content type: `application/json`.
 
@@ -44045,6 +44078,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "platform_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service_readiness": {
+      "type": "object",
+      "required": [
+        "ready",
+        "reason"
+      ],
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -44055,6 +44112,15 @@ Content type: `application/json`.
         "properties": {
           "currency": {
             "type": "string"
+          },
+          "insufficient_funds": {
+            "type": "boolean"
+          },
+          "low_balance": {
+            "type": "boolean"
+          },
+          "spendable_in_platform_currency": {
+            "type": "boolean"
           }
         }
       }

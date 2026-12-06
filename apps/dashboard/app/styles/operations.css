@@ -139,10 +139,10 @@
 [data-slot="dialog-content"], [data-slot="sheet-content"] { background: var(--popover); box-shadow: var(--shadow-overlay); }
 
 .billing-content { display: flex; flex-direction: column; gap: 24px; }
-.billing-balance-content { display: grid; gap: 36px; }
+.billing-balance-content { display: grid; gap: 28px; width: 100%; min-width: 0; }
 .billing-balance-content h2 { margin: 0 0 12px; font-size: 18px; font-weight: 600; }
-.billing-account-section { display: grid; gap: 12px; }
-.billing-account { display: grid; gap: 12px; max-width: 640px; }
+.billing-account-section { display: grid; gap: 12px; width: 100%; min-width: 0; }
+.billing-account { display: grid; gap: 12px; width: 100%; min-width: 0; }
 .billing-available { font-size: clamp(26px, 4vw, 36px); line-height: 1.2; overflow-wrap: anywhere; }
 .billing-account-details { display: flex; flex-wrap: wrap; gap: 16px 32px; margin: 4px 0 12px; }
 .billing-account-details div { display: grid; gap: 4px; }

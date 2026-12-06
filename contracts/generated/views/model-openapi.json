@@ -11529,7 +11529,7 @@
       "get": {
         "operationId": "getKeyCredits",
         "summary": "Read customer-facing balance summary for the authenticated API key's organization",
-        "description": "Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.",
+        "description": "Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.",
         "security": [
           {
             "bearerAuth": []
@@ -11540,7 +11540,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Customer balance accounts for the authenticated key's organization.",
+            "description": "Customer balance accounts and service readiness for the authenticated key's organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11549,6 +11549,30 @@
                     "data"
                   ],
                   "properties": {
+                    "platform_currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_readiness": {
+                      "type": "object",
+                      "required": [
+                        "ready",
+                        "reason"
+                      ],
+                      "properties": {
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
                     "data": {
                       "type": "array",
                       "items": {
@@ -11559,6 +11583,15 @@
                         "properties": {
                           "currency": {
                             "type": "string"
+                          },
+                          "insufficient_funds": {
+                            "type": "boolean"
+                          },
+                          "low_balance": {
+                            "type": "boolean"
+                          },
+                          "spendable_in_platform_currency": {
+                            "type": "boolean"
                           }
                         }
                       }

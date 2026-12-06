@@ -7,7 +7,7 @@ description: "GET /v1/credits"
 
 `GET /v1/credits`
 
-Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.
+Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.
 
 Operation: `getKeyCredits`.
 
@@ -56,7 +56,7 @@ No request body is declared.
 
 ### HTTP 200
 
-Customer balance accounts for the authenticated key's organization.
+Customer balance accounts and service readiness for the authenticated key's organization.
 
 Content type: `application/json`.
 
@@ -67,6 +67,30 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "platform_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service_readiness": {
+      "type": "object",
+      "required": [
+        "ready",
+        "reason"
+      ],
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {
@@ -77,6 +101,15 @@ Content type: `application/json`.
         "properties": {
           "currency": {
             "type": "string"
+          },
+          "insufficient_funds": {
+            "type": "boolean"
+          },
+          "low_balance": {
+            "type": "boolean"
+          },
+          "spendable_in_platform_currency": {
+            "type": "boolean"
           }
         }
       }
@@ -91,6 +124,6 @@ Missing, revoked, expired or invalid key.
 
 ## Behavior and supported scope
 
-Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, and available balance per currency for the key's organization. Never exposes Provider purchase prices, upstream expenses, or platform margins.
+Requires a current workspace API key. Returns customer-facing prepaid balance, reservations, available balance, insufficient_funds / low_balance flags per currency, and organization service_readiness. low_balance is true when available balance is <= 0 (without unlimited credit) or below the configured warning threshold. Never exposes Provider purchase prices, upstream expenses, or platform margins.
 
 **Supported scope:** implemented
