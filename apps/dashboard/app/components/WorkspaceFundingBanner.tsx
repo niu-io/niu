@@ -25,12 +25,12 @@ export function WorkspaceFundingBanner({
 }: WorkspaceFundingBannerProps) {
   const context = useDashboardContext();
   const { t } = useLocale();
-  const resolvedOrgId = organizationId ?? context.workspace?.organization_id ?? null;
-  const isPlatformAdmin = canManagePlatform(context.session);
-  const authorityKey = context.session
+  const resolvedOrgId = organizationId ?? context?.workspace?.organization_id ?? null;
+  const isPlatformAdmin = canManagePlatform(context?.session);
+  const authorityKey = context?.session
     ? `${context.session.kind}:${isPlatformAdmin ? 'p' : 'c'}:${context.session.profile?.email ?? ''}`
     : '';
-  const readiness = usePaymentReadiness(context.token, resolvedOrgId, authorityKey);
+  const readiness = usePaymentReadiness(context?.token ?? '', resolvedOrgId, authorityKey);
 
   if (readiness.status !== 'blocked') return null;
 

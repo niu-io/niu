@@ -18,6 +18,7 @@ import { modelIdentity } from '@/lib/providers';
 import { money } from '@/lib/money';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -32,6 +33,13 @@ import { ScheduleRevision, SellingSchedule } from './schedule';
 import { PromotionsManager } from './promotions';
 import { BrandedUnitTariffsSection } from './unit-tariffs';
 import { buildAlignedTextScheduleFromHealth, type AlignedDimensionChange, type TextScheduleFloorResult } from './schedule-floor';
+import {
+  defaultSuggestedExchangeRate,
+  findCurrencyMismatchTextRows,
+  parseExchangeRate,
+  scaleTextScheduleByRate,
+  type RetailPriceRowWithHealth,
+} from './currency-conversion';
 import type { RetailPriceRecord, RetailPriceHistory } from '@niu-io/sdk/admin';
 
 const base = '/api/v1/admin/pricing/standard-prices';
@@ -64,6 +72,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
   const priceSearch = useRef<HTMLInputElement>(null);
   const [supplyFilter, setSupplyFilter] = useState<'all' | 'active' | 'below_cost' | 'inactive'>('all');
   const [alignDialogOpen, setAlignDialogOpen] = useState(false);
+  const [convertDialogOpen, setConvertDialogOpen] = useState(false);
   const [failed, setFailed] = useState<string>(), [selected, setSelected] = useState<RetailPriceRecord | null>(null);
   const [editor, setEditor] = useState<{ kind: 'text' | 'media'; previous: RetailPriceRecord | null; initialModel?: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -151,6 +160,12 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
       (item): item is { row: RetailPriceRecord & { pricing_health?: PricingHealth }; aligned: TextScheduleFloorResult; changes: AlignedDimensionChange[] } =>
         item !== null,
     );
+  const currencyMismatchRows = findCurrencyMismatchTextRows(rows, currency);
+  const mismatchCurrencies = [...new Set(currencyMismatchRows.map(row => row.currency))];
+  const primaryMismatchCurrency = mismatchCurrencies[0] ?? '';
+  const primaryMismatchRows = primaryMismatchCurrency
+    ? currencyMismatchRows.filter(row => row.currency === primaryMismatchCurrency)
+    : [];
   const sortedRows = hasSupplyData
     ? [...rows].sort((a, b) => {
         const rank = (row: RetailPriceRecord & { pricing_health?: PricingHealth }) => {
@@ -250,6 +265,37 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
       {editor && !editorOpen && <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{uiT("A price publication is awaiting confirmation. Reopen it to check or retry before leaving this page.")}</span><Button type="button" variant="outline" onClick={event => { dialogOpener.current = event.currentTarget; setEditorOpen(true); }}>{uiT("Return to publication")}</Button></AlertDescription></Alert>}
       <TabsContent value="currency" className="space-y-4">
         {!currency && <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{uiT("Configure the platform currency in Admin Settings before publishing currency prices. If it is already configured, refresh this page.")}</span><Button asChild variant="link" className="h-auto p-0"><Link to="/admin/settings">{uiT("Open Settings")}</Link></Button></AlertDescription></Alert>}
+        {currency && primaryMismatchRows.length > 0 && (
+          <Alert data-testid="pricing-currency-mismatch-alert">
+            <IconAlertTriangle size={16} aria-hidden="true" />
+            <AlertTitle>
+              {primaryMismatchRows.length === 1
+                ? uiF("1 model standard price is in {0} instead of {1}", [primaryMismatchCurrency, currency])
+                : uiF("{0} model standard prices are in {1} instead of {2}", [cursor ? `${primaryMismatchRows.length}+` : primaryMismatchRows.length, primaryMismatchCurrency, currency])}
+            </AlertTitle>
+            <AlertDescription className="space-y-2.5">
+              <p>
+                {uiF(
+                  "Customer accounts bill in {0}. Models whose standard price is only published in {1} cannot be invoked until a {0} standard price is published.",
+                  [currency, primaryMismatchCurrency],
+                )}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={loading || Boolean(editor)}
+                  onClick={event => {
+                    dialogOpener.current = event.currentTarget;
+                    setConvertDialogOpen(true);
+                  }}
+                >
+                  {uiF("Convert {0} price(s) to {1}", [primaryMismatchRows.length, currency])}
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
         {belowCostCount > 0 && (
           <Alert variant="destructive" data-testid="pricing-below-cost-alert">
             <IconAlertTriangle size={16} aria-hidden="true" />
@@ -320,7 +366,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
           const unsupplied = supply === 'inactive' || supply === 'unconfigured';
           const below = unsupplied ? undefined : row.pricing_health?.checks.find(check => check.status === 'below_cost');
           const loss = below?.rates?.find(rate => below.dimensions.some(item => item.dimension === rate.dimension && item.minimum_input_tokens === rate.minimum_input_tokens));
-          return <TableRow key={row.price_id} className={unsupplied ? 'opacity-75 transition-opacity hover:opacity-100' : undefined}><TableCell className="max-w-64 whitespace-normal"><p className="inline-flex items-center gap-2 font-medium break-words"><ProviderLogo provider={modelIdentity({ id: row.model_alias })} size="small" /><span>{row.model_alias}</span></p><div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"><span>{row.currency} · {row.schedule.kind === 'text' ? uiT("Text tokens") : row.schedule.meter === 'video_tokens' ? uiT("Video tokens") : row.schedule.meter === 'seconds' ? uiT("Seconds") : row.schedule.meter}</span>{supply === 'active' && <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal">{providers.length ? uiF("Active supply · {0}", [providers.join(', ')]) : uiT("Active supply", "有可用供应")}</Badge>}{supply === 'inactive' && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">{uiT("Supply inactive", "供应已停用")}</Badge>}{supply === 'unconfigured' && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">{uiT("No active supply", "无可用供应")}</Badge>}</div></TableCell><TableCell data-label={uiT("Standard price")} className="min-w-0 sm:min-w-52 whitespace-normal tabular-nums"><SellingSchedule schedule={row.schedule} currency={row.currency} compact />
+          return <TableRow key={row.price_id} className={unsupplied ? 'opacity-75 transition-opacity hover:opacity-100' : undefined}><TableCell className="max-w-64 whitespace-normal"><p className="inline-flex items-center gap-2 font-medium break-words"><ProviderLogo provider={modelIdentity({ id: row.model_alias })} size="small" /><span>{row.model_alias}</span></p><div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"><span>{row.currency} · {row.schedule.kind === 'text' ? uiT("Text tokens") : row.schedule.meter === 'video_tokens' ? uiT("Video tokens") : row.schedule.meter === 'seconds' ? uiT("Seconds") : row.schedule.meter}</span>{currency && row.currency !== currency && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-400">{uiF("Not in {0}", [currency])}</Badge>}{supply === 'active' && <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal">{providers.length ? uiF("Active supply · {0}", [providers.join(', ')]) : uiT("Active supply", "有可用供应")}</Badge>}{supply === 'inactive' && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">{uiT("Supply inactive", "供应已停用")}</Badge>}{supply === 'unconfigured' && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">{uiT("No active supply", "无可用供应")}</Badge>}</div></TableCell><TableCell data-label={uiT("Standard price")} className="min-w-0 sm:min-w-52 whitespace-normal tabular-nums"><SellingSchedule schedule={row.schedule} currency={row.currency} compact />
             {below && <div className="mt-2 space-y-1"><Badge variant="destructive">{uiT("Below purchase cost", "低于采购成本")}</Badge>
               {loss && <p className="text-sm">{uiT(loss.dimension)} · {below.provider} · {uiT("Standard selling price", "标准售价")} {money(loss.selling, row.currency)} · {uiT("Purchase price", "采购价")} {money(loss.purchase, row.currency)} / {uiT("million tokens", "百万 Token")}{loss.minimum_input_tokens !== '0' && ' · ≥ ' + BigInt(loss.minimum_input_tokens).toLocaleString() + ' ' + uiT("Tokens")}</p>}
               {below.media_rates && <p className="text-sm">{below.provider} · {uiT("Purchase price", "采购价")} {mediaPrice(below.media_rates.purchase, row.currency, uiT(below.media_rates.meter))} · {uiT("Standard selling price", "标准售价")} {mediaPrice(below.media_rates.selling, row.currency, uiT(below.media_rates.meter))}</p>}
@@ -357,7 +403,180 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
         }}
       />
     )}
+    {convertDialogOpen && currency && primaryMismatchRows.length > 0 && (
+      <ConvertCurrencyPricesDialog
+        token={token}
+        sourceCurrency={primaryMismatchCurrency}
+        targetCurrency={currency}
+        items={primaryMismatchRows}
+        onCloseAutoFocus={restorePricingFocus}
+        onClose={() => setConvertDialogOpen(false)}
+        onConverted={count => {
+          setConvertDialogOpen(false);
+          setNotice(uiF("Published {0} converted {1} standard price(s).", [count, currency]));
+          reloadFresh();
+        }}
+      />
+    )}
   </div>;
+}
+
+function ConvertCurrencyPricesDialog({
+  token,
+  sourceCurrency,
+  targetCurrency,
+  items,
+  onClose,
+  onCloseAutoFocus,
+  onConverted,
+}: {
+  token: string;
+  sourceCurrency: string;
+  targetCurrency: string;
+  items: RetailPriceRowWithHealth[];
+  onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
+  onConverted: (count: number) => void;
+}) {
+  const { t: uiT, format: uiF } = useUILocale();
+  const [rateDraft, setRateDraft] = useState(() =>
+    defaultSuggestedExchangeRate(sourceCurrency, targetCurrency),
+  );
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+
+  const parsedRate = parseExchangeRate(rateDraft);
+  const previews = parsedRate
+    ? items
+        .map(row => {
+          const converted = scaleTextScheduleByRate(row, parsedRate);
+          return converted ? { row, converted } : null;
+        })
+        .filter((item): item is { row: RetailPriceRowWithHealth; converted: NonNullable<ReturnType<typeof scaleTextScheduleByRate>> } => item !== null)
+    : [];
+
+  async function publishAll() {
+    if (busy || !parsedRate || !previews.length) return;
+    setBusy(true);
+    setError('');
+    let publishedCount = 0;
+    const failures: string[] = [];
+    for (let index = 0; index < previews.length; index += 1) {
+      const { row, converted } = previews[index];
+      setProgress(uiF("Publishing {0}/{1}: {2}…", [index + 1, previews.length, row.model_alias]));
+      try {
+        await request(token, base, 'POST', {
+          model_alias: row.model_alias,
+          currency: targetCurrency,
+          schedule: converted,
+          expected_version: '0',
+          idempotency_key: crypto.randomUUID(),
+          reason: `Converted ${sourceCurrency} standard price to ${targetCurrency} at FX rate ${parsedRate.normalized}`,
+        });
+        publishedCount += 1;
+      } catch (failure) {
+        failures.push(`${row.model_alias}: ${failure instanceof Error ? failure.message : 'failed'}`);
+      }
+    }
+    setBusy(false);
+    setProgress('');
+    if (failures.length > 0) {
+      setError(failures.slice(0, 3).join('; '));
+      if (publishedCount > 0) onConverted(publishedCount);
+      return;
+    }
+    onConverted(publishedCount);
+  }
+
+  return (
+    <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
+      <DialogContent
+        onCloseAutoFocus={onCloseAutoFocus}
+        className="w-[calc(100vw-2rem)] sm:max-w-2xl"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {uiF("Convert {0} standard prices to {1}", [sourceCurrency, targetCurrency])}
+          </DialogTitle>
+          <DialogDescription>
+            {uiF(
+              "Publishes new {0} standard selling prices by multiplying every {1} rate dimension (input, output, cache, reasoning, and context tiers) by your exchange rate. Historical {1} records remain preserved.",
+              [targetCurrency, sourceCurrency],
+            )}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-2">
+          <Label htmlFor="fx-convert-rate">
+            {uiF("Exchange rate (1 {0} = ? {1})", [sourceCurrency, targetCurrency])}
+          </Label>
+          <Input
+            id="fx-convert-rate"
+            inputMode="decimal"
+            value={rateDraft}
+            disabled={busy}
+            placeholder={uiT("e.g. 7.0", "例如 7.0")}
+            onChange={event => setRateDraft(event.target.value)}
+          />
+          {!parsedRate && rateDraft.trim().length > 0 && (
+            <p role="alert" className="text-xs text-destructive">
+              {uiT("Enter a positive exchange rate with up to 6 decimal places.", "请输入正数汇率（最多 6 位小数）。")}
+            </p>
+          )}
+        </div>
+
+        {parsedRate && previews.length > 0 && (
+          <div className="max-h-[45dvh] overflow-y-auto rounded-md border">
+            <Table aria-label={uiT("Converted standard price preview", "换算标准售价预览")}>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{uiT("Model")}</TableHead>
+                  <TableHead>{sourceCurrency}</TableHead>
+                  <TableHead>{targetCurrency}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {previews.map(({ row, converted }) => (
+                  <TableRow key={row.price_id}>
+                    <TableCell className="align-top font-medium whitespace-normal break-words">
+                      {row.model_alias}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                      {row.schedule.kind === 'text'
+                        ? `${money(row.schedule.prompt_rate, sourceCurrency)} / ${money(row.schedule.completion_rate, sourceCurrency)}`
+                        : '—'}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs font-medium tabular-nums">
+                      {money(converted.prompt_rate, targetCurrency)} / {money(converted.completion_rate, targetCurrency)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+
+        {progress && <p role="status" className="text-xs text-muted-foreground">{progress}</p>}
+        {error && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+            {uiT("Cancel")}
+          </Button>
+          <Button type="button" disabled={busy || !parsedRate || !previews.length} onClick={() => void publishAll()}>
+            {busy
+              ? uiT("Publishing…", "正在发布…")
+              : uiF("Publish {0} {1} price(s)", [previews.length, targetCurrency])}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function AlignBelowCostDialog({

@@ -95,7 +95,9 @@ pub use encryption_rotation::{
 pub use password_logins::is_valid_email_address;
 mod branding;
 mod route_publication;
-pub use route_publication::{RouteRegistryCompiler, RouteRegistryPublication};
+pub use route_publication::{
+    LiveRouteEligibility, RouteRegistryCompiler, RouteRegistryPublication,
+};
 mod route_pools;
 pub use route_pools::{
     ModelRoutePool, RoutePoolBillingMode, RoutePoolCandidate, RoutePoolDefaultAction,
@@ -296,6 +298,7 @@ pub use ledger_history::LedgerHistoryQuery;
 pub use provider_settlement_history::ProviderSettlementQuery;
 mod topups;
 mod vendor_cooldown;
+pub use vendor_cooldown::{ModelHealthExclusion, VendorModelHealth};
 mod vendor_request_rate;
 mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};

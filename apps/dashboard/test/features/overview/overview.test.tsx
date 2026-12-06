@@ -10,7 +10,10 @@ const fixture = vi.hoisted(() => ({
   gatewayProps: [] as Array<Record<string, unknown>>,
 }));
 
-vi.mock('../../../app/shell/dashboard-context', () => ({ useDashboardContext: () => fixture.context }));
+vi.mock('../../../app/shell/dashboard-context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../app/shell/dashboard-context')>();
+  return { ...actual, useDashboardContext: () => fixture.context };
+});
 vi.mock('../../../app/features/executions/components/GatewayActivity', () => ({
   default: (props: Record<string, unknown>) => {
     fixture.gatewayProps.push(props);
@@ -58,5 +61,18 @@ describe('workspace overview route', () => {
     render(<MemoryRouter initialEntries={['/workspaces/customer-workspace']}><Routes><Route path="/workspaces/:workspace" element={<OverviewRoute />} /></Routes></MemoryRouter>);
     expect(screen.queryByRole('link', {name: 'Admin setup'})).toBeNull();
     expect(screen.getByText('—')).toBeTruthy();
+  });
+
+  it('exposes the Connect agent action in the Overview header when ready', () => {
+    fixture.gatewayProps.length = 0;
+    fixture.context = {
+      token: 'test-session',
+      models: [{id: 'model'}],
+      workspace: {id: 'workspace-1', slug: 'customer-workspace', organization_id: 'org-1', name: 'Customer workspace', active_key_count: 1},
+      workspaces: [{id: 'workspace-1', slug: 'customer-workspace', organization_id: 'org-1', name: 'Customer workspace', active_key_count: 1}],
+      session: {kind: 'operator', operator: null, permissions: {read: true, write: true, manage_operators: false}},
+    } as unknown as DashboardContext;
+    render(<MemoryRouter initialEntries={['/workspaces/customer-workspace']}><Routes><Route path="/workspaces/:workspace" element={<OverviewRoute />} /></Routes></MemoryRouter>);
+    expect(screen.getByRole('button', { name: 'Connect agent' })).toBeTruthy();
   });
 });

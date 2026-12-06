@@ -249,6 +249,7 @@ pub struct VendorCatalogInputs {
     pub unavailable: std::collections::BTreeSet<String>,
     pub pools: Vec<crate::ModelRoutePool>,
     pub cooling_down: std::collections::BTreeSet<Uuid>,
+    pub unhealthy_models: std::collections::BTreeMap<(Uuid, String), crate::ModelHealthExclusion>,
     pub text_offer_aliases: std::collections::BTreeSet<String>,
     pub pooled_vendors: Vec<VendorPoolMember>,
 }
@@ -986,8 +987,65 @@ impl Store {
         id: Uuid,
         update: VendorUpdate,
     ) -> Result<VendorView, StoreError> {
+        let (vendor, _) = self
+            .update_vendor_with_actor(id, update, crate::OperatorAuditActor::Installation, false)
+            .await?;
+        Ok(vendor)
+    }
+
+    /// Update an upstream connection; when rotating ONLY `api_key` on an
+    /// unchanged `api_base` with `enabled == true` and `preserve_active_offers == true`,
+    /// atomically re-authorize and keep all previously active commercial offers
+    /// online under the rotating admin actor's immutable audit identity, and
+    /// clear stale per-model health flags for this connection.
+    pub async fn update_vendor_with_actor(
+        &self,
+        id: Uuid,
+        update: VendorUpdate,
+        actor: crate::OperatorAuditActor,
+        preserve_active_offers: bool,
+    ) -> Result<(VendorView, usize), StoreError> {
         validate_vendor_update(&update)?;
         let mut transaction = self.begin_route_write().await?;
+        let current: Option<(String, i64)> =
+            sqlx::query_as("SELECT api_base, revision FROM vendors WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let Some((current_api_base, current_revision)) = current else {
+            return Err(StoreError::Conflict);
+        };
+        if current_revision != update.expected_revision {
+            return Err(StoreError::Conflict);
+        }
+        let key_changed = update.credential_ciphertext.is_some();
+        let key_only_rotation = preserve_active_offers
+            && key_changed
+            && update.enabled
+            && update.api_base.trim().trim_end_matches('/')
+                == current_api_base.trim().trim_end_matches('/');
+
+        let active_offers_to_preserve: Vec<(Uuid, Uuid, Uuid)> = if key_only_rotation {
+            sqlx::query_as(
+                "SELECT o.id, o.provider_id, o.current_revision \
+                 FROM provider_offers o \
+                 JOIN vendor_models m ON m.alias = o.model_alias AND m.vendor_id = o.vendor_id \
+                 JOIN provider_businesses p ON p.id = o.provider_id \
+                 WHERE o.vendor_id = $1 \
+                   AND o.active \
+                   AND o.current_revision IS NOT NULL \
+                   AND m.enabled \
+                   AND p.deleted_at IS NULL \
+                   AND niu_offer_qualification_current(o.provider_id, o.id, o.current_revision) \
+                 FOR UPDATE OF o",
+            )
+            .bind(id)
+            .fetch_all(&mut *transaction)
+            .await?
+        } else {
+            Vec::new()
+        };
+
         let query = format!(
             "UPDATE vendors SET name=$1,api_base=$2,enabled=$3, \
              credential_ciphertext=COALESCE($4,credential_ciphertext), \
@@ -1013,8 +1071,82 @@ impl Store {
             vendor.revision,
         )
         .await?;
+
+        // A new key may belong to a different org/tier with restored model access;
+        // reset any stale per-model 403/404 health exclusions for this vendor.
+        if key_changed {
+            let has_model_health: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            if has_model_health.is_some() {
+                sqlx::query("DELETE FROM vendor_model_health WHERE vendor_id=$1")
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+        }
+
+        let mut reauthorized = 0usize;
+        if key_only_rotation && !active_offers_to_preserve.is_empty() {
+            let (actor_kind, operator) = actor.kind_and_id();
+            for (offer_id, provider_id, rate_revision) in active_offers_to_preserve {
+                let authorization = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO provider_offer_authorizations(id,provider_id,offer_id,rate_revision,actor_kind,actor_operator_id) \
+                     VALUES($1,$2,$3,$4,$5,$6)",
+                )
+                .bind(authorization)
+                .bind(provider_id)
+                .bind(offer_id)
+                .bind(rate_revision)
+                .bind(actor_kind)
+                .bind(operator)
+                .execute(&mut *transaction)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO provider_audit_events(provider_id,actor_kind,actor_operator_id,action,resource_id) \
+                     VALUES($1,$2,$3,'offer_authorized',$4)",
+                )
+                .bind(provider_id)
+                .bind(actor_kind)
+                .bind(operator)
+                .bind(authorization)
+                .execute(&mut *transaction)
+                .await?;
+                sqlx::query(
+                    "UPDATE provider_offers \
+                     SET current_qualification_review=NULL,current_authorization=$3 \
+                     WHERE provider_id=$1 AND id=$2",
+                )
+                .bind(provider_id)
+                .bind(offer_id)
+                .bind(authorization)
+                .execute(&mut *transaction)
+                .await?;
+                sqlx::query(
+                    "UPDATE provider_offers SET active=TRUE WHERE provider_id=$1 AND id=$2",
+                )
+                .bind(provider_id)
+                .bind(offer_id)
+                .execute(&mut *transaction)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO provider_audit_events(provider_id,actor_kind,actor_operator_id,action,resource_id) \
+                     VALUES($1,$2,$3,'offer_resumed',$4)",
+                )
+                .bind(provider_id)
+                .bind(actor_kind)
+                .bind(operator)
+                .bind(offer_id)
+                .execute(&mut *transaction)
+                .await?;
+                reauthorized += 1;
+            }
+        }
+
         self.commit_route_write(transaction).await?;
-        Ok(vendor)
+        Ok((vendor, reauthorized))
     }
 
     /// Compatibility list: return every mapping; this contract has no continuation cursor.
@@ -1305,14 +1437,47 @@ impl Store {
             }));
         }
 
-        let has_unthrottled = non_cooling.iter().any(|candidate| !candidate.rate_limited);
-        let mut choices: Vec<PooledCandidateRow> = if has_unthrottled {
+        let has_model_health: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
+                .fetch_one(&mut **tx)
+                .await?;
+        let unhealthy_vendor_ids: std::collections::BTreeSet<Uuid> = if has_model_health.is_some() {
+            sqlx::query_scalar(
+                "SELECT vendor_id FROM vendor_model_health \
+                 WHERE model_alias = $1 AND unhealthy_until > statement_timestamp()",
+            )
+            .bind(alias)
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .collect()
+        } else {
+            std::collections::BTreeSet::new()
+        };
+
+        let healthy_non_cooling: Vec<PooledCandidateRow> = if !unhealthy_vendor_ids.is_empty()
+            && non_cooling
+                .iter()
+                .any(|candidate| !unhealthy_vendor_ids.contains(&candidate.id))
+        {
             non_cooling
+                .into_iter()
+                .filter(|candidate| !unhealthy_vendor_ids.contains(&candidate.id))
+                .collect()
+        } else {
+            non_cooling
+        };
+
+        let has_unthrottled = healthy_non_cooling
+            .iter()
+            .any(|candidate| !candidate.rate_limited);
+        let mut choices: Vec<PooledCandidateRow> = if has_unthrottled {
+            healthy_non_cooling
                 .into_iter()
                 .filter(|candidate| !candidate.rate_limited)
                 .collect()
         } else {
-            non_cooling
+            healthy_non_cooling
         };
         let index =
             POOL_ROUND_ROBIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % choices.len();
@@ -1599,12 +1764,38 @@ impl Store {
         )
         .fetch_all(&mut *tx)
         .await?;
+        let has_model_health: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
+                .fetch_one(&mut *tx)
+                .await?;
+        let mut unhealthy_models = std::collections::BTreeMap::new();
+        if has_model_health.is_some() {
+            let health_rows: Vec<(Uuid, String, String, Option<i32>, String)> = sqlx::query_as(
+                "SELECT vendor_id, model_alias, status, http_status, \
+                        to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                 FROM vendor_model_health \
+                 WHERE unhealthy_until > transaction_timestamp()",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (vendor_id, model_alias, status, http_status, unhealthy_until) in health_rows {
+                unhealthy_models.insert(
+                    (vendor_id, model_alias),
+                    crate::ModelHealthExclusion {
+                        status,
+                        http_status,
+                        unhealthy_until,
+                    },
+                );
+            }
+        }
         crate::commit_tx(tx).await?;
         Ok(VendorCatalogInputs {
             routes,
             unavailable: unavailable.into_iter().collect(),
             pools,
             cooling_down: cooling_down.into_iter().collect(),
+            unhealthy_models,
             text_offer_aliases,
             pooled_vendors,
         })
@@ -1941,6 +2132,12 @@ impl Store {
         if revision != Some(expected_revision) {
             return Err(StoreError::Conflict);
         }
+
+        // Preserve active commercial offers when refreshing descriptive-only
+        // `capabilities->'catalog'` metadata (migration 0464 trigger guard).
+        sqlx::query("SELECT set_config('niu.capability_backfill', 'catalog_refresh', true)")
+            .execute(&mut *tx)
+            .await?;
 
         let updated = if entries.is_empty() {
             0

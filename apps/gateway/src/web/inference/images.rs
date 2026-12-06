@@ -458,6 +458,10 @@ pub(in crate::web) async fn images(
             Err(error) => return Err(error),
         };
 
+        let managed_health_target = resolved
+            .managed_route
+            .as_ref()
+            .map(|route| (route.vendor_id, route.model_alias.clone()));
         let execution = ImageExecution {
             public_model: &public_model,
             model,
@@ -478,7 +482,22 @@ pub(in crate::web) async fn images(
         } else {
             execute_direct_images(&state, execution).await
         };
-        Ok(finalize_response(&state, dispatch, result).await)
+        let response = finalize_response(&state, dispatch, result).await;
+        let failure = response
+            .extensions()
+            .get::<niu_storage::RequestFailure>()
+            .copied();
+        record_per_model_health_outcome(
+            &state,
+            managed_health_target.as_ref().map(|(vendor_id, _)| *vendor_id),
+            managed_health_target
+                .as_ref()
+                .map(|(_, alias)| alias.as_str()),
+            response.status().is_success(),
+            failure,
+        )
+        .await;
+        Ok(response)
     }
     .await;
 

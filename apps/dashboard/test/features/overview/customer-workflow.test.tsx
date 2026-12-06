@@ -7,7 +7,10 @@ import { SidebarProvider } from '../../../app/components/ui/sidebar';
 import type { DashboardContext } from '../../../app/shell/dashboard-context';
 
 const fixture = vi.hoisted(() => ({ context: {} as DashboardContext }));
-vi.mock('../../../app/shell/dashboard-context', () => ({ useDashboardContext: () => fixture.context }));
+vi.mock('../../../app/shell/dashboard-context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../app/shell/dashboard-context')>();
+  return { ...actual, useDashboardContext: () => fixture.context };
+});
 vi.mock('../../../app/features/executions/components/GatewayActivity', () => ({ default: () => <div>Customer activity</div> }));
 
 describe('customer model workflow', () => {

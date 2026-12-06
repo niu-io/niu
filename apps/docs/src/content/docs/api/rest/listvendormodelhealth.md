@@ -1,0 +1,146 @@
+---
+title: "List per-model upstream health observations for a Provider connection"
+description: "GET /api/v1/admin/providers/connections/{id}/health"
+---
+
+<!-- Generated from the checked-in source. Do not edit this reference by hand. -->
+
+`GET /api/v1/admin/providers/connections/{id}/health`
+
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+
+Operation: `listVendorModelHealth`.
+
+## Authentication
+
+Use the credential and permission scope described above. Each object below is an alternative; schemes within one object are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+## HTTP request
+
+Set `NIU_ORIGIN` to your installation origin (without `/v1`). Replace path, query and header placeholders with the required values. Query examples use curl 7.87 or newer to encode values with `--url-query`. Use the credential scope described above; a bearer token must have the authority required by this operation.
+
+```sh
+curl --fail-with-body -X GET "$NIU_ORIGIN/api/v1/admin/providers/connections/{id}/health" \
+  -H "Authorization: Bearer $NIU_BEARER_TOKEN"
+```
+
+## Parameters
+
+### id
+
+Location: **path**. **Required.**
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+## Request body
+
+No request body is declared.
+
+## Responses
+
+### HTTP 200
+
+Recorded per-model health entries wrapped in data.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vendor_id",
+          "model_alias",
+          "status",
+          "http_status",
+          "consecutive_failures",
+          "last_checked_at",
+          "unhealthy_until",
+          "active_unhealthy"
+        ],
+        "properties": {
+          "vendor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "model_alias": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "refused",
+              "not_found",
+              "region_unavailable"
+            ]
+          },
+          "http_status": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "unhealthy_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "active_unhealthy": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### HTTP 401
+
+Invalid or expired administrative credential.
+
+### HTTP 403
+
+Platform administration permission required.
+
+### HTTP 404
+
+Provider connection does not exist.
+
+## Behavior and supported scope
+
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+
+**Supported scope:** implemented

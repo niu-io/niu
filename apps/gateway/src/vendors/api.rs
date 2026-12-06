@@ -166,6 +166,8 @@ pub struct UpdateVendor {
     enabled: bool,
     expected_revision: i64,
     api_key: Option<String>,
+    #[serde(default = "enabled")]
+    preserve_active_offers: bool,
 }
 
 #[derive(Deserialize)]
@@ -459,6 +461,11 @@ pub struct VendorFilter {
 ///         "expected_revision": {
 ///           "type": "integer",
 ///           "minimum": 1
+///         },
+///         "preserve_active_offers": {
+///           "type": "boolean",
+///           "default": true,
+///           "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
 ///         }
 ///       }
 ///     }
@@ -727,6 +734,11 @@ pub async fn retire(
 ///               "properties": {
 ///                 "data": {
 ///                   "$ref": "#/components/schemas/Vendor"
+///                 },
+///                 "reauthorized_offers": {
+///                   "type": "integer",
+///                   "minimum": 0,
+///                   "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
 ///                 }
 ///               }
 ///             }
@@ -770,7 +782,14 @@ pub async fn update(
     headers: HeaderMap,
     Json(input): Json<UpdateVendor>,
 ) -> Result<Json<Value>, ApiError> {
-    installation(&state, &headers).await?;
+    let actor = match state.authorize_platform_headers(&headers).await? {
+        crate::state::AdminAuthorization::Installation => {
+            niu_storage::OperatorAuditActor::Installation
+        }
+        crate::state::AdminAuthorization::Operator(operator) => {
+            niu_storage::OperatorAuditActor::Operator(operator.id)
+        }
+    };
     if input.enabled {
         let directly_funded = state
             .store
@@ -821,9 +840,9 @@ pub async fn update(
     } else {
         None
     };
-    let vendor = state
+    let (vendor, reauthorized_offers) = state
         .store
-        .update_vendor(
+        .update_vendor_with_actor(
             id,
             niu_storage::VendorUpdate {
                 name: input.name,
@@ -832,6 +851,8 @@ pub async fn update(
                 expected_revision: input.expected_revision,
                 credential_ciphertext: ciphertext,
             },
+            actor,
+            input.preserve_active_offers,
         )
         .await
         .map_err(ApiError::from_store)?;
@@ -853,7 +874,10 @@ pub async fn update(
             .unwrap_or(niu_storage::VendorAccessScope::Commercial)
             .as_str()
     );
-    Ok(Json(json!({"data":vendor})))
+    Ok(Json(json!({
+        "data": vendor,
+        "reauthorized_offers": reauthorized_offers
+    })))
 }
 
 /// ```openapi
@@ -3183,6 +3207,513 @@ fn imported_model_capabilities(adapter: &str, upstream_model: &str, catalog: &Va
     // metadata; only an explicit upstream declaration enables it.
     let responses = openai_compatible_adapter && advertised("responses");
     json!({"catalog":catalog,"supports_tool_calls":tool_calls,"supports_streaming_tool_calls":streaming_tool_calls,"supports_structured_output":structured_output,"supports_embeddings":false,"supports_embedding_dimensions":false,"supports_embedding_base64":false,"supports_responses":responses})
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeModelHealthInput {
+    #[serde(default)]
+    aliases: Option<Vec<String>>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ClearModelHealthQuery {
+    #[serde(default)]
+    alias: Option<String>,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/connections/{id}/health",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listVendorModelHealth",
+///     "summary": "List per-model upstream health observations for a Provider connection",
+///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.",
+///     "security": [{"bearerAuth": []}],
+///     "parameters": [
+///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Recorded per-model health entries wrapped in data.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "array",
+///                   "items": {"$ref": "#/components/schemas/VendorModelHealthEntry"}
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": {"description": "Invalid or expired administrative credential."},
+///       "403": {"description": "Platform administration permission required."},
+///       "404": {"description": "Provider connection does not exist."}
+///     },
+///     "x-niu-implementation": "implemented"
+///   },
+///   "schemas": {
+///     "VendorModelHealthEntry": {
+///       "type": "object",
+///       "additionalProperties": false,
+///       "required": [
+///         "vendor_id",
+///         "model_alias",
+///         "status",
+///         "http_status",
+///         "consecutive_failures",
+///         "last_checked_at",
+///         "unhealthy_until",
+///         "active_unhealthy"
+///       ],
+///       "properties": {
+///         "vendor_id": {"type": "string", "format": "uuid"},
+///         "model_alias": {"type": "string"},
+///         "status": {"type": "string", "enum": ["healthy", "refused", "not_found", "region_unavailable"]},
+///         "http_status": {"type": ["integer", "null"]},
+///         "consecutive_failures": {"type": "integer", "minimum": 0},
+///         "last_checked_at": {"type": "string", "format": "date-time"},
+///         "unhealthy_until": {"type": ["string", "null"], "format": "date-time"},
+///         "active_unhealthy": {"type": "boolean"}
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn list_model_health(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    installation(&state, &headers).await?;
+    state
+        .store
+        .vendor(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    let data = state
+        .store
+        .list_vendor_model_health(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({ "data": data })))
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/connections/{id}/health",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "probeVendorModelHealth",
+///     "summary": "Probe enabled models on a Provider connection for live upstream access",
+///     "description": "Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.",
+///     "security": [{"bearerAuth": []}],
+///     "parameters": [
+///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+///     ],
+///     "requestBody": {
+///       "required": false,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "properties": {
+///               "aliases": {
+///                 "type": "array",
+///                 "maxItems": 50,
+///                 "items": {"type": "string", "minLength": 1, "maxLength": 200}
+///               },
+///               "limit": {
+///                 "type": "integer",
+///                 "minimum": 1,
+///                 "maximum": 50
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Bounded per-model probe summary wrapped in data.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": ["probed", "healthy", "unhealthy", "results"],
+///                   "properties": {
+///                     "probed": {"type": "integer", "minimum": 0},
+///                     "healthy": {"type": "integer", "minimum": 0},
+///                     "unhealthy": {"type": "integer", "minimum": 0},
+///                     "results": {
+///                       "type": "array",
+///                       "items": {
+///                         "type": "object",
+///                         "required": ["alias", "upstream_model", "status", "http_status", "duration_ms"],
+///                         "properties": {
+///                           "alias": {"type": "string"},
+///                           "upstream_model": {"type": "string"},
+///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "error"]},
+///                           "http_status": {"type": ["integer", "null"]},
+///                           "duration_ms": {"type": "integer", "minimum": 0}
+///                         }
+///                       }
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {"description": "Invalid probe request or connection has no stored API key."},
+///       "401": {"description": "Invalid or expired administrative credential."},
+///       "403": {"description": "Platform administration permission required."},
+///       "404": {"description": "Provider connection does not exist."},
+///       "503": {"description": "Credential decryption or storage unavailable."}
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+pub async fn probe_model_health(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    installation(&state, &headers).await?;
+    let input: ProbeModelHealthInput = if body.is_empty() {
+        ProbeModelHealthInput::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| ApiError::invalid_request("Invalid health probe payload"))?
+    };
+    let vendor = state
+        .store
+        .vendor(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    if !vendor.has_credential {
+        return Err(ApiError::invalid_request(
+            "Provider connection has no stored API key",
+        ));
+    }
+    let ciphertext = state
+        .store
+        .vendor_credential_ciphertext(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or_else(|| ApiError::invalid_request("Provider connection has no stored API key"))?;
+    let api_key = state
+        .vendor_cipher
+        .as_ref()
+        .ok_or_else(ApiError::unavailable)?
+        .open(id, &ciphertext)
+        .map_err(|_| ApiError::unavailable())?;
+
+    let all_models = state
+        .store
+        .vendor_models(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let limit = input.limit.unwrap_or(50).clamp(1, 50);
+    let targets: Vec<niu_storage::VendorModelView> = if let Some(aliases) = input.aliases {
+        if aliases.len() > 50 {
+            return Err(ApiError::invalid_request(
+                "At most 50 aliases may be probed in one request",
+            ));
+        }
+        let wanted: std::collections::BTreeSet<String> = aliases.into_iter().collect();
+        all_models
+            .into_iter()
+            .filter(|m| wanted.contains(&m.alias))
+            .take(limit)
+            .collect()
+    } else {
+        all_models
+            .into_iter()
+            .filter(|m| {
+                m.enabled
+                    && m.capabilities.get("video_schema").is_none()
+                    && m.capabilities
+                        .get("supports_embeddings")
+                        .and_then(Value::as_bool)
+                        != Some(true)
+            })
+            .take(limit)
+            .collect()
+    };
+
+    const ADMIN_PROBE_UNHEALTHY_TTL_SECS: i64 = 604_800; // 7 days; cleared immediately on key rotation, DELETE /health, or 2xx
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let timeout = Duration::from_secs(12);
+    let base = vendor.api_base.trim_end_matches('/').to_owned();
+    let adapter = vendor.adapter.clone();
+    let api_key = std::sync::Arc::new(api_key);
+
+    let mut handles = Vec::with_capacity(targets.len());
+    for model in targets {
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        let state = state.clone();
+        let base = base.clone();
+        let adapter = adapter.clone();
+        let api_key = api_key.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            let started = Instant::now();
+            let endpoint = match adapter.as_str() {
+                "anthropic" => format!("{base}/messages"),
+                "gemini" => format!("{base}/models/{}:generateContent", model.upstream_model),
+                _ => format!("{base}/chat/completions"),
+            };
+            let client =
+                match crate::upstream::configured_client_for_endpoint(&state, &endpoint, timeout)
+                    .await
+                {
+                    Ok(client) => client,
+                    Err(_) => {
+                        return (
+                            model.alias,
+                            model.upstream_model,
+                            "error",
+                            None::<u16>,
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        );
+                    }
+                };
+            let req = match adapter.as_str() {
+                "anthropic" => client
+                    .post(&endpoint)
+                    .header("x-api-key", api_key.as_str())
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&json!({
+                        "model": model.upstream_model,
+                        "max_tokens": 16,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })),
+                "gemini" => client
+                    .post(&endpoint)
+                    .header("x-goog-api-key", api_key.as_str())
+                    .json(&json!({
+                        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                        "generationConfig": {"maxOutputTokens": 16}
+                    })),
+                _ => client
+                    .post(&endpoint)
+                    .bearer_auth(api_key.as_str())
+                    .json(&json!({
+                        "model": model.upstream_model,
+                        "max_tokens": 16,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })),
+            };
+            let response = match req.send().await {
+                Ok(resp) => resp,
+                Err(_) => {
+                    return (
+                        model.alias,
+                        model.upstream_model,
+                        "error",
+                        None::<u16>,
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    );
+                }
+            };
+            let status = response.status();
+            let code = status.as_u16();
+            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if status.is_success() {
+                let _ = state
+                    .store
+                    .record_vendor_model_healthy(id, &model.alias, Some(i32::from(code)))
+                    .await;
+                return (
+                    model.alias,
+                    model.upstream_model,
+                    "healthy",
+                    Some(code),
+                    duration_ms,
+                );
+            }
+            if status == reqwest::StatusCode::FORBIDDEN {
+                let body = crate::provider_rejections::bounded_body(response).await;
+                let regional = serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .is_some_and(|value| {
+                        value.pointer("/error/message").and_then(Value::as_str)
+                            == Some("This model is not available in your region.")
+                    });
+                let health_status = if regional {
+                    "region_unavailable"
+                } else {
+                    "refused"
+                };
+                let _ = state
+                    .store
+                    .record_vendor_model_unhealthy(
+                        id,
+                        &model.alias,
+                        health_status,
+                        Some(403),
+                        ADMIN_PROBE_UNHEALTHY_TTL_SECS,
+                    )
+                    .await;
+                return (
+                    model.alias,
+                    model.upstream_model,
+                    health_status,
+                    Some(code),
+                    duration_ms,
+                );
+            }
+            if status == reqwest::StatusCode::NOT_FOUND {
+                let _ = state
+                    .store
+                    .record_vendor_model_unhealthy(
+                        id,
+                        &model.alias,
+                        "not_found",
+                        Some(404),
+                        ADMIN_PROBE_UNHEALTHY_TTL_SECS,
+                    )
+                    .await;
+                return (
+                    model.alias,
+                    model.upstream_model,
+                    "not_found",
+                    Some(code),
+                    duration_ms,
+                );
+            }
+            let outcome = if status == reqwest::StatusCode::UNAUTHORIZED {
+                "credentials_rejected"
+            } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                "rate_limited"
+            } else {
+                "error"
+            };
+            (
+                model.alias,
+                model.upstream_model,
+                outcome,
+                Some(code),
+                duration_ms,
+            )
+        }));
+    }
+
+    let mut healthy = 0usize;
+    let mut unhealthy = 0usize;
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok((alias, upstream_model, status, http_status, duration_ms)) = handle.await {
+            if status == "healthy" {
+                healthy += 1;
+            } else if matches!(status, "refused" | "region_unavailable" | "not_found") {
+                unhealthy += 1;
+            }
+            results.push(json!({
+                "alias": alias,
+                "upstream_model": upstream_model,
+                "status": status,
+                "http_status": http_status,
+                "duration_ms": duration_ms,
+            }));
+        }
+    }
+    Ok(Json(json!({
+        "data": {
+            "probed": results.len(),
+            "healthy": healthy,
+            "unhealthy": unhealthy,
+            "results": results,
+        }
+    })))
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/connections/{id}/health",
+///   "method": "delete",
+///   "operation": {
+///     "operationId": "clearVendorModelHealth",
+///     "summary": "Clear per-model upstream health exclusions for a Provider connection",
+///     "description": "Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.",
+///     "security": [{"bearerAuth": []}],
+///     "parameters": [
+///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+///       {"name": "alias", "in": "query", "required": false, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Count of cleared per-model health entries wrapped in data.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["data"],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": ["cleared"],
+///                   "properties": {
+///                     "cleared": {"type": "integer", "minimum": 0}
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "401": {"description": "Invalid or expired administrative credential."},
+///       "403": {"description": "Platform administration permission required."},
+///       "404": {"description": "Provider connection does not exist."}
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+pub async fn clear_model_health(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ClearModelHealthQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    installation(&state, &headers).await?;
+    state
+        .store
+        .vendor(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    let cleared = state
+        .store
+        .clear_vendor_model_health(id, query.alias.as_deref())
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({ "data": { "cleared": cleared } })))
 }
 
 #[cfg(test)]

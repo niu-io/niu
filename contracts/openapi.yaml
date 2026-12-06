@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.6
+  version: 0.4.7
   description: |
     Model inference and management APIs for Niu. Browse the resource groups in the sidebar,
     search by operation or path, and expand the request and response schemas for exact fields.
@@ -1903,6 +1903,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1catalog'
   /api/v1/admin/providers/connections/{id}/check:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1check'
+  /api/v1/admin/providers/connections/{id}/health:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1health'
   /api/v1/session:
     get:
       operationId: getAdminSessionIdentity
@@ -2806,6 +2808,8 @@ components:
       $ref: './generated/handler-operations.json#/components/schemas/VendorCreate'
     VendorUpdate:
       $ref: './generated/handler-operations.json#/components/schemas/VendorUpdate'
+    VendorModelHealthEntry:
+      $ref: './generated/handler-operations.json#/components/schemas/VendorModelHealthEntry'
     VendorCapabilities:
       $ref: './generated/handler-operations.json#/components/schemas/VendorCapabilities'
     VideoModelList:

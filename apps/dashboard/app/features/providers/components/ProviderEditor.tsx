@@ -260,6 +260,19 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         <div className="space-y-2">
           <Label htmlFor="vendor-api-key">{activeConnection ? uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
           <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
+          {activeConnection && apiKey.trim().length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {normalizeApiBase(apiBase) === normalizeApiBase(activeConnection.api_base) && enabled
+                ? uiT(
+                    "Rotating the API key on the same endpoint keeps active commercial offers online atomically and clears stale per-model health flags.",
+                    "在接口地址不变的情况下轮换 API 密钥，会自动保持生效中的商业报价持续在线，并清空旧的单模型健康拦截标记。",
+                  )
+                : uiT(
+                    "Changing the API base URL invalidates active commercial offers and requires re-authorization.",
+                    "修改接口地址将使当前生效的商业报价失效，保存后需重新授权。",
+                  )}
+            </p>
+          )}
         </div>
       </div>
 

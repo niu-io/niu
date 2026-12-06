@@ -2067,6 +2067,54 @@ pub(super) struct ProviderResponse {
     pub(super) provider_model: Option<String>,
 }
 
+/// Update per-model upstream health on live inference outcomes without cooling
+/// down healthy sibling models on the same upstream API key.
+/// - Live `2xx`: clears any active unhealthy exclusion (self-healing).
+/// - Live `403` (`refused` / `region_unavailable`) or `404` (`not_found`):
+///   records bounded exponential backoff (15m -> 30m -> 60m cap).
+pub(super) async fn record_per_model_health_outcome(
+    state: &AppState,
+    vendor_id: Option<uuid::Uuid>,
+    model_alias: Option<&str>,
+    is_success: bool,
+    failure: Option<niu_storage::RequestFailure>,
+) {
+    let (Some(vendor_id), Some(alias)) = (vendor_id, model_alias) else {
+        return;
+    };
+    if is_success {
+        let _ = state
+            .store
+            .clear_vendor_model_health_if_unhealthy(vendor_id, alias)
+            .await;
+        return;
+    }
+    let Some(failure) = failure else {
+        return;
+    };
+    let classification = match (failure.kind, failure.upstream_http_status) {
+        (niu_storage::RequestFailureKind::UpstreamRegionUnavailable, _) => {
+            Some(("region_unavailable", Some(403)))
+        }
+        (niu_storage::RequestFailureKind::UpstreamAccountRestricted, _) => {
+            Some(("refused", Some(403)))
+        }
+        (niu_storage::RequestFailureKind::UpstreamHttpError, Some(403)) => {
+            Some(("refused", Some(403)))
+        }
+        (niu_storage::RequestFailureKind::UpstreamHttpError, Some(404)) => {
+            Some(("not_found", Some(404)))
+        }
+        _ => None,
+    };
+    if let Some((status, http_status)) = classification {
+        let _ = state
+            .store
+            .record_vendor_model_unhealthy(vendor_id, alias, status, http_status, 900)
+            .await;
+    }
+}
+
 #[cfg(test)]
 mod upstream_rejection_tests {
     use super::*;

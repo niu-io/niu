@@ -13,9 +13,9 @@ Installing MCP or completing `/connect` does not prove live authority or workspa
    - `management_capabilities` (`string[]`): Granted subset of `pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`, `activity:read`.
    - `expires_at_ms` (`number | null`), `revoked` (`boolean`), `expired` (`boolean`).
    - `spending_limits` (including `remaining_nanos`, currency/interval windows), `unit_spending_limit`, `rate_limits` (`requests_per_minute`, `tokens_per_minute`, `max_concurrent_requests`, `active_requests`), `usage_window` (60s counters including `known_usage_requests` and `unknown_usage_requests`), and `allowed_cidrs`.
-2. **`GET /v1/credits` (MCP: `get_credits`, resource: `niu://credits`)** — Inspect current organization credit balance, usage totals, and available spending capacity.
-3. **`GET /v1/models` & `GET /v1/models/{id}` (MCP: `list_models`, optional `?search=` / `?priced_only=true`)** — Authoritative workspace-accessible models and published `customer_pricing` (`prompt_rate`, `cached_prompt_rate`, `completion_rate`, `currency`, `unit`). Missing pricing remains `null` (unknown, not zero).
-4. **`GET /catalog/v1/models` (MCP: `list_catalog_models`)** — Public catalog metadata (`capabilities`: `chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`, `image_generation`). Catalog presence never grants workspace access.
+2. **`GET /v1/credits` (MCP: `get_credits`, resource: `niu://credits`)** — Inspect organization credit accounts under `data[]` (`currency`, `balance_nanos`, `available_nanos`, `reserved_nanos`, `outstanding_nanos`, `credit_limit_nanos`). All `*_nanos` integers are denominated in billionths of the account currency (`10^9 nanos = 1` currency unit, e.g. `$1.00 = 1,000,000,000 nanos`). Request-level usage and charges are inspected via `GET /v1/generations/{id}`.
+3. **`GET /v1/models` & `GET /v1/models/{id}` (MCP: `list_models`, optional client-side `search` / `priced_only` args)** — Authoritative callable workspace models and published `customer_pricing` (`prompt_rate`, `cached_prompt_rate`, `completion_rate`, `prompt_per_million`, `completion_per_million`, `currency`, `unit`). HTTP `GET /v1/models` returns the full authorized list directly (without query-string filtering); `GET /v1/models/{id}` accepts both raw `/` (e.g. `deepseek/deepseek-v4.1-flash-1017`) and URL-encoded `%2F`. Missing pricing remains `null` (unknown, not zero).
+4. **`GET /catalog/v1/models` (MCP: `list_catalog_models`)** — Public catalog of callable models with full per-protocol capability matrix (`capabilities`: `chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`, `image_generation`). Catalog presence never grants workspace access.
 
 ## 2. Authoritative task references (deployment-relative)
 
@@ -37,7 +37,7 @@ Installing MCP or completing `/connect` does not prove live authority or workspa
 | Capability | HTTP Endpoint | MCP Tool |
 | --- | --- | --- |
 | Inspect active key & remaining budget | `GET /v1/key`, `GET /v1/auth/key` | `inspect_key` |
-| Inspect credit balance & usage | `GET /v1/credits` | `get_credits` |
+| Inspect organization credit balances | `GET /v1/credits` | `get_credits` |
 | List or inspect authorized workspace models & prices | `GET /v1/models`, `GET /v1/models/{id}` | `list_models` |
 | Inspect public catalog metadata | `GET /catalog/v1/models` | `list_catalog_models` |
 | Reconcile one request's tokens & charge | `GET /v1/generations/{id}` | `get_generation` |

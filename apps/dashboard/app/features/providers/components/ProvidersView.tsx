@@ -19,6 +19,7 @@ import { isBuiltinBrandIntegration, cachedGet, peekCachedGet, ProviderRequestErr
 import ProviderEditor, { type ProviderConnectionCreate } from './ProviderEditor';
 import CredentialRequestLimit from './CredentialRequestLimit';
 import CredentialCooldown from './CredentialCooldown';
+import ConnectionModelHealth from './ConnectionModelHealth';
 
 export default function ProvidersView({ token, session, refreshWorkspace, catalogPath: _catalogPath = '/workspaces', providerId: explicitProviderId, providerSlug, fixedConnectionId, organizationId, embedded = false }: {
   catalogPath?: string;
@@ -207,7 +208,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
   async function updateConnection(connectionId: string, input: ProviderConnectionWrite, successMessage: string) {
     await mutate(async (signal, generation) => {
-      const result = await request<{ data: ProviderConnection }>(
+      const result = await request<{ data: ProviderConnection; reauthorized_offers?: number }>(
         token,
         `/api/v1/admin/providers/connections/${encodeURIComponent(connectionId)}`,
         'PUT',
@@ -223,7 +224,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
       window.dispatchEvent(new Event('niu:provider-profile-updated'));
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
-      setNotice(successMessage);
+      const preserved = typeof result.reauthorized_offers === 'number' ? result.reauthorized_offers : 0;
+      setNotice(
+        input.api_key && preserved > 0
+          ? uiF('API key rotated · {0} active commercial offer(s) preserved online.', [preserved])
+          : successMessage,
+      );
       void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
     });
   }
@@ -502,7 +508,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     }}
                   >
                     <IconGauge size={14} aria-hidden="true" />
-                    <span>{uiT("Rate limit & cooldown", "限流与冷却")}</span>
+                    <span>{uiT("Limits & health", "限流与健康")}</span>
                   </Button>}
                   {!legacyAdapter && <Button
                     type="button"
@@ -557,7 +563,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         }}
       >
         <DialogHeader>
-          <DialogTitle>{uiT("Rate limit & cooldown", "限流与冷却")}</DialogTitle>
+          <DialogTitle>{uiT("Rate limit, cooldown & model health", "限流、冷却与模型健康")}</DialogTitle>
           <DialogDescription>
             {rateLimitTarget?.name} · <span className="font-mono">{rateLimitTarget?.api_base}</span>
           </DialogDescription>
@@ -570,6 +576,15 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               token={token}
               vendorId={rateLimitTarget.id}
               onChanged={() => void reloadConnections(undefined, true)}
+            />
+            <ConnectionModelHealth
+              key={`${token}:${rateLimitTarget.id}:health`}
+              token={token}
+              vendorId={rateLimitTarget.id}
+              onChanged={() => {
+                void reloadConnections(undefined, true);
+                void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
+              }}
             />
           </div>
         )}

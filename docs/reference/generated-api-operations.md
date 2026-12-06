@@ -30035,6 +30035,11 @@ Content type: `application/json`.
   "properties": {
     "data": {
       "$ref": "#/components/schemas/Vendor"
+    },
+    "reauthorized_offers": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
     }
   }
 }
@@ -30670,6 +30675,295 @@ HTTP 400: Unsupported catalog identifiers.
 HTTP 409: Connection changed or an alias conflicts; no models imported.
 
 HTTP 502: Upstream catalog read failed; saved connection is retained.
+
+## List per-model upstream health observations for a Provider connection
+
+`GET /api/v1/admin/providers/connections/{id}/health`
+
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+
+Implementation: `implemented`. Operation: `listVendorModelHealth`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Recorded per-model health entries wrapped in data.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/VendorModelHealthEntry"
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Provider connection does not exist.
+
+## Probe enabled models on a Provider connection for live upstream access
+
+`POST /api/v1/admin/providers/connections/{id}/health`
+
+Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.
+
+Implementation: `implemented`. Operation: `probeVendorModelHealth`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Optional.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "aliases": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Bounded per-model probe summary wrapped in data.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "probed",
+        "healthy",
+        "unhealthy",
+        "results"
+      ],
+      "properties": {
+        "probed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "healthy": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unhealthy": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "alias",
+              "upstream_model",
+              "status",
+              "http_status",
+              "duration_ms"
+            ],
+            "properties": {
+              "alias": {
+                "type": "string"
+              },
+              "upstream_model": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "healthy",
+                  "refused",
+                  "region_unavailable",
+                  "not_found",
+                  "credentials_rejected",
+                  "rate_limited",
+                  "error"
+                ]
+              },
+              "http_status": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "duration_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 400: Invalid probe request or connection has no stored API key.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Provider connection does not exist.
+
+HTTP 503: Credential decryption or storage unavailable.
+
+## Clear per-model upstream health exclusions for a Provider connection
+
+`DELETE /api/v1/admin/providers/connections/{id}/health`
+
+Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.
+
+Implementation: `implemented`. Operation: `clearVendorModelHealth`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`alias` (query, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 200
+}
+```
+
+### Responses
+
+HTTP 200: Count of cleared per-model health entries wrapped in data.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "cleared"
+      ],
+      "properties": {
+        "cleared": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Provider connection does not exist.
 
 ## Read the active routing generation
 
@@ -43495,7 +43789,7 @@ HTTP 401: Missing, revoked, expired or invalid key.
 
 `GET /v1/generations/{id}`
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Accepts either the Niu attempt UUID (from x-niu-attempt-id / x-niu-generation-id response headers) or the returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...). Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 Implementation: `implemented`. Operation: `getGeneration`.
 
@@ -43518,10 +43812,11 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 `id` (path, required)
 
+Niu attempt UUID (x-niu-attempt-id / x-niu-generation-id response header) or returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...).
+
 ```json
 {
-  "type": "string",
-  "format": "uuid"
+  "type": "string"
 }
 ```
 
@@ -56127,6 +56422,67 @@ Local `#/components/schemas/…` references resolve to these definitions.
 }
 ```
 
+### VendorModelHealthEntry
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "vendor_id",
+    "model_alias",
+    "status",
+    "http_status",
+    "consecutive_failures",
+    "last_checked_at",
+    "unhealthy_until",
+    "active_unhealthy"
+  ],
+  "properties": {
+    "vendor_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "model_alias": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "healthy",
+        "refused",
+        "not_found",
+        "region_unavailable"
+      ]
+    },
+    "http_status": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "consecutive_failures": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "last_checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "unhealthy_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "active_unhealthy": {
+      "type": "boolean"
+    }
+  }
+}
+```
+
 ### VendorModelInput
 
 ```json
@@ -56346,6 +56702,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "expected_revision": {
       "type": "integer",
       "minimum": 1
+    },
+    "preserve_active_offers": {
+      "type": "boolean",
+      "default": true,
+      "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
     }
   }
 }
