@@ -2822,6 +2822,7 @@ fn model_supports_reasoning(model: &crate::config::ModelConfig, is_video: bool) 
         && model.catalog.supported_parameters.iter().any(|param| {
             param.eq_ignore_ascii_case("reasoning")
                 || param.eq_ignore_ascii_case("include_reasoning")
+                || param.eq_ignore_ascii_case("reasoning_effort")
         })
 }
 
@@ -4024,8 +4025,10 @@ fn sanitize_public_unit_price(mut value: Value) -> Value {
     value
 }
 
-async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let catalog = crate::vendors::generation_catalog_with_pools(&state, None).await?;
+pub(in crate::web) async fn public_catalog_models_snapshot(
+    state: &AppState,
+) -> Result<(String, Vec<Value>), ApiError> {
+    let catalog = crate::vendors::generation_catalog_with_pools(state, None).await?;
     let prices = state
         .store
         .public_standard_text_prices()
@@ -4196,6 +4199,11 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
             }))
         })
         .collect();
+    Ok((billing_mode, data))
+}
+
+async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (billing_mode, data) = public_catalog_models_snapshot(&state).await?;
     Ok(Json(json!({
         "object": "list",
         "billing_mode": billing_mode,

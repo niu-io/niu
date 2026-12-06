@@ -244,6 +244,10 @@ export default function PublicPricingRoute() {
   useEffect(() => subscribeTheme(() => setTheme(readTheme())), []);
 
   useEffect(() => {
+    document.title = `${t('Pricing', '定价')} · ${branding.display_name}`;
+  }, [branding.display_name, t]);
+
+  useEffect(() => {
     const syncScroll = () => setScrolled(window.scrollY > 8);
     syncScroll();
     window.addEventListener('scroll', syncScroll, { passive: true });

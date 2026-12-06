@@ -8493,7 +8493,7 @@ async fn internal_provider_import_is_private_idempotent_and_bill_safe(pool: PgPo
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: 32768,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     state.vendor_cipher = Some(Arc::new(
         crate::vendors::crypto::CredentialCipher::new(MASTER).unwrap(),

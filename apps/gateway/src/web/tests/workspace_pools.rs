@@ -1078,7 +1078,7 @@ async fn workspace_pool_customer_price_strategy_is_explicit_and_keeps_unknowns_u
         cash_prompt_rate: 2_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: 1_000_000,
-        max_output_tokens: 1_000_000,
+        max_output_tokens: Some(1_000_000),
     };
     let mut fast = state.config.models["fast"].clone();
     fast.pricing = Some(pricing());
@@ -1587,7 +1587,7 @@ async fn workspace_pool_semantic_auto_is_explicit_bounded_and_falls_back(pool: P
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 1_000_000,
         max_input_tokens: 1_000_000,
-        max_output_tokens: 1_000_000,
+        max_output_tokens: Some(1_000_000),
     };
     let mut fast = state.config.models["fast"].clone();
     fast.upstream_model = "fast-upstream".into();

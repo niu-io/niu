@@ -874,7 +874,11 @@ pub(super) async fn execute_responses_attempt(
         .get("max_output_tokens")
         .filter(|v| !v.is_null())
         .and_then(Value::as_i64);
-    let bounds = validate_responses_request(&mut body, model.pricing.as_ref())?;
+    let bounds = validate_responses_request_with_catalog(
+        &mut body,
+        model.pricing.as_ref(),
+        model.catalog.max_completion_tokens,
+    )?;
     let streaming = body["stream"] == true;
     if !model.protocol().is_openai_compatible() {
         return Err(ApiError::unsupported_message(
@@ -1002,7 +1006,16 @@ pub(in crate::web) fn validate_responses_request(
     body: &mut Value,
     price: Option<&crate::config::RoutePricing>,
 ) -> Result<ResponsesRequestBounds, ApiError> {
-    let validated = crate::native_responses::validate(body, price)?;
+    validate_responses_request_with_catalog(body, price, None)
+}
+
+pub(in crate::web) fn validate_responses_request_with_catalog(
+    body: &mut Value,
+    price: Option<&crate::config::RoutePricing>,
+    catalog_max_completion: Option<u64>,
+) -> Result<ResponsesRequestBounds, ApiError> {
+    let validated =
+        crate::native_responses::validate_with_catalog(body, price, catalog_max_completion)?;
     Ok(ResponsesRequestBounds {
         input_bytes: validated.input_bytes,
         #[cfg(test)]

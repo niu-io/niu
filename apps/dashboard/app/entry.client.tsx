@@ -9,6 +9,11 @@ import { mountDevelopmentApi } from './shell/dev-api-mount';
 if (import.meta.env.DEV) mountDevelopmentApi(import.meta.env.BASE_URL);
 applyTheme(readTheme());
 applyLocale(readLocale());
+// Remove server-injected crawler/no-JS SSR summary & meta nodes before React
+// Router hydrates `document` so browsers never emit hydration mismatches.
+for (const node of document.querySelectorAll('[data-niu-ssr]')) {
+  node.remove();
+}
 
 startTransition(() => {
   hydrateRoot(

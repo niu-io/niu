@@ -494,7 +494,7 @@ async fn decision_endpoint_obeys_workspace_spending_caps(pool: PgPool) {
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 1_000_000,
         max_input_tokens: 1_000_000,
-        max_output_tokens: 1_000_000,
+        max_output_tokens: Some(1_000_000),
     };
     let mut fast = state.config.models["fast"].clone();
     fast.pricing = Some(pricing);

@@ -169,6 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let video_recovery = video_recovery::spawn(&state, bg_shutdown_rx.clone())?;
     let payment_account_checks =
         payments::readiness::spawn_account_checks(&state, bg_shutdown_rx.clone());
+    let catalog_sync = vendors::catalog_sync::spawn(&state, bg_shutdown_rx.clone());
     // OAuth callbacks contain authorization codes: trace paths, never queries.
     let app = web::router(state)
         .layer(
@@ -236,6 +237,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(payment_account_checks) = payment_account_checks {
         bg_tasks.push(payment_account_checks);
+    }
+    if let Some(catalog_sync) = catalog_sync {
+        bg_tasks.push(catalog_sync);
     }
     let abort_handles: Vec<_> = bg_tasks.iter().map(|t| t.abort_handle()).collect();
     if tokio::time::timeout(

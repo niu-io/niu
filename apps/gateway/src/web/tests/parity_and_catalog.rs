@@ -1131,7 +1131,7 @@ async fn native_anthropic_and_bedrock_extended_chat_completions(pool: PgPool) {
                     cash_prompt_rate: 1_000_000_000,
                     cash_completion_rate: 2_000_000_000,
                     max_input_tokens: 100_000,
-                    max_output_tokens: 4_096,
+                    max_output_tokens: Some(4_096),
                 }),
             },
         );
@@ -2514,7 +2514,6 @@ async fn round5_wave1_cny_cost_legacy_budget_reconciliation_balance_conversion_a
 #[ignore = "requires PostgreSQL"]
 async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool: PgPool) {
     use axum::routing::get;
-    use niu_storage::CustomerBalanceGrantPublication;
 
     let upstream = Router::new()
         .route(
@@ -2725,7 +2724,7 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
         .store
         .publish_customer_balance_grant(
             org,
-            CustomerBalanceGrantPublication {
+            niu_storage::CustomerBalanceGrantPublication {
                 currency: "CNY",
                 amount_nanos: 50_000_000_000,
                 reason: "Multi-protocol test credits",
@@ -3282,5 +3281,614 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
             .contains(&chat_model.alias)
     );
 
+    upstream_task.abort();
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn v049_nullable_max_output_tokens_catalog_sync_and_public_ssr(pool: PgPool) {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use std::sync::Mutex;
+
+    let captured_chat_max = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let captured_resp_max = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let captured_msg_max = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let chat_log = captured_chat_max.clone();
+    let resp_log = captured_resp_max.clone();
+    let msg_log = captured_msg_max.clone();
+
+    let upstream = Router::new()
+        .route(
+            "/v1/key",
+            get(|| async {
+                Json(json!({
+                    "data": {
+                        "label": "sk-or-v049",
+                        "is_free_tier": false
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        {
+                            "id": "qwen/qwen3.8-flash",
+                            "name": "Qwen3.8 Flash",
+                            "description": "Fast multimodal reasoning model",
+                            "context_length": 1_000_000,
+                            "top_provider": {"max_completion_tokens": 131_072},
+                            "architecture": {
+                                "modality": "text+image->text",
+                                "input_modalities": ["text", "image"],
+                                "output_modalities": ["text"]
+                            },
+                            "supported_parameters": ["tools", "structured_outputs", "reasoning", "include_reasoning", "max_tokens"]
+                        },
+                        {
+                            "id": "custom/capped-model",
+                            "name": "Custom Capped",
+                            "context_length": 262_144,
+                            "top_provider": {"max_completion_tokens": 65_536},
+                            "architecture": {
+                                "modality": "text->text",
+                                "input_modalities": ["text"],
+                                "output_modalities": ["text"]
+                            },
+                            "supported_parameters": ["tools", "max_tokens"]
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/models/user",
+            get(|| async {
+                Json(json!({
+                    "data": [
+                        {
+                            "id": "qwen/qwen3.8-flash",
+                            "name": "Qwen3.8 Flash",
+                            "description": "Fast multimodal reasoning model",
+                            "context_length": 1_000_000,
+                            "top_provider": {"max_completion_tokens": 131_072},
+                            "architecture": {
+                                "modality": "text+image->text",
+                                "input_modalities": ["text", "image"],
+                                "output_modalities": ["text"]
+                            },
+                            "supported_parameters": ["tools", "structured_outputs", "reasoning", "include_reasoning", "max_tokens"]
+                        },
+                        {
+                            "id": "custom/capped-model",
+                            "name": "Custom Capped",
+                            "context_length": 262_144,
+                            "top_provider": {"max_completion_tokens": 65_536},
+                            "architecture": {
+                                "modality": "text->text",
+                                "input_modalities": ["text"],
+                                "output_modalities": ["text"]
+                            },
+                            "supported_parameters": ["tools", "max_tokens"]
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let chat_log = chat_log.clone();
+                async move {
+                    let max_val = body["max_completion_tokens"]
+                        .as_i64()
+                        .or_else(|| body["max_tokens"].as_i64())
+                        .unwrap_or(-1);
+                    chat_log.lock().unwrap().push(max_val);
+                    Json(json!({
+                        "id": "chatcmpl-v049",
+                        "object": "chat.completion",
+                        "created": 1750000000,
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(move |Json(body): Json<Value>| {
+                let resp_log = resp_log.clone();
+                async move {
+                    resp_log
+                        .lock()
+                        .unwrap()
+                        .push(body["max_output_tokens"].as_i64().unwrap_or(-1));
+                    Json(json!({
+                        "id": "resp-v049",
+                        "object": "response",
+                        "status": "completed",
+                        "model": body["model"],
+                        "output": [{
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "ok"}]
+                        }],
+                        "usage": {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/messages",
+            post(move |Json(body): Json<Value>| {
+                let msg_log = msg_log.clone();
+                async move {
+                    msg_log
+                        .lock()
+                        .unwrap()
+                        .push(body["max_tokens"].as_i64().unwrap_or(-1));
+                    Json(json!({
+                        "id": "msg-v049",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": body["model"],
+                        "content": [{"type": "text", "text": "ok"}],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 10, "output_tokens": 4}
+                    }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    let compiler = crate::vendors::publication::Compiler::new(
+        state.config.models.clone(),
+        std::iter::once("PROVIDER_KEY".to_owned()).collect(),
+    )
+    .expect("compile static catalog");
+    state.store = state.store.clone().with_route_compiler(Arc::new(compiler));
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("CNY")
+        .await
+        .unwrap();
+    state.vendor_cipher = Some(test_cipher());
+    let app = router(state.clone());
+
+    let supplier = state
+        .store
+        .create_provider_business("OpenRouter")
+        .await
+        .unwrap();
+    let (status, vendor) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        json!({
+            "name": "OpenRouter v049",
+            "adapter": "openrouter",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "openrouter-v049-secret"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vendor}");
+    let vendor_id: Uuid = vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+    let vendor_rev: i64 = sqlx::query_scalar("SELECT revision FROM vendors WHERE id=$1")
+        .bind(vendor_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    state
+        .store
+        .associate_vendor_supplier(vendor_id, supplier, vendor_rev)
+        .await
+        .unwrap();
+
+    // Seed two commercial models simulating pre-v0.4.9 production state:
+    // - qwen/qwen3.8-flash: legacy 16384 max_output_tokens contradicting catalog 131072, empty supported_parameters=[]
+    // - custom/capped-model: explicit operator custom override max_output_tokens=8192 (must be preserved!)
+    let (status, _) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": "qwen/qwen3.8-flash",
+            "upstream_model": "qwen/qwen3.8-flash",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "catalog": {
+                    "name": "Qwen3.8 Flash",
+                    "description": "Fast multimodal reasoning model",
+                    "context_length": 1_000_000,
+                    "max_completion_tokens": 131_072,
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"],
+                    "supported_parameters": []
+                }
+            },
+            "pricing": {
+                "currency": "CNY",
+                "api_prompt_rate": 1_000_000,
+                "api_completion_rate": 3_000_000,
+                "cash_prompt_rate": 1_000_000,
+                "cash_completion_rate": 3_000_000,
+                "max_input_tokens": 1_000_000,
+                "max_output_tokens": 16_384
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": "custom/capped-model",
+            "upstream_model": "custom/capped-model",
+            "public_catalog": true,
+            "enabled": true,
+            "capabilities": {
+                "catalog": {
+                    "name": "Custom Capped",
+                    "context_length": 262_144,
+                    "max_completion_tokens": 65_536,
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"],
+                    "supported_parameters": []
+                }
+            },
+            "pricing": {
+                "currency": "CNY",
+                "api_prompt_rate": 1_000_000,
+                "api_completion_rate": 2_000_000,
+                "cash_prompt_rate": 1_000_000,
+                "cash_completion_rate": 2_000_000,
+                "max_input_tokens": 262_144,
+                "max_output_tokens": 8_192
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Authorize commercial offers and publish CNY standard prices for both models.
+    let mut offer_ids = Vec::new();
+    for (alias, prompt_rate, completion_rate) in [
+        ("qwen/qwen3.8-flash", 1_155_000_000_i64, 3_619_000_000_i64),
+        ("custom/capped-model", 500_000_000_i64, 1_500_000_000_i64),
+    ] {
+        let offer = ProviderOfferInput {
+            model_alias: alias.to_owned(),
+            currency: "CNY".into(),
+            prompt_rate: (prompt_rate / 2).to_string(),
+            completion_rate: (completion_rate / 2).to_string(),
+            expected_revision: None,
+        };
+        let offer_rev = state
+            .store
+            .publish_provider_offer(supplier, &offer)
+            .await
+            .unwrap();
+        let offer_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias=$2",
+        )
+        .bind(supplier)
+        .bind(alias)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (status, auth_resp) = admin_json(
+            &app,
+            Method::PUT,
+            &format!("/api/v1/admin/providers/{supplier}/offers/{offer_id}/authorization"),
+            json!({"rate_revision": offer_rev}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{auth_resp}");
+        offer_ids.push(offer_id);
+
+        let (status, pub_resp) = admin_json(
+            &app,
+            Method::POST,
+            "/api/v1/admin/pricing/standard-prices",
+            json!({
+                "model_alias": alias,
+                "currency": "CNY",
+                "expected_version": "0",
+                "idempotency_key": Uuid::new_v4(),
+                "reason": "v049 standard CNY price",
+                "schedule": {
+                    "kind": "text",
+                    "prompt_rate": prompt_rate.to_string(),
+                    "completion_rate": completion_rate.to_string(),
+                    "cached_prompt_rate": "123200000",
+                    "cache_write_prompt_rate": null,
+                    "reasoning_completion_rate": null,
+                    "context_tiers": [],
+                    "minimum_charge_nanos": "0",
+                    "request_fee_nanos": "0"
+                }
+            }),
+        )
+        .await;
+        assert!(
+            matches!(status, StatusCode::OK | StatusCode::CREATED),
+            "publish standard failed: {status} {pub_resp}"
+        );
+    }
+
+    // Re-run startup backfill `nullable_route_max_output_tokens_v1` as on production upgrade.
+    sqlx::query(
+        "DELETE FROM registry_capability_backfills WHERE name = 'nullable_route_max_output_tokens_v1'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    state
+        .store
+        .bootstrap_route_registry(Vec::new(), None)
+        .await
+        .unwrap();
+
+    // Offers must remain active after the legacy 16384 backfill.
+    for offer_id in &offer_ids {
+        let active: bool = sqlx::query_scalar("SELECT active FROM provider_offers WHERE id=$1")
+            .bind(offer_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(active, "offer {offer_id} must remain active after backfill");
+    }
+
+    let org = state.store.create_organization("v049-org").await.unwrap();
+    let scope = state.store.create_project(org, "v049-ws").await.unwrap();
+    state
+        .store
+        .create_budget(scope, "CNY", 100_000_000_000)
+        .await
+        .unwrap();
+    state
+        .store
+        .publish_customer_balance_grant(
+            org,
+            niu_storage::CustomerBalanceGrantPublication {
+                currency: "CNY",
+                amount_nanos: 50_000_000_000,
+                reason: "v049 credits",
+                idempotency_key: Uuid::new_v4(),
+            },
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let key = state
+        .store
+        .issue_key(scope, "v049-key", &["*".into()], 3600)
+        .await
+        .unwrap();
+
+    // 1. Verify /v1/models before catalog sync:
+    //    - qwen/qwen3.8-flash inherits 131072 (not 16384!)
+    //    - custom/capped-model preserves explicit override 8192!
+    //    - reasoning is still false until catalog_sync refreshes supported_parameters.
+    let models_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json: Value =
+        serde_json::from_slice(&to_bytes(models_resp.into_body(), 256 * 1024).await.unwrap())
+            .unwrap();
+    let data = models_json["data"].as_array().unwrap();
+    let qwen_before = data
+        .iter()
+        .find(|m| m["id"] == "qwen/qwen3.8-flash")
+        .unwrap();
+    let custom_before = data
+        .iter()
+        .find(|m| m["id"] == "custom/capped-model")
+        .unwrap();
+    assert_eq!(qwen_before["max_output_tokens"], 131_072);
+    assert_eq!(qwen_before["catalog"]["max_completion_tokens"], 131_072);
+    assert_eq!(qwen_before["capabilities"]["reasoning"], false);
+    assert_eq!(custom_before["max_output_tokens"], 8_192);
+
+    // 2. Verify runtime admission parity across Chat, Responses, and Messages:
+    //    65536 passes through unclamped (> legacy 16384!), 200000 clamps cleanly to 131072.
+    for (req_max, expected_upstream) in [(65_536_i64, 65_536_i64), (200_000_i64, 131_072_i64)] {
+        let chat_res = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {}", key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "model": "qwen/qwen3.8-flash",
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "max_completion_tokens": req_max
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat_res.status(), StatusCode::OK);
+        assert_eq!(
+            *captured_chat_max.lock().unwrap().last().unwrap(),
+            expected_upstream
+        );
+
+        let resp_res = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("authorization", format!("Bearer {}", key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "model": "qwen/qwen3.8-flash",
+                            "input": "hi",
+                            "max_output_tokens": req_max
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_res.status(), StatusCode::OK);
+        assert_eq!(
+            *captured_resp_max.lock().unwrap().last().unwrap(),
+            expected_upstream
+        );
+    }
+
+    let msg_res = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/messages")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "qwen/qwen3.8-flash",
+                        "max_tokens": 65_536,
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(msg_res.status(), StatusCode::OK);
+    assert_eq!(*captured_msg_max.lock().unwrap().last().unwrap(), 65_536);
+
+    // 3. Run background catalog metadata sync: must populate supported_parameters,
+    //    flip capabilities.reasoning to true, and preserve active commercial offers.
+    let updated = crate::vendors::catalog_sync::sync_once(&state, true).await;
+    assert_eq!(
+        updated, 2,
+        "both models with empty supported_parameters should refresh"
+    );
+    for offer_id in &offer_ids {
+        let active: bool = sqlx::query_scalar("SELECT active FROM provider_offers WHERE id=$1")
+            .bind(offer_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            active,
+            "offer {offer_id} must stay active after catalog_sync"
+        );
+    }
+
+    let models_after = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_after.status(), StatusCode::OK);
+    let after_json: Value = serde_json::from_slice(
+        &to_bytes(models_after.into_body(), 256 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let qwen_after = after_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "qwen/qwen3.8-flash")
+        .unwrap();
+    assert_eq!(qwen_after["capabilities"]["reasoning"], true);
+    assert_eq!(qwen_after["max_output_tokens"], 131_072);
+    let params = qwen_after["catalog"]["supported_parameters"]
+        .as_array()
+        .unwrap();
+    assert!(params.iter().any(|v| v == "reasoning"), "{params:?}");
+    assert!(params.iter().any(|v| v == "tools"), "{params:?}");
+
+    // 4. Verify live SSR /pricing and /models HTML injection against PG17 AppState.
+    let tmp_html = std::env::temp_dir().join(format!("niu-ssr-{}.html", Uuid::new_v4()));
+    std::fs::write(
+        &tmp_html,
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"/><title>Niu</title></head><body><main class=\"route-loading\"></main><script>window.__reactRouterContext = {};</script></body></html>",
+    )
+    .unwrap();
+    let pricing_resp =
+        crate::web::static_site::render_public_page_for_test(&state, &tmp_html, true).await;
+    assert_eq!(pricing_resp.status(), StatusCode::OK);
+    let pricing_html = String::from_utf8(
+        to_bytes(pricing_resp.into_body(), 256 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        pricing_html
+            .contains("<title>Pricing — Niu | Transparent Pay-As-You-Go AI Model Rates</title>")
+    );
+    assert!(pricing_html.contains("qwen/qwen3.8-flash"));
+    assert!(pricing_html.contains("¥1.155"));
+    assert!(pricing_html.contains("¥3.619"));
+    assert!(pricing_html.contains("131.1K"));
+    assert!(pricing_html.contains("Reasoning"));
+    assert!(pricing_html.contains("application/ld+json"));
+
+    let models_ssr_resp =
+        crate::web::static_site::render_public_page_for_test(&state, &tmp_html, false).await;
+    assert_eq!(models_ssr_resp.status(), StatusCode::OK);
+    let models_ssr_html = String::from_utf8(
+        to_bytes(models_ssr_resp.into_body(), 256 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        models_ssr_html
+            .contains("<title>Models — Niu | Unified Multi-Protocol AI Model Catalog</title>")
+    );
+    assert!(models_ssr_html.contains("<h1>Niu Model Catalog</h1>"));
+    assert!(models_ssr_html.contains("qwen/qwen3.8-flash"));
+
+    let _ = std::fs::remove_file(&tmp_html);
     upstream_task.abort();
 }

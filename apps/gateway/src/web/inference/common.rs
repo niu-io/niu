@@ -949,7 +949,10 @@ pub(super) async fn begin_retry_attempt(
     }
     let evaluation = request_evaluation_binding(headers, protocol, request_body)?;
     let max_input = model.pricing.as_ref().map(|price| price.max_input_tokens);
-    let max_output = model.pricing.as_ref().map(|price| price.max_output_tokens);
+    let max_output = model
+        .pricing
+        .as_ref()
+        .map(|_| model.effective_max_output_tokens());
     let estimated_prompt = estimate_prompt_tokens(request_body, protocol, max_input);
     let reserved_completion =
         estimate_completion_tokens(request_body, protocol, completion_bound, max_output);
@@ -1424,7 +1427,7 @@ pub(super) fn route_revision(model: &crate::config::ModelConfig) -> String {
                 cash_prompt_rate: p.cash_prompt_rate,
                 currency: &p.currency,
                 max_input_tokens: p.max_input_tokens,
-                max_output_tokens: p.max_output_tokens,
+                max_output_tokens: model.effective_max_output_tokens(),
             }),
             provider: &model.provider,
             supports_embedding_base64: model.supports_embedding_base64,

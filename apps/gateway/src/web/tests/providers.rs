@@ -1096,7 +1096,7 @@ async fn client_model_prices_are_retail_scoped_exact_and_unknown_without_a_tarif
         cash_prompt_rate: 100_000_000,
         cash_completion_rate: 200_000_000,
         max_input_tokens: 1024,
-        max_output_tokens: 512,
+        max_output_tokens: Some(512),
     });
     state
         .store

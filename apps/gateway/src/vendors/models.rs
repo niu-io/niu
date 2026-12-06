@@ -7,23 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-const DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS: i64 = 16_384;
-
 /// Effective output token limit for a model route, derived from explicit
 /// `pricing.max_output_tokens` when set, otherwise `catalog.max_completion_tokens`,
 /// otherwise a sensible modern fallback (16,384) instead of legacy 4,096.
 pub(crate) fn effective_max_output_tokens(model: &ModelConfig) -> i64 {
-    if let Some(price) = &model.pricing
-        && price.max_output_tokens > 0
-    {
-        return price.max_output_tokens;
-    }
-    model
-        .catalog
-        .max_completion_tokens
-        .map(|v| v as i64)
-        .filter(|&v| v > 0)
-        .unwrap_or(DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS)
+    model.effective_max_output_tokens()
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -445,7 +433,7 @@ async fn resolve_pool(
                 cash_prompt_rate: prompt,
                 cash_completion_rate: completion,
                 max_input_tokens: model.catalog.context_length.unwrap_or(128_000) as i64,
-                max_output_tokens: effective_max_output_tokens(&model),
+                max_output_tokens: None,
             });
         }
     }
@@ -945,7 +933,7 @@ async fn finish_commercial_pooled_selection(
                 cash_prompt_rate: prompt,
                 cash_completion_rate: completion,
                 max_input_tokens: model.catalog.context_length.unwrap_or(128_000) as i64,
-                max_output_tokens: effective_max_output_tokens(&model),
+                max_output_tokens: None,
             });
         }
     }
@@ -1183,7 +1171,7 @@ async fn resolve_published(
                 cash_prompt_rate: prompt,
                 cash_completion_rate: completion,
                 max_input_tokens: model.catalog.context_length.unwrap_or(128_000) as i64,
-                max_output_tokens: effective_max_output_tokens(&model),
+                max_output_tokens: None,
             });
         }
     }

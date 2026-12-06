@@ -57016,8 +57016,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "api_completion_rate",
     "cash_prompt_rate",
     "cash_completion_rate",
-    "max_input_tokens",
-    "max_output_tokens"
+    "max_input_tokens"
   ],
   "properties": {
     "currency": {
@@ -57055,13 +57054,16 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
     },
     "max_output_tokens": {
-      "type": "integer",
+      "type": [
+        "integer",
+        "null"
+      ],
       "format": "int64",
       "minimum": 1,
-      "description": "Operator-attested provider token bound used for pre-dispatch liability admission; not an estimated token count."
+      "description": "Optional explicit maximum output token override. When omitted or null, inherits catalog.max_completion_tokens (defaulting to 16384 when absent)."
     }
   },
-  "description": "Confidential route procurement configuration, separate from customer selling tariffs. All fields are required when non-null. Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
+  "description": "Confidential route procurement configuration, separate from customer selling tariffs. max_output_tokens is optional (null/omitted inherits catalog.max_completion_tokens). Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
 }
 ```
 

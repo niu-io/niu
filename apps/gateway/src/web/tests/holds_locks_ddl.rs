@@ -149,7 +149,7 @@ async fn flagship_1m_context_hi_reserves_pennies_and_stream_cancels_never_lock_a
         cash_prompt_rate: 5_000_000_000,
         cash_completion_rate: 25_000_000_000,
         max_input_tokens: 1_000_000,
-        max_output_tokens: 128_000,
+        max_output_tokens: Some(128_000),
     });
 
     // Zero-balance customer account must still be rejected with HTTP 402.
@@ -435,7 +435,7 @@ async fn tpm_key_accepts_chat_and_vision_without_max_tokens(pool: PgPool) {
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: 1_000_000,
-        max_output_tokens: 128_000,
+        max_output_tokens: Some(128_000),
     });
     let org = state
         .store

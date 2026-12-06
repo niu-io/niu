@@ -103,7 +103,7 @@ async fn priced_streaming_settles_only_terminal_usage(pool: sqlx::PgPool) {
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 2_000_000,
             max_input_tokens: PRICED_INPUT_BOUND,
-            max_output_tokens: 10,
+            max_output_tokens: Some(10),
         });
         let org = state
             .store
@@ -229,7 +229,7 @@ async fn priced_inference_reserves_settles_and_blocks_exhaustion(pool: sqlx::PgP
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: PRICED_INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     let org = state.store.create_organization("priced").await.unwrap();
     let scope = state.store.create_project(org, "priced").await.unwrap();
@@ -390,7 +390,7 @@ async fn missing_usage_and_provider_failures_remain_unsettled(pool: sqlx::PgPool
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 2_000_000,
             max_input_tokens: PRICED_INPUT_BOUND,
-            max_output_tokens: 10,
+            max_output_tokens: Some(10),
         });
         state
             .store
@@ -494,7 +494,7 @@ async fn streaming_persists_terminal_evidence_and_keeps_interruptions_unknown(po
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 2_000_000,
             max_input_tokens: PRICED_INPUT_BOUND,
-            max_output_tokens: 10,
+            max_output_tokens: Some(10),
         });
         state
             .store
@@ -882,7 +882,7 @@ async fn buffered_output_withholds_content_but_preserves_incurred_charges(pool: 
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: PRICED_INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     let scope = state.store.default_workspace().await.unwrap();
     state
@@ -1365,7 +1365,7 @@ async fn prepaid_balance_denies_before_dispatch_and_recovers_after_funding(pool:
         cash_prompt_rate: 1000000,
         cash_completion_rate: 2000000,
         max_input_tokens: PRICED_INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     Arc::make_mut(&mut state.config)
         .models
@@ -2138,7 +2138,7 @@ async fn admin_topup_credit_limit_overdraft_and_repayment_end_to_end(pool: sqlx:
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: PRICED_INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     let org = state
         .store
@@ -2412,7 +2412,7 @@ async fn fail_closed_billing_rejects_unpriced_and_zero_tariff_paid_models(pool: 
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: PRICED_INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     // Route B: NO procurement pricing at all.
     let mut unpriced_route = state.config.models.get("fast").unwrap().clone();
@@ -2608,7 +2608,7 @@ async fn unlimited_credit_allows_postpaid_arrears_without_merchant_while_enforci
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: PRICED_INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
 
     let org = state

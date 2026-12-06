@@ -185,7 +185,12 @@ impl ModelRequirements {
             && (!self.embedding_base64 || model.supports_embedding_base64)
             // Missing declarations are not evidence of optional modality support.
             && (!self.vision || model.catalog.input_modalities.iter().any(|mode| mode == "image"))
-            && (!self.reasoning || model.catalog.supported_parameters.iter().any(|parameter| parameter == "reasoning"))
+            && (!self.reasoning
+                || model.catalog.supported_parameters.iter().any(|parameter| {
+                    parameter.eq_ignore_ascii_case("reasoning")
+                        || parameter.eq_ignore_ascii_case("include_reasoning")
+                        || parameter.eq_ignore_ascii_case("reasoning_effort")
+                }))
             && self.estimated_input_tokens.is_none_or(|tokens| model.allows_input_tokens(tokens))
             && self.requested_output_tokens.is_none_or(|tokens| model.allows_output_tokens(tokens))
             // Context capacity includes both input and the requested output budget.
@@ -221,7 +226,24 @@ impl ModelConfig {
             && self
                 .pricing
                 .as_ref()
-                .is_none_or(|p| p.max_output_tokens <= 0 || tokens <= p.max_output_tokens as u64)
+                .and_then(|p| p.max_output_tokens)
+                .is_none_or(|max_out| max_out <= 0 || tokens <= max_out as u64)
+    }
+
+    /// Canonical maximum output token limit for this route, shared by discovery
+    /// (`/v1/models`, `/catalog/v1/models`) and runtime inference admission.
+    /// An explicit positive `pricing.max_output_tokens` overrides the catalog
+    /// value; when omitted or null, inherits `catalog.max_completion_tokens`
+    /// and falls back to 16,384 only if no catalog limit is known.
+    pub fn effective_max_output_tokens(&self) -> i64 {
+        if let Some(price) = &self.pricing {
+            return price.effective_max_output_tokens(self.catalog.max_completion_tokens);
+        }
+        self.catalog
+            .max_completion_tokens
+            .and_then(|v| i64::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS)
     }
 
     pub fn endpoint_base(&self) -> Option<&str> {
@@ -234,6 +256,8 @@ impl ModelConfig {
     }
 }
 
+pub const DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS: i64 = 16_384;
+
 /// Operator-attested provider bounds; these are not token estimates.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -244,20 +268,40 @@ pub struct RoutePricing {
     pub cash_prompt_rate: i64,
     pub cash_completion_rate: i64,
     pub max_input_tokens: i64,
-    pub max_output_tokens: i64,
+    /// Optional operator override for maximum output tokens. When `None`
+    /// (omitted or JSON `null`), inherits `catalog.max_completion_tokens`
+    /// and falls back to `DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS` (16,384).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<i64>,
 }
 
 impl RoutePricing {
-    pub fn validate(&self) -> Result<(), ConfigError> {
+    pub fn effective_max_output_tokens(&self, catalog_max_completion: Option<u64>) -> i64 {
+        if let Some(limit) = self.max_output_tokens
+            && limit > 0
+        {
+            return limit;
+        }
+        catalog_max_completion
+            .and_then(|v| i64::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS)
+    }
+
+    pub fn validate_with_catalog(
+        &self,
+        catalog_max_completion: Option<u64>,
+    ) -> Result<(), ConfigError> {
         if self.currency.len() != 3
             || !self.currency.bytes().all(|b| b.is_ascii_uppercase())
             || self.max_input_tokens <= 0
-            || self.max_output_tokens <= 0
+            || self.max_output_tokens.is_some_and(|limit| limit <= 0)
         {
             return Err(ConfigError::Invalid(
                 "invalid pricing currency or token bounds".into(),
             ));
         }
+        let effective_output = self.effective_max_output_tokens(catalog_max_completion);
         for rates in [
             niu_storage::TokenRates {
                 prompt: self.api_prompt_rate,
@@ -269,7 +313,7 @@ impl RoutePricing {
             },
         ] {
             rates
-                .charge(self.max_input_tokens, self.max_output_tokens)
+                .charge(self.max_input_tokens, effective_output)
                 .map_err(|_| ConfigError::Invalid("invalid or overflowing route price".into()))?;
         }
         Ok(())
@@ -440,7 +484,7 @@ impl AppConfig {
                 )));
             }
             if let Some(price) = &model.pricing {
-                price.validate()?;
+                price.validate_with_catalog(model.catalog.max_completion_tokens)?;
                 let native_token_usage = match model.provider.as_str() {
                     "anthropic" => model.supports_messages,
                     "gemini" => model.supports_generate_content,
@@ -864,7 +908,7 @@ mod routing_requirements_tests {
             cash_prompt_rate: 1,
             cash_completion_rate: 1,
             max_input_tokens: 1000,
-            max_output_tokens: 500,
+            max_output_tokens: Some(500),
         });
         assert!(!requirements(Some(1001), None).allows(&unknown));
         assert!(!requirements(None, Some(501)).allows(&unknown));

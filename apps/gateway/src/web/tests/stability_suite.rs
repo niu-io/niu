@@ -413,7 +413,7 @@ async fn stability_concurrent_priced_budget_contention_never_overdrafts(pool: sq
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: INPUT_BOUND,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
 
     let org = state

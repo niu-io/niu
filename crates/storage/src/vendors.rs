@@ -2275,6 +2275,57 @@ fn map_vendor_write_error(error: sqlx::Error) -> StoreError {
 }
 
 impl Store {
+    /// Return enabled, non-retired vendors with stored credentials eligible for
+    /// descriptive catalog metadata refresh. When `missing_supported_parameters_only`
+    /// is true, returns only vendors with at least one enabled text/chat model
+    /// whose stored `capabilities->'catalog'->'supported_parameters'` is absent or empty.
+    pub async fn vendors_for_catalog_sync(
+        &self,
+        missing_supported_parameters_only: bool,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let rows: Vec<Uuid> = if missing_supported_parameters_only {
+            sqlx::query_scalar(
+                "SELECT v.id \
+                 FROM vendors v \
+                 WHERE v.enabled = TRUE \
+                   AND octet_length(v.credential_ciphertext) >= 30 \
+                   AND v.adapter IN ('openrouter', 'qiniu', 'openai', 'deepseek') \
+                   AND EXISTS ( \
+                       SELECT 1 FROM vendor_models m \
+                       WHERE m.vendor_id = v.id \
+                         AND m.enabled = TRUE \
+                         AND (m.capabilities->'video_schema') IS NULL \
+                         AND ( \
+                             m.capabilities->'catalog'->'supported_parameters' IS NULL \
+                             OR jsonb_typeof(m.capabilities->'catalog'->'supported_parameters') <> 'array' \
+                             OR jsonb_array_length(m.capabilities->'catalog'->'supported_parameters') = 0 \
+                         ) \
+                   ) \
+                 ORDER BY v.id \
+                 LIMIT 64",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT v.id \
+                 FROM vendors v \
+                 WHERE v.enabled = TRUE \
+                   AND octet_length(v.credential_ciphertext) >= 30 \
+                   AND v.adapter IN ('openrouter', 'qiniu') \
+                   AND EXISTS ( \
+                       SELECT 1 FROM vendor_models m \
+                       WHERE m.vendor_id = v.id AND m.enabled = TRUE \
+                   ) \
+                 ORDER BY v.id \
+                 LIMIT 64",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        Ok(rows)
+    }
+
     /// Update only descriptive catalog metadata for existing mappings, preserving billing and routing.
     pub async fn refresh_vendor_catalog(
         &self,
