@@ -13,7 +13,7 @@ Thank you for contributing to **Niu** (牛元), the open-source AI model gateway
 - `contracts`: OpenAPI 3.1 specifications and test fixtures
 - `crates`: Storage, media, metered-cost, payments, upstream, execution, cost calculation, benchmark, `plugin-api`, and `plugin-sdk` crates
 - `plugins`: Built-in open-source plugins (`hello-echo`, `request-tagger`, `webhook-audit`)
-- `sdks`: JavaScript (`sdks/javascript`), Agent Connect (`sdks/agent-connect`), MCP server (`sdks/mcp`), and Agent Observability (`sdks/agent-observability`) packages
+- `sdks`: JavaScript (`sdks/javascript`), Agent Connect (`sdks/agent-connect`), and MCP server (`sdks/mcp`) packages
 
 See [`docs/architecture/repository-ownership.md`](docs/architecture/repository-ownership.md) for route and repository boundaries. Marketing pages for `niu.io` live in the separate `niu-io/website` repository; community builds of `niu-io/niu` have zero dependency on website or private plugin repositories.
 

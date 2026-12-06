@@ -269,11 +269,23 @@ class ReleaseVersionTests(unittest.TestCase):
                     msg=f"{wf.name}:{lineno} uses unpinned action {target!r}",
                 )
 
-        for name in ("ci.yml", "backend.yml", "contracts.yml", "docs.yml", "sdk.yml", "publish-collector.yml"):
+        for name in ("ci.yml", "backend.yml", "contracts.yml", "docs.yml", "sdk.yml", "publish-npm.yml"):
             text = (workflows_dir / name).read_text(encoding="utf-8")
             self.assertIn("release/*", text, msg=f"{name} must trigger on release/* branches")
 
+        self.assertFalse(
+            (workflows_dir / "publish-collector.yml").exists(),
+            msg="Retired publish-collector.yml workflow must stay removed",
+        )
+        publish_npm_text = (workflows_dir / "publish-npm.yml").read_text(encoding="utf-8")
+        self.assertIn("id-token: write", publish_npm_text)
+        self.assertIn("--provenance", publish_npm_text)
+        for pkg in ("@niu-io/sdk", "@niu-io/agent-connect", "@niu-io/mcp"):
+            self.assertIn(pkg, publish_npm_text, msg=f"publish-npm.yml must publish {pkg}")
+
         release_text = (workflows_dir / "release.yml").read_text(encoding="utf-8")
+        for pkg_dir in ("sdks/javascript", "sdks/agent-connect", "sdks/mcp"):
+            self.assertIn(pkg_dir, release_text, msg=f"release.yml must package {pkg_dir}")
         boundary_pos = release_text.index("check-public-boundary.py")
         imports_pos = release_text.index("verify-imports.py")
         migration_pos = release_text.index("check-migration-history.py")

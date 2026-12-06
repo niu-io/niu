@@ -20,10 +20,8 @@ entry. Resolve that release's Git tag to its commit (peel an annotated tag), and
 require the full commit to equal `SOURCE_COMMIT`. Matching checksums alone do not
 prove that a release was built from its named tag.
 
-Inspect the extracted native plugin manifest before installation: its version
-must match the selected Niu release. The standalone MCP package has its own
-package version (`0.1.0`); do not confuse that version with the Niu release that
-contains it. Preserve the release tag, full source commit, selected archive hash,
+Inspect the extracted native plugin manifest or npm package version before installation: its version
+must match the selected Niu release (`0.4.6`). Preserve the release tag, full source commit, selected archive hash,
 and native manifest version in the installation receipt. Stop on an identity
 mismatch; do not silently choose a different tag or an unverified source build.
 These integrity checks establish consistency, not a signature or independent
@@ -128,7 +126,13 @@ Verify the new connection immediately with `GET {ORIGIN}/v1/key` and `GET {ORIGI
 
 ### Optional: Standalone MCP server (`@niu-io/mcp`)
 
-If your agent supports stdio MCP servers and does not already bundle Niu:
+If your agent supports stdio MCP servers and does not already bundle Niu, install directly from npm (or run via `npx -y @niu-io/mcp`):
+
+```sh
+npm install --global @niu-io/mcp
+```
+
+For airgapped or checksum-pinned installation from GitHub Releases:
 
 ```sh
 npm install --global https://github.com/niu-io/niu/releases/download/v0.4.7/niu-io-mcp-0.4.7.tgz
