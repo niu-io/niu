@@ -3,6 +3,7 @@ import { readLocale, useLocale } from '@/shell/ui-locale';
 import { amountFromNanos } from '@/lib/money';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { IconArrowLeft, IconCoins, IconReceipt, IconRefresh } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -49,9 +50,26 @@ function checkedTransactions(result:{data:BalanceTransaction[];next_cursor?:stri
  return result;
 }
 
-export default function AccountBilling({token, organization, canConfigure = false, section = 'all'}: {token: string; organization: string; canConfigure?: boolean; section?: 'all' | 'billing' | 'payments'}) {
+export default function AccountBilling({
+  token,
+  organization,
+  organizationName,
+  isPlatformAdmin = false,
+  workspaceBillingHref,
+  canConfigure = false,
+  section = 'all',
+}: {
+  token: string;
+  organization: string;
+  organizationName?: string;
+  isPlatformAdmin?: boolean;
+  workspaceBillingHref?: string;
+  canConfigure?: boolean;
+  section?: 'all' | 'billing' | 'payments';
+}) {
  const { t, format: uiF } = useLocale();
  const {currency:platformCurrency, billingMode:platformBillingMode, unit:platformUnit}=usePlatformCurrency();
+ const [onlineTopupAvailable, setOnlineTopupAvailable] = useState<boolean | null>(null);
  const accessGeneration = useRef({token,organization,value:0});
  if (accessGeneration.current.token !== token || accessGeneration.current.organization !== organization) {
   accessGeneration.current = {token,organization,value:accessGeneration.current.value+1};
@@ -259,17 +277,91 @@ export default function AccountBilling({token, organization, canConfigure = fals
               {canConfigure && account.currency === platformCurrency && <Button variant="outline" size="sm" className="shrink-0" aria-label={t(`Configure ${account.currency} low balance warning`, `设置 ${account.currency} 余额提醒`)} onClick={event=>{warningOpener.current=event.currentTarget;editWarning(account);}}>{t("Configure")}</Button>}
             </div>
             {(unitSnapshot?.billing_mode ?? platformBillingMode) !== 'credits' && account.currency === platformCurrency && (!unlimited && BigInt(account.available_nanos) <= 0n
-              ? <Alert variant="destructive"><AlertTitle>{t("Insufficient funds")}</AlertTitle><AlertDescription>{canConfigure ? t("Paid requests are paused until funds are added.") : t("Paid requests are paused. Contact your billing administrator to add funds.")}</AlertDescription></Alert>
+              ? <Alert variant="destructive" className="w-full">
+                  <AlertTitle>{t("Insufficient funds")}</AlertTitle>
+                  <AlertDescription className="space-y-3">
+                    <p>
+                      {onlineTopupAvailable === false
+                        ? isPlatformAdmin
+                          ? organizationName
+                            ? t(
+                                `Paid requests for ${organizationName} are paused. Online top-ups are not enabled — use the funding actions below to credit this organization or configure a payment gateway.`,
+                                `组织「${organizationName}」当前余额不足，付费请求已暂停。在线充值尚未开通，请使用下方入口为该组织入账/授信或配置支付网关。`,
+                              )
+                            : t(
+                                "Paid requests are paused. Online top-ups are not enabled — use the funding actions below to credit this organization or configure a payment gateway.",
+                                "付费请求已暂停。在线充值尚未开通，请使用下方入口为该组织入账/授信或配置支付网关。",
+                              )
+                          : organizationName
+                            ? t(
+                                `Paid requests for ${organizationName} are paused. Online top-ups are not enabled on this instance — contact your platform administrator to credit or grant balance.`,
+                                `组织「${organizationName}」当前余额不足，付费请求已暂停。当前实例尚未开通在线充值，请联系平台管理员为该组织入账、发放赠金或设置信用额度。`,
+                              )
+                            : t(
+                                "Paid requests are paused. Online top-ups are not enabled on this instance — contact your platform administrator to credit or grant balance.",
+                                "付费请求已暂停。当前实例尚未开通在线充值，请联系平台管理员为当前组织入账、发放赠金或设置信用额度。",
+                              )
+                        : canConfigure
+                          ? organizationName
+                            ? t(
+                                `Paid requests for ${organizationName} are paused until funds are added.`,
+                                `组织「${organizationName}」的付费请求已暂停，请补充资金后继续。`,
+                              )
+                            : t("Paid requests are paused until funds are added.")
+                          : t("Paid requests are paused. Contact your billing administrator to add funds.")}
+                    </p>
+                    {section === 'billing' && (isPlatformAdmin || workspaceBillingHref) && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isPlatformAdmin && (
+                          <Button asChild size="sm" variant="default">
+                            <Link to={`/admin/customers/${encodeURIComponent(organization)}`}>
+                              {t("Arrange funding / grants", "去入账 / 授信")}
+                            </Link>
+                          </Button>
+                        )}
+                        {isPlatformAdmin && (
+                          <Button asChild size="sm" variant="outline" className="bg-background/90 text-foreground hover:bg-background">
+                            <Link to="/admin/settings?tab=payments">
+                              {t("Payment settings", "配置在线支付")}
+                            </Link>
+                          </Button>
+                        )}
+                        {!isPlatformAdmin && workspaceBillingHref && (
+                          <Button asChild size="sm" variant="outline" className="bg-background/90 text-foreground hover:bg-background">
+                            <Link to={workspaceBillingHref}>
+                              {t("Workspace billing", "工作空间账单")}
+                            </Link>
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </AlertDescription>
+                </Alert>
               : account.low_balance
-                ? <Alert><AlertTitle>{t("Low balance")}</AlertTitle><AlertDescription>{t("Your account balance is below the warning threshold. Approved credit is excluded from this warning.")}</AlertDescription></Alert>
-                : !unlimited && BigInt(account.balance_nanos) < 0n && BigInt(account.credit_limit_nanos) > 0n && <Alert><AlertTitle>{t("Using approved credit")}</AlertTitle><AlertDescription>{t("Your posted balance is negative, and paid requests continue using your remaining approved credit limit.")}</AlertDescription></Alert>)}
+                ? <Alert className="w-full"><AlertTitle>{t("Low balance")}</AlertTitle><AlertDescription>{t("Your account balance is below the warning threshold. Approved credit is excluded from this warning.")}</AlertDescription></Alert>
+                : !unlimited && BigInt(account.balance_nanos) < 0n && BigInt(account.credit_limit_nanos) > 0n && <Alert className="w-full"><AlertTitle>{t("Using approved credit")}</AlertTitle><AlertDescription>{t("Your posted balance is negative, and paid requests continue using your remaining approved credit limit.")}</AlertDescription></Alert>)}
           </div>;
           })}
-          {!accountError && accounts?.length === 0 && (unitSnapshot?.balances.length ?? 0) === 0 && <Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconCoins size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{canConfigure ? t("No prepaid account configured.") : t("No prepaid account configured. Contact your billing administrator.")}</EmptyDescription></EmptyHeader></Empty>}
+          {!accountError && accounts?.length === 0 && (unitSnapshot?.balances.length ?? 0) === 0 && <div className="w-full rounded-lg border border-dashed border-border/70"><Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconCoins size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{canConfigure ? t("No prepaid account configured.") : t("No prepaid account configured. Contact your billing administrator.")}</EmptyDescription></EmptyHeader></Empty></div>}
         </section>}
-        {accounts && section !== 'billing' && <TopupFunding key={`funding-${accessGeneration.current.value}`} token={token} organization={organization} canCreate={canConfigure} currencies={accounts.map(account => account.currency)} unitSnapshot={unitSnapshot} onPaid={() => setRevision(value => value + 1)} />}
-        {companyAccess && section !== 'payments' && ((accounts?.length ?? 0) > 0 || (transactions?.length ?? 0) > 0 || transactionError) && <section aria-label={t("Recent balance transactions")}>
-          <div className="flex items-center justify-between gap-3"><h2>{t("Balance activity", "明细")}</h2>{nextCursor && <Button variant="ghost" size="sm" disabled={loadingOlder || transactionsLoading || transactionFailure === 'latest'} onClick={() => void loadOlder()}>{loadingOlder ? t('Loading…', '正在加载…') : t("History", "更多")}</Button>}</div>
+        {accounts && section !== 'billing' && (
+          <TopupFunding
+            key={`funding-${accessGeneration.current.value}`}
+            className={section === 'all' ? 'border-t border-border/70 pt-6' : undefined}
+            token={token}
+            organization={organization}
+            organizationName={organizationName}
+            isPlatformAdmin={isPlatformAdmin}
+            workspaceBillingHref={workspaceBillingHref}
+            canCreate={canConfigure}
+            currencies={accounts.map(account => account.currency)}
+            unitSnapshot={unitSnapshot}
+            onAvailabilityChange={setOnlineTopupAvailable}
+            onPaid={() => setRevision(value => value + 1)}
+          />
+        )}
+        {companyAccess && section !== 'payments' && ((accounts?.length ?? 0) > 0 || (transactions?.length ?? 0) > 0 || transactionError) && <section aria-label={t("Recent balance transactions")} className={section === 'all' ? 'grid w-full min-w-0 gap-3 border-t border-border/70 pt-6' : 'grid w-full min-w-0 gap-3'}>
+          <div className="flex items-center justify-between gap-3"><h2>{t("Balance activity", "余额明细")}</h2>{nextCursor && <Button variant="ghost" size="sm" disabled={loadingOlder || transactionsLoading || transactionFailure === 'latest'} onClick={() => void loadOlder()}>{loadingOlder ? t('Loading…', '正在加载…') : t("History", "更多")}</Button>}</div>
           {transactionError && <Alert variant="destructive"><AlertTitle>{t("Transactions unavailable")}</AlertTitle><AlertDescription>{t(transactionError)}<Button variant="outline" onClick={() => transactionFailure === 'older' ? void loadOlder() : setRevision(value => value + 1)}>{t("Retry transactions")}</Button></AlertDescription></Alert>}
           {transactions?.length ? <>
             <Table className="billing-transactions"><TableHeader><TableRow><TableHead>{t("Date (UTC)")}</TableHead><TableHead>{t("Type")}</TableHead><TableHead className="text-right">{t("Amount")}</TableHead></TableRow></TableHeader>
@@ -278,7 +370,7 @@ export default function AccountBilling({token, organization, canConfigure = fals
                 <TableCell>{t(transactionNames[entry.kind])}</TableCell><TableCell className="text-right tabular-nums">{money(entry.amount_nanos, entry.currency)}</TableCell>
               </TableRow>)}</TableBody>
             </Table>
-          </> : !transactionError && (transactionsLoading ? <TableSkeleton columns={3} rows={3} label={t("Loading transactions…")} /> : <Empty className="mt-2 min-h-28 py-6"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{t("No transactions yet.")}</EmptyDescription></EmptyHeader></Empty>)}
+          </> : !transactionError && (transactionsLoading ? <TableSkeleton columns={3} rows={3} label={t("Loading transactions…")} /> : <div className="w-full rounded-lg border border-dashed border-border/70"><Empty className="py-8"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{t("No transactions yet.")}</EmptyDescription></EmptyHeader></Empty></div>)}
         </section>}
  </div>
  {editing !== null && <section

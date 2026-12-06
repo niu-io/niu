@@ -23841,15 +23841,18 @@ paths:
       summary: Read customer-facing balance summary for the authenticated API key's
         organization
       description: Requires a current workspace API key. Returns customer-facing
-        prepaid balance, reservations, and available balance per currency for
-        the key's organization. Never exposes Provider purchase prices, upstream
-        expenses, or platform margins.
+        prepaid balance, reservations, available balance, insufficient_funds /
+        low_balance flags per currency, and organization service_readiness.
+        low_balance is true when available balance is <= 0 (without unlimited
+        credit) or below the configured warning threshold. Never exposes
+        Provider purchase prices, upstream expenses, or platform margins.
       security:
         - bearerAuth: []
         - niuApiKeyAuth: []
       responses:
         "200":
-          description: Customer balance accounts for the authenticated key's organization.
+          description: Customer balance accounts and service readiness for the
+            authenticated key's organization.
           content:
             application/json:
               schema:
@@ -23857,6 +23860,22 @@ paths:
                 required:
                   - data
                 properties:
+                  platform_currency:
+                    type:
+                      - string
+                      - "null"
+                  service_readiness:
+                    type: object
+                    required:
+                      - ready
+                      - reason
+                    properties:
+                      ready:
+                        type: boolean
+                      reason:
+                        type:
+                          - string
+                          - "null"
                   data:
                     type: array
                     items:
@@ -23866,6 +23885,12 @@ paths:
                       properties:
                         currency:
                           type: string
+                        insufficient_funds:
+                          type: boolean
+                        low_balance:
+                          type: boolean
+                        spendable_in_platform_currency:
+                          type: boolean
         "401":
           description: Missing, revoked, expired or invalid key.
       x-niu-implementation: implemented
@@ -23885,8 +23910,10 @@ paths:
         organization
       description: Requires an authorized member session or installation credential.
         Defaults to the caller's active organization; installation callers may
-        pass organization_id. Returns customer-facing balance summaries only,
-        never Provider purchase costs or platform margins.
+        pass organization_id. Returns customer-facing balance summaries (with
+        insufficient_funds and low_balance flags) and organization
+        service_readiness only, never Provider purchase costs or platform
+        margins.
       security:
         - bearerAuth: []
       parameters:
@@ -23899,7 +23926,8 @@ paths:
             organization.
       responses:
         "200":
-          description: Customer balance summary for the resolved organization.
+          description: Customer balance summary and service readiness for the resolved
+            organization.
           content:
             application/json:
               schema:
@@ -23907,6 +23935,22 @@ paths:
                 required:
                   - data
                 properties:
+                  platform_currency:
+                    type:
+                      - string
+                      - "null"
+                  service_readiness:
+                    type: object
+                    required:
+                      - ready
+                      - reason
+                    properties:
+                      ready:
+                        type: boolean
+                      reason:
+                        type:
+                          - string
+                          - "null"
                   data:
                     type: array
                     items:
@@ -23916,6 +23960,12 @@ paths:
                       properties:
                         currency:
                           type: string
+                        insufficient_funds:
+                          type: boolean
+                        low_balance:
+                          type: boolean
+                        spendable_in_platform_currency:
+                          type: boolean
         "400":
           description: Installation caller omitted organization_id.
         "401":

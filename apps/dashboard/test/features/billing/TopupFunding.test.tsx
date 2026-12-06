@@ -46,7 +46,7 @@ it('renders unavailable top-up guidance and order status in Chinese', async () =
     }));
     render(<TopupFunding token="test" organization="company" canCreate onPaid={vi.fn()}/>);
     expect(await screen.findByText(/在线充值暂不可用/)).toBeTruthy();
-    expect(await screen.findByText('支付订单')).toBeTruthy();
+    expect(await screen.findByText('充值订单')).toBeTruthy();
     expect(await screen.findByText('等待支付')).toBeTruthy();
   } finally {
     window.localStorage.removeItem('niu-dashboard-locale');
@@ -486,4 +486,33 @@ it('keeps Settings open and returns to Credits when pressing Escape inside Top-u
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to payment orders' })).toBeNull());
   expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+});
+
+it('gives platform admins actionable funding and payment-setup controls when online top-ups are unavailable', async () => {
+  vi.stubGlobal('fetch', vi.fn(async input => {
+    const path = String(input);
+    if (path.includes('/payment-methods')) {
+      return Response.json({ data: { ...availability, available: false, unavailable_reason: 'payment_setup_required' } });
+    }
+    return Response.json({ data: [], next_cursor: null });
+  }));
+  render(
+    <MemoryRouter>
+      <TopupFunding
+        token="test"
+        organization="org-123"
+        organizationName="Acme"
+        isPlatformAdmin
+        canCreate
+        onPaid={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  const panel = await screen.findByTestId('topup-unavailable-panel');
+  const arrangeLink = within(panel).getByRole('link', { name: 'Arrange funding / grants' });
+  expect(arrangeLink.getAttribute('href')).toBe('/admin/customers/org-123');
+  const settingsLink = within(panel).getByRole('link', { name: 'Payment settings' });
+  expect(settingsLink.getAttribute('href')).toBe('/admin/settings?tab=payments');
+  expect(within(panel).getByRole('button', { name: 'Check again' })).toBeTruthy();
+  expect(await screen.findByText('No top-ups yet')).toBeTruthy();
 });

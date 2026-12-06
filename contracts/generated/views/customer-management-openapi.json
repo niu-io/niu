@@ -16547,7 +16547,7 @@
       "get": {
         "operationId": "getOrganizationCredits",
         "summary": "Read customer-facing balance summary for the active or selected organization",
-        "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries only, never Provider purchase costs or platform margins.",
+        "description": "Requires an authorized member session or installation credential. Defaults to the caller's active organization; installation callers may pass organization_id. Returns customer-facing balance summaries (with insufficient_funds and low_balance flags) and organization service_readiness only, never Provider purchase costs or platform margins.",
         "security": [
           {
             "bearerAuth": []
@@ -16566,7 +16566,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Customer balance summary for the resolved organization.",
+            "description": "Customer balance summary and service readiness for the resolved organization.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16575,6 +16575,30 @@
                     "data"
                   ],
                   "properties": {
+                    "platform_currency": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_readiness": {
+                      "type": "object",
+                      "required": [
+                        "ready",
+                        "reason"
+                      ],
+                      "properties": {
+                        "ready": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
                     "data": {
                       "type": "array",
                       "items": {
@@ -16585,6 +16609,15 @@
                         "properties": {
                           "currency": {
                             "type": "string"
+                          },
+                          "insufficient_funds": {
+                            "type": "boolean"
+                          },
+                          "low_balance": {
+                            "type": "boolean"
+                          },
+                          "spendable_in_platform_currency": {
+                            "type": "boolean"
                           }
                         }
                       }

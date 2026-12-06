@@ -614,6 +614,14 @@ describe('Shared UI primitives layout safeguards', () => {
 
     const accountBilling = readFileSync(join(appDir, 'features/billing/AccountBilling.tsx'), 'utf8');
     expect(accountBilling).toContain('!unlimited && BigInt(account.available_nanos) <= 0n');
+    expect(accountBilling).toContain('border-dashed border-border/70');
+
+    const topupFunding = readFileSync(join(appDir, 'features/billing/TopupFunding.tsx'), 'utf8');
+    expect(topupFunding).toContain('border-dashed border-border/70');
+    expect(topupFunding).toContain('data-testid="topup-unavailable-panel"');
+
+    const operationsCss = readFileSync(resolve(process.cwd(), 'app/styles/operations.css'), 'utf8');
+    expect(operationsCss).not.toMatch(/\.billing-account\s*\{[^}]*max-width\s*:/);
 
     const discountDialog = readFileSync(join(appDir, 'features/provider-business/ModelDiscountDialog.tsx'), 'utf8');
     expect(discountDialog).toContain('aria-pressed={discountPercent === preset}');
