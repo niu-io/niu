@@ -52,6 +52,7 @@ Never embed workspace API keys in frontend JavaScript bundles or public reposito
 | `invocation_protocols` entry | HTTP Endpoint | MCP Tool | Required Body Fields & Notes |
 | --- | --- | --- | --- |
 | `chat` | `POST /v1/chat/completions` | `create_chat_completion`, `compare_models` | `model`, `messages`; supports `tools`, `tool_choice`, `response_format`, `reasoning`, `temperature`, `max_completion_tokens`, `stream` |
+| `chat` | `POST /v1/images/generations` | — | `model`, `prompt`; optional `size`, `aspect_ratio`, `n`, `response_format` (authorized under `chat`; bridges chat-image routes and dedicated image routes transparently) |
 | `responses` | `POST /v1/responses` | `create_response` | Stateless `model`, `input` (string or multi-turn `message`/`function_call`/`function_call_output`/`reasoning`); supports client `function` `tools`, `tool_choice`, `parallel_tool_calls`, `reasoning`, `text.format` (`json_object`/`json_schema`), `truncation`, `store: false`, `stream`, and unpriced `input_image` (no `previous_response_id` or hosted tools) |
 | `messages` | `POST /v1/messages` | `create_message` | `model`, `max_tokens`, `messages`; supports `system`, `tools`, `tool_choice`, `thinking` (`enabled`/`disabled`/`adaptive`), `output_config.effort`, safe `anthropic-beta` allowlist, `cache_control`, array `tool_result`, `top_k`, `metadata.user_id`, `stream`, and unpriced `image`/`document` blocks (`output_config.format` unsupported) |
 | `content` | `POST /v1beta/models/{model}:generateContent` / `:streamGenerateContent` | `generate_content` | `contents`, `generationConfig` (optional `maxOutputTokens`, `thinkingConfig`, `responseMimeType`/`Schema`); supports `tools.functionDeclarations`, `toolConfig.functionCallingConfig`, `thoughtSignature`, unpriced `inlineData`, and `?alt=sse` or JSON array stream (both unencoded slash aliases like `google/gemini-2.5-pro:generateContent` and URL-encoded slash aliases like `google%2Fgemini-2.5-pro:generateContent` or `pool%2Fassistant:streamGenerateContent` are supported) |
@@ -93,9 +94,9 @@ x-niu-log-payloads: false
 
 ## Diagnostics & Billing Reconciliation
 
-Text and MCP responses expose `attempt_id` (generation UUID). Inspect execution telemetry and settled customer billing via:
+HTTP inference responses return the attempt UUID in the **`x-niu-attempt-id`** and **`x-niu-generation-id`** response headers (not inside OpenAI/Anthropic/Gemini JSON bodies), while response bodies carry the completion ID (`id`, e.g. `gen-...`, `chatcmpl-...`, `resp_...`, `msg_...`) and decimal `usage.cost` when settled. MCP inference tools return `attempt_id` directly. Inspect execution telemetry and settled customer billing via:
 
-- **`GET /v1/generations/{id}`** (MCP: `get_generation`)
+- **`GET /v1/generations/{id}`** (alias: `GET /v1/generation?id={id}`; MCP: `get_generation`) — `{id}` accepts **either** the attempt UUID from `x-niu-attempt-id` / `x-niu-generation-id` or the response body's completion ID.
 
 Key response fields under `data`:
 
@@ -103,7 +104,7 @@ Key response fields under `data`:
 - `created_at`, `dispatched_at`, `completed_at`, `duration_ms`, `timing`
 - `execution` (outcome status), `finish_reasons`, `failure`, `output_guardrail_outcome`
 - `usage_confidence`, `usage` (prompt, cached read/write, completion, reasoning tokens)
-- `customer_charge` (customer-facing settled charge only; `null`/unknown does not mean free; Provider procurement costs and margins are never returned)
+- `customer_charge` (customer-facing settled charge only — `amount_nanos` where `10^9 nanos = 1` currency unit, plus human-readable `amount_decimal`; `null`/unknown does not mean free; Provider procurement costs and margins are never returned)
 
 ---
 

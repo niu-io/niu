@@ -7,7 +7,7 @@ description: "GET /v1/generations/{id}"
 
 `GET /v1/generations/{id}`
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Accepts either the Niu attempt UUID (from x-niu-attempt-id / x-niu-generation-id response headers) or the returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...). Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 Operation: `getGeneration`.
 
@@ -48,12 +48,11 @@ curl --fail-with-body -X GET "$NIU_ORIGIN/v1/generations/{id}" \
 
 ### id
 
-Location: **path**. **Required.**
+Location: **path**. **Required.** Niu attempt UUID (x-niu-attempt-id / x-niu-generation-id response header) or returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...).
 
 ```json
 {
-  "type": "string",
-  "format": "uuid"
+  "type": "string"
 }
 ```
 
@@ -263,6 +262,6 @@ Generation not found in workspace.
 
 ## Behavior and supported scope
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Accepts either the Niu attempt UUID (from x-niu-attempt-id / x-niu-generation-id response headers) or the returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...). Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 **Supported scope:** implemented

@@ -20,11 +20,13 @@ export default function AgentConnection({
   variant = 'secondary',
   label,
   workspaceSlug,
+  className,
 }: {
   sidebar?: boolean;
   variant?: 'secondary' | 'outline';
   label?: string;
   workspaceSlug?: string;
+  className?: string;
 }) {
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
@@ -102,9 +104,14 @@ export default function AgentConnection({
             <span className="truncate group-data-[collapsible=icon]:hidden">{entryLabel}</span>
           </SidebarMenuButton>
         ) : (
-          <Button variant={variant} className="justify-start">
+          <Button
+            variant={variant}
+            className={className ? `${className} justify-center` : 'justify-start'}
+            aria-label={entryLabel}
+            title={entryLabel}
+          >
             <McpIcon />
-            {entryLabel}
+            <span>{entryLabel}</span>
           </Button>
         )}
       </DialogTrigger>

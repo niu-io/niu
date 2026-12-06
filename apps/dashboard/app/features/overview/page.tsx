@@ -134,10 +134,10 @@ export default function OverviewRoute() {
 
   const emptyState = <OverviewQuickStart />;
   return <>
-    <PageHeader title={t('Overview', '概览')} action={token && !catalogPending && <div className="overview-primary-actions flex flex-wrap items-center gap-2"><AgentConnection variant="outline" label={t('Connect agent', '接入 Agent')} workspaceSlug={currentWorkspaceSegment} />{models.length
+    <PageHeader title={t('Overview', '概览')} action={token && !catalogPending && <div className="overview-primary-actions flex flex-wrap items-center gap-2"><AgentConnection variant="outline" className="header-icon-action" label={t('Connect agent', '接入 Agent')} workspaceSlug={currentWorkspaceSegment} />{models.length
       ? needsApiKey
         ? canWrite
-          ? <Button ref={quickKeyTriggerRef} type="button" aria-label={t('Create API key', '创建 API 密钥')} title={t('Create API key', '创建 API 密钥')} onClick={() => { quickKey.setError(''); setQuickKeyOpen(true); }}><IconKey aria-hidden="true" /><span>{t('Create key', '创建密钥')}</span></Button>
+          ? <Button ref={quickKeyTriggerRef} type="button" className="header-icon-action" aria-label={t('Create API key', '创建 API 密钥')} title={t('Create API key', '创建 API 密钥')} onClick={() => { quickKey.setError(''); setQuickKeyOpen(true); }}><IconKey aria-hidden="true" /><span>{t('Create key', '创建密钥')}</span></Button>
           : <Button asChild variant="outline"><Link to={`${workspaceRoot}/keys`} className="header-icon-action"><IconKey aria-hidden="true" /><span>{t('Keys', '密钥')}</span></Link></Button>
         : <Button asChild><Link to={generationsTarget} className="header-icon-action" aria-label={t('Open Generations', '开始生成')} title={t('Open Generations', '开始生成')}><IconSparkles aria-hidden="true" /><span>{t('Open Generations', '开始生成')}</span></Link></Button>
       : canManagePlatform

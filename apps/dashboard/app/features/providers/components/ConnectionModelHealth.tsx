@@ -216,7 +216,7 @@ export default function ConnectionModelHealth({
             <TableBody>
               {entries.map(entry => (
                 <TableRow key={entry.model_alias}>
-                  <TableCell className="max-w-52 whitespace-normal break-words font-mono text-xs">
+                  <TableCell className="font-mono text-xs whitespace-normal break-all">
                     {entry.model_alias}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">

@@ -43794,7 +43794,7 @@ HTTP 401: Missing, revoked, expired or invalid key.
 
 `GET /v1/generations/{id}`
 
-Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.
+Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Accepts either the Niu attempt UUID (from x-niu-attempt-id / x-niu-generation-id response headers) or the returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...). Never exposes Provider purchase costs, platform margins, or upstream credentials.
 
 Implementation: `implemented`. Operation: `getGeneration`.
 
@@ -43817,10 +43817,11 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 `id` (path, required)
 
+Niu attempt UUID (x-niu-attempt-id / x-niu-generation-id response header) or returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...).
+
 ```json
 {
-  "type": "string",
-  "format": "uuid"
+  "type": "string"
 }
 ```
 

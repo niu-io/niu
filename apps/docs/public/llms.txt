@@ -16,10 +16,10 @@ All paths below are deployment-relative against your active Niu origin (`{ORIGIN
 
 - `GET /catalog/v1/models` — Unauthenticated public catalog of callable models, capabilities, context/output limits, and standard retail pricing.
 - `GET /v1/key` & `GET /v1/auth/key` — Active API key scope, `invocation_allowed`, `allowed_models`, `invocation_protocols`, rate limits, and spending limits (OpenRouter-compatible alias at `/v1/auth/key`).
-- `GET /v1/credits` — Current organization credit balance, usage totals, and available spending capacity.
-- `GET /v1/models` & `GET /v1/models/{id}` — Authorized workspace models and single-model pricing/capability lookup.
+- `GET /v1/credits` — Current organization credit accounts under `data[]` (`currency`, `balance_nanos`, `available_nanos`, `reserved_nanos`, `outstanding_nanos`, `credit_limit_nanos`; `10^9 nanos = 1` currency unit).
+- `GET /v1/models` & `GET /v1/models/{id}` — Authorized callable workspace models and single-model pricing/capability lookup (`{id}` accepts both raw `/` and `%2F`).
 - `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/messages`, `POST /v1beta/models/{model}:generateContent`, `POST /v1/images/generations`, `POST /v1/embeddings` — Multi-protocol drop-in inference.
-- `GET /v1/generations/{id}` — Request diagnostics, token breakdown, and settled customer charge.
+- `GET /v1/generations/{id}` — Request diagnostics, token breakdown, and settled customer charge (`{id}` accepts either the `x-niu-attempt-id` / `x-niu-generation-id` response header UUID or the response body completion ID).
 
 ## Connection tracks & lean MCP toolsets
 

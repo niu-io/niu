@@ -34331,7 +34331,7 @@
       "get": {
         "operationId": "getGeneration",
         "summary": "Get generation usage, latency, and customer charge by ID",
-        "description": "Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Never exposes Provider purchase costs, platform margins, or upstream credentials.",
+        "description": "Returns token breakdown, latency/timing observations, execution status, and customer-facing charge for a generation attempt in the authenticated key's workspace. Accepts either the Niu attempt UUID (from x-niu-attempt-id / x-niu-generation-id response headers) or the returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...). Never exposes Provider purchase costs, platform margins, or upstream credentials.",
         "security": [
           {
             "bearerAuth": []
@@ -34345,9 +34345,9 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "description": "Niu attempt UUID (x-niu-attempt-id / x-niu-generation-id response header) or returned completion ID (gen-..., chatcmpl-..., resp_..., msg_...).",
             "schema": {
-              "type": "string",
-              "format": "uuid"
+              "type": "string"
             }
           }
         ],
