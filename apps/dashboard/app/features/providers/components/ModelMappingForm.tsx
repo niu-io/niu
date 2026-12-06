@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import ProviderLogo from '@/components/ProviderLogo';
 import { modelIdentity } from '@/lib/providers';
-import { emptyCapabilities, type ModelCapabilities, type ModelWrite, type ProviderAdapter, type ProviderCatalogModel, type VendorModel } from '../api';
+import { defaultCapabilitiesForAdapter, emptyCapabilities, type ModelCapabilities, type ModelWrite, type ProviderAdapter, type ProviderCatalogModel, type VendorModel } from '../api';
 
 type CapabilityKey = Exclude<keyof ModelCapabilities, 'catalog' | 'video_schema'>;
 
@@ -66,7 +66,9 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
   const [enabled, setEnabled] = useState(model?.enabled ?? true);
-  const [capabilities, setCapabilities] = useState<ModelCapabilities>(() => ({ ...emptyCapabilities(), ...model?.capabilities }));
+  const [capabilities, setCapabilities] = useState<ModelCapabilities>(() =>
+    model ? { ...emptyCapabilities(), ...model.capabilities } : defaultCapabilitiesForAdapter(adapter),
+  );
   const [catalogQuery, setCatalogQuery] = useState('');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const catalogSearch = useRef<HTMLInputElement>(null);
@@ -91,14 +93,21 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     setUpstreamModel(model?.upstream_model ?? '');
     setPublicCatalog(model?.public_catalog ?? internalShared);
     setEnabled(model?.enabled ?? true);
-    setCapabilities({ ...emptyCapabilities(), ...model?.capabilities });
+    setCapabilities({
+      ...(model?.capabilities ? emptyCapabilities() : defaultCapabilitiesForAdapter(adapter)),
+      ...model?.capabilities,
+    });
     setCatalogQuery('');
     setCatalogOpen(false);
-  }, [model?.alias, model?.revision, internalShared]);
+  }, [model?.alias, model?.revision, internalShared, adapter]);
 
   function chooseProviderModel(item: ProviderCatalogModel) {
     setUpstreamModel(item.id);
-    setCapabilities(current => ({ ...current, catalog: item.catalog }));
+    setCapabilities(current =>
+      model
+        ? { ...current, catalog: item.catalog }
+        : { ...defaultCapabilitiesForAdapter(adapter, item.id, item.catalog), catalog: item.catalog },
+    );
     if (!model && !alias.trim()) setAlias(item.id.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, ''));
     setCatalogQuery(item.name);
     setCatalogOpen(false);
@@ -248,8 +257,8 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
       {!ownerFunded && !internalShared && capabilities.video_schema && <p className="text-sm text-muted-foreground">{uiT("Changes can pause affected offers. Review the rates and enable them again after updating the connection.")}</p>}
     </div>}
     <fieldset className="model-capabilities" disabled={disabled}>
-      <legend>{uiT("Optional capabilities")}</legend>
-      <p>{uiT("These declarations are off by default. Enable only after checking the selected upstream model and endpoint.")}</p>
+      <legend>{uiT("Model capabilities & overrides", "模型能力与覆盖开关")}</legend>
+      <p>{uiT("Standard Chat capabilities (function tools, streaming tools, structured output) are enabled by default for OpenAI-compatible Chat models. Uncheck only to disable a broken or unsupported upstream feature.", "OpenAI 兼容对话模型默认启用标准能力（函数工具、流式工具与结构化输出）；仅在上游不支持或存在故障时取消勾选以主动关闭。")}</p>
       <div className="model-capability-grid">
         {capabilityChoices.filter(choice => choiceVisible(choice.key, adapter)).map(choice => {
           const dependent = (choice.key === 'supports_streaming_tool_calls' && (!capabilities.supports_tool_calls || (adapter === 'gemini' && !capabilities.supports_generate_content_streaming)))

@@ -1,11 +1,12 @@
 use axum::{Json, http::StatusCode, response::IntoResponse};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ApiError {
     status: StatusCode,
     kind: &'static str,
-    message: &'static str,
+    message: Cow<'static, str>,
     failure: Option<niu_storage::RequestFailure>,
     retry_after_seconds: Option<u32>,
 }
@@ -15,6 +16,39 @@ pub struct ApiError {
 pub(crate) struct UpstreamRetryAfterSeconds(pub(crate) u32);
 
 impl ApiError {
+    /// Customer-facing inference storage error mapping. Prevents internal
+    /// platform-currency configuration instructions ("Admin → Account balances")
+    /// from leaking as HTTP 400 client errors on customer inference endpoints.
+    pub fn from_inference_store(error: niu_storage::StoreError) -> Self {
+        if let niu_storage::StoreError::Database(ref database) = error {
+            if let Some(mapped) = niu_storage::trigger_error::classify(database) {
+                return Self::from_inference_store(mapped);
+            }
+            if let Some(mapped) =
+                niu_storage::trigger_error::classify_integrity_or_concurrency(database)
+            {
+                return Self::from_inference_store(mapped);
+            }
+        }
+        match error {
+            niu_storage::StoreError::PlatformCurrencyMismatch => {
+                tracing::error!(
+                    "customer inference rejected due to platform currency mismatch in configured route pricing"
+                );
+                Self {
+                    failure: None,
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    kind: "service_not_ready",
+                    message: Cow::Borrowed(
+                        "This model's pricing is not aligned with the deployment currency; contact the platform administrator",
+                    ),
+                    retry_after_seconds: None,
+                }
+            }
+            other => Self::from_store(other),
+        }
+    }
+
     pub fn from_store(error: niu_storage::StoreError) -> Self {
         // Storage methods translate trigger failures they observe. This catch
         // keeps errors returned from custom SQL in other paths on the same
@@ -41,7 +75,9 @@ impl ApiError {
             niu_storage::StoreError::EvaluationBindingMismatch => Self::invalid_request(
                 "Evaluation sample does not match the pinned definition or effective request fingerprint. Inspect the evaluation revision and sample before retrying.",
             ),
-            niu_storage::StoreError::EvaluationGrantRequired => Self::forbidden(),
+            niu_storage::StoreError::EvaluationGrantRequired => {
+                Self::api_key_scope_denied("evaluations:read")
+            }
             niu_storage::StoreError::InvalidObservation => Self::invalid_request(
                 "Invalid execution record version, graph, identifiers or size",
             ),
@@ -64,7 +100,9 @@ impl ApiError {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "no_settlement_earnings",
-                message: "No unpaid earnings match the selected currency and cutoff. Refresh the unpaid balance and try again.",
+                message: Cow::Borrowed(
+                    "No unpaid earnings match the selected currency and cutoff. Refresh the unpaid balance and try again.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::ProviderSettlementOverflow => Self::invalid_request(
@@ -77,126 +115,152 @@ impl ApiError {
                 failure: None,
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 kind: "unsupported_token_pricing",
-                message: "This route requires token usage categories unavailable through the selected protocol",
+                message: Cow::Borrowed(
+                    "This route requires token usage categories unavailable through the selected protocol",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::BudgetExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYMENT_REQUIRED,
                 kind: "budget_exceeded",
-                message: "Insufficient available funds for this request",
+                message: Cow::Borrowed("Insufficient available funds for this request"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::ProcurementUnavailable => Self {
                 failure: None,
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "service_not_ready",
-                message: "This service is not ready to process the request; contact the platform administrator",
+                message: Cow::Borrowed(
+                    "This service is not ready to process the request; contact the platform administrator",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::UnconfirmedGeneration => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "usage_reconciliation_incomplete",
-                message: "Provider metadata does not confirm a completed generation; usage and charges remain unresolved",
+                message: Cow::Borrowed(
+                    "Provider metadata does not confirm a completed generation; usage and charges remain unresolved",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::UsageReconciliationIdentityMismatch => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "usage_reconciliation_identity_mismatch",
-                message: "Provider usage evidence does not match the captured request identity; usage and charges remain unresolved",
+                message: Cow::Borrowed(
+                    "Provider usage evidence does not match the captured request identity; usage and charges remain unresolved",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::GuardrailAdmissionConflict => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "guardrail_admission_conflict",
-                message: "Guardrail policy rejected dispatch after request inspection; submit a new request under the current policy",
+                message: Cow::Borrowed(
+                    "Guardrail policy rejected dispatch after request inspection; submit a new request under the current policy",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyRequestRateDisabled => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_request_rate_disabled",
-                message: "This API key's request rate is configured as zero; an authorized administrator must change the policy before requests can proceed",
+                message: Cow::Borrowed(
+                    "This API key's request rate is configured as zero; an authorized administrator must change the policy before requests can proceed",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvocationDenied => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "invocation_not_authorized",
-                message: "This connection can discover or manage authorized resources but cannot invoke models. Request invocation approval from the workspace owner before running a model.",
+                message: Cow::Borrowed(
+                    "This connection can discover or manage authorized resources but cannot invoke models. Request invocation approval from the workspace owner before running a model.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::VendorRequestRateDisabled => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "upstream_request_rate_disabled",
-                message: "The upstream credential's request rate is configured as zero; a platform administrator must change the policy before requests can proceed",
+                message: Cow::Borrowed(
+                    "The upstream credential's request rate is configured as zero; a platform administrator must change the policy before requests can proceed",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyTokenRateExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_token_rate_exceeded",
-                message: "This API key's token budget is exhausted; wait for known usage to expire or resolve unknown usage",
+                message: Cow::Borrowed(
+                    "This API key's token budget is exhausted; wait for known usage to expire or resolve unknown usage",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyTokenBoundRequired => Self {
                 failure: None,
                 status: StatusCode::UNPROCESSABLE_ENTITY,
                 kind: "key_token_bound_required",
-                message: "Token admission requires supported text input with an explicit output limit and bounded prior usage",
+                message: Cow::Borrowed(
+                    "Token admission requires supported text input with an explicit output limit and bounded prior usage",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyConcurrencyExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_concurrency_exceeded",
-                message: "This API key has reached its concurrent request limit; wait for active work to finish or resolve uncertain requests",
+                message: Cow::Borrowed(
+                    "This API key has reached its concurrent request limit; wait for active work to finish or resolve uncertain requests",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::VendorRequestRateExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "upstream_request_rate_exceeded",
-                message: "The selected upstream route has reached its rolling 60-second request limit; retry after 60 seconds",
+                message: Cow::Borrowed(
+                    "The selected upstream route has reached its rolling 60-second request limit; retry after 60 seconds",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyRequestRateExceeded => Self {
                 failure: None,
                 status: StatusCode::TOO_MANY_REQUESTS,
                 kind: "key_request_rate_exceeded",
-                message: "This API key's rolling 60-second request limit is exhausted; retry after 60 seconds",
+                message: Cow::Borrowed(
+                    "This API key's rolling 60-second request limit is exhausted; retry after 60 seconds",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeyIpDenied => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "key_ip_not_allowed",
-                message: "This API key does not allow the request source address",
+                message: Cow::Borrowed("This API key does not allow the request source address"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeySpendingLimitExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYMENT_REQUIRED,
                 kind: "key_spending_limit_exceeded",
-                message: "This API key's customer spending limit is exhausted",
+                message: Cow::Borrowed("This API key's customer spending limit is exhausted"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::WorkspaceSpendingLimitExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYMENT_REQUIRED,
                 kind: "workspace_spending_limit_exceeded",
-                message: "This request exceeds the workspace spending limit",
+                message: Cow::Borrowed("This request exceeds the workspace spending limit"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::Unresolved => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "reconciliation_required",
-                message: "Execution or usage evidence remains unresolved",
+                message: Cow::Borrowed("Execution or usage evidence remains unresolved"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::AgentAuthorizationPollLimited => Self::sign_in_limited(),
@@ -208,21 +272,25 @@ impl ApiError {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "asset_library_capacity_exceeded",
-                message: "Workspace material storage is full; delete retained materials before uploading",
+                message: Cow::Borrowed(
+                    "Workspace material storage is full; delete retained materials before uploading",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::ImageSourceCapacityExceeded => Self {
                 failure: None,
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "image_source_capacity_exceeded",
-                message: "Image source storage is temporarily full. Try again after content expires or is erased",
+                message: Cow::Borrowed(
+                    "Image source storage is temporarily full. Try again after content expires or is erased",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::AccountUnavailable => Self {
                 failure: None,
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "account_unavailable",
-                message: "The selected account is unavailable",
+                message: Cow::Borrowed("The selected account is unavailable"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvalidKey => {
@@ -249,35 +317,43 @@ impl ApiError {
                 failure: None,
                 status: StatusCode::NOT_FOUND,
                 kind: "invitation_unavailable",
-                message: "This invitation is invalid, expired, canceled, already used, or no longer authorized. Ask the organization owner for a new invitation.",
+                message: Cow::Borrowed(
+                    "This invitation is invalid, expired, canceled, already used, or no longer authorized. Ask the organization owner for a new invitation.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationIdentityMismatch => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "invitation_identity_mismatch",
-                message: "Sign in with the email this invitation was issued to",
+                message: Cow::Borrowed("Sign in with the email this invitation was issued to"),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationRecipientAlreadyMember => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "invitation_recipient_already_member",
-                message: "This email already belongs to a member of this organization. Change the existing member's role instead of inviting them again.",
+                message: Cow::Borrowed(
+                    "This email already belongs to a member of this organization. Change the existing member's role instead of inviting them again.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationAuthorityLost => Self {
                 failure: None,
                 status: StatusCode::FORBIDDEN,
                 kind: "invitation_authority_lost",
-                message: "Invitation authority changed. Ask an organization owner to create a new invitation.",
+                message: Cow::Borrowed(
+                    "Invitation authority changed. Ask an organization owner to create a new invitation.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvitationAlreadyAccepted => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "invitation_already_accepted",
-                message: "This invitation has already been accepted. Manage the member in the member list.",
+                message: Cow::Borrowed(
+                    "This invitation has already been accepted. Manage the member in the member list.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::InvalidPlatformAuditQuery => {
@@ -296,56 +372,70 @@ impl ApiError {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "workspace_not_empty",
-                message: "This workspace has saved records or is the installation default and cannot be deleted",
+                message: Cow::Borrowed(
+                    "This workspace has saved records or is the installation default and cannot be deleted",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::ManagedRouteChanged => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "route_configuration_changed",
-                message: "The model route changed before dispatch; this request was not sent upstream",
+                message: Cow::Borrowed(
+                    "The model route changed before dispatch; this request was not sent upstream",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::GatewayRequestDeadlineExceeded => Self {
                 failure: None,
                 status: StatusCode::GATEWAY_TIMEOUT,
                 kind: "request_deadline_exceeded",
-                message: "The request deadline expired before dispatch; this attempt was not sent upstream",
+                message: Cow::Borrowed(
+                    "The request deadline expired before dispatch; this attempt was not sent upstream",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::ChatHistoryCapacityExceeded => Self {
                 failure: None,
                 status: StatusCode::PAYLOAD_TOO_LARGE,
                 kind: "chat_history_capacity_exceeded",
-                message: "Saved Chat history is too large for one response. Use continuation paging or export one conversation",
+                message: Cow::Borrowed(
+                    "Saved Chat history is too large for one response. Use continuation paging or export one conversation",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::KeySpendingCurrencyUnavailable => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "spending_currency_unavailable",
-                message: "Configure a company balance account for the spending-limit currency, or choose a configured currency",
+                message: Cow::Borrowed(
+                    "Configure a company balance account for the spending-limit currency, or choose a configured currency",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::WorkspaceSlugTaken => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "workspace_slug_taken",
-                message: "This slug is already in use. Choose a different slug.",
+                message: Cow::Borrowed("This slug is already in use. Choose a different slug."),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::OrganizationSlugTaken => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "organization_slug_taken",
-                message: "This organization slug is already in use. Choose a different slug.",
+                message: Cow::Borrowed(
+                    "This organization slug is already in use. Choose a different slug.",
+                ),
                 retry_after_seconds: None,
             },
             niu_storage::StoreError::Conflict => Self {
                 failure: None,
                 status: StatusCode::CONFLICT,
                 kind: "conflict_error",
-                message: "This item was updated or is no longer available. Refresh and try again.",
+                message: Cow::Borrowed(
+                    "This item was updated or is no longer available. Refresh and try again.",
+                ),
                 retry_after_seconds: None,
             },
             error => {
@@ -362,7 +452,9 @@ impl ApiError {
                     failure: None,
                     status: StatusCode::SERVICE_UNAVAILABLE,
                     kind: "storage_error",
-                    message: "Service is temporarily unavailable. Please try again in a moment.",
+                    message: Cow::Borrowed(
+                        "Service is temporarily unavailable. Please try again in a moment.",
+                    ),
                     retry_after_seconds: None,
                 }
             }
@@ -374,7 +466,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::UNAUTHORIZED,
             kind: "authentication_error",
-            message: "A valid bearer token is required",
+            message: Cow::Borrowed("A valid bearer token is required"),
             retry_after_seconds: None,
         }
     }
@@ -384,7 +476,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::UNAUTHORIZED,
             kind: "authentication_error",
-            message: "Email or password is incorrect",
+            message: Cow::Borrowed("Email or password is incorrect"),
             retry_after_seconds: None,
         }
     }
@@ -394,7 +486,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::TOO_MANY_REQUESTS,
             kind: "authentication_rate_limit",
-            message: "Sign-in is temporarily limited. Try again later.",
+            message: Cow::Borrowed("Sign-in is temporarily limited. Try again later."),
             retry_after_seconds: None,
         }
     }
@@ -404,7 +496,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "registration_pending_approval",
-            message: "Your Limited Preview registration is awaiting administrator approval. Sign in again once an administrator approves your account.",
+            message: Cow::Borrowed(
+                "Your Limited Preview registration is awaiting administrator approval. Sign in again once an administrator approves your account.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -414,7 +508,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "registration_disabled",
-            message: "Limited Preview registration is closed on this deployment. Ask an administrator for an invitation or account setup.",
+            message: Cow::Borrowed(
+                "Limited Preview registration is closed on this deployment. Ask an administrator for an invitation or account setup.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -424,7 +520,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::TOO_MANY_REQUESTS,
             kind: "registration_rate_limit",
-            message: "Registration requests are temporarily limited. Try again later.",
+            message: Cow::Borrowed(
+                "Registration requests are temporarily limited. Try again later.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -434,7 +532,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::CONFLICT,
             kind: "registration_email_exists",
-            message: "This email address is already used by an existing account.",
+            message: Cow::Borrowed("This email address is already used by an existing account."),
             retry_after_seconds: None,
         }
     }
@@ -444,7 +542,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::UNAUTHORIZED,
             kind: "invalid_installation_token",
-            message: "That administrator token is invalid. Verify NIU_ADMIN_TOKENS and try again.",
+            message: Cow::Borrowed(
+                "That administrator token is invalid. Verify NIU_ADMIN_TOKENS and try again.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -454,7 +554,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::CONFLICT,
             kind: "installation_already_initialized",
-            message: "Initial administrator setup has already been completed. Sign in with your email and password.",
+            message: Cow::Borrowed(
+                "Initial administrator setup has already been completed. Sign in with your email and password.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -465,7 +567,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "guardrail_denied",
-            message: "The request was rejected by configured guardrails before model dispatch",
+            message: Cow::Borrowed(
+                "The request was rejected by configured guardrails before model dispatch",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -476,7 +580,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "guardrail_output_withheld",
-            message: "The response was withheld by output guardrails after model dispatch; generation charges may apply",
+            message: Cow::Borrowed(
+                "The response was withheld by output guardrails after model dispatch; generation charges may apply",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -486,7 +592,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "image_inspection_required",
-            message: "Image processing requires an authorized inspector and current workspace processing consent",
+            message: Cow::Borrowed(
+                "Image processing requires an authorized inspector and current workspace processing consent",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -496,7 +604,32 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "permission_denied",
-            message: "This administrator role cannot perform the requested action",
+            message: Cow::Borrowed("This administrator role cannot perform the requested action"),
+            retry_after_seconds: None,
+        }
+    }
+
+    /// Customer-facing API key capability denial. Explicitly names the missing
+    /// capability and never implies an administrator-role rejection.
+    pub(crate) fn api_key_scope_denied(capability: &str) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::FORBIDDEN,
+            kind: "permission_denied",
+            message: Cow::Owned(format!(
+                "This API key lacks the required '{capability}' capability. Grant it in workspace API key settings or /connect."
+            )),
+            retry_after_seconds: None,
+        }
+    }
+
+    /// Customer-facing 403 rejection with an explicit, context-appropriate message.
+    pub(crate) fn permission_denied_message(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::FORBIDDEN,
+            kind: "permission_denied",
+            message: message.into(),
             retry_after_seconds: None,
         }
     }
@@ -509,7 +642,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::FORBIDDEN,
             kind: "invocation_not_authorized",
-            message: "This connection is not authorized for this model interface. Request approval for this interface from the workspace owner, or use an interface already approved for this connection.",
+            message: Cow::Borrowed(
+                "This connection is not authorized for this model interface. Request approval for this interface from the workspace owner, or use an interface already approved for this connection.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -519,14 +654,29 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_REQUEST,
             kind: "invalid_request_error",
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
 
+    pub fn invalid_request_owned(message: impl Into<String>) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::BAD_REQUEST,
+            kind: "invalid_request_error",
+            message: Cow::Owned(message.into()),
+            retry_after_seconds: None,
+        }
+    }
+
+    pub(crate) fn with_message(mut self, message: impl Into<Cow<'static, str>>) -> Self {
+        self.message = message.into();
+        self
+    }
+
     #[cfg(test)]
-    pub(crate) fn test_message(&self) -> &'static str {
-        self.message
+    pub(crate) fn test_message(&self) -> &str {
+        self.message.as_ref()
     }
 
     pub fn request_body_timeout() -> Self {
@@ -534,7 +684,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::REQUEST_TIMEOUT,
             kind: "request_timeout",
-            message: "Request body did not finish within the configured upload deadline",
+            message: Cow::Borrowed(
+                "Request body did not finish within the configured upload deadline",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -544,7 +696,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::PAYLOAD_TOO_LARGE,
             kind: "invalid_request_error",
-            message: "Request exceeds the configured body limit",
+            message: Cow::Borrowed("Request exceeds the configured body limit"),
             retry_after_seconds: None,
         }
     }
@@ -554,7 +706,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::PAYLOAD_TOO_LARGE,
             kind: "invalid_request_error",
-            message: "Export exceeds 10000 requests. Narrow the date range or model/API key filters.",
+            message: Cow::Borrowed(
+                "Export exceeds 10000 requests. Narrow the date range or model/API key filters.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -564,7 +718,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::NOT_FOUND,
             kind: "not_found_error",
-            message: "The requested resource is not available",
+            message: Cow::Borrowed("The requested resource is not available"),
             retry_after_seconds: None,
         }
     }
@@ -576,13 +730,33 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn is_preexecution_pool_failover_eligible(&self) -> bool {
+        self.is_vendor_rate_limited()
+            || matches!(
+                self.kind,
+                "upstream_credential_cooldown" | "route_pool_unavailable" | "service_unavailable"
+            )
+    }
+
+    pub(crate) fn is_key_rate_limited(&self) -> bool {
+        matches!(
+            self.kind,
+            "key_request_rate_exceeded"
+                | "key_request_rate_disabled"
+                | "key_token_rate_exceeded"
+                | "key_concurrency_exceeded"
+        )
+    }
+
     pub(crate) fn credential_cooldown() -> Self {
         Self {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "upstream_credential_cooldown",
-            message: "The model route is temporarily unavailable after confirmed upstream refusals",
-            retry_after_seconds: None,
+            message: Cow::Borrowed(
+                "The model route is temporarily unavailable after confirmed upstream refusals",
+            ),
+            retry_after_seconds: Some(30),
         }
     }
 
@@ -591,7 +765,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "route_pool_unavailable",
-            message: "No eligible route is available for this model and protocol",
+            message: Cow::Borrowed("No eligible route is available for this model and protocol"),
             retry_after_seconds: None,
         }
     }
@@ -601,7 +775,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "routing_decision_rejected",
-            message: "Auto routing could not select a compatible execution path under the configured policy",
+            message: Cow::Borrowed(
+                "Auto routing could not select a compatible execution path under the configured policy",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -614,7 +790,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_REQUEST,
             kind: "decision_pool_not_supported",
-            message: "Decision requests require a concrete qualified model; workspace pool and Auto routing cannot substitute a generated response",
+            message: Cow::Borrowed(
+                "Decision requests require a concrete qualified model; workspace pool and Auto routing cannot substitute a generated response",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -624,7 +802,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_REQUEST,
             kind: "decision_invalid_request",
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
@@ -634,7 +812,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::NOT_IMPLEMENTED,
             kind: "decision_not_qualified",
-            message: "The selected model is not qualified for structured decisions; choose a visible workspace Chat model with declared structured output support",
+            message: Cow::Borrowed(
+                "The selected model is not qualified for structured decisions; choose a visible workspace Chat model with declared structured output support",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -646,7 +826,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_GATEWAY,
             kind: "decision_invalid_output",
-            message: "The decision model returned content that does not satisfy the requested decision schema; the call may have incurred customer charges",
+            message: Cow::Borrowed(
+                "The decision model returned content that does not satisfy the requested decision schema; the call may have incurred customer charges",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -656,7 +838,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_GATEWAY,
             kind: "decision_output_bound_exceeded",
-            message: "The decision model exceeded the requested completion bound; the call may have incurred customer charges",
+            message: Cow::Borrowed(
+                "The decision model exceeded the requested completion bound; the call may have incurred customer charges",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -666,7 +850,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::GATEWAY_TIMEOUT,
             kind: "decision_timeout",
-            message: "The decision model did not return within the requested timeout; the call may have incurred customer charges or remain unresolved",
+            message: Cow::Borrowed(
+                "The decision model did not return within the requested timeout; the call may have incurred customer charges or remain unresolved",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -676,7 +862,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "decision_cancelled",
-            message: "The decision request was cancelled before a decision could be validated",
+            message: Cow::Borrowed(
+                "The decision request was cancelled before a decision could be validated",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -686,7 +874,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "upstream_error",
-            message: "The configured provider credential is unavailable",
+            message: Cow::Borrowed("The configured provider credential is unavailable"),
             retry_after_seconds: None,
         }
     }
@@ -698,7 +886,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "workspace_asset_source_unavailable",
-            message: "Workspace media fetch is not configured; use a public HTTPS URL instead",
+            message: Cow::Borrowed(
+                "Workspace media fetch is not configured; use a public HTTPS URL instead",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -708,7 +898,9 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "storage_error",
-            message: "Service is temporarily unavailable. Please try again in a moment.",
+            message: Cow::Borrowed(
+                "Service is temporarily unavailable. Please try again in a moment.",
+            ),
             retry_after_seconds: None,
         }
     }
@@ -732,7 +924,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "provider_connection_error",
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
@@ -742,7 +934,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "guardrail_output_busy",
-            message: "Output inspection is busy. Try again later.",
+            message: Cow::Borrowed("Output inspection is busy. Try again later."),
             retry_after_seconds: None,
         }
     }
@@ -752,7 +944,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "asset_management_busy",
-            message: "Asset management is busy. Try again later.",
+            message: Cow::Borrowed("Asset management is busy. Try again later."),
             retry_after_seconds: None,
         }
     }
@@ -762,7 +954,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             kind: "media_result_busy",
-            message: "Result downloads are busy. Try again later.",
+            message: Cow::Borrowed("Result downloads are busy. Try again later."),
             retry_after_seconds: None,
         }
     }
@@ -815,7 +1007,7 @@ impl ApiError {
             failure: None,
             status,
             kind,
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
@@ -825,7 +1017,7 @@ impl ApiError {
         Self {
             status,
             kind: "upstream_error",
-            message: if regional {
+            message: Cow::Borrowed(if regional {
                 "The provider does not offer this model in the gateway region. Check the configured upstream network route"
             } else {
                 match status.as_u16() {
@@ -835,7 +1027,7 @@ impl ApiError {
                     429 => "The upstream returned HTTP 429",
                     _ => "The provider returned a non-success HTTP response",
                 }
-            },
+            }),
             failure: Some(RequestFailure {
                 kind: if regional {
                     RequestFailureKind::UpstreamRegionUnavailable
@@ -849,18 +1041,19 @@ impl ApiError {
         }
     }
 
-    /// Safe allowlisted upstream error classification; never contains raw upstream text.
+    /// Safe allowlisted upstream error classification with optional sanitized
+    /// diagnostic detail (scrubbed of URLs, credentials, and provider account info).
     pub(crate) fn upstream_classified(
         status: StatusCode,
         kind: &'static str,
-        message: &'static str,
+        message: impl Into<Cow<'static, str>>,
         retry_after_seconds: Option<u32>,
     ) -> Self {
         use niu_storage::{RequestFailure, RequestFailureKind};
         Self {
             status,
             kind,
-            message,
+            message: message.into(),
             failure: Some(RequestFailure {
                 kind: RequestFailureKind::UpstreamHttpError,
                 upstream_http_status: Some(status.as_u16()),
@@ -878,7 +1071,7 @@ impl ApiError {
     pub(crate) fn upstream_account_restricted(message: &'static str) -> Self {
         let status = StatusCode::FORBIDDEN;
         let mut error = Self::upstream_status(status, false);
-        error.message = message;
+        error.message = Cow::Borrowed(message);
         error.failure = Some(niu_storage::RequestFailure {
             kind: niu_storage::RequestFailureKind::UpstreamAccountRestricted,
             upstream_http_status: Some(status.as_u16()),
@@ -897,14 +1090,14 @@ impl ApiError {
             RequestFailureKind::UpstreamTransportError
         };
         let mut result = Self::upstream();
-        result.message = match (error.is_timeout(), error.is_connect()) {
+        result.message = Cow::Borrowed(match (error.is_timeout(), error.is_connect()) {
             (true, true) => {
                 "The provider connection timed out. Check upstream connectivity and the configured connection budget"
             }
             (true, false) => "The provider request timed out before completion",
             (false, true) => "The provider connection failed. Check upstream connectivity",
-            _ => result.message,
-        };
+            _ => "The provider request failed",
+        });
         let transport_phase = if error.is_connect() {
             Some(niu_storage::RequestTransportPhase::Connection)
         } else if error.is_timeout() {
@@ -941,7 +1134,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_GATEWAY,
             kind,
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
@@ -951,7 +1144,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::BAD_GATEWAY,
             kind: "upstream_error",
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
@@ -967,7 +1160,7 @@ impl ApiError {
             failure: None,
             status: StatusCode::NOT_IMPLEMENTED,
             kind: "unsupported_operation_error",
-            message,
+            message: Cow::Borrowed(message),
             retry_after_seconds: None,
         }
     }
@@ -975,14 +1168,19 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        let body: Value = json!({
-            "error": {
-                "message": self.message,
-                "type": self.kind,
-                "param": null,
-                "code": self.status.as_u16()
-            }
-        });
+        let retry_after = self.retry_after_seconds.filter(|s| (1..=300).contains(s));
+        let mut error_obj = serde_json::Map::new();
+        error_obj.insert("message".to_owned(), json!(self.message));
+        error_obj.insert("type".to_owned(), json!(self.kind));
+        error_obj.insert("param".to_owned(), Value::Null);
+        error_obj.insert("code".to_owned(), json!(self.status.as_u16()));
+        if let Some(seconds) = retry_after {
+            error_obj.insert("retry_after_seconds".to_owned(), json!(seconds));
+        }
+        let body = Value::Object(serde_json::Map::from_iter([(
+            "error".to_owned(),
+            Value::Object(error_obj),
+        )]));
         let mut response = (self.status, Json(body)).into_response();
         // Keep the machine-readable Niu reason across native protocol envelopes.
         // `kind` is a local static error identifier, never upstream response data.
@@ -990,7 +1188,7 @@ impl IntoResponse for ApiError {
             "x-niu-error-code",
             axum::http::HeaderValue::from_static(self.kind),
         );
-        if let Some(seconds) = self.retry_after_seconds.filter(|s| (1..=300).contains(s)) {
+        if let Some(seconds) = retry_after {
             if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.to_string()) {
                 response
                     .headers_mut()
@@ -1002,10 +1200,27 @@ impl IntoResponse for ApiError {
         } else if matches!(
             self.kind,
             "key_request_rate_exceeded"
+                | "key_token_rate_exceeded"
                 | "upstream_request_rate_exceeded"
+                | "rate_limit_exceeded"
                 | "authentication_rate_limit"
                 | "registration_rate_limit"
         ) {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("60"),
+            );
+        } else if self.kind == "key_concurrency_exceeded" {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("5"),
+            );
+        } else if self.status == StatusCode::TOO_MANY_REQUESTS
+            && !matches!(
+                self.kind,
+                "key_request_rate_disabled" | "upstream_request_rate_disabled"
+            )
+        {
             response.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
                 axum::http::HeaderValue::from_static("60"),
@@ -1114,6 +1329,15 @@ mod endpoint_tests {
             assert!(!err.message.contains("sqlx"));
             assert!(!err.message.contains("constraint"));
         }
+        let inference_currency =
+            ApiError::from_inference_store(niu_storage::StoreError::PlatformCurrencyMismatch);
+        assert_eq!(inference_currency.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(inference_currency.kind, "service_not_ready");
+        assert!(!inference_currency.message.contains("Admin"));
+        let admin_currency =
+            ApiError::from_store(niu_storage::StoreError::PlatformCurrencyMismatch);
+        assert_eq!(admin_currency.status, StatusCode::BAD_REQUEST);
+        assert!(admin_currency.message.contains("Admin"));
     }
 
     #[tokio::test]

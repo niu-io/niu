@@ -2946,7 +2946,7 @@ pub async fn import_models(
     let mut entries = Vec::with_capacity(aliases.len());
     for (upstream, alias) in aliases {
         let capabilities =
-            imported_model_capabilities(&vendor.adapter, catalogs[upstream.as_str()]);
+            imported_model_capabilities(&vendor.adapter, &upstream, catalogs[upstream.as_str()]);
         validate_model(
             &alias,
             make_model(
@@ -3146,36 +3146,42 @@ fn plan_imported_model_aliases(prefix: &str, upstreams: &[&str]) -> Vec<(String,
     planned
 }
 
-/// Imported capabilities use explicit upstream declarations plus the
-/// OpenAI-compatible Chat Completions adapter family. Familiar model names are
-/// deliberately not used as evidence: a name does not establish the account,
-/// endpoint or model version's current support. Missing metadata means unknown,
-/// represented by the conservative false default.
-fn imported_model_capabilities(adapter: &str, catalog: &Value) -> Value {
-    let openai_compatible_chat = matches!(adapter, "openai" | "openrouter");
+/// Imported capabilities honor explicit upstream `supported_parameters` when
+/// provided (e.g. OpenRouter), and default-enable standard Chat capabilities
+/// (`supports_tool_calls`, `supports_streaming_tool_calls`,
+/// `supports_structured_output`) for OpenAI-compatible Chat models whose
+/// `/v1/models` response omits `supported_parameters` (e.g. OpenAI, Qiniu,
+/// DeepSeek, BabelArk, FastRouter, custom gateways). Non-chat modalities
+/// (embeddings, video, audio, image-only, rerank) and native adapters keep
+/// Chat capability flags off.
+fn imported_model_capabilities(adapter: &str, upstream_model: &str, catalog: &Value) -> Value {
+    let openai_compatible_adapter = matches!(adapter, "openai" | "openrouter");
+    let non_text_output = catalog["output_modalities"]
+        .as_array()
+        .is_some_and(|modes| {
+            !modes.is_empty() && !modes.iter().any(|m| m.as_str() == Some("text"))
+        });
+    let openai_compatible_chat = openai_compatible_adapter
+        && !non_text_output
+        && !niu_media::has_non_chat_modality_token(upstream_model);
+    let declared_parameters = catalog["supported_parameters"]
+        .as_array()
+        .filter(|parameters| !parameters.is_empty());
     let advertised = |parameter: &str| {
-        catalog["supported_parameters"]
-            .as_array()
-            .is_some_and(|parameters| {
-                parameters.iter().any(|value| {
-                    value
-                        .as_str()
-                        .is_some_and(|value| value.eq_ignore_ascii_case(parameter))
-                })
+        declared_parameters.is_some_and(|parameters| {
+            parameters.iter().any(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(parameter))
             })
+        })
     };
-    let tool_calls = openai_compatible_chat && advertised("tools");
-    // Streaming tool deltas are part of the OpenAI-compatible Chat Completions
-    // wire contract. The explicit tools declaration gates this adapter-family
-    // inference; native Messages/Bedrock routes never receive these Chat flags.
-    let streaming_tool_calls = tool_calls;
-    // `structured_outputs` is the explicit JSON Schema declaration.
-    // `response_format` alone can mean json_object support, so it is not enough.
-    let structured_output = openai_compatible_chat && advertised("structured_outputs");
+    let tool_calls = openai_compatible_chat;
+    let streaming_tool_calls = openai_compatible_chat;
+    let structured_output = openai_compatible_chat;
     // `/responses` is a distinct endpoint and is not established by Chat
-    // metadata. Only an explicit upstream declaration enables it; none of the
-    // current catalog adapters make that declaration.
-    let responses = openai_compatible_chat && advertised("responses");
+    // metadata; only an explicit upstream declaration enables it.
+    let responses = openai_compatible_adapter && advertised("responses");
     json!({"catalog":catalog,"supports_tool_calls":tool_calls,"supports_streaming_tool_calls":streaming_tool_calls,"supports_structured_output":structured_output,"supports_embeddings":false,"supports_embedding_dimensions":false,"supports_embedding_base64":false,"supports_responses":responses})
 }
 
@@ -3187,7 +3193,7 @@ mod import_model_tests {
     fn imported_capabilities_follow_explicit_openai_chat_evidence() {
         let advertised = json!({"supported_parameters":["tools", "structured_outputs"]});
         for adapter in ["openai", "openrouter"] {
-            let supported = imported_model_capabilities(adapter, &advertised);
+            let supported = imported_model_capabilities(adapter, "openai/gpt-5", &advertised);
             assert_eq!(supported["supports_tool_calls"], true);
             assert_eq!(supported["supports_streaming_tool_calls"], true);
             assert_eq!(supported["supports_structured_output"], true);
@@ -3197,22 +3203,51 @@ mod import_model_tests {
     }
 
     #[test]
-    fn imported_capabilities_do_not_guess_from_adapter_or_model_name() {
-        let named = json!({"name":"gpt-4o", "supported_parameters":[]});
+    fn imported_capabilities_default_allow_chat_when_metadata_omits_parameters_and_block_non_chat()
+    {
+        // Standard OpenAI-compatible /v1/models omits supported_parameters: modern Chat models
+        // default-allow tools & structured output instead of returning artificial 501s.
+        let no_params = json!({"name":"deepseek-v4.1-flash", "supported_parameters":[]});
         for adapter in ["openai", "openrouter"] {
-            let unknown = imported_model_capabilities(adapter, &named);
+            let chat = imported_model_capabilities(adapter, "deepseek-v4.1-flash", &no_params);
+            assert_eq!(chat["supports_tool_calls"], true, "{adapter}");
+            assert_eq!(chat["supports_streaming_tool_calls"], true, "{adapter}");
+            assert_eq!(chat["supports_structured_output"], true, "{adapter}");
+            assert_eq!(chat["supports_responses"], false, "{adapter}");
+        }
+        // Non-chat modalities stay disabled.
+        for non_chat in [
+            "text-embedding-3-large",
+            "whisper-1",
+            "sora-2-video",
+            "flux-pro",
+        ] {
+            let result = imported_model_capabilities("openai", non_chat, &json!({}));
             for flag in [
                 "supports_tool_calls",
                 "supports_streaming_tool_calls",
                 "supports_structured_output",
                 "supports_responses",
             ] {
-                assert_eq!(unknown[flag], false, "{adapter} {flag}");
+                assert_eq!(result[flag], false, "{non_chat} {flag}");
             }
+        }
+        // Partial upstream supported_parameters lists (e.g. Qiniu ["tools"] or
+        // ["temperature", "max_tokens"]) must NOT default-deny tools or structured
+        // JSON output on OpenAI-compatible Chat models.
+        for partial in [
+            json!({"supported_parameters":["tools"]}),
+            json!({"supported_parameters":["temperature", "max_tokens"]}),
+        ] {
+            let chat = imported_model_capabilities("openai", "qiniu/deepseek-v4.1-flash", &partial);
+            assert_eq!(chat["supports_tool_calls"], true);
+            assert_eq!(chat["supports_streaming_tool_calls"], true);
+            assert_eq!(chat["supports_structured_output"], true);
         }
         // Native adapters cannot carry Chat capability flags through validation.
         let native = imported_model_capabilities(
             "anthropic",
+            "claude-sonnet-5",
             &json!({"supported_parameters":["tools", "structured_outputs", "responses"]}),
         );
         for flag in [
@@ -3223,17 +3258,25 @@ mod import_model_tests {
         ] {
             assert_eq!(native[flag], false, "{flag}");
         }
-        // JSON object mode alone does not establish JSON Schema support.
-        let object_only = imported_model_capabilities(
+        // Partial supported_parameters (only response_format or responses) still
+        // default-allow standard OpenAI Chat tools and structured output;
+        // supports_responses remains explicit opt-in.
+        let json_object = imported_model_capabilities(
             "openai",
+            "gpt-5-mini",
             &json!({"supported_parameters":["response_format"]}),
         );
-        assert_eq!(object_only["supports_structured_output"], false);
-        // A Responses declaration is separate from Chat tools.
-        let responses =
-            imported_model_capabilities("openai", &json!({"supported_parameters":["responses"]}));
+        assert_eq!(json_object["supports_structured_output"], true);
+        assert_eq!(json_object["supports_tool_calls"], true);
+        assert_eq!(json_object["supports_responses"], false);
+        let responses = imported_model_capabilities(
+            "openai",
+            "gpt-5",
+            &json!({"supported_parameters":["responses"]}),
+        );
         assert_eq!(responses["supports_responses"], true);
-        assert_eq!(responses["supports_tool_calls"], false);
+        assert_eq!(responses["supports_tool_calls"], true);
+        assert_eq!(responses["supports_structured_output"], true);
     }
 
     #[test]

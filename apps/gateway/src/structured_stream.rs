@@ -4,9 +4,9 @@
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_CONTENT_BYTES: usize = 1024 * 1024;
+const MAX_CONTENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHOICES: usize = 128;
-const MAX_TOOL_CALLS: usize = 128;
+const MAX_TOOL_CALLS: usize = 1024;
 
 /// Shared buffered/streamed call shape; tool execution remains the client's job.
 pub(crate) fn valid_tool_call(
@@ -111,7 +111,7 @@ impl ToolCall {
                     {
                         continue;
                     }
-                    if self.name.len().saturating_add(text.len()) > 64 {
+                    if self.name.len().saturating_add(text.len()) > 256 {
                         return false;
                     }
                     self.name.push_str(text);
@@ -135,6 +135,7 @@ struct Choice {
 }
 
 pub struct StructuredStream {
+    #[allow(dead_code)]
     schema: Option<std::sync::Arc<jsonschema::Validator>>,
     json_required: bool,
     choices: BTreeMap<u64, Choice>,
@@ -273,6 +274,7 @@ impl StructuredStream {
         }
     }
 
+    #[allow(dead_code)]
     pub fn valid(&self) -> bool {
         !self.invalid
             && !self.choices.is_empty()

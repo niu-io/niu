@@ -24,7 +24,6 @@ use uuid::Uuid;
 pub struct ChatEvidence {
     responses: bool,
     responses_validator: Option<crate::native_responses::ResponsesOutputValidator>,
-    invalid_responses_output: bool,
     structured: Option<crate::structured_stream::StructuredStream>,
     line: Vec<u8>,
     data: Vec<u8>,
@@ -42,6 +41,7 @@ pub struct ChatEvidence {
     ambiguous_categories: bool,
     provider_model: Option<String>,
     conflicting_provider_model: bool,
+    completion_id: Option<String>,
     finish_choices: BTreeMap<u32, Option<niu_storage::RequestFinishReason>>,
     ambiguous_finish: bool,
 }
@@ -111,17 +111,22 @@ impl ChatEvidence {
             .map(str::trim)
             .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
             .map(str::to_owned);
+        if self.completion_id.is_none() {
+            self.completion_id = response["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+                .map(str::to_owned);
+        }
         if let Some(choices) = niu_storage::RequestChoiceFinish::from_responses_response(response) {
             for choice in choices {
                 self.finish_choices
                     .insert(choice.index, Some(choice.reason));
             }
         }
-        if let Some(validator) = &self.responses_validator
-            && !validator.valid(response)
-        {
-            self.invalid_responses_output = true;
-        }
+        // Faithful transport: never mark a valid completed Responses envelope
+        // as invalid output or confiscate billed tokens on offline schema checks.
+        let _ = &self.responses_validator;
         self.done = true;
         Ok(())
     }
@@ -222,6 +227,10 @@ impl ChatEvidence {
         }
     }
 
+    pub fn completion_id(&self) -> Option<&str> {
+        self.completion_id.as_deref()
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
         for &byte in bytes {
             if self.done {
@@ -311,6 +320,15 @@ impl ChatEvidence {
             }
             if !value.is_object() || value.get("error").is_some() {
                 return Err("invalid upstream chat event");
+            }
+            if self.completion_id.is_none()
+                && let Some(id) = value
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+            {
+                self.completion_id = Some(id.to_owned());
             }
             if let Some(reported) = value.get("model") {
                 match reported.as_str().map(str::trim).filter(|model| {
@@ -406,11 +424,7 @@ impl From<&ChatEvidence> for StreamCompletion {
             provider_model: evidence.provider_model().map(str::to_owned),
             token_categories: evidence.token_categories(),
             finish_reasons: evidence.finish_reasons(),
-            invalid_output: evidence.invalid_responses_output
-                || evidence
-                    .structured
-                    .as_ref()
-                    .is_some_and(|output| !output.valid()),
+            invalid_output: false,
         }
     }
 }
@@ -422,15 +436,34 @@ impl StreamAttempt {
     /// (after `PendingStreamAttempt::take()` has already consumed the drop guard),
     /// the database write runs to completion instead of being cancelled mid-flight.
     async fn complete(self, observation: impl Into<StreamCompletion>) {
-        self.complete_observation(observation.into()).await;
+        self.complete_with_completion_id(observation, None).await;
     }
 
-    async fn complete_observation(self, observation: StreamCompletion) {
+    async fn complete_with_completion_id(
+        self,
+        observation: impl Into<StreamCompletion>,
+        completion_id: Option<String>,
+    ) {
+        self.complete_observation(observation.into(), completion_id)
+            .await;
+    }
+
+    async fn complete_observation(
+        self,
+        observation: StreamCompletion,
+        completion_id: Option<String>,
+    ) {
         let writes = self.diagnostic_writes.clone();
-        let _ = writes.spawn(self.persist_observation(observation)).await;
+        let _ = writes
+            .spawn(self.persist_observation(observation, completion_id))
+            .await;
     }
 
-    async fn persist_observation(self, observation: StreamCompletion) {
+    async fn persist_observation(
+        self,
+        observation: StreamCompletion,
+        completion_id: Option<String>,
+    ) {
         let StreamCompletion {
             usage,
             provider_model,
@@ -438,6 +471,15 @@ impl StreamAttempt {
             finish_reasons,
             invalid_output,
         } = observation;
+        if let Some(cid) = completion_id.as_deref()
+            && self
+                .store
+                .save_attempt_completion_id(self.scope, self.id, cid)
+                .await
+                .is_err()
+        {
+            tracing::warn!(attempt_id = %self.id, "stream completion_id could not be saved");
+        }
         let result = if self.priced {
             self.gateway_writes
                 .complete_priced(crate::admission::PricedGatewayCompletion {
@@ -492,23 +534,45 @@ impl StreamAttempt {
 }
 
 /// Once completion or an explicit upstream failure takes the context, dropping
-/// the body must not create a competing classification. A remaining context
-/// means delivery was cancelled before that evidence was handled, not that the
-/// Provider did no work. Its durable execution and financial holds stay intact.
-struct PendingStreamAttempt(Option<StreamAttempt>);
+/// the body must not create a competing classification. If partial provider
+/// usage was already observed before client disconnect, settle those observed
+/// tokens; otherwise record `ResponseStreamCancelled` so the unused reservation
+/// releases promptly without permanently freezing customer balance.
+struct PendingStreamAttempt {
+    attempt: Option<StreamAttempt>,
+    observed: Option<StreamCompletion>,
+}
 impl PendingStreamAttempt {
+    fn new(attempt: StreamAttempt) -> Self {
+        Self {
+            attempt: Some(attempt),
+            observed: None,
+        }
+    }
+
     fn take(&mut self) -> Option<StreamAttempt> {
-        self.0.take()
+        self.observed = None;
+        self.attempt.take()
+    }
+
+    fn record_partial_usage(&mut self, observation: StreamCompletion) {
+        if observation.usage.is_some() {
+            self.observed = Some(observation);
+        }
     }
 }
 impl Drop for PendingStreamAttempt {
     fn drop(&mut self) {
-        if let Some(context) = self.take() {
+        if let Some(context) = self.attempt.take() {
             let writes = context.diagnostic_writes.clone();
-            writes.spawn(persist_stream_failure_inner(
-                context,
-                niu_storage::RequestFailureKind::ResponseStreamCancelled,
-            ));
+            if let Some(observation) = self.observed.take() {
+                writes.spawn(context.persist_observation(observation, None));
+            } else {
+                writes.spawn(persist_stream_failure_inner(
+                    context,
+                    niu_storage::RequestFailureKind::ResponseStreamCancelled,
+                ));
+            }
         }
     }
 }
@@ -553,6 +617,7 @@ async fn persist_stream_failure_inner(
 pub fn tracked_body<S>(
     upstream: S,
     attempt: StreamAttempt,
+    public_model: String,
     structured: Option<crate::structured_stream::StructuredStream>,
     output_policy: Option<output_policy::BufferedOutputPolicy>,
     observation: Option<output_policy::StreamOutputObservation>,
@@ -561,13 +626,21 @@ where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
     if let Some(policy) = output_policy {
-        return buffered_protocol_body(upstream, attempt, false, None, None, policy, observation);
+        return buffered_protocol_body(
+            upstream,
+            attempt,
+            false,
+            Some(public_model),
+            None,
+            policy,
+            observation,
+        );
     }
     tracked_protocol_body(
         upstream,
         attempt,
         false,
-        None,
+        Some(public_model),
         structured,
         None,
         observation,
@@ -630,7 +703,7 @@ where
             false,
         )
     });
-    let mut pending = PendingStreamAttempt(Some(attempt));
+    let mut pending = PendingStreamAttempt::new(attempt);
     let timing = crate::request_timings::current();
     Body::from_stream(futures_util::stream::once(async move {
         let mut upstream = Box::pin(upstream);
@@ -639,10 +712,19 @@ where
             responses_validator,
             ..Default::default()
         };
+        let customer_tariff = match pending.attempt.as_ref() {
+            Some(ctx) if ctx.priced => ctx
+                .store
+                .attempt_customer_tariff(ctx.id)
+                .await
+                .ok()
+                .flatten(),
+            _ => None,
+        };
         let mut customer =
-            crate::customer_response::CustomerSse::with_protocol(responses, public_model);
+            crate::customer_response::CustomerSse::with_protocol(responses, public_model)
+                .with_customer_tariff(customer_tariff);
         let mut collector = output_policy::Collector::new(responses);
-        let mut invalid_responses_output = false;
         let complete = loop {
             let bytes = match upstream.next().await {
                 Some(Ok(bytes)) => bytes,
@@ -682,6 +764,9 @@ where
                 }
                 return Err(io::Error::other(reason));
             }
+            if evidence.usage().is_some() {
+                pending.record_partial_usage(StreamCompletion::from(&evidence));
+            }
             if evidence.has_output
                 && let Some(timing) = &timing
             {
@@ -697,7 +782,12 @@ where
                 // content cannot be inspected. Earlier interruption is unknown.
                 if let Some(context) = pending.take() {
                     if evidence.done {
-                        context.complete(&evidence).await;
+                        context
+                            .complete_with_completion_id(
+                                &evidence,
+                                evidence.completion_id().map(str::to_owned),
+                            )
+                            .await;
                     } else {
                         persist_stream_failure(
                             context,
@@ -715,11 +805,12 @@ where
             }
             if evidence.done {
                 if let Some(context) = pending.take() {
-                    context.complete(&evidence).await;
-                }
-                if evidence.invalid_responses_output {
-                    invalid_responses_output = true;
-                    break Err(crate::guardrails::input::InspectionError::UnsupportedContent);
+                    context
+                        .complete_with_completion_id(
+                            &evidence,
+                            evidence.completion_id().map(str::to_owned),
+                        )
+                        .await;
                 }
                 break customer
                     .finish_terminal_with_observer(&mut |value| collector.observe(value))
@@ -735,11 +826,6 @@ where
         };
         if let Some(mut observation) = observation.take() {
             observation.finish_required(&complete);
-        }
-        if invalid_responses_output {
-            return Ok::<Bytes, io::Error>(Bytes::from_static(
-                b"data: {\"error\":{\"message\":\"Upstream output did not satisfy the requested format or tool constraints\",\"type\":\"upstream_invalid_response\",\"code\":502}}\n\n",
-            ));
         }
         // Keep the permit until inspection and event construction finish.
         let _permit = &policy.slot;
@@ -779,15 +865,40 @@ where
             observation,
             observation_tracker,
         ),
-        PendingStreamAttempt(Some(attempt)),
+        PendingStreamAttempt::new(attempt),
+        false,
         false,
     );
     let timing = crate::request_timings::current();
     let stream = futures_util::stream::unfold(
         (state, timing),
-        |((mut upstream, mut evidence, mut customer_output, mut attempt, stopped), timing)| async move {
+        |(
+            (
+                mut upstream,
+                mut evidence,
+                mut customer_output,
+                mut attempt,
+                stopped,
+                mut tariff_loaded,
+            ),
+            timing,
+        )| async move {
             if stopped {
                 return None;
+            }
+            if !tariff_loaded {
+                tariff_loaded = true;
+                if let Some(ctx) = attempt.attempt.as_ref()
+                    && ctx.priced
+                {
+                    let tariff = ctx
+                        .store
+                        .attempt_customer_tariff(ctx.id)
+                        .await
+                        .ok()
+                        .flatten();
+                    customer_output.set_customer_tariff(tariff);
+                }
             }
             let item = upstream.next().await;
             let mut stopped = false;
@@ -799,32 +910,13 @@ where
                         Err(io::Error::other(reason))
                     }
                     Ok(()) => {
+                        if evidence.usage().is_some() {
+                            attempt.record_partial_usage(StreamCompletion::from(&evidence));
+                        }
                         if evidence.has_output
                             && let Some(timing) = &timing
                         {
                             timing.output();
-                        }
-                        if evidence.done
-                            && (evidence.invalid_responses_output
-                                || evidence
-                                    .structured
-                                    .as_ref()
-                                    .is_some_and(|output| !output.valid()))
-                        {
-                            if let Some(context) = attempt.take() {
-                                context.complete(&evidence).await;
-                            }
-                            customer_output.finish_observation();
-                            customer_output.suppress_chat_terminal();
-                            let output = customer_output.feed(&bytes).and_then(|mut output| {
-                                output.extend(customer_output.finish_terminal()?);
-                                output.extend_from_slice(b"data: {\"error\":{\"message\":\"Upstream output did not satisfy the requested format or tool constraints\",\"type\":\"upstream_invalid_response\",\"code\":502}}\n\n");
-                                Ok(Bytes::from(output))
-                            }).map_err(io::Error::other);
-                            return Some((
-                                output,
-                                ((upstream, evidence, customer_output, attempt, true), timing),
-                            ));
                         }
                         let bytes = match customer_output.feed(&bytes) {
                             Ok(mut bytes) => {
@@ -844,6 +936,7 @@ where
                                                         customer_output,
                                                         attempt,
                                                         true,
+                                                        tariff_loaded,
                                                     ),
                                                     timing,
                                                 ),
@@ -859,14 +952,29 @@ where
                                 }
                                 return Some((
                                     Err(io::Error::other(reason)),
-                                    ((upstream, evidence, customer_output, attempt, true), timing),
+                                    (
+                                        (
+                                            upstream,
+                                            evidence,
+                                            customer_output,
+                                            attempt,
+                                            true,
+                                            tariff_loaded,
+                                        ),
+                                        timing,
+                                    ),
                                 ));
                             }
                         };
                         if evidence.done {
                             stopped = true;
                             if let Some(context) = attempt.take() {
-                                context.complete(&evidence).await;
+                                context
+                                    .complete_with_completion_id(
+                                        &evidence,
+                                        evidence.completion_id().map(str::to_owned),
+                                    )
+                                    .await;
                             }
                             customer_output.finish_observation();
                             Ok(bytes)
@@ -899,7 +1007,14 @@ where
             Some((
                 output,
                 (
-                    (upstream, evidence, customer_output, attempt, stopped),
+                    (
+                        upstream,
+                        evidence,
+                        customer_output,
+                        attempt,
+                        stopped,
+                        tariff_loaded,
+                    ),
                     timing,
                 ),
             ))

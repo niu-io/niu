@@ -9,15 +9,16 @@ Niu supplies trustworthy model inventory, customer pricing, request diagnostics,
 
 Installing MCP or completing `/connect` does not prove live authority or workspace readiness. Immediately run these read-only checks against `{ORIGIN}` (using `Authorization: Bearer <token>` or MCP equivalents):
 
-1. **`GET /v1/key` (MCP: `inspect_key`)** — Inspect granted scope and limits before taking any action:
-   - `invocation_allowed` (`boolean`): `false` by default on `/connect` grants until explicitly enabled by the human reviewer.
+1. **`GET /v1/key` (alias: `GET /v1/auth/key`; MCP: `inspect_key`)** — Inspect granted scope and limits before taking any action:
+   - `invocation_allowed` (`boolean`): `true` by default on `/connect` grants (reviewers may disable it for discovery/management-only sessions).
    - `invocation_protocols` (`string[]`): Exact permitted interfaces among `["chat", "responses", "messages", "content", "embeddings", "video", "decisions"]`.
-   - `allowed_models` (`string[]`): Exact fixed model aliases (or `["*"]` if explicitly created as wildcard on manual keys).
-   - `management_capabilities` (`string[]`): Granted subset of `pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`.
+   - `allowed_models` (`string[]`): `["*"]` (all workspace models) by default on `/connect` and manual keys, or an explicit subset of model aliases.
+   - `management_capabilities` (`string[]`): Granted subset of `pools:read`, `pools:write`, `evaluations:read`, `evaluations:write`, `events:read`, `events:write`, `activity:read`.
    - `expires_at_ms` (`number | null`), `revoked` (`boolean`), `expired` (`boolean`).
    - `spending_limits` (including `remaining_nanos`, currency/interval windows), `unit_spending_limit`, `rate_limits` (`requests_per_minute`, `tokens_per_minute`, `max_concurrent_requests`, `active_requests`), `usage_window` (60s counters including `known_usage_requests` and `unknown_usage_requests`), and `allowed_cidrs`.
-2. **`GET /v1/models` (MCP: `list_models`, optional `?search=` / `?priced_only=true`)** — Authoritative workspace-accessible models and published `customer_pricing` (`prompt_rate`, `cached_prompt_rate`, `completion_rate`, `currency`, `unit`). Missing pricing remains `null` (unknown, not zero).
-3. **`GET /catalog/v1/models` (MCP: `list_catalog_models`)** — Public catalog metadata (`capabilities`: `chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`). Catalog presence never grants workspace access or pricing.
+2. **`GET /v1/credits` (MCP: `get_credits`, resource: `niu://credits`)** — Inspect current organization credit balance, usage totals, and available spending capacity.
+3. **`GET /v1/models` & `GET /v1/models/{id}` (MCP: `list_models`, optional `?search=` / `?priced_only=true`)** — Authoritative workspace-accessible models and published `customer_pricing` (`prompt_rate`, `cached_prompt_rate`, `completion_rate`, `currency`, `unit`). Missing pricing remains `null` (unknown, not zero).
+4. **`GET /catalog/v1/models` (MCP: `list_catalog_models`)** — Public catalog metadata (`capabilities`: `chat_completions`, `streaming`, `embeddings`, `messages`, `messages_streaming`, `generate_content`, `responses`, `image_generation`). Catalog presence never grants workspace access.
 
 ## 2. Authoritative task references (deployment-relative)
 
@@ -38,8 +39,9 @@ Installing MCP or completing `/connect` does not prove live authority or workspa
 
 | Capability | HTTP Endpoint | MCP Tool |
 | --- | --- | --- |
-| Inspect active key & remaining budget | `GET /v1/key` | `inspect_key` |
-| List authorized workspace models & prices | `GET /v1/models` | `list_models` |
+| Inspect active key & remaining budget | `GET /v1/key`, `GET /v1/auth/key` | `inspect_key` |
+| Inspect credit balance & usage | `GET /v1/credits` | `get_credits` |
+| List or inspect authorized workspace models & prices | `GET /v1/models`, `GET /v1/models/{id}` | `list_models` |
 | Inspect public catalog metadata | `GET /catalog/v1/models` | `list_catalog_models` |
 | Reconcile one request's tokens & charge | `GET /v1/generations/{id}` | `get_generation` |
 | Manage workspace routing policies | `/v1/routing*` | `list_pools`, `get_pool`, `preview_pool`, `set_pool`, `get_pool_history`, `get_pool_selections` |

@@ -23,7 +23,11 @@ pub(in crate::web) async fn models_as(
         .guardrail_snapshot(scope, principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace model discovery",
+            )
+        })?;
     let inspection_required = super::video_images::inspection_required(&snapshot)?;
     let mut data = Vec::new();
     for route in crate::vendors::scoped_managed_catalog(state, scope.organization_id).await? {

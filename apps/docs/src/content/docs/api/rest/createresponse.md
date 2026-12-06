@@ -254,10 +254,12 @@ Location: **header**. Optional. Optional bounded JSON task context for an explic
         "effort": {
           "type": "string",
           "enum": [
+            "none",
             "minimal",
             "low",
             "medium",
-            "high"
+            "high",
+            "xhigh"
           ]
         },
         "summary": {
@@ -267,8 +269,29 @@ Location: **header**. Optional. Optional bounded JSON task context for an explic
             "concise",
             "detailed"
           ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclude": {
+          "type": "boolean"
         }
       }
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
     },
     "truncation": {
       "type": "string",

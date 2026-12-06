@@ -205,4 +205,21 @@ describe('account sign-in service availability', () => {
     await screen.findByText('That administrator token is invalid. Verify NIU_ADMIN_TOKENS and try again.');
     expect(seenAuth).toContain('Bearer my-env-admin-token');
   });
+
+  it('renders Sign in instead of Loading while auth config is in flight on /login', async () => {
+    let resolveConfig!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === '/api/v1/auth/config') {
+        return new Promise<Response>(resolve => { resolveConfig = resolve; });
+      }
+      return Promise.resolve(Response.json({}));
+    }));
+    showLogin();
+    const submitButton = screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement;
+    expect(submitButton).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Loading/i })).toBeNull();
+    resolveConfig(Response.json({ password_login: true, setup_required: false }));
+    await waitFor(() => expect(submitButton.disabled).toBe(false));
+  });
 });

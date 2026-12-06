@@ -250,7 +250,11 @@ export function useSessionController(gateway: ReturnType<typeof useGatewayConnec
 
   const isSetupRoute = location.pathname === '/setup';
   useEffect(() => {
-    if (token || health?.status !== 'ok') return;
+    if (token) return;
+    if (health?.status !== 'ok') {
+      if (healthChecked) setSessionChecked(true);
+      return;
+    }
     try {
       if (sessionStorage.getItem('niu.signed-out') === '1') {
         setSessionChecked(true);
@@ -283,7 +287,7 @@ export function useSessionController(gateway: ReturnType<typeof useGatewayConnec
         if (!controller.signal.aborted) setSessionChecked(true);
       });
     return () => controller.abort();
-  }, [authenticate, token, health?.status, isSetupRoute]);
+  }, [authenticate, token, health?.status, healthChecked, isSetupRoute]);
 
   const expireSession = useCallback(() => {
     connectionController.current?.abort();

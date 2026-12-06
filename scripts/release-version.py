@@ -25,6 +25,7 @@ SDK_PACKAGE_RELATIVE_PATHS = (
 SDK_PACKAGE_JSONS = tuple(ROOT / rel for rel in SDK_PACKAGE_RELATIVE_PATHS)
 MCP_RPC_TS_RELATIVE_PATH = Path("sdks/mcp/src/rpc.ts")
 MCP_RPC_TS = ROOT / MCP_RPC_TS_RELATIVE_PATH
+LLMS_TXT_RELATIVE_PATH = Path("apps/docs/public/llms.txt")
 COMPOSE_YAML = ROOT / "compose.yaml"
 INSTALL_SH = ROOT / "scripts" / "install.sh"
 README_MD = ROOT / "README.md"
@@ -53,6 +54,12 @@ README_FLAG_VERSION_PATTERN = re.compile(
 )
 MCP_RPC_VERSION_PATTERN = re.compile(
     r'((?:export\s+const\s+MCP_SERVER_VERSION\s*=\s*"|serverInfo:\s*\{\s*name:\s*"niu",\s*version:\s*"))([^"]+)("(?:;|\s*\}))'
+)
+LLMS_TXT_MCP_TGZ_PATTERN = re.compile(
+    r"(niu-io-mcp-)([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(\.tgz)"
+)
+LLMS_TXT_BUNDLE_VERSION_PATTERN = re.compile(
+    r"(Niu\s+`v)([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(`)"
 )
 CONVENTIONAL_COMMIT_PATTERN = re.compile(
     r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<subject>.+)$"
@@ -141,6 +148,20 @@ def read_versions(root: Path = ROOT) -> dict[str, str]:
         mcp_rpc_match = MCP_RPC_VERSION_PATTERN.search(mcp_rpc_text)
         if mcp_rpc_match:
             versions[MCP_RPC_TS_RELATIVE_PATH.as_posix()] = mcp_rpc_match.group(2)
+
+    llms_txt_path = _resolve_path(root, LLMS_TXT_RELATIVE_PATH)
+    if llms_txt_path.exists():
+        llms_txt_text = llms_txt_path.read_text(encoding="utf-8")
+        tgz_versions = {m.group(2) for m in LLMS_TXT_MCP_TGZ_PATTERN.finditer(llms_txt_text)}
+        bundle_versions = {m.group(2) for m in LLMS_TXT_BUNDLE_VERSION_PATTERN.finditer(llms_txt_text)}
+        llms_versions = tgz_versions | bundle_versions
+        if not llms_versions:
+            raise RuntimeError(f"could not find release version markers in {LLMS_TXT_RELATIVE_PATH.as_posix()}")
+        if len(llms_versions) != 1:
+            raise RuntimeError(
+                f"inconsistent release versions in {LLMS_TXT_RELATIVE_PATH.as_posix()}: {sorted(llms_versions)}"
+            )
+        versions[LLMS_TXT_RELATIVE_PATH.as_posix()] = next(iter(llms_versions))
 
     return versions
 
@@ -476,6 +497,19 @@ def set_version(raw_version: str, create_tag: bool, update_changelog: bool, root
         )
         if rpc_count == 1:
             mcp_rpc_path.write_text(mcp_rpc_updated, encoding="utf-8")
+
+    llms_txt_path = _resolve_path(root, LLMS_TXT_RELATIVE_PATH)
+    if llms_txt_path.exists():
+        llms_txt_text = llms_txt_path.read_text(encoding="utf-8")
+        llms_updated, tgz_count = LLMS_TXT_MCP_TGZ_PATTERN.subn(
+            rf"\g<1>{version}\g<3>", llms_txt_text
+        )
+        llms_updated, bundle_count = LLMS_TXT_BUNDLE_VERSION_PATTERN.subn(
+            rf"\g<1>{version}\g<3>", llms_updated
+        )
+        if tgz_count == 0 and bundle_count == 0:
+            raise RuntimeError(f"failed to update version references in {LLMS_TXT_RELATIVE_PATH.as_posix()}")
+        llms_txt_path.write_text(llms_updated, encoding="utf-8")
 
     compose_yaml = _resolve_path(root, "compose.yaml")
     compose_text = compose_yaml.read_text(encoding="utf-8")

@@ -11,6 +11,7 @@ const expectedBaseUrl = () => `${window.location.origin}${import.meta.env.BASE_U
 const {rememberChatKey} = vi.hoisted(() => ({rememberChatKey:vi.fn()}));
 
 vi.mock('../../../../app/shell/dashboard-context', () => ({
+  canManagePlatform: () => false,
   useDashboardContext: () => ({
     workspaces: [{ id: 'project-1', name: 'Production', organization_id: 'org-1', organization_name: 'Acme' }],
     workspace: { id: 'project-1', name: 'Production', organization_id: 'org-1', organization_name: 'Acme' },
@@ -38,12 +39,13 @@ it('issues a workspace API key and makes its one-time secret easy to copy', asyn
 
   render(<MemoryRouter initialEntries={['/workspaces/production/keys']}><KeysView token="admin-token" models={[{ id: 'fast' }, { id: 'careful' }]} canWrite initialScope={{ organizationId: 'org-1', projectId: 'project-1' }} /></MemoryRouter>);
 
-  expect(await screen.findByText('No active keys')).toBeTruthy();
-  expect(screen.getAllByRole('button', { name: /New key|Create your first key/ })).toHaveLength(1);
-  await user.click(screen.getByRole('button', { name: 'New key' }));
+  expect(await screen.findByText('No keys yet')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: /New key|Create API key/ })).toHaveLength(1);
+  await user.click(screen.getByRole('button', { name: 'Create API key' }));
   await user.type(screen.getByLabelText('Name'), 'My application');
   expect(screen.queryByText('Models this key can call')).toBeNull();
   expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.getByLabelText('Expiration').textContent).toContain('Never');
   await user.click(screen.getByRole('button', { name: 'Create key' }));
 
   expect(await screen.findByRole('heading', { name: 'Save your API key' })).toBeTruthy();
@@ -51,6 +53,9 @@ it('issues a workspace API key and makes its one-time secret easy to copy', asyn
   expect(screen.getByRole('link', {name: 'Open Generations'}).getAttribute('href')).toBe('/generations?new=1&workspace=production&key=key-1');
   expect((screen.getByLabelText('Base URL') as HTMLInputElement).value).toBe(expectedBaseUrl());
   expect(screen.queryByText(/admin-token/)).toBeNull();
+  expect(screen.getByRole('tab', { name: 'OpenAI Python' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Anthropic' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Gemini' })).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Copy URL' }));
   expect(writeText).toHaveBeenCalledWith(expectedBaseUrl());
   await user.click(screen.getByRole('button', { name: 'Copy key' }));
@@ -58,7 +63,7 @@ it('issues a workspace API key and makes its one-time secret easy to copy', asyn
 
   const issue = calls.find(call => call.method === 'POST');
   expect(issue?.path).toBe(keyPath);
-  expect(JSON.parse(issue?.body ?? '{}')).toEqual({ name: 'My application', ttl_seconds: 30 * 86400 });
+  expect(JSON.parse(issue?.body ?? '{}')).toEqual({ name: 'My application', ttl_seconds: null });
 });
 
 it('keeps an operator viewer in read-only key administration', async () => {
@@ -75,9 +80,11 @@ it('keeps an operator viewer in read-only key administration', async () => {
   expect(screen.queryByRole('button', { name: 'Create key' })).toBeNull();
 });
 
-it('does not present a runnable request example before the workspace has a model route', async () => {
+it('shows tabbed quickstart snippets with the issued key and supports choosing an explicit expiration', async () => {
+  const bodies: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
     const created = init?.method === 'POST';
+    if (created && typeof init?.body === 'string') bodies.push(init.body);
     const value = created ? { id: 'key-1', token: 'niu_once_test_secret' } : { data: [] };
     return new Response(JSON.stringify(value), { status: created ? 201 : 200, headers: { 'content-type': 'application/json' } });
   }));
@@ -85,16 +92,18 @@ it('does not present a runnable request example before the workspace has a model
 
   render(<MemoryRouter initialEntries={['/workspaces/production/keys']}><KeysView token="admin-token" models={[]} canWrite initialScope={{ organizationId: 'org-1', projectId: 'project-1' }} /></MemoryRouter>);
 
-  await screen.findByText('No active keys');
-  await user.click(screen.getAllByRole('button', { name: 'New key' })[0]);
+  await screen.findByText('No keys yet');
+  await user.click(screen.getByRole('button', { name: 'Create API key' }));
   await user.type(screen.getByLabelText('Name'), 'Default demo key');
+  await user.click(screen.getByLabelText('Expiration'));
+  await user.click(screen.getByRole('menuitemradio', { name: '30 days' }));
   await user.click(screen.getByRole('button', { name: 'Create key' }));
 
-  expect(await screen.findByText('Check access with your API key')).toBeTruthy();
-  expect(screen.getByText(/curl .*\/models/)).toBeTruthy();
-  expect(document.body.textContent).not.toContain('/chat/completions');
+  expect(await screen.findByRole('heading', { name: 'Save your API key' })).toBeTruthy();
+  expect(JSON.parse(bodies[0])).toEqual({ name: 'Default demo key', ttl_seconds: 30 * 86400 });
+  await user.click(screen.getByRole('tab', { name: 'OpenAI Python' }));
+  expect(screen.getByRole('tabpanel').textContent).toContain('niu_once_test_secret');
   expect(screen.queryByRole('link', { name: 'Connect provider' })).toBeNull();
-  expect(document.body.textContent).not.toContain('your-model');
 });
 
 it('shows recorded last use separately from absent and unavailable activity without leaking key references', async () => {
@@ -151,7 +160,7 @@ it('starts a new server page when status changes and paginates within that statu
   await user.click(screen.getByRole('button', {name: 'Load more keys'}));
   await screen.findByRole('link', {name: 'View key Older key'});
   expect(fetchKeys.mock.calls.map(([path]) => String(path).split('?')[1])).toEqual([
-    'limit=50&status=active', 'limit=50&status=inactive', 'limit=50&status=inactive&after=old-cursor',
+    'limit=50', 'limit=50&status=inactive', 'limit=50&status=inactive&after=old-cursor',
   ]);
 });
 
@@ -159,14 +168,14 @@ it('distinguishes an unread key list from a successfully loaded empty list and r
  let resolveRead!:(response:Response)=>void;
  vi.stubGlobal('fetch',vi.fn(()=>new Promise<Response>(resolve=>{resolveRead=resolve;})));
  const { container } = render(<MemoryRouter initialEntries={['/workspaces/production/keys']}><KeysView token="test" models={[]} canWrite={false} initialScope={{organizationId:'org-1',projectId:'project-1'}}/></MemoryRouter>);
- expect(screen.getByText('Loading keys…')).toBeTruthy();
+ expect(screen.getAllByText('Loading keys…').length).toBeGreaterThan(0);
  expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
  expect(screen.queryByText('0 keys')).toBeNull();
- expect(screen.queryByText('No active keys')).toBeNull();
+ expect(screen.queryByText('No keys yet')).toBeNull();
  resolveRead(new Response('{}',{status:503}));
  await screen.findByText('Keys unavailable');
  expect(screen.queryByText('0 keys')).toBeNull();
- expect(screen.queryByText('No active keys')).toBeNull();
+ expect(screen.queryByText('No keys yet')).toBeNull();
 });
 
 it('locks creation controls while pending and retains edits after confirmed validation failure', async () => {
@@ -176,8 +185,8 @@ it('locks creation controls while pending and retains edits after confirmed vali
     : Response.json({data: []})));
   const user = userEvent.setup();
   render(<MemoryRouter initialEntries={['/workspaces/production/keys']}><KeysView token="admin-token" models={['fast']} canWrite initialScope={{organizationId:'org-1',projectId:'project-1'}} /></MemoryRouter>);
-  await screen.findByText('No active keys');
-  await user.click(screen.getAllByRole('button', {name:'New key'})[0]);
+  await screen.findByText('No keys yet');
+  await user.click(screen.getByRole('button', {name:'Create API key'}));
   await user.type(screen.getByLabelText('Name'), 'Production agent');
   await user.click(screen.getByRole('button', {name:'Create key'}));
   expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
@@ -207,8 +216,8 @@ it('ignores a late creation response after leaving key administration', async ()
   }));
   const user=userEvent.setup();
   const view=render(<MemoryRouter initialEntries={['/workspaces/production/keys']}><KeysView token="admin-token" models={['fast']} canWrite initialScope={{organizationId:'org-1',projectId:'project-1'}} /></MemoryRouter>);
-  await screen.findByText('No active keys');
-  await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+  await screen.findByText('No keys yet');
+  await user.click(screen.getByRole('button',{name:'Create API key'}));
   await user.type(screen.getByLabelText('Name'),'Old account key');
   await user.click(screen.getByRole('button',{name:'Create key'}));
   expect(signal?.aborted).toBe(false);
@@ -233,9 +242,9 @@ it('creates a key with a corrupt stale marker and no recovery lockout',async()=>
   : Response.json({data:[]}));
  vi.stubGlobal('fetch',fetch);
  const user=userEvent.setup();render(recoveryView());
- await screen.findByText('No active keys');
+ await screen.findByText('No keys yet');
  expect(screen.queryByText('API key request status unknown')).toBeNull();
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Fresh key');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  expect(await screen.findByRole('heading',{name:'Save your API key'})).toBeTruthy();
@@ -250,13 +259,13 @@ it('shows a stale marker as a non-blocking notice and still creates a new key',a
  vi.stubGlobal('fetch',fetch);
  const user=userEvent.setup();render(recoveryView());
  expect(await screen.findByText('API key request status unknown')).toBeTruthy();
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Fresh key');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  expect(await screen.findByRole('heading',{name:'Save your API key'})).toBeTruthy();
  const post=fetch.mock.calls.find(call=>call[1]?.method==='POST');
  expect(new Headers(post?.[1]?.headers).get('idempotency-key')).not.toBe(staleRequestId);
- expect(JSON.parse(String(post?.[1]?.body))).toEqual({name:'Fresh key',ttl_seconds:30*86400});
+ expect(JSON.parse(String(post?.[1]?.body))).toEqual({name:'Fresh key',ttl_seconds:null});
 });
 
 it('creates a key when browser storage is unavailable',async()=>{
@@ -266,9 +275,9 @@ it('creates a key when browser storage is unavailable',async()=>{
   ? Response.json({id:'new-key',token:'fresh-secret'},{status:201})
   : Response.json({data:[]})));
  const user=userEvent.setup();render(recoveryView());
- await screen.findByText('No active keys');
+ await screen.findByText('No keys yet');
  expect(screen.queryByText('API key request status unknown')).toBeNull();
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Fresh key');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  expect(await screen.findByRole('heading',{name:'Save your API key'})).toBeTruthy();
@@ -315,8 +324,8 @@ it('offers a non-blocking retry that reuses the in-flight request identity',asyn
   return Response.json({data:[]});
  }));
  const user=userEvent.setup();render(recoveryView());
- await screen.findByText('No active keys');
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await screen.findByText('No keys yet');
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Production agent');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  const retry=await screen.findByRole('button',{name:'Retry request'});
@@ -338,8 +347,8 @@ it('reconciles a committed create without forcing revocation and still allows an
   return Response.json({data:posts?[recoveryKey]:[]});
  }));
  const user=userEvent.setup();render(recoveryView());
- await screen.findByText('No active keys');
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await screen.findByText('No keys yet');
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Production agent');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  await user.click(await screen.findByRole('button',{name:'Check status'}));
@@ -348,7 +357,7 @@ it('reconciles a committed create without forcing revocation and still allows an
  expect(posts).toBe(1);
  await user.click(screen.getByRole('button',{name:'Dismiss'}));
  expect(screen.queryByText('Previous key request')).toBeNull();
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await user.click(screen.getByRole('button',{name:'New key'}));
  expect(await screen.findByLabelText('Name')).toBeTruthy();
 });
 
@@ -380,8 +389,8 @@ it('keeps a server conflict visible without silently creating another request',a
   return Response.json({data:[]});
  }));
  const user=userEvent.setup();render(recoveryView());
- await screen.findByText('No active keys');
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await screen.findByText('No keys yet');
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Production agent');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  expect(await screen.findByText('Key request conflict')).toBeTruthy();
@@ -394,7 +403,7 @@ it('keeps a server conflict visible without silently creating another request',a
  expect(screen.queryByRole('heading',{name:'Save your API key'})).toBeNull();
  await user.click(screen.getByRole('button',{name:'Dismiss'}));
  expect(screen.queryByText('Previous key request')).toBeNull();
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  expect(await screen.findByLabelText('Name')).toBeTruthy();
 });
 
@@ -405,8 +414,8 @@ it('aborts a pending response after role loss and does not reveal its secret',as
   return Response.json({data:[]});
  }));
  const user=userEvent.setup();const view=render(recoveryView());
- await screen.findByText('No active keys');
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await screen.findByText('No keys yet');
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Production agent');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  view.rerender(recoveryView(false));
@@ -424,8 +433,8 @@ it('shows a confirmed retry rejection as a non-blocking notice',async()=>{
   return Response.json({data:[]});
  }));
  const user=userEvent.setup();render(recoveryView());
- await screen.findByText('No active keys');
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await screen.findByText('No keys yet');
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  await user.type(screen.getByLabelText('Name'),'Production agent');
  await user.click(screen.getByRole('button',{name:'Create key'}));
  await user.click(await screen.findByRole('button',{name:'Retry request'}));
@@ -435,23 +444,23 @@ it('shows a confirmed retry rejection as a non-blocking notice',async()=>{
  expect(posts).toBe(2);
  await user.click(screen.getByRole('button',{name:'Dismiss'}));
  expect(screen.queryByText('Could not create API key')).toBeNull();
- await user.click(screen.getAllByRole('button',{name:'New key'})[0]);
+ await user.click(screen.getByRole('button',{name:'Create API key'}));
  expect(await screen.findByLabelText('Name')).toBeTruthy();
 });
 
-it('keeps the single primary New key action in the header while showing Show all keys inside No active keys', async () => {
+it('keeps one Create API key action in the empty state and shows New key once keys exist', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     data: [],
   })));
   const user = userEvent.setup();
   render(<MemoryRouter initialEntries={['/workspaces/production/keys']}><KeysView token="admin-token" models={['fast']} canWrite initialScope={{ organizationId: 'org-1', projectId: 'project-1' }} /></MemoryRouter>);
 
-  expect(await screen.findByText('No active keys')).toBeTruthy();
+  expect(await screen.findByText('No keys yet')).toBeTruthy();
   const keyListSection = screen.getByRole('region', { name: 'Keys' });
-  expect(within(keyListSection).queryByRole('button', { name: 'New key' })).toBeNull();
-  expect(within(keyListSection).getByRole('button', { name: 'Show all keys' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'New key' })).toBeNull();
+  expect(within(keyListSection).getByRole('button', { name: 'Create API key' })).toBeTruthy();
 
-  await user.click(screen.getByRole('button', { name: 'New key' }));
+  await user.click(within(keyListSection).getByRole('button', { name: 'Create API key' }));
   expect(await screen.findByRole('dialog', { name: 'Create an API key' })).toBeTruthy();
 });
 

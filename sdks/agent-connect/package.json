@@ -1,6 +1,6 @@
 {
   "name": "@niu-io/agent-connect",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Workspace-scoped coding-agent connectors for Niu",
   "license": "MIT",
   "type": "module",
@@ -13,8 +13,10 @@
     }
   },
   "bin": {
+    "agent-connect": "./bin/niu-agent-connect.mjs",
     "niu-agent-connect": "./bin/niu-agent-connect.mjs",
-    "niu-login": "./bin/niu-login.mjs"
+    "niu-login": "./bin/niu-login.mjs",
+    "niu-profile": "./bin/niu-profile.mjs"
   },
   "files": [
     "dist",

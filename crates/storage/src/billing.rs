@@ -331,7 +331,7 @@ SELECT jsonb_build_object(
         let safe: bool = if unlimited_credit {
             true
         } else {
-            sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM customer_balance_reservations WHERE account_id=$1 AND released_at IS NULL) OR COALESCE((SELECT posted_balance_nanos FROM customer_balance_accounts WHERE id=$1),0)+$2-niu_customer_account_outstanding($1)>=0")
+            sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM customer_balance_reservations WHERE account_id=$1 AND released_at IS NULL AND NOT niu_text_reservation_expired_or_cancelled(attempt_id, created_at, clock_timestamp())) OR COALESCE((SELECT posted_balance_nanos FROM customer_balance_accounts WHERE id=$1),0)+$2-niu_customer_account_outstanding($1)>=0")
                 .bind(account)
                 .bind(credit_limit_nanos)
                 .fetch_one(&mut *tx)
@@ -440,7 +440,18 @@ SELECT jsonb_build_object(
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
         let state: String = sqlx::query_scalar("SELECT execution FROM attempts WHERE id=$1 AND organization_id=$2 AND project_id=$3 FOR UPDATE")
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_one(&mut **tx).await?;
-        if !matches!(state.as_str(), "not_sent" | "confirmed_not_executed") {
+        let releasable = matches!(state.as_str(), "not_sent" | "confirmed_not_executed")
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS( \
+                     SELECT 1 FROM customer_balance_reservations r \
+                     WHERE r.attempt_id=$1 \
+                       AND niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, clock_timestamp()) \
+                 )",
+            )
+            .bind(attempt)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !releasable {
             return Err(StoreError::Unresolved);
         }
         sqlx::query("UPDATE customer_balance_reservations SET released_at=now() WHERE attempt_id=$1 AND released_at IS NULL")
@@ -898,13 +909,24 @@ SELECT jsonb_build_object(
         })))
     }
 
-    /// Current platform retail text rates for one alias, used to price shared routes.
+    /// Current platform retail text rates for one alias, used to price shared routes
+    /// in the configured platform currency (when configured).
     pub async fn platform_retail_text_pricing(
         &self,
         alias: &str,
     ) -> Result<Option<(String, i64, i64)>, StoreError> {
         Ok(sqlx::query_as(
-            "SELECT h.currency,(r.schedule->>'prompt_rate')::bigint,(r.schedule->>'completion_rate')::bigint FROM platform_retail_price_heads h JOIN platform_retail_standard_revisions r ON r.id=h.current_revision WHERE h.model_alias=$1 AND h.rate_kind='text'",
+            "SELECT h.currency,(r.schedule->>'prompt_rate')::bigint,(r.schedule->>'completion_rate')::bigint \
+             FROM platform_retail_price_heads h \
+             JOIN platform_retail_standard_revisions r ON r.id=h.current_revision \
+             WHERE h.model_alias=$1 \
+               AND h.rate_kind='text' \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency=h.currency) \
+               ) \
+             ORDER BY h.id \
+             LIMIT 1",
         )
         .bind(alias)
         .fetch_optional(&self.pool)
@@ -1026,11 +1048,60 @@ SELECT jsonb_build_object(
         if !exists {
             return Err(StoreError::Conflict);
         }
-        let rows: Vec<(String, Value)> = sqlx::query_as("SELECT t.model_alias,jsonb_build_object('revision',r.id,'discount_baseline_revision',r.discount_baseline_revision,'currency',r.currency,'unit','nanounits_per_million_tokens','prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,'minimum_charge_nanos',r.minimum_charge_nanos::text,'request_fee_nanos',r.request_fee_nanos::text,'pricing_source','workspace') FROM customer_tariffs t JOIN customer_tariff_revisions r ON r.id=t.current_revision WHERE t.organization_id=$1 AND t.project_id=$2 AND NOT EXISTS(SELECT 1 FROM retail_text_enrollments enrollment WHERE enrollment.organization_id=t.organization_id AND enrollment.project_id=t.project_id AND enrollment.model_alias=t.model_alias AND enrollment.price_id IS NOT NULL) ORDER BY t.model_alias")
-            .bind(scope.organization_id).bind(scope.project_id).fetch_all(&mut **tx).await?;
+        let rows: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT t.model_alias,jsonb_build_object('revision',r.id,'discount_baseline_revision',r.discount_baseline_revision,'currency',r.currency,'unit','nanounits_per_million_tokens','prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,'minimum_charge_nanos',r.minimum_charge_nanos::text,'request_fee_nanos',r.request_fee_nanos::text,'pricing_source','workspace') \
+             FROM customer_tariffs t \
+             JOIN customer_tariff_revisions r ON r.id=t.current_revision \
+             WHERE t.organization_id=$1 AND t.project_id=$2 \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+               ) \
+               AND NOT EXISTS( \
+                 SELECT 1 FROM retail_text_enrollments enrollment \
+                 JOIN platform_retail_price_heads eh ON eh.id = enrollment.price_id \
+                 WHERE enrollment.organization_id=t.organization_id \
+                   AND enrollment.project_id=t.project_id \
+                   AND enrollment.model_alias=t.model_alias \
+                   AND enrollment.price_id IS NOT NULL \
+                   AND ( \
+                     NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                     OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = eh.currency) \
+                   ) \
+               ) \
+             ORDER BY t.model_alias",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_all(&mut **tx)
+        .await?;
         let mut prices: std::collections::BTreeMap<String, Value> = rows.into_iter().collect();
-        let enrollments:Vec<(String,Uuid)>=sqlx::query_as("SELECT model_alias,price_id FROM retail_text_enrollments WHERE organization_id=$1 AND project_id=$2 AND price_id IS NOT NULL UNION ALL SELECT h.model_alias,h.id AS price_id FROM platform_retail_price_heads h JOIN platform_currency c ON c.singleton AND c.currency=h.currency WHERE h.rate_kind='text' AND h.current_revision IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retail_text_enrollments e WHERE e.organization_id=$1 AND e.project_id=$2 AND e.model_alias=h.model_alias) ORDER BY price_id")
-            .bind(scope.organization_id).bind(scope.project_id).fetch_all(&mut **tx).await?;
+        let enrollments: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT e.model_alias, e.price_id \
+             FROM retail_text_enrollments e \
+             JOIN platform_retail_price_heads h ON h.id = e.price_id \
+             WHERE e.organization_id=$1 AND e.project_id=$2 AND e.price_id IS NOT NULL \
+               AND ( \
+                 NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                 OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency) \
+               ) \
+             UNION ALL \
+             SELECT h.model_alias, h.id AS price_id \
+             FROM platform_retail_price_heads h \
+             JOIN platform_currency c ON c.singleton AND c.currency=h.currency \
+             WHERE h.rate_kind='text' AND h.current_revision IS NOT NULL \
+               AND NOT EXISTS( \
+                 SELECT 1 FROM retail_text_enrollments e \
+                 LEFT JOIN platform_retail_price_heads eh ON eh.id = e.price_id \
+                 WHERE e.organization_id=$1 AND e.project_id=$2 AND e.model_alias=h.model_alias \
+                   AND (e.price_id IS NULL OR eh.currency = c.currency) \
+               ) \
+             ORDER BY price_id",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_all(&mut **tx)
+        .await?;
         if !enrollments.is_empty() {
             let head_ids: Vec<Uuid> = enrollments.iter().map(|(_, head)| *head).collect();
             let selected_by_head =
@@ -1370,19 +1441,231 @@ SELECT jsonb_build_object(
         if !Self::bind_platform_retail_text_for_alias_in_tx(tx, scope, attempt, alias, tariff_alias)
             .await?
         {
-            sqlx::query("INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) SELECT a.id,COALESCE(pinned.revision_id,t.current_revision) FROM attempts a JOIN customer_tariffs t ON t.organization_id=a.organization_id AND t.project_id=a.project_id AND t.model_alias=$5 LEFT JOIN customer_operation_tariffs pinned ON pinned.operation_id=a.operation_id WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' AND COALESCE(pinned.revision_id,t.current_revision) IS NOT NULL")
-                .bind(attempt)
-                .bind(scope.organization_id)
-                .bind(scope.project_id)
-                .bind(alias)
-                .bind(tariff_alias)
-                .execute(&mut **tx)
-                .await?;
+            sqlx::query(
+                "INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) \
+                 SELECT a.id, COALESCE(pinned.revision_id, t.current_revision) \
+                 FROM attempts a \
+                 JOIN customer_tariffs t ON t.organization_id=a.organization_id AND t.project_id=a.project_id AND t.model_alias=$5 \
+                 LEFT JOIN customer_operation_tariffs pinned ON pinned.operation_id=a.operation_id \
+                 JOIN customer_tariff_revisions r ON r.id = COALESCE(pinned.revision_id, t.current_revision) \
+                 WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' \
+                   AND ( \
+                     pinned.revision_id IS NOT NULL \
+                     OR NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                     OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = r.currency) \
+                   )",
+            )
+            .bind(attempt)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(alias)
+            .bind(tariff_alias)
+            .execute(&mut **tx)
+            .await?;
         }
         sqlx::query("INSERT INTO customer_attempt_balance_accounts(attempt_id,organization_id,project_id,account_id,currency) SELECT a.id,a.organization_id,a.project_id,c.id,c.currency FROM attempts a JOIN customer_attempt_tariffs b ON b.attempt_id=a.id JOIN customer_tariff_revisions r ON r.id=b.revision_id JOIN customer_balance_accounts c ON c.organization_id=a.organization_id AND c.currency=r.currency WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.execution='not_sent' ON CONFLICT(attempt_id) DO NOTHING")
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
         Ok(())
     }
+}
+
+/// Authoritative settled customer charge for one completed attempt.
+/// Never contains Provider purchase rates, supplier expenses, or platform margins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettledCustomerCharge {
+    pub currency: String,
+    pub amount_nanos: i64,
+}
+
+/// Customer tariff pinned to an attempt at admission time. Used to compute the
+/// exact customer-billed charge on streaming usage frames without exposing any
+/// supplier pricing.
+#[derive(Clone, Debug)]
+pub struct AttemptCustomerTariff {
+    pub currency: String,
+    pub prompt_rate: i64,
+    pub completion_rate: i64,
+    pub cached_prompt_rate: Option<i64>,
+    pub reasoning_completion_rate: Option<i64>,
+    pub cache_write_prompt_rate: Option<i64>,
+    pub context_tiers: Vec<crate::ContextPriceTier>,
+    pub minimum_charge_nanos: i64,
+    pub request_fee_nanos: i64,
+}
+
+impl AttemptCustomerTariff {
+    /// Compute the exact customer charge in currency nanounits (or unit atoms)
+    /// using the identical tier, category, and fixed-fee rules as PostgreSQL
+    /// settlement (`accrue_customer_charge_in_tx`). Returns `None` if any
+    /// required category count is missing or overflows.
+    pub fn compute_charge_nanos(
+        &self,
+        prompt: u64,
+        completion: u64,
+        categories: Option<crate::RequestTokenCategories>,
+    ) -> Option<i64> {
+        let prompt = i64::try_from(prompt).ok()?;
+        let completion = i64::try_from(completion).ok()?;
+        let selected = crate::select_context_tier(&self.context_tiers, prompt).ok()?;
+        let rates = selected.map_or(
+            TokenRates {
+                prompt: self.prompt_rate,
+                completion: self.completion_rate,
+            },
+            |tier| tier.ordinary,
+        );
+        let cached = match selected.map_or(self.cached_prompt_rate, |tier| tier.cached_prompt) {
+            Some(rate) => Some((categories?.cached_input_tokens?, rate)),
+            None => None,
+        };
+        let reasoning = match selected.map_or(self.reasoning_completion_rate, |tier| {
+            tier.reasoning_completion
+        }) {
+            Some(rate) => Some((categories?.reasoning_output_tokens?, rate)),
+            None => None,
+        };
+        let written =
+            match selected.map_or(self.cache_write_prompt_rate, |tier| tier.cache_write_prompt) {
+                Some(rate) => Some((categories?.cache_write_input_tokens?, rate)),
+                None => None,
+            };
+        let variable = rates
+            .charge_with_cache_write(prompt, completion, cached, written, reasoning)
+            .ok()?;
+        crate::pricing::customer_charge_with_fixed(
+            variable,
+            self.request_fee_nanos,
+            self.minimum_charge_nanos,
+        )
+        .ok()
+    }
+}
+
+impl Store {
+    /// Read the settled customer charge for a completed attempt. Checks currency
+    /// activity charges first and falls back to credits unit charges.
+    pub async fn settled_customer_charge(
+        &self,
+        scope: TenantScope,
+        attempt: Uuid,
+    ) -> Result<Option<SettledCustomerCharge>, StoreError> {
+        if let Some((currency, amount_nanos)) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT currency, amount_nanos \
+             FROM customer_activity_charges \
+             WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            return Ok(Some(SettledCustomerCharge {
+                currency,
+                amount_nanos,
+            }));
+        }
+        if let Some((unit_name, net_atoms)) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT unit_name, net_atoms \
+             FROM customer_activity_unit_charges \
+             WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            return Ok(Some(SettledCustomerCharge {
+                currency: unit_name,
+                amount_nanos: net_atoms,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Read the customer text tariff pinned to `attempt` at admission time.
+    /// Supports both currency tariffs and credits unit text tariffs.
+    pub async fn attempt_customer_tariff(
+        &self,
+        attempt: Uuid,
+    ) -> Result<Option<AttemptCustomerTariff>, StoreError> {
+        let row = sqlx::query(
+            "SELECT r.currency, r.prompt_rate, r.completion_rate, r.cached_prompt_rate, \
+                    r.reasoning_completion_rate, r.cache_write_prompt_rate, r.context_tiers, \
+                    r.minimum_charge_nanos, r.request_fee_nanos \
+             FROM customer_attempt_tariffs b \
+             JOIN customer_tariff_revisions r ON r.id=b.revision_id \
+             WHERE b.attempt_id=$1",
+        )
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = row {
+            let context_tiers: Vec<crate::ContextPriceTier> =
+                serde_json::from_value(row.get("context_tiers"))
+                    .map_err(|_| StoreError::InvalidPrice)?;
+            return Ok(Some(AttemptCustomerTariff {
+                currency: row.get("currency"),
+                prompt_rate: row.get("prompt_rate"),
+                completion_rate: row.get("completion_rate"),
+                cached_prompt_rate: row.get("cached_prompt_rate"),
+                reasoning_completion_rate: row.get("reasoning_completion_rate"),
+                cache_write_prompt_rate: row.get("cache_write_prompt_rate"),
+                context_tiers,
+                minimum_charge_nanos: row.get("minimum_charge_nanos"),
+                request_fee_nanos: row.get("request_fee_nanos"),
+            }));
+        }
+        let unit_row = sqlx::query(
+            "SELECT d.name AS unit_name, t.price \
+             FROM customer_unit_attempt_tariffs b \
+             JOIN customer_unit_text_tariffs t ON t.revision=b.revision \
+             JOIN customer_unit_definitions d ON d.revision=t.definition_revision \
+             WHERE b.attempt_id=$1",
+        )
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(row) = unit_row {
+            let unit_name: String = row.get("unit_name");
+            let price: crate::CustomerUnitTextPrice =
+                serde_json::from_value(row.get("price")).map_err(|_| StoreError::InvalidPrice)?;
+            let prompt_rate = crate::pricing::parse_token_rate(&price.prompt_rate)?;
+            let completion_rate = crate::pricing::parse_token_rate(&price.completion_rate)?;
+            let cached_prompt_rate = price
+                .cached_prompt_rate
+                .as_deref()
+                .map(crate::pricing::parse_token_rate)
+                .transpose()?;
+            let reasoning_completion_rate = price
+                .reasoning_completion_rate
+                .as_deref()
+                .map(crate::pricing::parse_token_rate)
+                .transpose()?;
+            let cache_write_prompt_rate = price
+                .cache_write_prompt_rate
+                .as_deref()
+                .map(crate::pricing::parse_token_rate)
+                .transpose()?;
+            let minimum_charge_nanos =
+                crate::pricing::parse_token_rate(&price.minimum_charge_atoms)?;
+            let request_fee_nanos = crate::pricing::parse_token_rate(&price.request_fee_atoms)?;
+            return Ok(Some(AttemptCustomerTariff {
+                currency: unit_name,
+                prompt_rate,
+                completion_rate,
+                cached_prompt_rate,
+                reasoning_completion_rate,
+                cache_write_prompt_rate,
+                context_tiers: price.context_tiers,
+                minimum_charge_nanos,
+                request_fee_nanos,
+            }));
+        }
+        Ok(None)
+    }
+
     pub async fn accrue_customer_charge(&self, attempt: Uuid) -> Result<(), StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
         let result = Self::accrue_customer_charge_in_tx(&mut tx, attempt).await;

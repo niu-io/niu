@@ -7,6 +7,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+const DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS: i64 = 16_384;
+
+/// Effective output token limit for a model route, derived from explicit
+/// `pricing.max_output_tokens` when set, otherwise `catalog.max_completion_tokens`,
+/// otherwise a sensible modern fallback (16,384) instead of legacy 4,096.
+pub(crate) fn effective_max_output_tokens(model: &ModelConfig) -> i64 {
+    if let Some(price) = &model.pricing
+        && price.max_output_tokens > 0
+    {
+        return price.max_output_tokens;
+    }
+    model
+        .catalog
+        .max_completion_tokens
+        .map(|v| v as i64)
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS)
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Capabilities {
@@ -16,9 +35,9 @@ pub(super) struct Capabilities {
     supports_embeddings: bool,
     supports_embedding_dimensions: bool,
     supports_embedding_base64: bool,
-    supports_tool_calls: bool,
-    supports_streaming_tool_calls: bool,
-    supports_structured_output: bool,
+    supports_tool_calls: Option<bool>,
+    supports_streaming_tool_calls: Option<bool>,
+    supports_structured_output: Option<bool>,
     supports_responses: bool,
     supports_messages: bool,
     supports_messages_streaming: bool,
@@ -380,7 +399,7 @@ async fn resolve_pool(
     if let Some(description) = &pool.description {
         model.catalog.description = Some(description.clone());
     }
-    let personal = pool.organization_id.is_some();
+    let personal = route.personal_organization_id.is_some();
     if !personal && state.operating_mode == crate::state::OperatingMode::Internal {
         return Err(ApiError::not_found());
     }
@@ -392,21 +411,21 @@ async fn resolve_pool(
             .store
             .active_provider_offer_text_pricing(&route.model.alias)
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
             None => match state
                 .store
                 .platform_retail_text_pricing(&pool.alias)
                 .await
-                .map_err(ApiError::from_store)?
+                .map_err(ApiError::from_inference_store)?
             {
                 Some(price) => Some(price),
                 None => state
                     .store
                     .platform_retail_text_pricing(&route.model.alias)
                     .await
-                    .map_err(ApiError::from_store)?,
+                    .map_err(ApiError::from_inference_store)?,
             },
         };
         if let Some((currency, prompt, completion)) = fallback {
@@ -417,7 +436,7 @@ async fn resolve_pool(
                 cash_prompt_rate: prompt,
                 cash_completion_rate: completion,
                 max_input_tokens: model.catalog.context_length.unwrap_or(128_000) as i64,
-                max_output_tokens: 4_096,
+                max_output_tokens: effective_max_output_tokens(&model),
             });
         }
     }
@@ -492,6 +511,24 @@ pub(super) fn make_model(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| ApiError::invalid_request("Invalid model pricing"))?;
+    // 3-state capability resolution (niu-lb2h):
+    // - Some(true): explicitly enabled / synced-supported
+    // - Some(false): explicit operator circuit-breaker override
+    // - None (omitted): default-allow standard Chat features on OpenAI-compatible
+    //   Chat routes (excluding embeddings, video, and non-chat modalities).
+    let default_openai_chat = matches!(adapter, "openai" | "openrouter")
+        && caps.video_schema.is_none()
+        && !caps.supports_embeddings
+        && !niu_media::has_non_chat_modality_token(upstream_model)
+        && (caps.catalog.output_modalities.is_empty()
+            || caps.catalog.output_modalities.iter().any(|m| m == "text"));
+    let supports_tool_calls = caps.supports_tool_calls.unwrap_or(default_openai_chat);
+    let supports_streaming_tool_calls = caps
+        .supports_streaming_tool_calls
+        .unwrap_or(supports_tool_calls && default_openai_chat);
+    let supports_structured_output = caps
+        .supports_structured_output
+        .unwrap_or(default_openai_chat);
     Ok(ModelConfig {
         catalog: caps.catalog,
         provider: adapter.to_owned(),
@@ -503,9 +540,9 @@ pub(super) fn make_model(
         supports_embeddings: caps.supports_embeddings,
         supports_embedding_dimensions: caps.supports_embedding_dimensions,
         supports_embedding_base64: caps.supports_embedding_base64,
-        supports_tool_calls: caps.supports_tool_calls,
-        supports_streaming_tool_calls: caps.supports_streaming_tool_calls,
-        supports_structured_output: caps.supports_structured_output,
+        supports_tool_calls,
+        supports_streaming_tool_calls,
+        supports_structured_output,
         supports_responses: caps.supports_responses,
         supports_messages: caps.supports_messages,
         supports_messages_streaming: caps.supports_messages_streaming,
@@ -684,6 +721,7 @@ pub(crate) struct GenerationCatalog {
     pub models: BTreeMap<String, ModelConfig>,
     pub routes: BTreeMap<String, niu_storage::VendorCatalogRoute>,
     pub pools: BTreeMap<String, niu_storage::ModelRoutePool>,
+    pub cooling_down_models: std::collections::BTreeSet<String>,
 }
 
 pub(crate) async fn generation_catalog_with_pools(
@@ -704,7 +742,7 @@ pub(crate) async fn generation_catalog_with_pools(
             organization_id,
             allow_internal,
         )?;
-        let routes = published
+        let routes: BTreeMap<String, niu_storage::VendorCatalogRoute> = published
             .registry
             .routes
             .iter()
@@ -712,6 +750,18 @@ pub(crate) async fn generation_catalog_with_pools(
                 models.contains_key(*alias) && !published.registry.pools.contains_key(*alias)
             })
             .map(|(alias, route)| (alias.clone(), route.metadata.clone()))
+            .collect();
+        let cooling_down_models = routes
+            .iter()
+            .filter(|(_, route)| {
+                !super::catalog_compiler::route_has_active_vendor(
+                    route,
+                    &published.registry.pooled_vendors,
+                    &cooling_down,
+                    &[],
+                )
+            })
+            .map(|(alias, _)| alias.clone())
             .collect();
         let pools = published
             .registry
@@ -724,6 +774,7 @@ pub(crate) async fn generation_catalog_with_pools(
             models,
             routes,
             pools,
+            cooling_down_models,
         });
     }
     let (static_models, inputs) = super::publication::catalog_inputs(state).await?;
@@ -739,7 +790,7 @@ pub(crate) async fn generation_catalog_with_pools(
         .filter(|pool| models.contains_key(&pool.alias))
         .map(|pool| (pool.alias.clone(), pool))
         .collect();
-    let routes = inputs
+    let routes: BTreeMap<String, niu_storage::VendorCatalogRoute> = inputs
         .routes
         .into_iter()
         .filter(|route| {
@@ -747,10 +798,23 @@ pub(crate) async fn generation_catalog_with_pools(
         })
         .map(|route| (route.model.alias.clone(), route))
         .collect();
+    let cooling_down_models = routes
+        .iter()
+        .filter(|(_, route)| {
+            !super::catalog_compiler::route_has_active_vendor(
+                route,
+                &inputs.pooled_vendors,
+                &inputs.cooling_down,
+                &[],
+            )
+        })
+        .map(|(alias, _)| alias.clone())
+        .collect();
     Ok(GenerationCatalog {
         models,
         routes,
         pools,
+        cooling_down_models,
     })
 }
 
@@ -822,14 +886,14 @@ async fn finish_commercial_pooled_selection(
             .store
             .active_provider_offer_text_pricing(&route.model.alias)
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
             None => state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
-                .map_err(ApiError::from_store)?,
+                .map_err(ApiError::from_inference_store)?,
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {
@@ -839,7 +903,7 @@ async fn finish_commercial_pooled_selection(
                 cash_prompt_rate: prompt,
                 cash_completion_rate: completion,
                 max_input_tokens: model.catalog.context_length.unwrap_or(128_000) as i64,
-                max_output_tokens: 4_096,
+                max_output_tokens: effective_max_output_tokens(&model),
             });
         }
     }
@@ -1057,14 +1121,23 @@ async fn resolve_published(
             .store
             .active_provider_offer_text_pricing(&route.model.alias)
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
         {
             Some(offer) => Some(offer),
-            None => state
+            None => match state
                 .store
                 .platform_retail_text_pricing(alias)
                 .await
-                .map_err(ApiError::from_store)?,
+                .map_err(ApiError::from_inference_store)?
+            {
+                Some(price) => Some(price),
+                None if route.model.alias != alias => state
+                    .store
+                    .platform_retail_text_pricing(&route.model.alias)
+                    .await
+                    .map_err(ApiError::from_inference_store)?,
+                None => None,
+            },
         };
         if let Some((currency, prompt, completion)) = fallback {
             model.pricing = Some(crate::config::RoutePricing {
@@ -1074,7 +1147,7 @@ async fn resolve_published(
                 cash_prompt_rate: prompt,
                 cash_completion_rate: completion,
                 max_input_tokens: model.catalog.context_length.unwrap_or(128_000) as i64,
-                max_output_tokens: 4_096,
+                max_output_tokens: effective_max_output_tokens(&model),
             });
         }
     }

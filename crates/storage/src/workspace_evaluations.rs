@@ -135,7 +135,7 @@ impl Store {
         let value: Option<Value> = if let Some(revision) = revision {
             sqlx::query_scalar("SELECT configuration FROM workspace_evaluation_history WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND revision=$4").bind(scope.organization_id).bind(scope.project_id).bind(slug).bind(revision).fetch_optional(&self.pool).await?
         } else {
-            sqlx::query_scalar("SELECT configuration FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND slug=$3").bind(scope.organization_id).bind(scope.project_id).bind(slug).fetch_optional(&self.pool).await?
+            sqlx::query_scalar("SELECT configuration FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND deleted_at IS NULL").bind(scope.organization_id).bind(scope.project_id).bind(slug).fetch_optional(&self.pool).await?
         };
         value
             .map(|value| serde_json::from_value(value).map_err(|_| StoreError::InvalidObservation))
@@ -146,7 +146,7 @@ impl Store {
         scope: TenantScope,
         after: Option<&str>,
     ) -> Result<Vec<EvaluationDefinition>, StoreError> {
-        let values:Vec<Value>=sqlx::query_scalar("SELECT configuration FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND ($3::text IS NULL OR slug>$3) ORDER BY slug LIMIT 101").bind(scope.organization_id).bind(scope.project_id).bind(after).fetch_all(&self.pool).await?;
+        let values:Vec<Value>=sqlx::query_scalar("SELECT configuration FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND deleted_at IS NULL AND ($3::text IS NULL OR slug>$3) ORDER BY slug LIMIT 101").bind(scope.organization_id).bind(scope.project_id).bind(after).fetch_all(&self.pool).await?;
         values
             .into_iter()
             .map(|value| serde_json::from_value(value).map_err(|_| StoreError::InvalidObservation))
@@ -168,8 +168,13 @@ impl Store {
             ))
             .execute(&mut *tx)
             .await?;
-        let revision:Option<i64>=sqlx::query_scalar("SELECT revision FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND slug=$3 FOR UPDATE").bind(scope.organization_id).bind(scope.project_id).bind(&input.slug).fetch_optional(&mut *tx).await?;
-        if revision.unwrap_or(0) != input.revision {
+        let existing: Option<(i64, bool)> = sqlx::query_as("SELECT revision, deleted_at IS NOT NULL FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND slug=$3 FOR UPDATE").bind(scope.organization_id).bind(scope.project_id).bind(&input.slug).fetch_optional(&mut *tx).await?;
+        let revision = match existing {
+            Some((_, true)) => return Err(StoreError::Conflict),
+            Some((revision, false)) => revision,
+            None => 0,
+        };
+        if revision != input.revision {
             return Err(StoreError::Conflict);
         }
         let mut saved = input.clone();
@@ -187,11 +192,6 @@ impl Store {
     ) -> Result<EvaluationDefinition, StoreError> {
         input.validate()?;
         let mut tx = self.begin_bounded_recording().await?;
-        sqlx::query(
-            "ALTER TABLE workspace_evaluation_history ALTER COLUMN actor_key_id DROP NOT NULL",
-        )
-        .execute(&mut *tx)
-        .await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!(
                 "evaluation:{}:{}:{}",
@@ -199,15 +199,20 @@ impl Store {
             ))
             .execute(&mut *tx)
             .await?;
-        let revision: Option<i64> = sqlx::query_scalar(
-            "SELECT revision FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND slug=$3 FOR UPDATE",
+        let existing: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT revision, deleted_at IS NOT NULL FROM workspace_evaluations WHERE organization_id=$1 AND project_id=$2 AND slug=$3 FOR UPDATE",
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
         .bind(&input.slug)
         .fetch_optional(&mut *tx)
         .await?;
-        if revision.unwrap_or(0) != input.revision {
+        let revision = match existing {
+            Some((_, true)) => return Err(StoreError::Conflict),
+            Some((revision, false)) => revision,
+            None => 0,
+        };
+        if revision != input.revision {
             return Err(StoreError::Conflict);
         }
         let mut saved = input.clone();
@@ -232,6 +237,121 @@ impl Store {
             .await?;
         crate::commit_tx(tx).await?;
         Ok(saved)
+    }
+
+    /// Soft-delete an evaluation definition under delegated `evaluations:write`.
+    /// Immutable historical revisions, attempt bindings, and recorded runs
+    /// remain intact for auditability.
+    pub async fn delete_evaluation_definition(
+        &self,
+        principal: &Principal,
+        slug: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if !crate::is_valid_pool_slug(slug)
+            || expected_revision.is_some_and(|rev| !(1..=9_007_199_254_740_991).contains(&rev))
+        {
+            return Err(StoreError::InvalidObservation);
+        }
+        let scope = principal.scope();
+        let mut tx = self.begin_bounded_recording().await?;
+        Self::require_agent_capability_in_tx(&mut tx, principal, "evaluations:write", &[]).await?;
+        let deleted = Self::delete_evaluation_definition_in_tx(
+            &mut tx,
+            scope,
+            slug,
+            expected_revision,
+            Some(principal.key_id()),
+        )
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(deleted)
+    }
+
+    /// Soft-delete an evaluation definition under authorized workspace member
+    /// write access.
+    pub async fn delete_evaluation_definition_for_scope(
+        &self,
+        scope: TenantScope,
+        slug: &str,
+        expected_revision: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if !crate::is_valid_pool_slug(slug)
+            || expected_revision.is_some_and(|rev| !(1..=9_007_199_254_740_991).contains(&rev))
+        {
+            return Err(StoreError::InvalidObservation);
+        }
+        let mut tx = self.begin_bounded_recording().await?;
+        let deleted =
+            Self::delete_evaluation_definition_in_tx(&mut tx, scope, slug, expected_revision, None)
+                .await?;
+        crate::commit_tx(tx).await?;
+        Ok(deleted)
+    }
+
+    async fn delete_evaluation_definition_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: TenantScope,
+        slug: &str,
+        expected_revision: Option<i64>,
+        actor_key_id: Option<Uuid>,
+    ) -> Result<bool, StoreError> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!(
+                "evaluation:{}:{}:{}",
+                scope.organization_id, scope.project_id, slug
+            ))
+            .execute(&mut **tx)
+            .await?;
+        let existing: Option<(i64, Value)> = sqlx::query_as(
+            "SELECT revision, configuration \
+             FROM workspace_evaluations \
+             WHERE organization_id=$1 AND project_id=$2 AND slug=$3 AND deleted_at IS NULL \
+             FOR UPDATE",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(slug)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((revision, mut configuration)) = existing else {
+            return Ok(false);
+        };
+        if expected_revision.is_some_and(|expected| expected != revision) {
+            return Err(StoreError::Conflict);
+        }
+        let next_revision = revision
+            .checked_add(1)
+            .filter(|rev| *rev <= 9_007_199_254_740_991)
+            .ok_or(StoreError::Conflict)?;
+        if let Some(obj) = configuration.as_object_mut() {
+            obj.insert("revision".into(), serde_json::json!(next_revision));
+            obj.insert("deleted".into(), Value::Bool(true));
+        }
+        sqlx::query(
+            "UPDATE workspace_evaluations \
+             SET revision=$4, deleted_at=clock_timestamp() \
+             WHERE organization_id=$1 AND project_id=$2 AND slug=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(slug)
+        .bind(next_revision)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO workspace_evaluation_history(organization_id,project_id,slug,revision,configuration,actor_key_id) \
+             VALUES($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(slug)
+        .bind(next_revision)
+        .bind(configuration)
+        .bind(actor_key_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(true)
     }
     /// Lexical attempt cursor pages the current set. Restart from the first page
     /// when checking for newly admitted work; this is not an incremental feed.

@@ -107,6 +107,12 @@ async fn state(pool: PgPool) -> (AppState, Captured, tokio::task::JoinHandle<()>
     let mut runtime = crate::codex::Runtime::default();
     runtime.inference_base = Some(base);
     state.codex = Arc::new(runtime);
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
     (state, capture, server)
 }
 
@@ -208,7 +214,7 @@ async fn private_codex_dispatch_is_scoped_encrypted_and_buffers_terminal_usage(p
         chat["choices"][0]["message"]["content"],
         "Hello from the subscription fixture"
     );
-    let (status, _) = call(
+    let (status, sampled_chat) = call(
         &app,
         &key.token,
         "POST",
@@ -216,7 +222,9 @@ async fn private_codex_dispatch_is_scoped_encrypted_and_buffers_terminal_usage(p
         json!({"model":ALIAS,"messages":[{"role":"user","content":"hello"}],"temperature":0.5}),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(status, StatusCode::OK, "{sampled_chat}");
+    let (_, captured_req) = capture.0.lock().unwrap().clone().unwrap();
+    assert_eq!(captured_req["temperature"], 0.5);
     let path = format!("/api/v1/workspaces/{}/codex-connections", scope.project_id);
     let (status, view) = call(&app, &key.token, "GET", &path, Value::Null).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -427,5 +435,184 @@ async fn private_codex_leases_are_atomic_and_pause_does_not_clear_them(pool: PgP
             .await
             .is_err()
     );
+    server.abort();
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn private_codex_supports_streaming_tools_and_multiturn_arrays(pool: PgPool) {
+    let capture = Captured::default();
+    let capture_ref = capture.clone();
+    let upstream = Router::new().route(
+        "/v1/responses",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let capture = capture_ref.clone();
+            async move {
+                *capture.0.lock().unwrap() = Some((headers, body.clone()));
+                let sse = concat!(
+                    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s1\",\"object\":\"response\",\"status\":\"in_progress\",\"model\":\"test-codex-model\",\"output\":[]}}\n\n",
+                    "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"checking file\"}\n\n",
+                    "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_codex_1\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n",
+                    "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}\n\n",
+                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"test-codex-model\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_codex_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}],\"usage\":{\"input_tokens\":12,\"output_tokens\":7,\"total_tokens\":19},\"cost_details\":{\"upstream_inference_cost\":0.1}}}\n\n"
+                );
+                ([("content-type", "text/event-stream")], sse).into_response()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool);
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(
+            "codex-fixture-master-key-at-least-32-characters",
+        )
+        .unwrap(),
+    ));
+    let mut runtime = crate::codex::Runtime::default();
+    runtime.inference_base = Some(base);
+    state.codex = Arc::new(runtime);
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+
+    let org = state
+        .store
+        .create_organization("Codex stream")
+        .await
+        .unwrap();
+    let scope = state.store.create_project(org, "Workspace").await.unwrap();
+    seed(&state, scope, "stream-acct").await;
+    let key = state
+        .store
+        .issue_key(scope, "Codex stream key", &[ALIAS.into()], 3600)
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // 1. Responses streaming + multi-turn array input + client tools + reasoning + max_output_tokens
+    let resp_sse = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": ALIAS,
+                        "stream": true,
+                        "instructions": "Be helpful",
+                        "temperature": 0.2,
+                        "top_p": 0.9,
+                        "max_output_tokens": 1024,
+                        "reasoning": {"effort": "high"},
+                        "tools": [{"type": "function", "name": "read_file", "parameters": {"type": "object"}}],
+                        "input": [
+                            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "inspect"}]},
+                            {"type": "function_call", "call_id": "prev_1", "name": "read_file", "arguments": "{\"path\":\"README.md\"}"},
+                            {"type": "function_call_output", "call_id": "prev_1", "output": "ok"}
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_sse.status(), StatusCode::OK);
+    let resp_text = String::from_utf8(
+        resp_sse
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(resp_text.contains("response.function_call_arguments.delta"));
+    assert!(resp_text.contains("response.completed"));
+    assert!(resp_text.contains(ALIAS));
+    assert!(!resp_text.contains("cost_details"));
+    let (_, captured_resp) = capture.0.lock().unwrap().clone().unwrap();
+    assert_eq!(captured_resp["input"].as_array().unwrap().len(), 3);
+    assert_eq!(captured_resp["tools"][0]["name"], "read_file");
+    assert_eq!(captured_resp["reasoning"]["effort"], "high");
+    assert_eq!(captured_resp["max_output_tokens"], 1024);
+    assert!(!state.store.codex_connections(scope).await.unwrap()[0].busy);
+
+    // 2. Chat streaming + multi-turn tool messages + tools + response_format -> translated chat.completion.chunk SSE
+    let chat_sse = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": ALIAS,
+                        "stream": true,
+                        "max_tokens": 512,
+                        "reasoning_effort": "medium",
+                        "response_format": {"type": "json_object"},
+                        "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}],
+                        "tool_choice": {"type": "function", "function": {"name": "read_file"}},
+                        "messages": [
+                            {"role": "system", "content": "Be terse"},
+                            {"role": "user", "content": "check Cargo.toml"},
+                            {"role": "assistant", "content": null, "tool_calls": [{"id": "c0", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}}]},
+                            {"role": "tool", "tool_call_id": "c0", "content": "done"}
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(chat_sse.status(), StatusCode::OK);
+    let chat_text = String::from_utf8(
+        chat_sse
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(chat_text.contains("chat.completion.chunk"));
+    assert!(chat_text.contains("\"reasoning_content\":\"checking file\""));
+    assert!(chat_text.contains("\"name\":\"read_file\""));
+    assert!(chat_text.contains("\"finish_reason\":\"tool_calls\""));
+    assert!(chat_text.contains("data: [DONE]"));
+    assert!(!state.store.codex_connections(scope).await.unwrap()[0].busy);
+
+    // 3. Buffered Chat tool_calls mapping
+    let (status, chat_buf) = call(
+        &app,
+        &key.token,
+        "POST",
+        "/v1/chat/completions",
+        json!({
+            "model": ALIAS,
+            "stream": false,
+            "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}],
+            "messages": [{"role": "user", "content": "read it"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{chat_buf}");
+    assert_eq!(chat_buf["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        chat_buf["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "read_file"
+    );
+
     server.abort();
 }

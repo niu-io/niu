@@ -16,6 +16,9 @@ pub struct CatalogMetadata {
     /// Provider-advertised USD per token, preserved separately from settlement rates.
     pub input_price: Option<String>,
     pub output_price: Option<String>,
+    /// Optional provider-advertised Unix creation timestamp in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
 }
 
 impl CatalogMetadata {
@@ -109,6 +112,7 @@ impl CatalogMetadata {
                 .collect(),
             input_price: price(&model["pricing"]["prompt"]),
             output_price: price(&model["pricing"]["completion"]),
+            created: model["created"].as_i64().filter(|ts| *ts >= 0),
         }
     }
 }

@@ -17,13 +17,12 @@ export type ChatCompletionResponse = {
         message: ChatMessage & {
             tool_calls?: ChatToolCall[];
             refusal?: string | null;
+            reasoning?: string | null;
+            reasoning_content?: string | null;
+            reasoning_details?: unknown[];
         };
         finish_reason: string | null;
     }>;
-    usage?: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        total_tokens?: number;
-    };
+    usage?: ChatCompletionUsage;
 };
 ```

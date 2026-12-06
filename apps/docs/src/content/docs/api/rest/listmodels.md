@@ -96,6 +96,20 @@ Content type: `application/json`.
             "type": "string",
             "const": "niu"
           },
+          "callable": {
+            "type": "boolean"
+          },
+          "context_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1
+          },
           "customer_pricing": {
             "anyOf": [
               {
@@ -261,13 +275,21 @@ Content type: `application/json`.
             "additionalProperties": false,
             "required": [
               "tool_calls",
-              "streaming_tool_calls"
+              "streaming_tool_calls",
+              "structured_output",
+              "image_generation"
             ],
             "properties": {
               "tool_calls": {
                 "type": "boolean"
               },
               "streaming_tool_calls": {
+                "type": "boolean"
+              },
+              "structured_output": {
+                "type": "boolean"
+              },
+              "image_generation": {
                 "type": "boolean"
               }
             }

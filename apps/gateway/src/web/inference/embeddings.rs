@@ -350,11 +350,11 @@ pub(in crate::web) async fn embeddings(
         .await
         .map_err(ApiError::from_endpoint)?;
     state.requests.fetch_add(1, Ordering::Relaxed);
-    let dispatch = begin_attempt(
+    let dispatch = match begin_attempt(
         &state,
         &principal,
         AttemptRequest {
-                headers: &headers,
+            headers: &headers,
             route_generation: resolved.route_generation,
             managed_route: resolved.managed_route.as_ref(),
             personal_route: resolved.personal_route.as_ref(),
@@ -367,7 +367,22 @@ pub(in crate::web) async fn embeddings(
             protocol: crate::guardrails::input::Protocol::Embeddings,
         },
     )
-    .await?;
+    .await
+    {
+        Ok(dispatch) => dispatch,
+        Err(error) if error.is_key_rate_limited() => {
+            let mut response = axum::response::IntoResponse::into_response(error);
+            super::common::apply_key_rate_limit_headers(
+                &state,
+                principal.scope(),
+                principal.key_id(),
+                response.headers_mut(),
+            )
+            .await;
+            return Ok(response);
+        }
+        Err(error) => return Err(error),
+    };
     let result = execute_embeddings(
         &state,
         EmbeddingExecution {
@@ -396,10 +411,12 @@ pub(in crate::web) fn validate_embedding_request(
     let object = body
         .as_object()
         .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
-    const ALLOWED: &[&str] = &["model", "input", "encoding_format", "dimensions", "user"];
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+    if object
+        .get("stream")
+        .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+    {
         return Err(ApiError::invalid_request(
-            "Unsupported field in embeddings request",
+            "Embeddings do not support streaming requests",
         ));
     }
     let input = object
@@ -407,32 +424,72 @@ pub(in crate::web) fn validate_embedding_request(
         .ok_or_else(|| ApiError::invalid_request("input is required"))?;
     let (item_count, utf8_bytes) = match input {
         Value::String(text) if !text.is_empty() => (1, text.len()),
-        Value::Array(items) if !items.is_empty() && items.len() <= 2048 => {
-            let mut total_bytes = 0_usize;
-            for item in items {
-                let Some(text) = item.as_str().filter(|text| !text.is_empty()) else {
+        Value::Array(items) if !items.is_empty() => {
+            if items.iter().all(|item| item.as_u64().is_some()) {
+                // Single token-ID sequence: number[]
+                if items.len() > 1_000_000 {
                     return Err(ApiError::invalid_request(
-                        "input arrays must contain non-empty strings",
+                        "input token-ID array exceeds maximum token limit",
                     ));
-                };
-                total_bytes = total_bytes
-                    .checked_add(text.len())
-                    .ok_or_else(|| ApiError::invalid_request("input is too large"))?;
+                }
+                (1, items.len())
+            } else if items.iter().all(Value::is_array) {
+                // Batch of token-ID sequences: number[][]
+                if items.len() > 2048 {
+                    return Err(ApiError::invalid_request(
+                        "input must contain between 1 and 2048 items",
+                    ));
+                }
+                let mut total_tokens = 0_usize;
+                for item in items {
+                    let Some(tokens) = item.as_array().filter(|t| !t.is_empty()) else {
+                        return Err(ApiError::invalid_request(
+                            "input token-ID arrays must be non-empty arrays of non-negative integers",
+                        ));
+                    };
+                    if !tokens.iter().all(|t| t.as_u64().is_some()) {
+                        return Err(ApiError::invalid_request(
+                            "input token-ID arrays must contain non-negative integers",
+                        ));
+                    }
+                    total_tokens = total_tokens
+                        .checked_add(tokens.len())
+                        .filter(|n| *n <= 1_000_000)
+                        .ok_or_else(|| ApiError::invalid_request("input is too large"))?;
+                }
+                (items.len(), total_tokens)
+            } else if items.len() <= 2048 {
+                // Batch of strings: string[]
+                let mut total_bytes = 0_usize;
+                for item in items {
+                    let Some(text) = item.as_str().filter(|text| !text.is_empty()) else {
+                        return Err(ApiError::invalid_request(
+                            "input arrays must contain non-empty strings or token-ID integers",
+                        ));
+                    };
+                    total_bytes = total_bytes
+                        .checked_add(text.len())
+                        .ok_or_else(|| ApiError::invalid_request("input is too large"))?;
+                }
+                (items.len(), total_bytes)
+            } else {
+                return Err(ApiError::invalid_request(
+                    "input must contain between 1 and 2048 items",
+                ));
             }
-            (items.len(), total_bytes)
         }
         Value::Array(_) => {
             return Err(ApiError::invalid_request(
-                "input must contain between 1 and 2048 strings",
+                "input must contain between 1 and 2048 items",
             ));
         }
         _ => {
             return Err(ApiError::invalid_request(
-                "input must be a non-empty string or array of strings",
+                "input must be a non-empty string, array of strings, or token-ID array",
             ));
         }
     };
-    let dimensions = match object.get("dimensions") {
+    let dimensions = match object.get("dimensions").filter(|v| !v.is_null()) {
         None => None,
         Some(value) => Some(
             value
@@ -443,7 +500,7 @@ pub(in crate::web) fn validate_embedding_request(
                 })? as usize,
         ),
     };
-    let encoding_format = match object.get("encoding_format") {
+    let encoding_format = match object.get("encoding_format").filter(|v| !v.is_null()) {
         None => "float",
         Some(Value::String(value)) if value == "float" => "float",
         Some(Value::String(value)) if value == "base64" => "base64",
@@ -453,7 +510,7 @@ pub(in crate::web) fn validate_embedding_request(
             ));
         }
     };
-    if let Some(user) = object.get("user")
+    if let Some(user) = object.get("user").filter(|v| !v.is_null())
         && !user.as_str().is_some_and(|value| value.len() <= 512)
     {
         return Err(ApiError::invalid_request(

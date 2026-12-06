@@ -5,9 +5,9 @@ Niu supports two connection tracks against any deployment origin (`{ORIGIN}`, su
 1. **Track 1 (Universal)**: Any coding agent capable of HTTP requests (Cursor, Windsurf, Zed, OpenCode, Claude Code, Codex, DeepSeek Harness, or a custom harness) can connect directly via Niu's browser device-authorization flow, optionally paired with the standalone `@niu-io/mcp` (`niu-mcp`) stdio server.
 2. **Track 2 (Native Host Bundles)**: Prepackaged host bundles (`niu-agent-marketplace.tar.gz` and `niu-deepseek-harness.tar.gz`) bundle local `niu-login` and `niu-mcp` runtime helpers with Niu skills.
 
-Always check the active deployment origin selected by the user and verify release identity (`SHA256SUMS` and `SOURCE_COMMIT`) before installation. Release assets for `v0.4.4` are published at `https://github.com/niu-io/niu/releases/tag/v0.4.4`:
+Always check the active deployment origin selected by the user and verify release identity (`SHA256SUMS` and `SOURCE_COMMIT`) before installation. Release assets for `v0.4.6` are published at `https://github.com/niu-io/niu/releases/tag/v0.4.6`:
 
-- `niu-io-mcp-0.4.4.tgz` — standalone `@niu-io/mcp` stdio server (release `v0.4.4`).
+- `niu-io-mcp-0.4.6.tgz` — standalone `@niu-io/mcp` stdio server (release `v0.4.6`).
 - `niu-agent-marketplace.tar.gz` — native marketplace bundle for Claude Code and Codex.
 - `niu-deepseek-harness.tar.gz` — native Cordis bundle for DeepSeek Harness.
 
@@ -79,8 +79,8 @@ Construct the browser review URL from `{ORIGIN}` and `verification_uri`:
 Include `&workspace={workspace_slug}` whenever you already know the target workspace slug so `/connect` preselects it. On `/connect`, the human can:
 
 - Pick or confirm the **Workspace**
-- Choose **Session duration** (`15 minutes`, `1 hour`, `8 hours`, or `24 hours`; `[60, 86400]` seconds API bound)
-- Keep **Allow model calls** off (discovery/management only) or turn it on with explicit **Allowed models** and **Model interfaces**
+- Choose **Session duration** (`1 hour`, `24 hours`, `7 days`, `30 days` default, `90 days`, `365 days`, or `No expiration (until revoked)`)
+- Keep **Allow model calls** enabled (default, covering all workspace models `["*"]`), narrow to specific models/interfaces, or switch to discovery/management-only access
 - Uncheck any requested management permissions under **Advanced options**
 
 ### Step 3 — Poll for the token (`POST {ORIGIN}/api/v1/auth/agents/token`)
@@ -131,10 +131,10 @@ Verify the new connection immediately with `GET {ORIGIN}/v1/key` and `GET {ORIGI
 If your agent supports stdio MCP servers and does not already bundle Niu:
 
 ```sh
-npm install --global https://github.com/niu-io/niu/releases/download/v0.4.4/niu-io-mcp-0.4.4.tgz
+npm install --global https://github.com/niu-io/niu/releases/download/v0.4.6/niu-io-mcp-0.4.6.tgz
 ```
 
-For hosted Niu (`https://niu.io/v1`): configure command `niu-mcp` with `args: ["--hosted"]`. For any self-hosted or local deployment: omit `--hosted` and pass `NIU_BASE_URL="{ORIGIN}/v1"`. Prefer `NIU_CREDENTIAL_FILE` or `~/.config/niu/credential.json` from `/connect`, or pass a workspace key via `NIU_API_KEY` env without hardcoding secrets in tracked files. See [MCP guide](/docs/guides/mcp/).
+For hosted Niu (`https://niu.io/v1`): configure command `niu-mcp` with `args: ["--hosted"]`. For any self-hosted or local deployment: omit `--hosted` and pass `NIU_BASE_URL="{ORIGIN}/v1"`. By default `niu-mcp` exposes the lean 14-tool `core` Tier 1 toolset (onboarding, profiles, key/credit inspection, model discovery, chat inference/comparison, diagnostics, core routing); opt into additional toolsets (`pools` (alias: `routing`), `native_protocols`, `evaluations`, `events`, `video`, `media`, or `all`) with `NIU_MCP_TOOLSETS` or `--toolsets`. Prefer `NIU_CREDENTIAL_FILE` or `~/.config/niu/credential.json` from `/connect`, or pass a workspace key via `NIU_API_KEY` env without hardcoding secrets in tracked files. See [MCP guide](/docs/guides/mcp/).
 
 ---
 
@@ -143,7 +143,7 @@ For hosted Niu (`https://niu.io/v1`): configure command `niu-mcp` with `args: ["
 For Claude Code, Codex, and DeepSeek Harness:
 
 1. Preserve unrelated plugins, MCP servers, provider settings, and credentials.
-2. Download and inspect the matching `v0.4.4` tarball (`niu-agent-marketplace.tar.gz` or `niu-deepseek-harness.tar.gz`) or build from a checked-out repo (`python3 scripts/build-agent-plugin.py` / `python3 scripts/build-deepseek-plugin.py`).
+2. Download and inspect the matching `v0.4.6` tarball (`niu-agent-marketplace.tar.gz` or `niu-deepseek-harness.tar.gz`) or build from a checked-out repo (`python3 scripts/build-agent-plugin.py` / `python3 scripts/build-deepseek-plugin.py`).
 3. Bundled `runtime/connect/bin/niu-login.mjs` automates Track 1 and reloads credentials per operation in `niu-mcp`:
 
 ```sh

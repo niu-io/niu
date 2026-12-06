@@ -90,7 +90,11 @@ async fn authorize(state: &AppState, principal: &Principal, id: Uuid) -> Result<
         .guardrail_snapshot(principal.scope(), principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace media results",
+            )
+        })?;
     let route = state
         .store
         .media_recovery_route(principal.scope(), id)
@@ -102,7 +106,9 @@ async fn authorize(state: &AppState, principal: &Principal, id: Uuid) -> Result<
         saved["model"].as_str().ok_or_else(ApiError::not_found)?,
         &route.adapter,
     ) {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "This workspace guardrail policy does not permit this API key to access video results for this model",
+        ));
     }
     Ok(())
 }
@@ -159,7 +165,15 @@ pub(super) async fn authorize_delivery(
     }
     state
         .store
-        .generation_task(scope, owner.ok_or_else(ApiError::forbidden)?, id)
+        .generation_task(
+            scope,
+            owner.ok_or_else(|| {
+                ApiError::permission_denied_message(
+                    "This credential is not authorized to deliver this media result",
+                )
+            })?,
+            id,
+        )
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;

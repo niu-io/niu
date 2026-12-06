@@ -1130,7 +1130,23 @@ async fn client_model_prices_are_retail_scoped_exact_and_unknown_without_a_tarif
     assert_eq!(priced["data"].as_array().unwrap().len(), 1);
     assert_eq!(
         priced["data"][0]["customer_pricing"],
-        json!({"currency":"USD","unit":"nanounits_per_million_tokens","prompt_rate":"1234567891","completion_rate":"1000000000000000","cached_prompt_rate":null,"cache_write_prompt_rate":null,"reasoning_completion_rate":null,"request_fee_nanos":"0","minimum_charge_nanos":"0","context_tiers":[],"pricing_source":"workspace"})
+        json!({
+            "currency": "USD",
+            "unit": "nanounits_per_million_tokens",
+            "prompt_rate": "1234567891",
+            "completion_rate": "1000000000000000",
+            "prompt_per_million": "1.234567891",
+            "completion_per_million": "1000000",
+            "cached_prompt_rate": null,
+            "cache_write_prompt_rate": null,
+            "reasoning_completion_rate": null,
+            "request_fee_nanos": "0",
+            "request_fee": "0",
+            "minimum_charge_nanos": "0",
+            "minimum_charge": "0",
+            "context_tiers": [],
+            "pricing_source": "workspace"
+        })
     );
     let dashboard_path = format!(
         "/api/v1/models?organization_id={}&project_id={}",

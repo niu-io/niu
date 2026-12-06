@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Niu Gateway API
-  version: 0.4.5
+  version: 0.4.6
   description: |
     Model inference and management APIs for Niu. Browse the resource groups in the sidebar,
     search by operation or path, and expand the request and response schemas for exact fields.
@@ -959,6 +959,8 @@ paths:
           description: At least one required Enterprise module is unavailable or incompatible.
   /v1/models:
     $ref: './generated/handler-operations.json#/paths/~1v1~1models'
+  /v1/models/{id}:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1models~1{id}'
   /catalog/v1/models:
     get:
       operationId: listPublicCatalogModels
@@ -973,10 +975,14 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1decisions'
   /v1/embeddings:
     $ref: './generated/handler-operations.json#/paths/~1v1~1embeddings'
+  /v1/images/generations:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1images~1generations'
   /v1beta/models/{model_action}:
     $ref: './generated/handler-operations.json#/paths/~1v1beta~1models~1{model_action}'
   /v1/messages:
     $ref: './generated/handler-operations.json#/paths/~1v1~1messages'
+  /v1/messages/count_tokens:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1messages~1count_tokens'
   /v1/responses:
     $ref: './generated/handler-operations.json#/paths/~1v1~1responses'
   /api/v1/workspaces/{workspace}/media/asset-operation-models:
@@ -2502,10 +2508,14 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1routing~1{slug}~1selections'
   /v1/key:
     $ref: './generated/handler-operations.json#/paths/~1v1~1key'
+  /v1/auth/key:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1auth~1key'
   /v1/generations:
     $ref: './generated/handler-operations.json#/paths/~1v1~1generations'
   /v1/generations/{id}:
     $ref: './generated/handler-operations.json#/paths/~1v1~1generations~1{id}'
+  /v1/generation:
+    $ref: './generated/handler-operations.json#/paths/~1v1~1generation'
   /v1/media/capabilities:
     $ref: './generated/handler-operations.json#/paths/~1v1~1media~1capabilities'
   /v1/video/jobs/{id}/results/{kind}/refresh:
@@ -2536,6 +2546,7 @@ components:
           description: Current configured preview support, from the same visible registry snapshot. A Video-only route overrides stale catalog text metadata. Null Chat support means unknown legacy metadata, not support. Key grants, current policy, funding and upstream availability are checked separately at execution.
           properties:
             chat: { type: [boolean, 'null'] }
+            image: { type: boolean }
             video: { type: boolean }
 
         id: { type: string, description: Public model alias. }

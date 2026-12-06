@@ -1,0 +1,1867 @@
+use super::*;
+use axum::{
+    body::{Body, to_bytes},
+    http::Method,
+};
+use niu_storage::{
+    OperatorAuditActor, OperatorRole, OperatorScope, ProviderOfferInput, TenantScope, VendorInput,
+    VendorModelInput,
+};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const ADMIN_TOKEN: &str = "niu-test-admin-token-that-is-long-1234";
+
+fn gzip_bytes(input: &[u8]) -> Vec<u8> {
+    let mut child = Command::new("gzip")
+        .arg("-c")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("gzip binary must be available for decompression test");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(input)
+        .expect("write stdin to gzip");
+    let output = child.wait_with_output().expect("wait for gzip");
+    assert!(output.status.success(), "gzip failed");
+    output.stdout
+}
+
+fn test_cipher() -> Arc<crate::vendors::crypto::CredentialCipher> {
+    Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(
+            "parity-catalog-test-secret-at-least-32-characters",
+        )
+        .unwrap(),
+    )
+}
+
+async fn grant_key_with_capabilities(
+    store: &niu_storage::Store,
+    scope: TenantScope,
+    owner: Uuid,
+    models: &[String],
+    capabilities: &[&str],
+) -> niu_storage::IssuedKey {
+    let req = store
+        .create_agent_authorization_with_capabilities(
+            "TestAgent",
+            &capabilities
+                .iter()
+                .map(|c| (*c).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
+    store
+        .approve_agent_authorization(&req.user_code, scope, owner, models, 3600)
+        .await
+        .unwrap();
+    store
+        .exchange_agent_authorization(&req.device_secret)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn admin_json(app: &Router, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", format!("Bearer {ADMIN_TOKEN}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+/// Covers niu-e8z1.13 (customer cost injection + wholesale sanitization),
+/// niu-e8z1.21 (16 MiB Chat SSE frame limit), niu-e8z1.26 (key-level scoping +
+/// task_id filter + decimal charges on /v1/generations), and niu-e8z1.35
+/// (completion_id persistence + GET /v1/generations/{completion_id} +
+/// GET /v1/generation?id=...).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn customer_cost_injection_sse_limit_and_completion_id_lookup(pool: PgPool) {
+    async fn mock_openai(Json(body): Json<Value>) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if body.get("stream").and_then(Value::as_bool) == Some(true) {
+            let big_delta = "A".repeat(90 * 1024);
+            let sse = format!(
+                "data: {{\"id\":\"chatcmpl-stream-99\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-secret\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{big_delta}\"}},\"finish_reason\":null}}]}}\n\n\
+                 data: {{\"id\":\"chatcmpl-stream-99\",\"object\":\"chat.completion.chunk\",\"model\":\"upstream-secret\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":1000,\"completion_tokens\":500,\"total_tokens\":1500,\"cost\":0.888,\"cost_details\":{{\"upstream_inference_cost\":0.333}},\"is_byok\":false}}}}\n\n\
+                 data: [DONE]\n\n"
+            );
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                sse,
+            )
+                .into_response()
+        } else {
+            Json(json!({
+                "id": "chatcmpl-upstream-123",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "upstream-secret",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Hello from Niu"},
+                    "finish_reason": "stop"
+                }],
+                "cost": 0.999,
+                "cost_details": {"upstream_inference_cost": 0.42},
+                "is_byok": false,
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 500,
+                    "total_tokens": 1500,
+                    "cost": 0.999,
+                    "cost_details": {"upstream_inference_cost": 0.42},
+                    "is_byok": false
+                }
+            }))
+            .into_response()
+        }
+    }
+
+    let upstream = Router::new().route("/v1/chat/completions", post(mock_openai));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    state.vendor_cipher = Some(test_cipher());
+    let app = router(state.clone());
+
+    let (status, vendor) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        json!({
+            "name": "Cost test fixture",
+            "adapter": "openrouter",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "fixture-secret-key"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vendor}");
+    let vendor_id: Uuid = vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+    let (status, _) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": "priced-fast",
+            "upstream_model": "openai/gpt-4.1-mini",
+            "enabled": true,
+            "pricing": {
+                "currency": "USD",
+                "api_prompt_rate": 500_000_000,
+                "api_completion_rate": 1_000_000_000,
+                "cash_prompt_rate": 500_000_000,
+                "cash_completion_rate": 1_000_000_000,
+                "max_input_tokens": 100_000,
+                "max_output_tokens": 4_096
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let supplier = state
+        .store
+        .create_provider_business("Cost supplier")
+        .await
+        .unwrap();
+    let vendor_rev: i64 = sqlx::query_scalar("SELECT revision FROM vendors WHERE id=$1")
+        .bind(vendor_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    state
+        .store
+        .associate_vendor_supplier(vendor_id, supplier, vendor_rev)
+        .await
+        .unwrap();
+
+    let mut offer_rates = ProviderOfferInput {
+        model_alias: "priced-fast".into(),
+        currency: "USD".into(),
+        prompt_rate: "500000000".into(),
+        completion_rate: "1000000000".into(),
+        expected_revision: None,
+    };
+    let offer_rev = state
+        .store
+        .publish_provider_offer(supplier, &offer_rates)
+        .await
+        .unwrap();
+    let offer_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias='priced-fast'",
+    )
+    .bind(supplier)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, auth_resp) = admin_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/providers/{supplier}/offers/{offer_id}/authorization"),
+        json!({"rate_revision": offer_rev}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auth_resp}");
+
+    let org = state.store.create_organization("cost-org").await.unwrap();
+    let scope = state.store.create_project(org, "cost-ws").await.unwrap();
+    let owner = state
+        .store
+        .create_operator(
+            OperatorScope {
+                organization_id: org,
+                project_id: None,
+            },
+            "owner",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // Fund customer budget & publish customer retail tariff: $1/M prompt, $2/M completion.
+    // For 1000 prompt + 500 completion tokens => 1_000_000 + 1_000_000 = 2_000_000 nanos = $0.002.
+    state
+        .store
+        .create_budget(scope, "USD", 50_000_000_000)
+        .await
+        .unwrap();
+    offer_rates.prompt_rate = "1000000000".into();
+    offer_rates.completion_rate = "2000000000".into();
+    state
+        .store
+        .publish_customer_tariff(scope, &offer_rates)
+        .await
+        .unwrap();
+
+    let key_a = state
+        .store
+        .issue_key(scope, "key-a", &["priced-fast".into()], 3600)
+        .await
+        .unwrap();
+    let key_b = state
+        .store
+        .issue_key(scope, "key-b", &["priced-fast".into()], 3600)
+        .await
+        .unwrap();
+    let key_reader = grant_key_with_capabilities(
+        &state.store,
+        scope,
+        owner.operator_id,
+        &["priced-fast".into()],
+        &["activity:read"],
+    )
+    .await;
+
+    // 1. Non-streaming chat completion with x-niu-task-id
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key_a.token))
+                .header("content-type", "application/json")
+                .header("x-niu-task-id", "task-alpha-1")
+                .body(Body::from(
+                    json!({
+                        "model": "priced-fast",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let attempt_id = resp.headers()["x-niu-attempt-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        resp.headers()["x-niu-generation-id"].to_str().unwrap(),
+        attempt_id
+    );
+    assert_eq!(
+        resp.headers()["x-niu-billing-currency"].to_str().unwrap(),
+        "USD"
+    );
+    let body_bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
+    let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+    assert!(!body_str.contains("upstream_inference_cost"));
+    assert!(!body_str.contains("cost_details"));
+    assert!(!body_str.contains("is_byok"));
+    assert!(!body_str.contains("0.999"));
+    let body: Value = serde_json::from_str(&body_str).unwrap();
+    assert!(body.get("cost").is_none());
+    assert_eq!(body["usage"]["cost"].to_string(), "0.002");
+    let completion_id = body["id"].as_str().unwrap().to_owned();
+    assert!(!completion_id.is_empty());
+
+    wait_for_settled_attempt(&state, scope, Uuid::parse_str(&attempt_id).unwrap()).await;
+
+    // 2. Lookup by UUID, by completion_id, and by OpenRouter GET /v1/generation?id=...
+    for uri in [
+        format!("/v1/generations/{attempt_id}"),
+        format!("/v1/generations/{completion_id}"),
+        format!("/v1/generation?id={completion_id}"),
+        format!("/v1/generation?id={attempt_id}"),
+    ] {
+        let gen_resp = app
+            .clone()
+            .oneshot(
+                Request::get(&uri)
+                    .header("authorization", format!("Bearer {}", key_a.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gen_resp.status(), StatusCode::OK, "failed URI {uri}");
+        let gen_json: Value =
+            serde_json::from_slice(&to_bytes(gen_resp.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(gen_json["data"]["id"], attempt_id);
+        assert_eq!(gen_json["data"]["completion_id"], completion_id);
+        assert_eq!(gen_json["data"]["task_id"], "task-alpha-1");
+        assert_eq!(gen_json["data"]["total_cost"].to_string(), "0.002");
+        assert_eq!(
+            gen_json["data"]["customer_charge"]["amount_decimal"],
+            "0.002"
+        );
+        assert_eq!(
+            gen_json["data"]["customer_charge"]["cost"].to_string(),
+            "0.002"
+        );
+        assert_eq!(
+            gen_json["data"]["customer_charge"]["status_label"],
+            "Charged"
+        );
+    }
+
+    // 3. Key-level isolation: sibling key_b without activity:read cannot read key_a's generation
+    let sibling_list = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/generations")
+                .header("authorization", format!("Bearer {}", key_b.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sibling_list.status(), StatusCode::OK);
+    let sibling_json: Value =
+        serde_json::from_slice(&to_bytes(sibling_list.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(sibling_json["data"].as_array().unwrap().len(), 0);
+
+    let sibling_get = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v1/generations/{attempt_id}"))
+                .header("authorization", format!("Bearer {}", key_b.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sibling_get.status(), StatusCode::NOT_FOUND);
+
+    // 4. Key with activity:read can read workspace-wide and filter by task_id
+    let reader_list = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/generations?task_id=task-alpha-1")
+                .header("authorization", format!("Bearer {}", key_reader.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reader_list.status(), StatusCode::OK);
+    let reader_json: Value =
+        serde_json::from_slice(&to_bytes(reader_list.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(reader_json["data"].as_array().unwrap().len(), 1);
+    assert_eq!(reader_json["data"][0]["id"], attempt_id);
+
+    let reader_miss = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/generations?task_id=other-task")
+                .header("authorization", format!("Bearer {}", key_reader.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reader_miss.status(), StatusCode::OK);
+    let miss_json: Value =
+        serde_json::from_slice(&to_bytes(reader_miss.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(miss_json["data"].as_array().unwrap().len(), 0);
+
+    // 5. Streaming Chat SSE with 90 KiB single delta frame (> 64 KiB old limit) + usage.cost injection
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key_a.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "priced-fast",
+                        "messages": [{"role": "user", "content": "stream big"}],
+                        "max_tokens": 64,
+                        "stream": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert!(sse_resp.headers().get("x-niu-generation-id").is_some());
+    assert_eq!(
+        sse_resp.headers()["x-niu-billing-currency"]
+            .to_str()
+            .unwrap(),
+        "USD"
+    );
+    let sse_bytes = to_bytes(sse_resp.into_body(), 512 * 1024).await.unwrap();
+    let sse_text = String::from_utf8(sse_bytes.to_vec()).unwrap();
+    assert!(sse_text.contains(&"A".repeat(90 * 1024)));
+    assert!(!sse_text.contains("upstream_inference_cost"));
+    assert!(!sse_text.contains("cost_details"));
+    assert!(!sse_text.contains("is_byok"));
+    assert!(!sse_text.contains("0.888"));
+    assert!(
+        sse_text.contains("\"cost\":0.002"),
+        "missing customer cost in SSE: {sse_text}"
+    );
+    assert!(sse_text.contains("data: [DONE]"));
+
+    upstream_task.abort();
+}
+
+/// Covers niu-e8z1.24 (customer 403 error message), niu-e8z1.25 (CORS preflight
+/// on /v1/*, /v1beta/*, /catalog/v1/* + same-origin /api/v1/* + Retry-After &
+/// x-ratelimit-* headers), and niu-e8z1.35 (/v1/auth/key alias + bounded gzip
+/// decompression).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn cors_preflight_rate_limit_headers_auth_key_and_decompression_parity(pool: PgPool) {
+    let captured = Captured::default();
+    let upstream = Router::new()
+        .route("/v1/chat/completions", post(provider))
+        .with_state(captured.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(Some(format!("http://{address}/v1")), pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Internal;
+    let cipher = test_cipher();
+    state.vendor_cipher = Some(cipher.clone());
+
+    let org = state.store.create_organization("cors-org").await.unwrap();
+    let scope = state.store.create_project(org, "cors-ws").await.unwrap();
+    let vid = Uuid::new_v4();
+    let vendor = state
+        .store
+        .create_vendor(VendorInput {
+            id: vid,
+            name: "cors-conn".into(),
+            adapter: "openrouter".into(),
+            api_base: format!("http://{address}/v1"),
+            enabled: true,
+            credential_ciphertext: cipher.seal(vid, "sk-cors-test").unwrap(),
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .assign_personal_vendor_owner(vid, org, vendor.revision)
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_vendor_model(
+            vid,
+            VendorModelInput {
+                alias: "fast".into(),
+                upstream_model: "provider-secret-model".into(),
+                public_catalog: false,
+                enabled: true,
+                capabilities: json!({}),
+                pricing: None,
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let key = state
+        .store
+        .issue_key(scope, "client", &["fast".into()], 3600)
+        .await
+        .unwrap();
+
+    let app = router(state.clone());
+
+    // 1. CORS preflight on /v1/*, /v1beta/*, /catalog/v1/models without auth
+    for (uri, method) in [
+        ("/v1/chat/completions", "POST"),
+        ("/v1beta/models/gemini-2.5-flash:generateContent", "POST"),
+        ("/catalog/v1/models", "GET"),
+    ] {
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri(uri)
+                    .header("origin", "https://agent.example.com")
+                    .header("access-control-request-method", method)
+                    .header(
+                        "access-control-request-headers",
+                        "authorization, content-type, x-niu-api-key, x-niu-task-id, anthropic-version",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(preflight.status(), StatusCode::OK | StatusCode::NO_CONTENT),
+            "OPTIONS {uri} returned {}",
+            preflight.status()
+        );
+        assert_eq!(
+            preflight.headers()["access-control-allow-origin"],
+            "*",
+            "OPTIONS {uri} missing ACAO"
+        );
+    }
+
+    // 2. /api/v1/* stays strictly same-origin (no CORS headers)
+    let admin_preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/api/v1/workspaces")
+                .header("origin", "https://evil.example.com")
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        admin_preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+
+    // 3. GET /v1/auth/key alias matches GET /v1/key
+    let key_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/key")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let auth_key_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/auth/key")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key_resp.status(), StatusCode::OK);
+    assert_eq!(auth_key_resp.status(), StatusCode::OK);
+    let mut key_json: Value =
+        serde_json::from_slice(&to_bytes(key_resp.into_body(), 65536).await.unwrap()).unwrap();
+    let mut auth_key_json: Value =
+        serde_json::from_slice(&to_bytes(auth_key_resp.into_body(), 65536).await.unwrap()).unwrap();
+    key_json["data"]["usage_window"]["window_end"] = Value::Null;
+    auth_key_json["data"]["usage_window"]["window_end"] = Value::Null;
+    assert_eq!(key_json, auth_key_json);
+
+    // 4. Customer API-key 403 names missing capability, never says "This administrator role"
+    let denied = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/events")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let denied_body: Value =
+        serde_json::from_slice(&to_bytes(denied.into_body(), 65536).await.unwrap()).unwrap();
+    let msg = denied_body["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("events:read"),
+        "expected capability name: {msg}"
+    );
+    assert!(
+        !msg.contains("administrator role"),
+        "customer 403 must never blame administrator role: {msg}"
+    );
+
+    // 5. Gzip-compressed valid request succeeds, gzip bomb exceeding body limit returns 413
+    let valid_payload = json!({
+        "model": "fast",
+        "messages": [{"role": "user", "content": "compressed hello"}]
+    })
+    .to_string();
+    let compressed_valid = gzip_bytes(valid_payload.as_bytes());
+    let gzip_ok = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .body(Body::from(compressed_valid))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gzip_ok.status(), StatusCode::OK);
+
+    // 34 MiB of repeating 'x' compresses to <64 KiB but exceeds 32 MiB DefaultBodyLimit
+    let bomb_plain = format!(
+        "{{\"model\":\"fast\",\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+        "x".repeat(34_000_000)
+    );
+    let compressed_bomb = gzip_bytes(bomb_plain.as_bytes());
+    assert!(compressed_bomb.len() < 64 * 1024);
+    let gzip_bomb = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .body(Body::from(compressed_bomb))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gzip_bomb.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 6. Rate-limit headers (x-ratelimit-*) and Retry-After on 429
+    let rl_key = state
+        .store
+        .issue_key(scope, "rl-client", &["fast".into()], 3600)
+        .await
+        .unwrap();
+    state
+        .store
+        .set_key_request_rate_policy(
+            scope,
+            rl_key.id,
+            Some(1),
+            0,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let first = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", rl_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(valid_payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.headers()["x-ratelimit-limit-requests"], "1");
+    assert!(
+        first
+            .headers()
+            .get("x-ratelimit-remaining-requests")
+            .is_some()
+    );
+
+    let second = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", rl_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(valid_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        second.headers().get("retry-after").is_some(),
+        "429 must include Retry-After"
+    );
+    assert_eq!(second.headers()["x-ratelimit-limit-requests"], "1");
+
+    upstream_task.abort();
+}
+
+/// Covers niu-e8z1.23 (commercial public_catalog default + GET /v1/models/{*id}),
+/// niu-e8z1.10 (human-readable decimal pricing on /v1/models & /catalog/v1/models),
+/// and niu-e8z1.35 (integer Unix `created` timestamp on /v1/models).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn public_commercial_catalog_model_by_id_and_pricing_decimals(pool: PgPool) {
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Resale;
+    state.vendor_cipher = Some(test_cipher());
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+
+    let app = router(state.clone());
+
+    let supplier = state
+        .store
+        .create_provider_business("OpenAI Commercial")
+        .await
+        .unwrap();
+    let vendor_id = Uuid::new_v4();
+    let ciphertext = state
+        .vendor_cipher
+        .as_ref()
+        .unwrap()
+        .seal(vendor_id, "sk-upstream-secret")
+        .unwrap();
+    let vendor = state
+        .store
+        .create_vendor_for_supplier(
+            VendorInput {
+                id: vendor_id,
+                name: "openai-conn".into(),
+                adapter: "openai".into(),
+                api_base: "https://api.openai.com/v1".into(),
+                enabled: true,
+                credential_ciphertext: ciphertext,
+            },
+            false,
+            Some(supplier),
+        )
+        .await
+        .unwrap();
+
+    // Commercial discovered import MUST default public_catalog = true!
+    let imported = state
+        .store
+        .import_discovered_vendor_models(
+            vendor.id,
+            vendor.revision,
+            vec![VendorModelInput {
+                alias: "openai/gpt-6-luna".into(),
+                upstream_model: "gpt-6-luna".into(),
+                public_catalog: false,
+                enabled: false,
+                capabilities: json!({
+                    "supports_tool_calls": true,
+                    "supports_streaming_tool_calls": true,
+                    "supports_structured_output": true,
+                    "catalog": {
+                        "name": "GPT-6 Luna",
+                        "created": 1735689600,
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"]
+                    }
+                }),
+                pricing: None,
+                expected_revision: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(imported, 1);
+
+    // Verify commercial import persisted public_catalog = true, then enable with procurement pricing
+    let is_public: bool = sqlx::query_scalar(
+        "SELECT public_catalog FROM vendor_models WHERE vendor_id=$1 AND alias='openai/gpt-6-luna'",
+    )
+    .bind(vendor_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        is_public,
+        "commercial discovered models must default public_catalog = true"
+    );
+
+    let model_rev: i64 = sqlx::query_scalar(
+        "SELECT revision FROM vendor_models WHERE vendor_id=$1 AND alias='openai/gpt-6-luna'",
+    )
+    .bind(vendor_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    state
+        .store
+        .upsert_vendor_model(
+            vendor_id,
+            VendorModelInput {
+                alias: "openai/gpt-6-luna".into(),
+                upstream_model: "gpt-6-luna".into(),
+                public_catalog: true,
+                enabled: true,
+                capabilities: json!({
+                    "supports_tool_calls": true,
+                    "supports_streaming_tool_calls": true,
+                    "supports_structured_output": true,
+                    "catalog": {
+                        "name": "GPT-6 Luna",
+                        "created": 1735689600,
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"]
+                    }
+                }),
+                pricing: Some(json!({
+                    "currency": "USD",
+                    "api_prompt_rate": 1_000_000_000,
+                    "api_completion_rate": 2_000_000_000,
+                    "cash_prompt_rate": 1_000_000_000,
+                    "cash_completion_rate": 2_000_000_000,
+                    "max_input_tokens": 128_000,
+                    "max_output_tokens": 16_384
+                })),
+                expected_revision: Some(model_rev),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Publish provider offer + standard retail price via admin endpoint
+    let offer_rev = state
+        .store
+        .publish_provider_offer(
+            supplier,
+            &ProviderOfferInput {
+                model_alias: "openai/gpt-6-luna".into(),
+                currency: "USD".into(),
+                prompt_rate: "1000000000".into(),
+                completion_rate: "2000000000".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias='openai/gpt-6-luna'",
+    )
+    .bind(supplier)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, auth_resp) = admin_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/providers/{supplier}/offers/{offer_id}/authorization"),
+        json!({"rate_revision": offer_rev}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auth_resp}");
+
+    let (status, pub_resp) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        json!({
+            "model_alias": "openai/gpt-6-luna",
+            "currency": "USD",
+            "expected_version": "0",
+            "idempotency_key": Uuid::new_v4(),
+            "reason": "Initial retail price",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "2500000000",
+                "completion_rate": "10000000000",
+                "cached_prompt_rate": "500000000",
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "context_tiers": [],
+                "minimum_charge_nanos": "0",
+                "request_fee_nanos": "0"
+            }
+        }),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "publish standard failed: {status} {pub_resp}"
+    );
+
+    let org = state.store.create_organization("cat-org").await.unwrap();
+    let scope = state.store.create_project(org, "cat-ws").await.unwrap();
+    let key_all = state
+        .store
+        .issue_key(scope, "all", &["*".into()], 3600)
+        .await
+        .unwrap();
+    let key_none = state
+        .store
+        .issue_key(scope, "restricted", &["fast".into()], 3600)
+        .await
+        .unwrap();
+
+    // 1. /catalog/v1/models returns commercial model with created + decimal pricing
+    let cat_resp = app
+        .clone()
+        .oneshot(
+            Request::get("/catalog/v1/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cat_resp.status(), StatusCode::OK);
+    let cat_json: Value =
+        serde_json::from_slice(&to_bytes(cat_resp.into_body(), 256 * 1024).await.unwrap()).unwrap();
+    let entry = cat_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "openai/gpt-6-luna")
+        .expect("commercial model must appear in /catalog/v1/models");
+    assert_eq!(entry["created"], 1735689600);
+    assert_eq!(entry["customer_pricing"]["prompt_per_million"], "2.5");
+    assert_eq!(entry["customer_pricing"]["completion_per_million"], "10");
+    assert_eq!(
+        entry["customer_pricing"]["cached_prompt_per_million"],
+        "0.5"
+    );
+
+    // 2. GET /v1/models/{*id} works with BOTH raw slash and percent-encoded %2F
+    for uri in [
+        "/v1/models/openai/gpt-6-luna",
+        "/v1/models/openai%2Fgpt-6-luna",
+    ] {
+        let model_resp = app
+            .clone()
+            .oneshot(
+                Request::get(uri)
+                    .header("authorization", format!("Bearer {}", key_all.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(model_resp.status(), StatusCode::OK, "URI {uri} failed");
+        let model_json: Value =
+            serde_json::from_slice(&to_bytes(model_resp.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(model_json["id"], "openai/gpt-6-luna");
+        assert_eq!(model_json["object"], "model");
+        assert_eq!(model_json["created"], 1735689600);
+        assert_eq!(model_json["customer_pricing"]["prompt_per_million"], "2.5");
+        assert_eq!(
+            model_json["customer_pricing"]["completion_per_million"],
+            "10"
+        );
+    }
+
+    // 3. Ungranted key receives 404 on GET /v1/models/{*id}
+    let denied_model = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models/openai/gpt-6-luna")
+                .header("authorization", format!("Bearer {}", key_none.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_model.status(), StatusCode::NOT_FOUND);
+}
+
+/// Covers niu-e8z1.10 native Anthropic & Bedrock /v1/chat/completions param
+/// mapping and execution without HTTP 501.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn native_anthropic_and_bedrock_extended_chat_completions(pool: PgPool) {
+    let anthropic_seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let bedrock_seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+
+    let a_seen = anthropic_seen.clone();
+    let b_seen = bedrock_seen.clone();
+    let upstream = Router::new()
+        .route(
+            "/v1/messages",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let seen = a_seen.clone();
+                async move {
+                    assert_eq!(headers["x-api-key"], "anthropic-secret-key");
+                    seen.lock().unwrap().push(body);
+                    Json(json!({
+                        "id": "msg_native_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": "claude-sonnet-4-5",
+                        "content": [
+                            {"type": "thinking", "thinking": "Let me look up Paris."},
+                            {"type": "tool_use", "id": "toolu_1", "name": "lookup_weather", "input": {"city": "Paris"}}
+                        ],
+                        "stop_reason": "tool_use",
+                        "usage": {
+                            "input_tokens": 120,
+                            "output_tokens": 45,
+                            "cache_read_input_tokens": 30,
+                            "cache_creation_input_tokens": 10
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/model/{model_id}/converse",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let seen = b_seen.clone();
+                async move {
+                    assert_eq!(headers["authorization"], "Bearer provider-secret-token");
+                    seen.lock().unwrap().push(body);
+                    Json(json!({
+                        "output": {
+                            "message": {
+                                "role": "assistant",
+                                "content": [
+                                    {"reasoningContent": {"reasoningText": {"text": "Reasoning on Bedrock."}}},
+                                    {"toolUse": {"toolUseId": "toolb_1", "name": "lookup_weather", "input": {"city": "Tokyo"}}}
+                                ]
+                            }
+                        },
+                        "stopReason": "tool_use",
+                        "usage": {
+                            "inputTokens": 90,
+                            "outputTokens": 35,
+                            "totalTokens": 125
+                        }
+                    }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let cipher = test_cipher();
+    state.vendor_cipher = Some(cipher.clone());
+    {
+        let cfg = Arc::make_mut(&mut state.config);
+        cfg.models.insert(
+            "bedrock-native".into(),
+            crate::config::ModelConfig {
+                catalog: Default::default(),
+                provider: "bedrock".into(),
+                upstream_model: "anthropic.claude-3-5".into(),
+                api_key_env: "PROVIDER_KEY".into(),
+                public_catalog: false,
+                supports_embeddings: false,
+                supports_embedding_dimensions: false,
+                supports_embedding_base64: false,
+                supports_tool_calls: true,
+                supports_streaming_tool_calls: false,
+                supports_structured_output: true,
+                supports_responses: false,
+                supports_messages: false,
+                supports_messages_streaming: false,
+                supports_messages_tools: false,
+                supports_messages_streaming_tools: false,
+                supports_generate_content: false,
+                supports_generate_content_streaming: false,
+                api_base: Some(format!("http://{address}")),
+                pricing: Some(crate::config::RoutePricing {
+                    currency: "USD".into(),
+                    api_prompt_rate: 1_000_000_000,
+                    api_completion_rate: 2_000_000_000,
+                    cash_prompt_rate: 1_000_000_000,
+                    cash_completion_rate: 2_000_000_000,
+                    max_input_tokens: 100_000,
+                    max_output_tokens: 4_096,
+                }),
+            },
+        );
+    }
+
+    let org = state.store.create_organization("native-org").await.unwrap();
+    let scope = state.store.create_project(org, "native-ws").await.unwrap();
+    state
+        .store
+        .create_budget(scope, "USD", 50_000_000_000)
+        .await
+        .unwrap();
+    state
+        .store
+        .publish_customer_tariff(
+            scope,
+            &ProviderOfferInput {
+                model_alias: "bedrock-native".into(),
+                currency: "USD".into(),
+                prompt_rate: "1000000000".into(),
+                completion_rate: "2000000000".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let vid = Uuid::new_v4();
+    let vendor = state
+        .store
+        .create_vendor(VendorInput {
+            id: vid,
+            name: "anthropic-conn".into(),
+            adapter: "anthropic".into(),
+            api_base: format!("http://{address}"),
+            enabled: true,
+            credential_ciphertext: cipher.seal(vid, "anthropic-secret-key").unwrap(),
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .assign_personal_vendor_owner(vid, org, vendor.revision)
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_vendor_model(
+            vid,
+            VendorModelInput {
+                alias: "claude-native".into(),
+                upstream_model: "claude-sonnet-4-5".into(),
+                public_catalog: false,
+                enabled: true,
+                capabilities: json!({
+                    "supports_tool_calls": true,
+                    "supports_structured_output": true
+                }),
+                pricing: None,
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let key = state
+        .store
+        .issue_key(
+            scope,
+            "native-client",
+            &["claude-native".into(), "bedrock-native".into()],
+            3600,
+        )
+        .await
+        .unwrap();
+
+    let app = router(state.clone());
+
+    for (model_alias, expected_city) in [("claude-native", "Paris"), ("bedrock-native", "Tokyo")] {
+        let req_body = json!({
+            "model": model_alias,
+            "messages": [{"role": "user", "content": "Check the weather"}],
+            "max_completion_tokens": 512,
+            "reasoning": {"effort": "low"},
+            "seed": 7,
+            "user": "agent-42",
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "lookup_weather",
+                    "description": "Lookup city weather",
+                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
+                }
+            }],
+            "tool_choice": {"type": "function", "function": {"name": "lookup_weather"}},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "weather",
+                    "schema": {"type": "object", "properties": {"city": {"type": "string"}}}
+                }
+            }
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {}", key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(req_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "model {model_alias} failed");
+        let parsed: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(parsed["model"], model_alias);
+        assert_eq!(parsed["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(
+            parsed["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "lookup_weather"
+        );
+        assert!(
+            parsed["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap()
+                .contains(expected_city)
+        );
+        assert!(
+            parsed["choices"][0]["message"]["reasoning_content"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+    }
+
+    let a_req = &anthropic_seen.lock().unwrap()[0];
+    assert_eq!(a_req["max_tokens"], 512);
+    assert_eq!(
+        a_req["thinking"],
+        json!({"type": "enabled", "budget_tokens": 2048})
+    );
+    assert_eq!(a_req["metadata"]["user_id"], "agent-42");
+    assert_eq!(a_req["tools"][0]["name"], "lookup_weather");
+    assert_eq!(
+        a_req["tool_choice"],
+        json!({"type": "tool", "name": "lookup_weather"})
+    );
+    assert_eq!(a_req["output_config"]["format"]["type"], "json_schema");
+    assert!(a_req.get("seed").is_none());
+
+    let b_req = &bedrock_seen.lock().unwrap()[0];
+    assert_eq!(b_req["inferenceConfig"]["maxTokens"], 512);
+    assert_eq!(
+        b_req["additionalModelRequestFields"]["thinking"],
+        json!({"type": "enabled", "budget_tokens": 2048})
+    );
+    assert_eq!(
+        b_req["toolConfig"]["tools"][0]["toolSpec"]["name"],
+        "lookup_weather"
+    );
+    assert_eq!(
+        b_req["toolConfig"]["toolChoice"],
+        json!({"tool": {"name": "lookup_weather"}})
+    );
+    assert_eq!(b_req["outputConfig"]["textFormat"]["type"], "json_schema");
+    assert!(b_req.get("seed").is_none());
+
+    upstream_task.abort();
+}
+
+/// Covers niu-e8z1.30 (DELETE /v1/events/{slug} frees 32-subscription quota &
+/// cancels pending deliveries, DELETE /v1/evaluations/{slug}, and both
+/// /api/v1/workspaces/{workspace}/... DELETE routes).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn delete_event_subscriptions_frees_quota_and_delete_evaluations(pool: PgPool) {
+    let mut state = test_state(None, pool.clone());
+    state.vendor_cipher = Some(test_cipher());
+    let org = state.store.create_organization("del-org").await.unwrap();
+    let scope = state.store.create_project(org, "del-ws").await.unwrap();
+    let owner = state
+        .store
+        .create_operator(
+            OperatorScope {
+                organization_id: org,
+                project_id: None,
+            },
+            "owner",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let events_key = grant_key_with_capabilities(
+        &state.store,
+        scope,
+        owner.operator_id,
+        &["fast".into()],
+        &[
+            "events:read",
+            "events:write",
+            "evaluations:read",
+            "evaluations:write",
+        ],
+    )
+    .await;
+    let readonly_key = grant_key_with_capabilities(
+        &state.store,
+        scope,
+        owner.operator_id,
+        &["fast".into()],
+        &["evaluations:read"],
+    )
+    .await;
+    let app = router(state.clone());
+
+    let sub_body = |i: usize| {
+        json!({
+            "configuration": {
+                "slug": format!("sub-{i:02}"),
+                "name": format!("Sub {i}"),
+                "enabled": true,
+                "endpoint": format!("https://hooks.example.com/sub-{i}"),
+                "event_types": ["pool.changed"],
+                "revision": 0
+            }
+        })
+    };
+
+    // Fill all 32 active subscription slots
+    for i in 1..=32 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::put(format!("/v1/events/sub-{i:02}"))
+                    .header("authorization", format!("Bearer {}", events_key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(sub_body(i).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "sub-{i:02} failed");
+    }
+
+    // 33rd subscription fails quota
+    let over_quota = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/events/sub-33")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(sub_body(33).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(over_quota.status(), StatusCode::CONFLICT);
+
+    // Queue a test delivery on sub-01 before deleting it
+    let test_deliv = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/events/sub-01/test")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"revision": 1}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(test_deliv.status(), StatusCode::OK);
+
+    // Delete sub-01 via /v1/events/sub-01 -> 204
+    let del_sub = app
+        .clone()
+        .oneshot(
+            Request::delete("/v1/events/sub-01")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_sub.status(), StatusCode::NO_CONTENT);
+
+    // Deleted subscription returns 404 on GET and pending deliveries were cancelled
+    let get_deleted = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/events/sub-01")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_deleted.status(), StatusCode::NOT_FOUND);
+
+    let pending_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workspace_event_deliveries d \
+         JOIN workspace_event_subscriptions s ON s.id = d.subscription_id \
+         WHERE s.organization_id = $1 AND s.project_id = $2 AND s.slug = 'sub-01' \
+           AND d.state IN ('pending', 'sending')",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending_count, 0,
+        "pending deliveries must be cancelled on delete"
+    );
+
+    // 33rd subscription now succeeds because slot was freed!
+    let slot_freed = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/events/sub-33")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(sub_body(33).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(slot_freed.status(), StatusCode::OK);
+
+    // Also test admin/workspace review DELETE /api/v1/workspaces/{workspace}/events/{slug}
+    let del_admin_sub = app
+        .clone()
+        .oneshot(
+            Request::delete(format!(
+                "/api/v1/workspaces/{}/events/sub-02",
+                scope.project_id
+            ))
+            .header("authorization", format!("Bearer {}", owner.token))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_admin_sub.status(), StatusCode::NO_CONTENT);
+
+    // Create two evaluations and verify DELETE on both /v1/evaluations/{slug} and /api/v1/workspaces/{workspace}/evaluations/{slug}
+    let eval_body = |slug_name: &str| {
+        json!({
+            "slug": slug_name,
+            "name": slug_name,
+            "task": "Check accuracy",
+            "rubric": "Exact match",
+            "protocol": "chat",
+            "revision": 0,
+            "samples": [{
+                "reference": "s1",
+                "request_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }]
+        })
+    };
+    for slug_name in ["eval-a", "eval-b"] {
+        let put_eval = app
+            .clone()
+            .oneshot(
+                Request::put(format!("/v1/evaluations/{slug_name}"))
+                    .header("authorization", format!("Bearer {}", events_key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(eval_body(slug_name).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_eval.status(), StatusCode::OK);
+    }
+
+    // Readonly key without evaluations:write receives 403 naming 'evaluations:write'
+    let eval_denied = app
+        .clone()
+        .oneshot(
+            Request::delete("/v1/evaluations/eval-a")
+                .header("authorization", format!("Bearer {}", readonly_key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(eval_denied.status(), StatusCode::FORBIDDEN);
+    let eval_denied_body: Value =
+        serde_json::from_slice(&to_bytes(eval_denied.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        eval_denied_body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("evaluations:write")
+    );
+
+    // Authorized DELETE /v1/evaluations/eval-a -> 204 and GET -> 404
+    let del_eval_a = app
+        .clone()
+        .oneshot(
+            Request::delete("/v1/evaluations/eval-a")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_eval_a.status(), StatusCode::NO_CONTENT);
+    let get_eval_a = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/evaluations/eval-a")
+                .header("authorization", format!("Bearer {}", events_key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_eval_a.status(), StatusCode::NOT_FOUND);
+
+    // Owner DELETE /api/v1/workspaces/{workspace}/evaluations/eval-b -> 204
+    let del_eval_b = app
+        .clone()
+        .oneshot(
+            Request::delete(format!(
+                "/api/v1/workspaces/{}/evaluations/eval-b",
+                scope.project_id
+            ))
+            .header("authorization", format!("Bearer {}", owner.token))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_eval_b.status(), StatusCode::NO_CONTENT);
+}
+
+/// Covers niu-e8z1.28 (Auto decider markdown code-fence parsing, reasoning-disable
+/// flag, owner-funded decider without SpendUnknown, and timed-out POST /v1/decisions
+/// releasing concurrency slots cleanly without leaking).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn auto_decider_fences_reasoning_disable_and_decision_timeout_cleanup(pool: PgPool) {
+    let seen_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let delay_ms = Arc::new(Mutex::new(0u64));
+    let seen_clone = seen_bodies.clone();
+    let delay_clone = delay_ms.clone();
+
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let seen = seen_clone.clone();
+            let delay = delay_clone.clone();
+            async move {
+                seen.lock().unwrap().push(body.clone());
+                let wait = *delay.lock().unwrap();
+                if wait > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                }
+                let content = if body["model"] == "decider-upstream" {
+                    "```json\n{\"path\":\"deep\",\"confidence\":0.92}\n```"
+                } else {
+                    "{\"label\":\"billing\"}"
+                };
+                Json(json!({
+                    "id": "chatcmpl-dec-1",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": body["model"],
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32}
+                }))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    state.operating_mode = crate::state::OperatingMode::Internal;
+    let cipher = test_cipher();
+    state.operating_mode = crate::state::OperatingMode::Internal;
+    state.vendor_cipher = Some(cipher.clone());
+    {
+        let cfg = Arc::make_mut(&mut state.config);
+        let fast = cfg.models.get_mut("fast").unwrap();
+        fast.provider = "openrouter".into();
+        fast.api_base = Some(format!("http://{address}/v1"));
+        fast.supports_structured_output = true;
+        fast.catalog.supported_parameters = vec!["reasoning".into()];
+    }
+
+    let org = state.store.create_organization("dec-org").await.unwrap();
+    let scope = state.store.create_project(org, "dec-ws").await.unwrap();
+    let owner = state
+        .store
+        .create_operator(
+            OperatorScope {
+                organization_id: org,
+                project_id: None,
+            },
+            "owner",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // Register owner-funded personal connection for decider + deep-model (NO USD customer tariff!)
+    let vendor_id = Uuid::new_v4();
+    let vendor = state
+        .store
+        .create_vendor(VendorInput {
+            id: vendor_id,
+            name: "byok-conn".into(),
+            adapter: "openrouter".into(),
+            api_base: format!("http://{address}/v1"),
+            enabled: true,
+            credential_ciphertext: cipher.seal(vendor_id, "sk-byok").unwrap(),
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .assign_personal_vendor_owner(vendor_id, org, vendor.revision)
+        .await
+        .unwrap();
+    for (alias, upstream_model) in [
+        ("decider", "decider-upstream"),
+        ("deep-model", "deep-upstream"),
+        ("fast", "fast-upstream"),
+    ] {
+        state
+            .store
+            .upsert_vendor_model(
+                vendor_id,
+                VendorModelInput {
+                    alias: alias.into(),
+                    upstream_model: upstream_model.into(),
+                    public_catalog: false,
+                    enabled: true,
+                    capabilities: json!({
+                        "supports_structured_output": true,
+                        "catalog": {"supported_parameters": ["reasoning"]}
+                    }),
+                    pricing: None,
+                    expected_revision: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let routing_key = grant_key_with_capabilities(
+        &state.store,
+        scope,
+        owner.operator_id,
+        &["*".into()],
+        &["pools:read", "pools:write"],
+    )
+    .await;
+    let caller_key = state
+        .store
+        .issue_key(scope, "caller", &["*".into()], 3600)
+        .await
+        .unwrap();
+    // Enforce max_concurrent_requests = 1 on caller_key to prove timeouts release slots!
+    state
+        .store
+        .set_key_concurrency_policy(
+            scope,
+            caller_key.id,
+            Some(1),
+            0,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let app = router(state.clone());
+
+    // 1. Configure Auto routing policy using owner-funded decider (no USD tariff!)
+    let put_pool = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/routing/smart")
+                .header("authorization", format!("Bearer {}", routing_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "slug": "smart",
+                        "name": "Smart",
+                        "description": "",
+                        "enabled": true,
+                        "revision": 0,
+                        "candidates": [
+                            {"alias": "deep-model", "priority": 100, "weight": 1, "enabled": true},
+                            {"alias": "fast", "priority": 50, "weight": 1, "enabled": true}
+                        ],
+                        "rules": [],
+                        "default_action": "candidates",
+                        "strategy": {
+                            "version": 2,
+                            "mode": "auto",
+                            "auto": {
+                                "paths": [
+                                    {"id": "deep", "response_type": "text", "candidates": ["deep-model"], "task": ["arch"]},
+                                    {"id": "quick", "response_type": "text", "candidates": ["fast"], "task": ["chat"]}
+                                ],
+                                "decider": {
+                                    "model": "decider",
+                                    "currency": "USD",
+                                    "timeout_ms": 2000,
+                                    "max_calls": 1,
+                                    "max_input_tokens": 1024,
+                                    "max_output_tokens": 256,
+                                    "max_spend_nanos": 5000000,
+                                    "min_confidence": 0.6,
+                                    "on_abstain": "fallback",
+                                    "on_failure": "fallback"
+                                }
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_pool.status(), StatusCode::OK);
+
+    // 2. Call routed chat with unmatched context -> owner-funded decider runs, parses ```json``` fence,
+    //    receives reasoning: {enabled: false}, and selects `deep-model`!
+    let routed = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", caller_key.token))
+                .header("content-type", "application/json")
+                .header("x-niu-routing-context", r#"{"task":"unmatched"}"#)
+                .body(Body::from(
+                    json!({
+                        "model": "pool/smart",
+                        "messages": [{"role": "user", "content": "design a system"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(routed.status(), StatusCode::OK);
+    assert_eq!(
+        routed.headers()["x-niu-routing-decision"].to_str().unwrap(),
+        "decider_selected"
+    );
+    let routed_json: Value =
+        serde_json::from_slice(&to_bytes(routed.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(routed_json["model"], "deep-model");
+
+    {
+        let requests = seen_bodies.lock().unwrap();
+        let decider_req = requests
+            .iter()
+            .find(|r| r["model"] == "decider-upstream")
+            .expect("decider upstream must have been called");
+        assert_eq!(decider_req["reasoning"], json!({"enabled": false}));
+    }
+
+    // 3. Timed-out POST /v1/decisions must NOT leak concurrency slot on caller_key (limit = 1)
+    let decision_payload = json!({
+        "model": "fast",
+        "input": {"text": "invoice question"},
+        "output_schema": {
+            "type": "object",
+            "properties": {"label": {"type": "string", "enum": ["billing", "support"]}},
+            "required": ["label"],
+            "additionalProperties": false
+        },
+        "timeout_ms": 80,
+        "max_output_tokens": 256
+    });
+    *delay_ms.lock().unwrap() = 250;
+    let timed_out = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/decisions")
+                .header("authorization", format!("Bearer {}", caller_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(decision_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(timed_out.status(), StatusCode::GATEWAY_TIMEOUT);
+
+    // Wait briefly for the spawned inner timeout handler to finish finalizing its DB row
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    *delay_ms.lock().unwrap() = 0;
+
+    let recovered = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/decisions")
+                .header("authorization", format!("Bearer {}", caller_key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(decision_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered.status(),
+        StatusCode::OK,
+        "timed-out decision leaked concurrency slot"
+    );
+    let rec_json: Value =
+        serde_json::from_slice(&to_bytes(recovered.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(rec_json["decision"]["label"], "billing");
+
+    upstream_task.abort();
+}

@@ -1,30 +1,164 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconCheck, IconCopy } from '@tabler/icons-react';
 import { PageHeaderTabsTargetContext } from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useLocale } from '@/shell/ui-locale';
 
-type TargetId = 'claude' | 'codex' | 'cursor' | 'openai' | 'anthropic' | 'gemini' | 'curl';
+export type QuickStartTargetId =
+  | 'curl'
+  | 'openai'
+  | 'openai-python'
+  | 'anthropic'
+  | 'gemini'
+  | 'claude'
+  | 'codex'
+  | 'cursor';
+
+export type VideoQuickStartTargetId = 'curl' | 'js' | 'python';
+
+export function buildVideoQuickStartSnippets({
+  baseUrl,
+  apiKey,
+  model,
+}: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}): Record<VideoQuickStartTargetId, string> {
+  const safeBase = baseUrl.replace(/\/$/, '');
+  const videoModel = model || 'seedance/video';
+  const payload = {
+    model: videoModel,
+    content: [{ type: 'text', text: 'A calm mountain lake at sunrise' }],
+  };
+
+  return {
+    curl: [
+      `curl "${safeBase}/video/jobs" \\`,
+      `  -H "Authorization: Bearer ${apiKey}" \\`,
+      '  -H "Content-Type: application/json" \\',
+      `  -d '${JSON.stringify(payload)}'`,
+    ].join('\n'),
+    js: [
+      `const response = await fetch('${safeBase}/video/jobs', {`,
+      "  method: 'POST',",
+      '  headers: {',
+      `    Authorization: 'Bearer ${apiKey}',`,
+      "    'Content-Type': 'application/json',",
+      '  },',
+      `  body: JSON.stringify(${JSON.stringify(payload, null, 2).split('\n').join('\n  ')}),`,
+      '});',
+      'const job = await response.json();',
+      'console.log(job);',
+    ].join('\n'),
+    python: [
+      'import requests',
+      '',
+      'response = requests.post(',
+      `    "${safeBase}/video/jobs",`,
+      `    headers={"Authorization": "Bearer ${apiKey}"},`,
+      '    json={',
+      `        "model": "${videoModel}",`,
+      '        "content": [{"type": "text", "text": "A calm mountain lake at sunrise"}],',
+      '    },',
+      ')',
+      'print(response.json())',
+    ].join('\n'),
+  };
+}
 
 export function buildQuickStartSnippets({
   origin,
   baseUrl,
   apiKey,
   model,
+  preferExactModel = false,
 }: {
   origin: string;
   baseUrl: string;
   apiKey: string;
   model: string;
-}): Record<TargetId, string> {
+  preferExactModel?: boolean;
+}): Record<QuickStartTargetId, string> {
   const safeOrigin = origin.replace(/\/$/, '');
   const safeBase = baseUrl.replace(/\/$/, '');
   const chatModel = model || 'openai/gpt-4o-mini';
-  const anthropicModel = model && /claude|anthropic/i.test(model) ? model : 'anthropic/claude-sonnet-4-5';
-  const geminiModel = model && /gemini|google/i.test(model) ? model : 'google/gemini-2.5-pro';
+  const anthropicModel =
+    model && (preferExactModel || /claude|anthropic/i.test(model))
+      ? model
+      : 'anthropic/claude-sonnet-4-5';
+  const geminiModel =
+    model && (preferExactModel || /gemini|google/i.test(model))
+      ? model
+      : 'google/gemini-2.5-pro';
+  const curlBody = JSON.stringify({
+    model: chatModel,
+    messages: [{ role: 'user', content: 'Hello' }],
+    max_tokens: 64,
+  });
 
   return {
+    curl: [
+      `curl "${safeBase}/chat/completions" \\`,
+      `  -H "Authorization: Bearer ${apiKey}" \\`,
+      '  -H "Content-Type: application/json" \\',
+      `  -d '${curlBody}'`,
+    ].join('\n'),
+    openai: [
+      "import OpenAI from 'openai';",
+      '',
+      'const client = new OpenAI({',
+      `  baseURL: '${safeBase}',`,
+      `  apiKey: '${apiKey}',`,
+      '});',
+      '',
+      'const completion = await client.chat.completions.create({',
+      `  model: '${chatModel}',`,
+      "  messages: [{ role: 'user', content: 'Hello from Niu' }],",
+      '});',
+    ].join('\n'),
+    'openai-python': [
+      'from openai import OpenAI',
+      '',
+      'client = OpenAI(',
+      `    base_url="${safeBase}",`,
+      `    api_key="${apiKey}",`,
+      ')',
+      '',
+      'completion = client.chat.completions.create(',
+      `    model="${chatModel}",`,
+      '    messages=[{"role": "user", "content": "Hello from Niu"}],',
+      ')',
+      'print(completion.choices[0].message.content)',
+    ].join('\n'),
+    anthropic: [
+      "import Anthropic from '@anthropic-ai/sdk';",
+      '',
+      'const client = new Anthropic({',
+      `  baseURL: '${safeOrigin}',`,
+      `  apiKey: '${apiKey}',`,
+      '});',
+      '',
+      'const message = await client.messages.create({',
+      `  model: '${anthropicModel}',`,
+      '  max_tokens: 256,',
+      "  messages: [{ role: 'user', content: 'Hello from Niu' }],",
+      '});',
+    ].join('\n'),
+    gemini: [
+      "import { GoogleGenAI } from '@google/genai';",
+      '',
+      'const ai = new GoogleGenAI({',
+      `  apiKey: '${apiKey}',`,
+      `  httpOptions: { baseUrl: '${safeOrigin}' },`,
+      '});',
+      '',
+      'const response = await ai.models.generateContent({',
+      `  model: '${geminiModel}',`,
+      "  contents: 'Hello from Niu',",
+      '});',
+    ].join('\n'),
     claude: [
       '# Claude Code (native Anthropic Messages via x-api-key)',
       `export ANTHROPIC_BASE_URL="${safeOrigin}"`,
@@ -56,52 +190,6 @@ export function buildQuickStartSnippets({
         2,
       ),
     ].join('\n'),
-    openai: [
-      "import OpenAI from 'openai';",
-      '',
-      'const client = new OpenAI({',
-      `  baseURL: '${safeBase}',`,
-      `  apiKey: '${apiKey}',`,
-      '});',
-      '',
-      'const completion = await client.chat.completions.create({',
-      `  model: '${chatModel}',`,
-      "  messages: [{ role: 'user', content: 'Hello from Niu' }],",
-      '});',
-    ].join('\n'),
-    anthropic: [
-      "import Anthropic from '@anthropic-ai/sdk';",
-      '',
-      'const client = new Anthropic({',
-      `  baseURL: '${safeOrigin}',`,
-      `  apiKey: '${apiKey}',`,
-      '});',
-      '',
-      'const message = await client.messages.create({',
-      `  model: '${anthropicModel}',`,
-      '  max_tokens: 256,',
-      "  messages: [{ role: 'user', content: 'Hello from Niu' }],",
-      '});',
-    ].join('\n'),
-    gemini: [
-      "import { GoogleGenAI } from '@google/genai';",
-      '',
-      'const ai = new GoogleGenAI({',
-      `  apiKey: '${apiKey}',`,
-      `  httpOptions: { baseUrl: '${safeOrigin}' },`,
-      '});',
-      '',
-      'const response = await ai.models.generateContent({',
-      `  model: '${geminiModel}',`,
-      "  contents: 'Hello from Niu',",
-      '});',
-    ].join('\n'),
-    curl: [
-      `curl "${safeBase}/chat/completions" \\`,
-      `  -H "Authorization: Bearer ${apiKey}" \\`,
-      '  -H "Content-Type: application/json" \\',
-      `  -d '{"model":"${chatModel}","messages":[{"role":"user","content":"Hello"}]}'`,
-    ].join('\n'),
   };
 }
 
@@ -109,42 +197,92 @@ export default function ConnectQuickStart({
   apiKey,
   baseUrl,
   model,
+  kind = 'chat',
+  defaultTab,
+  title,
+  preferExactModel = false,
 }: {
   apiKey?: string;
   baseUrl: string;
   model?: string;
+  kind?: 'chat' | 'video';
+  defaultTab?: QuickStartTargetId | VideoQuickStartTargetId;
+  title?: string;
+  preferExactModel?: boolean;
 }) {
   const { t } = useLocale();
-  const [tab, setTab] = useState<TargetId>('claude');
-  const [copiedTab, setCopiedTab] = useState<TargetId | ''>('');
+  const initialTab = kind === 'video' ? (defaultTab === 'js' || defaultTab === 'python' ? defaultTab : 'curl') : (defaultTab ?? 'claude');
+  const [tab, setTab] = useState<string>(initialTab);
+  const [copiedSnippet, setCopiedSnippet] = useState<string>('');
   const [copyFailed, setCopyFailed] = useState(false);
+  const copyRevision = useRef(0);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+    setCopiedSnippet('');
+    setCopyFailed(false);
+  }, [initialTab]);
+
+  useEffect(() => () => {
+    copyRevision.current += 1;
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+  }, []);
 
   const origin = baseUrl.replace(/\/v1\/?$/, '');
   const keyText = apiKey?.trim() || '$NIU_API_KEY';
-  const snippets = buildQuickStartSnippets({
-    origin,
-    baseUrl,
-    apiKey: keyText,
-    model: model ?? '',
-  });
 
-  const tabs: Array<{ id: TargetId; label: string }> = [
-    { id: 'claude', label: 'Claude Code' },
-    { id: 'codex', label: 'Codex' },
-    { id: 'cursor', label: 'Cursor' },
-    { id: 'openai', label: 'OpenAI SDK' },
-    { id: 'anthropic', label: 'Anthropic SDK' },
-    { id: 'gemini', label: 'Gemini SDK' },
-    { id: 'curl', label: 'cURL' },
-  ];
+  const tabs: Array<{ id: string; label: string }> =
+    kind === 'video'
+      ? [
+          { id: 'curl', label: 'cURL' },
+          { id: 'js', label: 'JavaScript' },
+          { id: 'python', label: 'Python' },
+        ]
+      : [
+          { id: 'curl', label: 'cURL' },
+          { id: 'openai', label: 'OpenAI JS' },
+          { id: 'openai-python', label: 'OpenAI Python' },
+          { id: 'anthropic', label: 'Anthropic' },
+          { id: 'gemini', label: 'Gemini' },
+          { id: 'claude', label: 'Claude Code' },
+          { id: 'codex', label: 'Codex' },
+          { id: 'cursor', label: 'Cursor' },
+        ];
 
-  async function copySnippet(target: TargetId) {
+  const snippets: Record<string, string> =
+    kind === 'video'
+      ? buildVideoQuickStartSnippets({
+          baseUrl,
+          apiKey: keyText,
+          model: model ?? '',
+        })
+      : buildQuickStartSnippets({
+          origin,
+          baseUrl,
+          apiKey: keyText,
+          model: model ?? '',
+          preferExactModel,
+        });
+
+  const activeTab = snippets[tab] ? tab : tabs[0].id;
+  const activeSnippet = snippets[activeTab];
+  const isCopied = copiedSnippet !== '' && copiedSnippet === activeSnippet;
+
+  async function copySnippet(target: string) {
+    const snippet = snippets[target];
+    const revision = ++copyRevision.current;
+    if (copyTimer.current) clearTimeout(copyTimer.current);
     setCopyFailed(false);
     try {
-      await navigator.clipboard.writeText(snippets[target]);
-      setCopiedTab(target);
-      window.setTimeout(() => setCopiedTab(current => (current === target ? '' : current)), 1800);
+      await navigator.clipboard.writeText(snippet);
+      if (copyRevision.current !== revision) return;
+      setCopiedSnippet(snippet);
+      copyTimer.current = window.setTimeout(() => {
+        if (copyRevision.current === revision) setCopiedSnippet('');
+      }, 1800);
     } catch {
+      if (copyRevision.current !== revision) return;
       setCopyFailed(true);
     }
   }
@@ -153,15 +291,15 @@ export default function ConnectQuickStart({
     <PageHeaderTabsTargetContext.Provider value="">
       <div className="key-example space-y-2.5">
         <div className="model-route-example-heading">
-          <strong>{t('Quickstart', '快速接入')}</strong>
-          <Button type="button" variant="ghost" size="sm" onClick={() => void copySnippet(tab)}>
-            {copiedTab === tab ? <IconCheck size={14} aria-hidden="true" /> : <IconCopy size={14} aria-hidden="true" />}
-            {copiedTab === tab ? t('Copied', '已复制') : t('Copy', '复制')}
+          <strong>{title ?? t('Quickstart', '快速接入')}</strong>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void copySnippet(activeTab)}>
+            {isCopied ? <IconCheck size={14} aria-hidden="true" /> : <IconCopy size={14} aria-hidden="true" />}
+            {isCopied ? t('Copied', '已复制') : t('Copy', '复制')}
           </Button>
         </div>
         <Tabs
-          value={tab}
-          onValueChange={value => { setTab(value as TargetId); setCopyFailed(false); }}
+          value={activeTab}
+          onValueChange={value => { setTab(value); setCopyFailed(false); }}
           className="w-full min-w-0 gap-2 px-3 pb-3"
         >
           <TabsList className="h-auto w-full flex-wrap justify-start gap-1">

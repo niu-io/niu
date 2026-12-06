@@ -35,12 +35,17 @@ impl RouteRegistryCompiler for StaticTestCompiler {
             let alias = pool.alias.clone();
             pools.insert(alias, serde_json::to_value(pool).unwrap());
         }
+        let mut offers = serde_json::Map::new();
+        for offer in inputs.offers {
+            let alias = offer.model_alias.clone();
+            offers.insert(alias, serde_json::to_value(offer).unwrap());
+        }
         Ok(json!({
             "version": 1,
             "static_models": {},
             "routes": routes,
             "pools": pools,
-            "offers": {}
+            "offers": offers
         }))
     }
 }
@@ -374,4 +379,495 @@ async fn limited_preview_approved_empty_workspace_can_be_deleted_and_fks_match_i
     .await
     .unwrap();
     assert_eq!(bad_fks, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires PostgreSQL"]
+async fn bootstrap_capability_backfill_preserves_active_commercial_offers(pool: PgPool) {
+    MIGRATOR.run(&pool).await.unwrap();
+
+    let identity = "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let store =
+        Store::from_pool(pool.clone()).with_route_compiler(Arc::new(StaticTestCompiler(identity)));
+    store.bootstrap_route_registry(vec![], None).await.unwrap();
+
+    // Create a commercial Provider with two active models (one authorized via
+    // provider_offer_authorizations, one via legacy qualification review) whose
+    // legacy capabilities have supports_structured_output = false.
+    let supplier = store.create_provider_business("Qiniu Test").await.unwrap();
+    let vendor_id = Uuid::new_v4();
+    store
+        .create_vendor_with_personal_owner(
+            VendorInput {
+                id: vendor_id,
+                name: "Qiniu Key".into(),
+                adapter: "openai".into(),
+                api_base: "https://api.qnaigc.com/v1".into(),
+                enabled: true,
+                credential_ciphertext: vec![1; 48],
+            },
+            false,
+            Some(supplier),
+            None,
+        )
+        .await
+        .unwrap();
+
+    for alias in ["qiniu/auth-chat", "qiniu/review-chat"] {
+        store
+            .upsert_vendor_model(
+                vendor_id,
+                VendorModelInput {
+                    alias: alias.into(),
+                    upstream_model: alias.replace("qiniu/", ""),
+                    public_catalog: true,
+                    enabled: true,
+                    capabilities: json!({
+                        "supports_tool_calls": true,
+                        "supports_streaming_tool_calls": true,
+                        "supports_structured_output": false,
+                        "catalog": {"supported_parameters": ["tools"]}
+                    }),
+                    pricing: None,
+                    expected_revision: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let auth_rev = store
+        .publish_provider_offer(
+            supplier,
+            &niu_storage::ProviderOfferInput {
+                model_alias: "qiniu/auth-chat".into(),
+                currency: "USD".into(),
+                prompt_rate: "100".into(),
+                completion_rate: "200".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let auth_offer: Uuid =
+        sqlx::query_scalar("SELECT id FROM provider_offers WHERE model_alias = 'qiniu/auth-chat'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let auth_id = store
+        .enable_authorized_provider_offer(
+            supplier,
+            auth_offer,
+            auth_rev,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let review_rev = store
+        .publish_provider_offer(
+            supplier,
+            &niu_storage::ProviderOfferInput {
+                model_alias: "qiniu/review-chat".into(),
+                currency: "USD".into(),
+                prompt_rate: "100".into(),
+                completion_rate: "200".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let review_offer: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE model_alias = 'qiniu/review-chat'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let valid_until_ms = 2_000_000_000_000i64;
+    let business_review = Uuid::new_v4();
+    let offer_review = Uuid::new_v4();
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('niu.registry_writer', 'v1', true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO provider_qualification_reviews(id,provider_id,supply_rights_sha256,supply_capability_sha256,data_handling_sha256,valid_until) \
+             VALUES($1,$2,$3,$4,$5,to_timestamp($6::double precision/1000.0))",
+        )
+        .bind(business_review)
+        .bind(supplier)
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .bind("c".repeat(64))
+        .bind(valid_until_ms)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE provider_businesses SET current_qualification_review=$2 WHERE id=$1")
+            .bind(supplier)
+            .bind(business_review)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO provider_offer_qualification_reviews(id,provider_id,offer_id,rate_revision,model_identity_sha256,protocol_matrix_sha256,protocol_matrix_version,data_handling_sha256,availability_sha256,agreed_rates_sha256,valid_until) \
+             VALUES($1,$2,$3,$4,$5,$6,'chat-v1',$7,$8,$9,to_timestamp($10::double precision/1000.0))",
+        )
+        .bind(offer_review)
+        .bind(supplier)
+        .bind(review_offer)
+        .bind(review_rev)
+        .bind("d".repeat(64))
+        .bind("e".repeat(64))
+        .bind("f".repeat(64))
+        .bind("1".repeat(64))
+        .bind("2".repeat(64))
+        .bind(valid_until_ms)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE provider_offers SET current_qualification_review=$2 WHERE id=$1")
+            .bind(review_offer)
+            .bind(offer_review)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE provider_offers SET active=TRUE WHERE id=$1")
+            .bind(review_offer)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let new_generation: i64 = sqlx::query_scalar(
+            "INSERT INTO routing_registry_generations(static_identity, compiled, offer_revisions) \
+             SELECT g.static_identity, g.compiled, g.offer_revisions \
+             FROM routing_registry_active a \
+             JOIN routing_registry_generations g ON g.generation = a.generation \
+             RETURNING generation",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE routing_registry_active SET generation=$1 WHERE singleton")
+            .bind(new_generation)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('niu.registry_dirty', '0', true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    assert!(
+        store
+            .supplier_model_available("qiniu/auth-chat")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .supplier_model_available("qiniu/review-chat")
+            .await
+            .unwrap()
+    );
+
+    // Simulate a fresh upgrade where openai_chat_default_capabilities_v2 has not run yet.
+    sqlx::query("DELETE FROM registry_capability_backfills WHERE name = 'openai_chat_default_capabilities_v2'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    store.bootstrap_route_registry(vec![], None).await.unwrap();
+
+    // Both models must be upgraded to supports_structured_output = true...
+    for alias in ["qiniu/auth-chat", "qiniu/review-chat"] {
+        let caps: serde_json::Value =
+            sqlx::query_scalar("SELECT capabilities FROM vendor_models WHERE alias = $1")
+                .bind(alias)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            caps["supports_structured_output"],
+            json!(true),
+            "alias={alias}"
+        );
+        assert_eq!(caps["supports_tool_calls"], json!(true), "alias={alias}");
+        assert_eq!(
+            caps["supports_streaming_tool_calls"],
+            json!(true),
+            "alias={alias}"
+        );
+        // ...and BOTH commercial offers must remain active and routable!
+        assert!(
+            store.supplier_model_available(alias).await.unwrap(),
+            "commercial offer for {alias} must remain available after capability backfill"
+        );
+    }
+
+    let auth_state: (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT active, current_authorization FROM provider_offers WHERE id = $1")
+            .bind(auth_offer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(auth_state, (true, Some(auth_id)));
+
+    let review_state: (bool, Option<Uuid>) = sqlx::query_as(
+        "SELECT active, current_qualification_review FROM provider_offers WHERE id = $1",
+    )
+    .bind(review_offer)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(review_state, (true, Some(offer_review)));
+
+    let invalidations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM provider_audit_events \
+         WHERE provider_id = $1 AND action = 'model_qualification_invalidated'",
+    )
+    .bind(supplier)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(invalidations, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires PostgreSQL"]
+async fn migration_0463_recovers_offers_invalidated_by_legacy_capability_backfill(pool: PgPool) {
+    // Run migrations strictly before 0463 (simulating pre-0463 DB impacted by buggy v2 backfill).
+    let before_0463: Vec<_> = MIGRATOR
+        .migrations
+        .iter()
+        .filter(|m| m.version < 463)
+        .cloned()
+        .collect();
+    Migrator {
+        migrations: Cow::Owned(before_0463),
+        ignore_missing: false,
+        locking: true,
+        no_tx: false,
+    }
+    .run(&pool)
+    .await
+    .unwrap();
+
+    let identity = "2223456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let store =
+        Store::from_pool(pool.clone()).with_route_compiler(Arc::new(StaticTestCompiler(identity)));
+    store.bootstrap_route_registry(vec![], None).await.unwrap();
+
+    let supplier = store
+        .create_provider_business("Staging Qiniu")
+        .await
+        .unwrap();
+    let vendor_id = Uuid::new_v4();
+    store
+        .create_vendor_with_personal_owner(
+            VendorInput {
+                id: vendor_id,
+                name: "Qiniu Key".into(),
+                adapter: "openai".into(),
+                api_base: "https://api.qnaigc.com/v1".into(),
+                enabled: true,
+                credential_ciphertext: vec![1; 48],
+            },
+            false,
+            Some(supplier),
+            None,
+        )
+        .await
+        .unwrap();
+
+    for alias in ["qiniu/recover-auth", "qiniu/revoked-stay-off"] {
+        store
+            .upsert_vendor_model(
+                vendor_id,
+                VendorModelInput {
+                    alias: alias.into(),
+                    upstream_model: alias.replace("qiniu/", ""),
+                    public_catalog: true,
+                    enabled: true,
+                    capabilities: json!({
+                        "supports_tool_calls": true,
+                        "supports_structured_output": false
+                    }),
+                    pricing: None,
+                    expected_revision: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let rev_ok = store
+        .publish_provider_offer(
+            supplier,
+            &niu_storage::ProviderOfferInput {
+                model_alias: "qiniu/recover-auth".into(),
+                currency: "USD".into(),
+                prompt_rate: "100".into(),
+                completion_rate: "200".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer_ok: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE model_alias = 'qiniu/recover-auth'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let auth_ok = store
+        .enable_authorized_provider_offer(
+            supplier,
+            offer_ok,
+            rev_ok,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let rev_revoked = store
+        .publish_provider_offer(
+            supplier,
+            &niu_storage::ProviderOfferInput {
+                model_alias: "qiniu/revoked-stay-off".into(),
+                currency: "USD".into(),
+                prompt_rate: "100".into(),
+                completion_rate: "200".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer_revoked: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE model_alias = 'qiniu/revoked-stay-off'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let auth_revoked = store
+        .enable_authorized_provider_offer(
+            supplier,
+            offer_revoked,
+            rev_revoked,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // Simulate the buggy a08fce41 startup transaction on a pre-0463 database:
+    // inserts openai_chat_default_capabilities_v2 and updates vendor_models.capabilities
+    // WITHOUT the 0463 trigger guard, tripping supplier_model_requires_new_review.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(716554)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('niu.registry_writer', 'v1', true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO registry_capability_backfills(name) \
+             VALUES('openai_chat_default_capabilities_v2')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE vendor_models \
+             SET capabilities = capabilities || '{\"supports_structured_output\":true}'::jsonb, \
+                 revision = revision + 1, updated_at = now() \
+             WHERE alias IN ('qiniu/recover-auth', 'qiniu/revoked-stay-off')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let new_generation: i64 = sqlx::query_scalar(
+            "INSERT INTO routing_registry_generations(static_identity, compiled, offer_revisions) \
+             SELECT g.static_identity, g.compiled, g.offer_revisions \
+             FROM routing_registry_active a \
+             JOIN routing_registry_generations g ON g.generation = a.generation \
+             RETURNING generation",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE routing_registry_active SET generation=$1 WHERE singleton")
+            .bind(new_generation)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('niu.registry_dirty', '0', true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // Explicitly revoke the second offer's authorization before 0463 runs.
+    store
+        .revoke_provider_offer_authorization(
+            supplier,
+            offer_revoked,
+            auth_revoked,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // Confirm both offers are currently unavailable before 0463.
+    assert!(
+        !store
+            .supplier_model_available("qiniu/recover-auth")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .supplier_model_available("qiniu/revoked-stay-off")
+            .await
+            .unwrap()
+    );
+
+    // Now apply migration 0463!
+    MIGRATOR.run(&pool).await.unwrap();
+
+    // The un-revoked offer must be cleanly restored and active.
+    assert!(
+        store
+            .supplier_model_available("qiniu/recover-auth")
+            .await
+            .unwrap()
+    );
+    let ok_state: (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT active, current_authorization FROM provider_offers WHERE id = $1")
+            .bind(offer_ok)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ok_state, (true, Some(auth_ok)));
+
+    // The explicitly revoked offer must stay inactive!
+    assert!(
+        !store
+            .supplier_model_available("qiniu/revoked-stay-off")
+            .await
+            .unwrap()
+    );
+    let revoked_state: (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT active, current_authorization FROM provider_offers WHERE id = $1")
+            .bind(offer_revoked)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(revoked_state, (false, None));
 }

@@ -398,10 +398,13 @@ fn customer_feature(path: &str) -> bool {
         "/api/v1/public/currency"
             | "/api/v1/public/branding"
             | "/v1/key"
+            | "/v1/auth/key"
             | "/v1/models"
+            | "/v1/models/{*id}"
             | "/v1/credits"
             | "/v1/generations"
             | "/v1/generations/{id}"
+            | "/v1/generation"
             | "/v1/video/models"
             | "/v1/media/capabilities"
     ) {
@@ -551,6 +554,9 @@ pub(crate) async fn gate(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
+    if request.method() == axum::http::Method::OPTIONS {
+        return next.run(request).await;
+    }
     let path = request
         .extensions()
         .get::<MatchedPath>()
@@ -577,10 +583,18 @@ pub(crate) async fn gate(
             return next.run(request).await;
         }
         let scope = if path.starts_with("/v1") {
-            state
-                .authorize_api_headers(request.headers())
-                .await
-                .map(|principal| Some(principal.scope().organization_id))
+            let auth = if path == "/v1/messages" || path == "/v1/messages/count_tokens" {
+                state
+                    .authorize_invocation_headers(request.headers(), "messages")
+                    .await
+            } else if path.starts_with("/v1beta/models/") {
+                state
+                    .authorize_invocation_headers(request.headers(), "content")
+                    .await
+            } else {
+                state.authorize_api_headers(request.headers()).await
+            };
+            auth.map(|principal| Some(principal.scope().organization_id))
         } else {
             match state
                 .authorize_admin_headers(request.headers(), niu_storage::AdminPermission::Read)

@@ -907,21 +907,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 ///   }
 /// }
 /// ```
-pub(in crate::web) async fn messages(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    input: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Response {
-    let result = match input {
-        Ok(Json(body)) => execute(&state, &headers, body).await,
-        Err(rejection) if rejection.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
-            Err(ApiError::request_too_large())
-        }
-        Err(_) => Err(ApiError::invalid_request(
-            "Expected a bounded Messages JSON request",
-        )),
-    };
-    let response = result.unwrap_or_else(IntoResponse::into_response);
+async fn anthropic_error_response(response: Response) -> Response {
     if response.status().is_success() {
         return response;
     }
@@ -957,6 +943,286 @@ pub(in crate::web) async fn messages(
     )
 }
 
+pub(in crate::web) async fn messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    input: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let result = match input {
+        Ok(Json(body)) => execute(&state, &headers, body).await,
+        Err(rejection) if rejection.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(ApiError::request_too_large())
+        }
+        Err(_) => Err(ApiError::invalid_request(
+            "Expected a bounded Messages JSON request",
+        )),
+    };
+    let response = result.unwrap_or_else(IntoResponse::into_response);
+    anthropic_error_response(response).await
+}
+
+/// ```openapi
+/// {
+///   "path": "/v1/messages/count_tokens",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "countMessageTokens",
+///     "summary": "Count input tokens for an Anthropic Messages payload",
+///     "description": "Requires a workspace API key authorized for the messages protocol and target model. Accepts Authorization Bearer, x-api-key, or X-Niu-API-Key headers. Proxies to native Anthropic /v1/messages/count_tokens when supported by the upstream route, or returns a bounded local token estimate for OpenAI-compatible routes.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       },
+///       {
+///         "niuApiKeyAuth": []
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "required": [
+///               "model",
+///               "messages"
+///             ],
+///             "properties": {
+///               "model": {
+///                 "type": "string"
+///               },
+///               "messages": {
+///                 "type": "array"
+///               },
+///               "system": {
+///                 "description": "Optional system prompt string or Anthropic content block array."
+///               },
+///               "tools": {
+///                 "type": "array"
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Input token count for the request payload.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": [
+///                 "input_tokens"
+///               ],
+///               "properties": {
+///                 "input_tokens": {
+///                   "type": "integer",
+///                   "minimum": 0
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid count_tokens request."
+///       },
+///       "401": {
+///         "description": "Missing or invalid workspace API key."
+///       },
+///       "403": {
+///         "description": "Key is not allowed to invoke this protocol or model."
+///       }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+pub(in crate::web) async fn count_tokens(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    input: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let result = match input {
+        Ok(Json(body)) => execute_count_tokens(&state, &headers, body).await,
+        Err(rejection) if rejection.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(ApiError::request_too_large())
+        }
+        Err(_) => Err(ApiError::invalid_request(
+            "Expected a bounded Messages count_tokens JSON request",
+        )),
+    };
+    let response = result.unwrap_or_else(IntoResponse::into_response);
+    anthropic_error_response(response).await
+}
+
+async fn execute_count_tokens(
+    state: &AppState,
+    headers: &HeaderMap,
+    mut body: Value,
+) -> Result<Response, ApiError> {
+    let _in_flight = state.track_inference();
+    let principal = state
+        .authorize_invocation_headers(headers, "messages")
+        .await?;
+    if headers.get_all("anthropic-version").iter().count() > 1
+        || headers
+            .get("anthropic-version")
+            .is_some_and(|v| v != "2023-06-01")
+    {
+        return Err(ApiError::unsupported_message(
+            "Only Messages version 2023-06-01 is supported",
+        ));
+    }
+    let (forward_betas, _) = parse_anthropic_betas(headers)?;
+    let object = body
+        .as_object()
+        .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
+    let mut public_model = object
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+        .ok_or_else(|| ApiError::invalid_request("A model is required"))?
+        .to_owned();
+    if object
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_none_or(|m| m.is_empty() || m.len() > 8192)
+    {
+        return Err(ApiError::invalid_request(
+            "messages must be a non-empty array",
+        ));
+    }
+    if crate::inference_schema::json_serialized_len_within(&body, MAX_MESSAGES_BODY_BYTES).is_err()
+    {
+        return Err(ApiError::request_too_large());
+    }
+    if !public_model.starts_with("pool/") && !principal.allows_model(&public_model) {
+        return Err(ApiError::not_found());
+    }
+    let requirements = crate::routing_traits::extract(Protocol::Messages, &body)
+        .requirements(Some(principal.scope().project_id), Protocol::Messages);
+    let _selection = crate::web::workspace_pools::select_for_request(
+        state,
+        &principal,
+        &mut public_model,
+        &mut body,
+        Protocol::Messages,
+        &requirements,
+        headers,
+    )
+    .await?;
+    let resolved = crate::vendors::resolve_scoped_model(
+        state,
+        principal.scope().organization_id,
+        &public_model,
+        Protocol::Messages,
+        None,
+    )
+    .await?;
+    let model = &resolved.model;
+    if model.provider == "anthropic"
+        && model.supports_messages
+        && let Some(base) = model.endpoint_base()
+    {
+        let endpoint = format!("{}/messages/count_tokens", base.trim_end_matches('/'));
+        let timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
+        let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, timeout)
+            .await
+            .map_err(ApiError::from_endpoint)?;
+        let mut upstream_body = body.clone();
+        if let Some(obj) = upstream_body.as_object_mut() {
+            obj.insert("model".into(), json!(model.upstream_model));
+            strip_server_control_fields(obj);
+        }
+        let mut req = client
+            .post(endpoint)
+            .timeout(timeout)
+            .header("anthropic-version", "2023-06-01")
+            .header("accept", "application/json")
+            .header("x-api-key", &resolved.api_key);
+        if let Some(betas) = forward_betas.as_deref() {
+            req = req.header("anthropic-beta", betas);
+        }
+        let upstream = req
+            .json(&upstream_body)
+            .send()
+            .await
+            .map_err(|e| ApiError::upstream_transport(&e))?;
+        let status = upstream.status();
+        if status.is_success() {
+            let value = provider_json(upstream)
+                .await
+                .map_err(|_| ApiError::upstream_invalid_response())?;
+            if let Some(input_tokens) = value.get("input_tokens").and_then(Value::as_u64) {
+                return Ok(Json(json!({ "input_tokens": input_tokens })).into_response());
+            }
+        } else if !matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                | reqwest::StatusCode::NOT_IMPLEMENTED
+        ) {
+            return Err(provider_rejection(upstream).await);
+        }
+    }
+    let estimated = estimate_local_input_tokens(&body);
+    Ok(Json(json!({ "input_tokens": estimated })).into_response())
+}
+
+fn estimate_local_input_tokens(body: &Value) -> u64 {
+    const MEDIA_TOKEN_ESTIMATE: u64 = 1024;
+    fn walk(value: &Value, chars: &mut u64, media: &mut u64) {
+        match value {
+            Value::String(text) => {
+                if text.starts_with("data:") && text.contains(";base64,") {
+                    *media = media.saturating_add(1);
+                } else {
+                    *chars = chars.saturating_add(text.chars().count() as u64);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, chars, media);
+                }
+            }
+            Value::Object(map) => {
+                let kind = map.get("type").and_then(Value::as_str);
+                if matches!(kind, Some("image" | "document")) {
+                    if let Some(source) = map.get("source").and_then(Value::as_object)
+                        && source.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(text) = source.get("data").and_then(Value::as_str)
+                    {
+                        *chars = chars.saturating_add(text.chars().count() as u64);
+                    } else {
+                        *media = media.saturating_add(1);
+                    }
+                    return;
+                }
+                for (k, v) in map {
+                    if k == "cache_control" || k == "signature" {
+                        continue;
+                    }
+                    walk(v, chars, media);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut chars = 0u64;
+    let mut media = 0u64;
+    for field in ["system", "messages", "tools", "tool_choice"] {
+        if let Some(value) = body.get(field) {
+            walk(value, &mut chars, &mut media);
+        }
+    }
+    let text_tokens = chars.saturating_add(3) / 4;
+    text_tokens
+        .saturating_add(media.saturating_mul(MEDIA_TOKEN_ESTIMATE))
+        .max(1)
+}
+
 async fn execute(
     state: &AppState,
     headers: &HeaderMap,
@@ -989,7 +1255,7 @@ async fn execute(
     // Native streaming is an independent capability, including on Anthropic
     // routes. Filter pool candidates before applying their priority/weight.
     let requirements = traits.requirements(Some(principal.scope().project_id), Protocol::Messages);
-    let selection = crate::web::workspace_pools::select_for_request(
+    let mut selection = crate::web::workspace_pools::select_for_request(
         state,
         &principal,
         &mut public_model,
@@ -999,7 +1265,11 @@ async fn execute(
         headers,
     )
     .await?;
-    let result = super::retry::execute_with_extra(
+    let fallbacks = selection
+        .as_ref()
+        .map(|sel| sel.fallback_candidates.clone())
+        .unwrap_or_default();
+    let (selected_final, result) = super::retry::execute_with_extra_and_fallbacks(
         state.clone(),
         principal,
         headers.clone(),
@@ -1013,9 +1283,11 @@ async fn execute(
             messages_interleaved_thinking: interleaved_thinking,
             ..Default::default()
         },
+        fallbacks,
     )
     .await;
-    if let Some(selection) = selection {
+    if let Some(mut selection) = selection.take() {
+        selection.selected_model = selected_final;
         crate::web::workspace_pools::finish_selection(state, selection, result).await
     } else {
         result
@@ -1099,19 +1371,13 @@ pub(super) async fn execute_messages_attempt(
         validated = validate(&body, interleaved_thinking)?;
     }
     let bound = validated.bound;
-    if let Some(price) = &model.pricing {
-        if validated.has_media {
-            return Err(ApiError::invalid_request(
-                "Image and document inputs are not supported on priced Messages routes; choose an unpriced route or send text only",
-            ));
-        }
-        if bound > price.max_output_tokens
-            || validated.serialized_len > price.max_input_tokens as usize
-        {
-            return Err(ApiError::invalid_request(
-                "Messages request exceeds the priced route's conservative input or output bound",
-            ));
-        }
+    if let Some(price) = &model.pricing
+        && (bound > price.max_output_tokens
+            || validated.estimated_input_bound > price.max_input_tokens as usize)
+    {
+        return Err(ApiError::invalid_request(
+            "Messages request exceeds the priced route's conservative input or output bound",
+        ));
     }
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
     let endpoint = format!(
@@ -1121,9 +1387,12 @@ pub(super) async fn execute_messages_attempt(
             .ok_or_else(ApiError::unavailable)?
             .trim_end_matches('/')
     );
-    let client = crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout)
-        .await
-        .map_err(ApiError::from_endpoint)?;
+    let client = if streaming {
+        crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint).await
+    } else {
+        crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout).await
+    }
+    .map_err(ApiError::from_endpoint)?;
     let task_id = request_task_id(headers)?;
     let dispatch = begin_retry_attempt(
         state,
@@ -1147,10 +1416,12 @@ pub(super) async fn execute_messages_attempt(
     let timeout = deadline
         .saturating_duration_since(std::time::Instant::now())
         .min(timeout);
-    body["model"] = json!(model.upstream_model);
-    let request = client
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("model".into(), json!(model.upstream_model));
+        strip_server_control_fields(obj);
+    }
+    let mut request = client
         .post(endpoint)
-        .timeout(timeout)
         .header("anthropic-version", "2023-06-01")
         .header(
             "accept",
@@ -1160,6 +1431,9 @@ pub(super) async fn execute_messages_attempt(
                 "application/json"
             },
         );
+    if !streaming {
+        request = request.timeout(timeout);
+    }
     let request = if let Some(betas) = forward_betas {
         request.header("anthropic-beta", betas)
     } else {
@@ -1170,7 +1444,6 @@ pub(super) async fn execute_messages_attempt(
     } else {
         request.bearer_auth(&resolved.api_key)
     };
-    let tool_definitions = validated.tool_definitions;
     let usage_attempt = state.usage.begin();
     let result = async {
         let response = request
@@ -1213,10 +1486,7 @@ pub(super) async fn execute_messages_attempt(
                     failures: state.failures.clone(),
                 },
                 public_model.to_owned(),
-                crate::native_messages_tools::StreamTools::from_definitions(
-                    tool_definitions,
-                    &body,
-                ),
+                dispatch.buffered_stream_output.clone(),
             ));
             response.headers_mut().insert(
                 "content-type",
@@ -1237,7 +1507,7 @@ pub(super) async fn execute_messages_attempt(
         let value = provider_json(response)
             .await
             .map_err(|_| ApiError::upstream_invalid_response())?;
-        let response = normalize(value, public_model, &body, tool_definitions.as_deref())?;
+        let response = normalize(value, public_model)?;
         if let Some((prompt, completion)) = response.usage {
             usage_attempt.report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));
         }
@@ -1250,26 +1520,20 @@ pub(super) async fn execute_messages_attempt(
     Ok((dispatch, result))
 }
 
+const MAX_MESSAGES_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MESSAGES_PARTS: usize = 2048;
+const MAX_MESSAGES_STOP_SEQUENCES: usize = 64;
+const BOUNDED_MEDIA_TOKEN_ESTIMATE: usize = 1024;
+
 struct ValidatedMessagesRequest {
     bound: i64,
-    serialized_len: usize,
+    estimated_input_bound: usize,
     tools_requested: bool,
-    tool_definitions: Option<std::sync::Arc<crate::native_messages_tools::ToolDefinitions>>,
-    has_media: bool,
     has_image: bool,
     has_reasoning: bool,
 }
 
 fn parse_anthropic_betas(headers: &HeaderMap) -> Result<(Option<String>, bool), ApiError> {
-    const ALLOWED_BETAS: &[&str] = &[
-        "prompt-caching-2024-07-31",
-        "token-efficient-tools-2025-02-19",
-        "interleaved-thinking-2025-05-14",
-        "fine-grained-tool-streaming-2025-05-14",
-        "output-128k-2025-02-19",
-        "pdfs-2024-09-25",
-        "extended-cache-ttl-2025-04-11",
-    ];
     let mut forwarded = Vec::new();
     let mut interleaved_thinking = false;
     for header in headers.get_all("anthropic-beta") {
@@ -1283,15 +1547,24 @@ fn parse_anthropic_betas(headers: &HeaderMap) -> Result<(Option<String>, bool), 
             .map(str::trim)
             .filter(|token| !token.is_empty())
         {
+            if token.len() > 128
+                || !token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err(ApiError::invalid_request(
+                    "Invalid anthropic-beta feature token",
+                ));
+            }
             if token == "claude-code-20250219" {
                 continue;
             }
-            if !ALLOWED_BETAS.contains(&token) {
+            if token.starts_with("computer-use-") {
                 return Err(ApiError::unsupported_message(
-                    "Unsupported anthropic-beta feature requested",
+                    "Unsupported hosted computer-use anthropic-beta feature requested",
                 ));
             }
-            if token == "interleaved-thinking-2025-05-14" {
+            if token.starts_with("interleaved-thinking-") {
                 interleaved_thinking = true;
             }
             if !forwarded.iter().any(|existing| existing == token) {
@@ -1304,34 +1577,7 @@ fn parse_anthropic_betas(headers: &HeaderMap) -> Result<(Option<String>, bool), 
 }
 
 fn valid_document_block(part: &Value) -> bool {
-    let Some(object) = part.as_object() else {
-        return false;
-    };
-    if !object.keys().all(|key| {
-        [
-            "type",
-            "source",
-            "title",
-            "context",
-            "citations",
-            "cache_control",
-        ]
-        .contains(&key.as_str())
-    }) || part.get("type").and_then(Value::as_str) != Some("document")
-        || part
-            .get("cache_control")
-            .is_some_and(|v| !crate::guardrails::input::valid_message_cache_control(v))
-        || part
-            .get("title")
-            .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 512))
-        || part
-            .get("context")
-            .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 8192))
-        || part.get("citations").is_some_and(|c| {
-            !c.as_object()
-                .is_some_and(|o| o.len() == 1 && o.get("enabled").is_some_and(Value::is_boolean))
-        })
-    {
+    if part.get("type").and_then(Value::as_str) != Some("document") {
         return false;
     }
     let Some(source) = part.get("source").and_then(Value::as_object) else {
@@ -1340,37 +1586,69 @@ fn valid_document_block(part: &Value) -> bool {
     match source.get("type").and_then(Value::as_str) {
         Some("base64") => {
             source
-                .keys()
-                .all(|key| ["type", "media_type", "data"].contains(&key.as_str()))
-                && source.get("media_type").and_then(Value::as_str) == Some("application/pdf")
+                .get("media_type")
+                .and_then(Value::as_str)
+                .is_some_and(|mime| !mime.is_empty())
                 && source
                     .get("data")
                     .and_then(Value::as_str)
                     .is_some_and(|data| {
-                        crate::native_messages_tools::valid_base64_payload(data, 8 * 1024 * 1024)
+                        crate::native_messages_tools::valid_base64_payload(
+                            data,
+                            MAX_MESSAGES_BODY_BYTES,
+                        )
                     })
         }
-        Some("text") => {
-            source
-                .keys()
-                .all(|key| ["type", "media_type", "data"].contains(&key.as_str()))
-                && source.get("media_type").and_then(Value::as_str) == Some("text/plain")
-                && source
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .is_some_and(|data| !data.is_empty() && data.len() <= 1_048_576)
-        }
-        Some("url") => {
-            source
-                .keys()
-                .all(|key| ["type", "url"].contains(&key.as_str()))
-                && source
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .is_some_and(crate::native_messages_tools::valid_https_url)
-        }
+        Some("text") => source
+            .get("data")
+            .and_then(Value::as_str)
+            .is_some_and(|data| !data.is_empty() && data.len() <= MAX_MESSAGES_BODY_BYTES),
+        Some("url") => source
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(crate::native_messages_tools::valid_https_url),
+        Some("content" | "file") => true,
         _ => false,
     }
+}
+
+fn estimate_messages_input_bound(body: &Value) -> usize {
+    fn walk(value: &Value) -> usize {
+        match value {
+            Value::String(s) => {
+                if s.starts_with("data:") && s.contains(";base64,") {
+                    BOUNDED_MEDIA_TOKEN_ESTIMATE
+                } else {
+                    s.len()
+                }
+            }
+            Value::Array(items) => items
+                .iter()
+                .fold(0usize, |acc, item| acc.saturating_add(walk(item))),
+            Value::Object(map) => {
+                let kind = map.get("type").and_then(Value::as_str);
+                if matches!(kind, Some("image" | "document")) {
+                    if let Some(source) = map.get("source").and_then(Value::as_object)
+                        && source.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(data) = source.get("data").and_then(Value::as_str)
+                    {
+                        return data.len();
+                    }
+                    return BOUNDED_MEDIA_TOKEN_ESTIMATE;
+                }
+                map.values()
+                    .fold(0usize, |acc, v| acc.saturating_add(walk(v)))
+            }
+            _ => 0,
+        }
+    }
+    let mut total = 0usize;
+    for key in ["system", "messages", "tools", "tool_choice"] {
+        if let Some(v) = body.get(key) {
+            total = total.saturating_add(walk(v));
+        }
+    }
+    total
 }
 
 fn validate(
@@ -1378,29 +1656,11 @@ fn validate(
     interleaved_thinking: bool,
 ) -> Result<ValidatedMessagesRequest, ApiError> {
     let invalid = || ApiError::invalid_request("Unsupported or invalid Messages request");
-    let object = body.as_object().ok_or_else(invalid)?;
-    if object.keys().any(|key| {
-        ![
-            "model",
-            "max_tokens",
-            "messages",
-            "system",
-            "stream",
-            "temperature",
-            "top_p",
-            "top_k",
-            "stop_sequences",
-            "tools",
-            "tool_choice",
-            "thinking",
-            "output_config",
-            "metadata",
-        ]
-        .contains(&key.as_str())
-    }) {
-        return Err(invalid());
-    }
-    if body.get("stream").is_some_and(|v| !v.is_boolean()) {
+    let _object = body.as_object().ok_or_else(invalid)?;
+    if body
+        .get("stream")
+        .is_some_and(|v| !v.is_null() && !v.is_boolean())
+    {
         return Err(invalid());
     }
     let model = body
@@ -1417,27 +1677,14 @@ fn validate(
         .filter(|v| (1..=1_000_000).contains(v))
         .ok_or_else(invalid)?;
     let mut has_reasoning = false;
-    if let Some(thinking) = body.get("thinking") {
+    if let Some(thinking) = body.get("thinking").filter(|v| !v.is_null()) {
         let thinking_obj = thinking.as_object().ok_or_else(invalid)?;
         match thinking_obj.get("type").and_then(Value::as_str) {
-            Some("disabled") => {
-                if thinking_obj.len() != 1 {
-                    return Err(invalid());
-                }
-            }
+            Some("disabled") => {}
             Some("adaptive") => {
-                if thinking_obj.len() != 1 {
-                    return Err(invalid());
-                }
                 has_reasoning = true;
             }
             Some("enabled") => {
-                if thinking_obj
-                    .keys()
-                    .any(|key| !["type", "budget_tokens"].contains(&key.as_str()))
-                {
-                    return Err(invalid());
-                }
                 let budget = thinking_obj
                     .get("budget_tokens")
                     .and_then(Value::as_i64)
@@ -1450,16 +1697,16 @@ fn validate(
                 }
                 has_reasoning = true;
             }
+            Some(other) if !other.is_empty() => {
+                has_reasoning = true;
+            }
             _ => return Err(invalid()),
         }
     }
-    if let Some(output_config) = body.get("output_config") {
+    if let Some(output_config) = body.get("output_config").filter(|v| !v.is_null()) {
         let config_obj = output_config.as_object().ok_or_else(invalid)?;
-        if config_obj.keys().any(|key| key != "effort") {
-            return Err(invalid());
-        }
-        if let Some(effort) = config_obj.get("effort") {
-            if !matches!(effort.as_str(), Some("low" | "medium" | "high" | "max")) {
+        if let Some(effort) = config_obj.get("effort").filter(|v| !v.is_null()) {
+            if effort.as_str().is_none_or(|s| s.trim().is_empty()) {
                 return Err(invalid());
             }
             has_reasoning = true;
@@ -1467,63 +1714,38 @@ fn validate(
     }
     if body
         .get("top_k")
+        .filter(|v| !v.is_null())
         .is_some_and(|v| v.as_i64().is_none_or(|k| !(0..=10_000).contains(&k)))
     {
         return Err(invalid());
     }
-    if body.get("metadata").is_some_and(|metadata| {
-        metadata.as_object().is_none_or(|meta| {
-            meta.keys().any(|k| k != "user_id")
-                || meta
-                    .get("user_id")
-                    .is_some_and(|u| u.as_str().is_none_or(|s| s.len() > 512))
-        })
-    }) {
+    if body
+        .get("metadata")
+        .filter(|v| !v.is_null())
+        .is_some_and(|metadata| !metadata.is_object())
+    {
         return Err(invalid());
     }
     fn text_part(p: &Value) -> bool {
-        p.as_object().is_some_and(|p| {
-            p.keys()
-                .all(|key| ["type", "text", "cache_control"].contains(&key.as_str()))
-        }) && p
-            .get("cache_control")
-            .is_none_or(crate::guardrails::input::valid_message_cache_control)
-            && p["type"] == "text"
-            && p["text"].is_string()
+        p.as_object().is_some() && p["type"] == "text" && p["text"].is_string()
     }
-    fn thinking_history_part(p: &Value) -> bool {
-        p.as_object().is_some_and(|obj| match p["type"].as_str() {
-            Some("thinking") => {
-                obj.keys()
-                    .all(|key| ["type", "thinking", "signature"].contains(&key.as_str()))
-                    && obj.get("thinking").is_some_and(Value::is_string)
-                    && obj.get("signature").is_some_and(Value::is_string)
-            }
-            Some("redacted_thinking") => {
-                obj.keys()
-                    .all(|key| ["type", "data"].contains(&key.as_str()))
-                    && obj.get("data").is_some_and(Value::is_string)
-            }
-            _ => false,
-        })
-    }
-    fn text(value: &Value) -> bool {
+    fn system_valid(value: &Value) -> bool {
         value.is_string()
             || value.as_array().is_some_and(|parts| {
-                !parts.is_empty() && parts.len() <= 128 && parts.iter().all(text_part)
+                !parts.is_empty()
+                    && parts.len() <= MAX_MESSAGES_PARTS
+                    && parts.iter().all(|part| part.is_object())
             })
     }
     let messages = body
         .get("messages")
         .and_then(Value::as_array)
-        .filter(|m| !m.is_empty() && m.len() <= 1024)
+        .filter(|m| !m.is_empty() && m.len() <= 8192)
         .ok_or_else(invalid)?;
     let mut has_media = false;
     let mut has_image = false;
     for m in messages {
-        if !m.as_object().is_some_and(|obj| obj.len() == 2)
-            || !matches!(m["role"].as_str(), Some("user" | "assistant"))
-        {
+        if !m.is_object() || !matches!(m["role"].as_str(), Some("user" | "assistant")) {
             return Err(invalid());
         }
         let role = m["role"].as_str().unwrap_or_default();
@@ -1532,95 +1754,121 @@ fn validate(
         }
         let Some(parts) = m["content"]
             .as_array()
-            .filter(|p| !p.is_empty() && p.len() <= 128)
+            .filter(|p| !p.is_empty() && p.len() <= MAX_MESSAGES_PARTS)
         else {
             return Err(invalid());
         };
         for part in parts {
+            let Some(part_obj) = part.as_object() else {
+                return Err(invalid());
+            };
             if text_part(part) {
                 continue;
             }
-            match part["type"].as_str() {
-                Some("image")
-                    if role == "user" && crate::native_messages_tools::valid_image_block(part) =>
-                {
+            match part_obj.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    if !crate::native_messages_tools::valid_image_block(part) {
+                        return Err(invalid());
+                    }
                     has_media = true;
                     has_image = true;
                 }
-                Some("document") if role == "user" && valid_document_block(part) => {
+                Some("document") => {
+                    if !valid_document_block(part) {
+                        return Err(invalid());
+                    }
                     has_media = true;
                 }
-                Some("thinking" | "redacted_thinking")
-                    if role == "assistant" && thinking_history_part(part) => {}
+                Some("thinking") => {
+                    if !part_obj.get("thinking").is_some_and(Value::is_string) {
+                        return Err(invalid());
+                    }
+                }
+                Some("redacted_thinking") => {
+                    if !part_obj.get("data").is_some_and(Value::is_string) {
+                        return Err(invalid());
+                    }
+                }
                 Some("tool_use") if role == "assistant" => {}
                 Some("tool_result") if role == "user" => {
                     if let Some(nested) = part.get("content").and_then(Value::as_array) {
                         for item in nested {
-                            if item.get("type").and_then(Value::as_str) == Some("image") {
-                                if !crate::native_messages_tools::valid_image_block(item) {
-                                    return Err(invalid());
+                            match item.get("type").and_then(Value::as_str) {
+                                Some("image") => {
+                                    if !crate::native_messages_tools::valid_image_block(item) {
+                                        return Err(invalid());
+                                    }
+                                    has_media = true;
+                                    has_image = true;
                                 }
-                                has_media = true;
-                                has_image = true;
+                                Some("document") => {
+                                    if !valid_document_block(item) {
+                                        return Err(invalid());
+                                    }
+                                    has_media = true;
+                                }
+                                _ => {}
                             }
                         }
                     }
                 }
+                // Pass through echoed/newer block types (e.g., compaction, server_tool_use).
+                Some(other) if !other.is_empty() => {}
                 _ => return Err(invalid()),
             }
         }
     }
-    if body.get("system").is_some_and(|v| !text(v)) {
+    if body
+        .get("system")
+        .filter(|v| !v.is_null())
+        .is_some_and(|v| !system_valid(v))
+    {
         return Err(invalid());
     }
     for key in ["temperature", "top_p"] {
-        if body
-            .get(key)
-            .is_some_and(|v| v.as_f64().is_none_or(|v| !(0.0..=1.0).contains(&v)))
-        {
+        if body.get(key).filter(|v| !v.is_null()).is_some_and(|v| {
+            v.as_f64()
+                .is_none_or(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+        }) {
             return Err(invalid());
         }
     }
-    if body.get("stop_sequences").is_some_and(|v| {
-        v.as_array().is_none_or(|v| {
-            v.len() > 4
-                || v.iter()
-                    .any(|v| v.as_str().is_none_or(|v| v.is_empty() || v.len() > 512))
+    if body
+        .get("stop_sequences")
+        .filter(|v| !v.is_null())
+        .is_some_and(|v| {
+            v.as_array().is_none_or(|v| {
+                v.len() > MAX_MESSAGES_STOP_SEQUENCES
+                    || v.iter()
+                        .any(|v| v.as_str().is_none_or(|v| v.is_empty() || v.len() > 4096))
+            })
         })
-    }) {
+    {
         return Err(invalid());
     }
-    let max_bytes = if has_media {
-        8 * 1024 * 1024
+    let Ok(serialized_len) =
+        crate::inference_schema::json_serialized_len_within(body, MAX_MESSAGES_BODY_BYTES)
+    else {
+        return Err(ApiError::request_too_large());
+    };
+    let Ok(tools_requested) = crate::native_messages_tools::validate_tools(body) else {
+        return Err(invalid());
+    };
+    let estimated_input_bound = if has_media {
+        estimate_messages_input_bound(body)
     } else {
-        1_048_576
-    };
-    let Ok(serialized_len) = crate::inference_schema::json_serialized_len_within(body, max_bytes)
-    else {
-        return Err(invalid());
-    };
-    let Ok((tools_requested, tool_definitions)) =
-        crate::native_messages_tools::validate_and_compile(body)
-    else {
-        return Err(invalid());
+        serialized_len
     };
     Ok(ValidatedMessagesRequest {
         bound,
-        serialized_len,
+        estimated_input_bound,
         tools_requested,
-        tool_definitions,
-        has_media,
         has_image,
         has_reasoning,
     })
 }
 
-fn normalize(
-    value: Value,
-    public_model: &str,
-    request: &Value,
-    tool_definitions: Option<&crate::native_messages_tools::ToolDefinitions>,
-) -> Result<ProviderResponse, ApiError> {
+fn normalize(mut value: Value, public_model: &str) -> Result<ProviderResponse, ApiError> {
     let invalid = ApiError::upstream_invalid_response;
     if value["type"] != "message"
         || value["role"] != "assistant"
@@ -1628,91 +1876,19 @@ fn normalize(
     {
         return Err(invalid());
     }
-    let id = value["id"]
+    let _id = value["id"]
         .as_str()
         .filter(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
         .ok_or_else(invalid)?;
-    let stop = value["stop_reason"]
-        .as_str()
-        .filter(|v| ["end_turn", "max_tokens", "stop_sequence", "tool_use"].contains(v))
-        .ok_or_else(invalid)?;
-    // OpenRouter emits citations: null on ordinary native text blocks. Accept
-    // only absent/empty citations; project text explicitly so no nested metadata
-    // can cross the customer boundary or bypass output inspection.
-    let content = value["content"].as_array().and_then(|parts| {
-        if parts.is_empty() || parts.len() > 128 {
-            return None;
-        }
-        parts
-            .iter()
-            .map(|part| {
-                if part["type"] == "tool_use" {
-                    return crate::native_messages_tools::project(part, tool_definitions?);
-                }
-                let object = part.as_object()?;
-                match part["type"].as_str()? {
-                    "text" => {
-                        if object
-                            .keys()
-                            .any(|key| !["type", "text", "citations"].contains(&key.as_str()))
-                        {
-                            return None;
-                        }
-                        let citations = match part.get("citations") {
-                            None => Vec::new(),
-                            Some(raw) => crate::streaming::messages::sanitize_citations(raw)?,
-                        };
-                        let mut out = json!({"type":"text", "text":part["text"].as_str()?});
-                        if !citations.is_empty() {
-                            out["citations"] = Value::Array(citations);
-                        }
-                        Some(out)
-                    }
-                    "thinking" => {
-                        if object
-                            .keys()
-                            .any(|key| !["type", "thinking", "signature"].contains(&key.as_str()))
-                        {
-                            return None;
-                        }
-                        let thinking = part["thinking"].as_str()?;
-                        let mut out = json!({"type":"thinking", "thinking":thinking});
-                        match part.get("signature") {
-                            None | Some(Value::Null) => {}
-                            Some(Value::String(sig)) => {
-                                out["signature"] = json!(sig);
-                            }
-                            Some(_) => return None,
-                        }
-                        Some(out)
-                    }
-                    "redacted_thinking" => {
-                        if object
-                            .keys()
-                            .any(|key| !["type", "data"].contains(&key.as_str()))
-                        {
-                            return None;
-                        }
-                        Some(json!({"type":"redacted_thinking", "data":part["data"].as_str()?}))
-                    }
-                    _ => None,
-                }
-            })
-            .collect::<Option<Vec<_>>>()
-    });
-    let valid = content.as_ref().is_some_and(|parts| {
-        let mut ids = std::collections::BTreeSet::new();
-        let calls: Vec<_> = parts.iter().filter(|p| p["type"] == "tool_use").collect();
-        let unique = calls
-            .iter()
-            .all(|p| ids.insert(p["id"].as_str().unwrap_or_default()));
-        let names = calls
-            .iter()
-            .filter_map(|p| p["name"].as_str())
-            .collect::<Vec<_>>();
-        unique
-            && crate::native_messages_tools::valid_selection(&request["tool_choice"], stop, &names)
-    });
+    let stop = value
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
+        .unwrap_or("end_turn")
+        .to_owned();
+    if !value.get("content").is_some_and(Value::is_array) {
+        return Err(invalid());
+    }
     let token = |key: &str| {
         value["usage"][key]
             .as_u64()
@@ -1722,9 +1898,6 @@ fn normalize(
         None | Some(Value::Null) => Some(0),
         Some(v) => v.as_u64().filter(|n| *n <= 9_007_199_254_740_991),
     };
-    // Native input_tokens excludes cache reads and writes. When Anthropic omits
-    // cache_creation_input_tokens or cache_read_input_tokens on non-cached responses,
-    // treat omitted/null cache fields as 0 while rejecting malformed values.
     let usage = (|| {
         Some((
             token("input_tokens")?
@@ -1733,9 +1906,6 @@ fn normalize(
             token("output_tokens")?,
         ))
     })();
-    if !valid && usage.is_none() {
-        return Err(invalid());
-    }
     let token_categories = usage.and_then(|_| {
         let cache_write = token("cache_creation_input_tokens").and_then(|v| i64::try_from(v).ok());
         let cache_read = token("cache_read_input_tokens").and_then(|v| i64::try_from(v).ok());
@@ -1749,41 +1919,20 @@ fn normalize(
             })
         }
     });
+    let provider_model = provider_reported_model(&value);
     let finish = niu_storage::RequestChoiceFinish {
         index: 0,
-        reason: if stop == "tool_use" {
-            niu_storage::RequestFinishReason::ToolCalls
-        } else if stop == "max_tokens" {
-            niu_storage::RequestFinishReason::Length
-        } else {
-            niu_storage::RequestFinishReason::Stop
-        },
+        reason: crate::streaming::messages::map_messages_finish_reason(&stop),
     };
-    let mut sanitized_usage = serde_json::Map::new();
-    for key in [
-        "input_tokens",
-        "output_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-    ] {
-        sanitized_usage.insert(key.into(), json!(token(key)));
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("model".into(), json!(public_model));
     }
-    let stop_sequence = value
-        .get("stop_sequence")
-        .and_then(Value::as_str)
-        .filter(|s| s.len() <= 512);
-    let response = if valid {
-        buffered_json_response(
-            json!({"id":id,"type":"message","role":"assistant","model":public_model,"content":content,"stop_reason":stop,"stop_sequence":stop_sequence,"usage":sanitized_usage}),
-        )
-    } else {
-        invalid().into_response()
-    };
+    crate::customer_response::sanitize(&mut value);
     Ok(ProviderResponse {
         finish_reasons: Some(vec![finish]),
         token_categories,
-        provider_model: provider_reported_model(&value),
-        response,
+        provider_model,
+        response: buffered_json_response(value),
         completed: true,
         usage,
     })

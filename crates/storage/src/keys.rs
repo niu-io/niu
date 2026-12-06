@@ -703,6 +703,131 @@ impl Store {
             "allowed_cidrs": allowed_cidrs,
         }))
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyRateLimitSnapshot {
+    pub requests_per_minute: Option<i64>,
+    pub remaining_requests: Option<i64>,
+    pub reset_requests_seconds: Option<i64>,
+    pub tokens_per_minute: Option<i64>,
+    pub remaining_tokens: Option<i64>,
+    pub reset_tokens_seconds: Option<i64>,
+    pub max_concurrent_requests: Option<i64>,
+    pub remaining_concurrency: Option<i64>,
+}
+
+impl Store {
+    /// Lightweight snapshot of configured RPM/TPM/concurrency limits and
+    /// remaining headroom for HTTP `x-ratelimit-*` headers. Returns `Ok(None)`
+    /// immediately when the key has no configured rate or concurrency limits.
+    pub async fn key_rate_limit_snapshot(
+        &self,
+        scope: TenantScope,
+        key_id: Uuid,
+    ) -> Result<Option<KeyRateLimitSnapshot>, StoreError> {
+        type KeyRateLimitPolicyRow = (Uuid, Option<i64>, Option<i64>, Option<i64>);
+        let policy: Option<KeyRateLimitPolicyRow> = sqlx::query_as(
+            "SELECT k.spending_root_id, rpm.requests_per_minute, tpm.tokens_per_minute, conc.max_concurrent_requests \
+             FROM api_keys k \
+             LEFT JOIN key_request_rate_limits rpm ON rpm.spending_root_id=k.spending_root_id \
+             LEFT JOIN key_token_rate_limits tpm ON tpm.spending_root_id=k.spending_root_id \
+             LEFT JOIN key_concurrency_limits conc ON conc.spending_root_id=k.spending_root_id \
+             WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(key_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((root_id, rpm, tpm, max_conc)) = policy else {
+            return Ok(None);
+        };
+        if rpm.is_none() && tpm.is_none() && max_conc.is_none() {
+            return Ok(None);
+        }
+        let mut snapshot = KeyRateLimitSnapshot {
+            requests_per_minute: rpm,
+            tokens_per_minute: tpm,
+            max_concurrent_requests: max_conc,
+            ..KeyRateLimitSnapshot::default()
+        };
+        if let Some(limit) = rpm {
+            let (used, reset_secs): (i64, Option<i64>) = sqlx::query_as(
+                "WITH as_of AS (SELECT statement_timestamp() AS ts) \
+                 SELECT count(a.id)::bigint, \
+                        CEIL(EXTRACT(EPOCH FROM (MIN(a.dispatched_at) + interval '60 seconds' - as_of.ts)))::bigint \
+                 FROM api_keys k \
+                 CROSS JOIN as_of \
+                 JOIN attempts a ON a.api_key_id=k.id \
+                 WHERE k.spending_root_id=$1 \
+                   AND a.dispatched_at > as_of.ts - interval '60 seconds' \
+                   AND a.dispatched_at <= as_of.ts \
+                 GROUP BY as_of.ts",
+            )
+            .bind(root_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or((0, None));
+            snapshot.remaining_requests = Some((limit - used).max(0));
+            snapshot.reset_requests_seconds = Some(reset_secs.unwrap_or(60).clamp(1, 60));
+        }
+        if let Some(limit) = tpm {
+            let row: (Option<i64>, i64) = sqlx::query_as(
+                "WITH as_of AS (SELECT statement_timestamp() AS ts), \
+                 root_keys AS MATERIALIZED (SELECT id FROM api_keys WHERE spending_root_id=$1), \
+                 known AS ( \
+                     SELECT COALESCE(sum(a.prompt_tokens::bigint + a.completion_tokens::bigint), 0)::bigint AS tokens \
+                     FROM root_keys k CROSS JOIN as_of JOIN attempts a ON a.api_key_id=k.id \
+                     WHERE a.dispatched_at IS NOT NULL \
+                       AND a.execution='confirmed_completed' \
+                       AND a.usage_confidence='provider_reported' \
+                       AND a.prompt_tokens IS NOT NULL AND a.completion_tokens IS NOT NULL \
+                       AND a.completed_at > as_of.ts - interval '60 seconds' \
+                 ), \
+                 pending AS ( \
+                     SELECT COALESCE(sum(b.token_bound::bigint), 0)::bigint AS tokens, \
+                            count(*) FILTER (WHERE b.token_bound IS NULL)::bigint AS unbounded \
+                     FROM root_keys k CROSS JOIN as_of JOIN attempts a ON a.api_key_id=k.id \
+                     LEFT JOIN key_attempt_token_bounds b ON b.attempt_id=a.id \
+                     LEFT JOIN request_failures rf ON rf.attempt_id=a.id \
+                     LEFT JOIN request_timings rt ON rt.attempt_id=a.id \
+                     WHERE a.dispatched_at IS NOT NULL \
+                       AND a.execution<>'confirmed_not_executed' \
+                       AND NOT (a.execution='confirmed_completed' AND a.usage_confidence='provider_reported' AND a.prompt_tokens IS NOT NULL AND a.completion_tokens IS NOT NULL) \
+                       AND NOT (rf.attempt_id IS NOT NULL AND niu_request_failure_releases_tpm_immediately(rf.kind, rf.upstream_http_status, rf.transport_phase)) \
+                       AND (COALESCE(a.completed_at, rf.recorded_at, CASE WHEN rf.attempt_id IS NOT NULL THEN a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond') END) IS NULL \
+                            OR COALESCE(a.completed_at, rf.recorded_at, CASE WHEN rf.attempt_id IS NOT NULL THEN a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond') END) > as_of.ts - interval '60 seconds') \
+                 ) \
+                 SELECT CASE WHEN pending.unbounded = 0 THEN known.tokens + pending.tokens ELSE NULL END, pending.unbounded \
+                 FROM known, pending",
+            )
+            .bind(root_id)
+            .fetch_one(&self.pool)
+            .await?;
+            if let Some(committed) = row.0 {
+                snapshot.remaining_tokens = Some((limit - committed).max(0));
+            }
+            snapshot.reset_tokens_seconds = Some(60);
+        }
+        if let Some(limit) = max_conc {
+            let active: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint \
+                 FROM api_keys k \
+                 JOIN attempts a ON a.api_key_id=k.id \
+                 WHERE k.spending_root_id=$1 \
+                   AND a.dispatched_at IS NOT NULL \
+                   AND a.execution='may_have_executed' \
+                   AND a.completed_at IS NULL \
+                   AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id AND rf.kind<>'response_stream_cancelled')",
+            )
+            .bind(root_id)
+            .fetch_one(&self.pool)
+            .await?;
+            snapshot.remaining_concurrency = Some((limit - active).max(0));
+        }
+        Ok(Some(snapshot))
+    }
 
     pub async fn key_invocation_allowed(&self, principal: &Principal) -> Result<bool, StoreError> {
         sqlx::query_scalar("SELECT invocation_allowed FROM api_keys WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND revoked_at IS NULL AND expires_at>clock_timestamp()")
@@ -825,11 +950,13 @@ impl Store {
                        r.account_id,
                        SUM(GREATEST(r.amount_nanos, COALESCE(m.amount_nanos, 0)))::numeric AS amount
                 FROM root_attempts ra
+                CROSS JOIN as_of
                 JOIN customer_balance_reservations r ON r.attempt_id=ra.attempt_id
                 JOIN org_accounts oa ON oa.id=r.account_id
                 LEFT JOIN customer_media_charges m ON m.attempt_id=r.attempt_id
                 WHERE r.released_at IS NULL
                   AND NOT EXISTS(SELECT 1 FROM customer_balance_entries e WHERE e.attempt_id=r.attempt_id AND e.kind='charge')
+                  AND NOT niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, as_of.ts)
                 GROUP BY ra.spending_root_id, r.account_id
             ),
             root_spending_limits AS MATERIALIZED (
@@ -909,6 +1036,7 @@ impl Store {
                            COALESCE(c.charged_atoms, mc.charged_atoms, 0)::numeric
                        )) AS amount
                 FROM root_attempts ra
+                CROSS JOIN as_of
                 JOIN customer_unit_reservations r ON r.attempt_id=ra.attempt_id
                 LEFT JOIN customer_unit_reservation_extensions e ON e.attempt_id=r.attempt_id
                 LEFT JOIN customer_unit_text_charges c ON c.attempt_id=r.attempt_id
@@ -918,16 +1046,19 @@ impl Store {
                   AND r.organization_id=$1
                   AND r.project_id=$2
                   AND NOT EXISTS(SELECT 1 FROM customer_unit_resolutions s WHERE s.attempt_id=r.attempt_id)
+                  AND NOT niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, as_of.ts)
                 GROUP BY ra.spending_root_id
             ),
             active_requests_by_root AS MATERIALIZED (
                 SELECT k.spending_root_id, count(*)::bigint AS active_requests
                 FROM root_keys k
+                CROSS JOIN as_of
                 JOIN attempts a ON a.api_key_id=k.id
                 WHERE a.dispatched_at IS NOT NULL
                   AND a.execution='may_have_executed'
                   AND a.completed_at IS NULL
-                  AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id AND rf.kind<>'response_stream_cancelled')
+                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                  AND NOT EXISTS(SELECT 1 FROM request_failures rf WHERE rf.attempt_id=a.id)
                 GROUP BY k.spending_root_id
             ),
             token_known AS MATERIALIZED (
@@ -947,7 +1078,11 @@ impl Store {
             token_pending AS MATERIALIZED (
                 SELECT k.spending_root_id,
                        COALESCE(sum(b.token_bound::numeric), 0) AS reserved_tokens,
-                       count(*) FILTER (WHERE b.token_bound IS NULL)::bigint AS unbounded_requests
+                       count(*) FILTER (
+                           WHERE b.token_bound IS NULL
+                             AND rf.attempt_id IS NULL
+                             AND COALESCE(a.completed_at, a.dispatched_at) > as_of.ts - interval '60 seconds'
+                       )::bigint AS unbounded_requests
                 FROM root_keys k
                 CROSS JOIN as_of
                 JOIN attempts a ON a.api_key_id=k.id
@@ -967,22 +1102,35 @@ impl Store {
                       AND niu_request_failure_releases_tpm_immediately(rf.kind, rf.upstream_http_status, rf.transport_phase)
                   )
                   AND (
-                      COALESCE(
-                          a.completed_at,
-                          rf.recorded_at,
-                          CASE
-                              WHEN rf.attempt_id IS NOT NULL THEN
-                                  a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
-                          END
-                      ) IS NULL
-                      OR COALESCE(
-                          a.completed_at,
-                          rf.recorded_at,
-                          CASE
-                              WHEN rf.attempt_id IS NOT NULL THEN
-                                  a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
-                          END
-                      ) > as_of.ts - interval '60 seconds'
+                      (
+                          b.token_bound IS NOT NULL
+                          AND (
+                              (
+                                  COALESCE(
+                                      a.completed_at,
+                                      rf.recorded_at,
+                                      CASE
+                                          WHEN rf.attempt_id IS NOT NULL THEN
+                                              a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
+                                      END
+                                  ) IS NULL
+                                  AND a.dispatched_at > as_of.ts - interval '10 minutes'
+                              )
+                              OR COALESCE(
+                                  a.completed_at,
+                                  rf.recorded_at,
+                                  CASE
+                                      WHEN rf.attempt_id IS NOT NULL THEN
+                                          a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
+                                  END
+                              ) > as_of.ts - interval '60 seconds'
+                          )
+                      )
+                      OR (
+                          b.token_bound IS NULL
+                          AND rf.attempt_id IS NULL
+                          AND COALESCE(a.completed_at, a.dispatched_at) > as_of.ts - interval '60 seconds'
+                      )
                   )
                 GROUP BY k.spending_root_id
             ),

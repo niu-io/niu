@@ -50,11 +50,11 @@ pub(crate) const MAX_DECISION_OUTPUT_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_DECISION_PROMPT_TOKENS: u64 = 8_192;
 /// Decision call timeout bounds.
 pub(crate) const MIN_DECISION_TIMEOUT_MS: u64 = 50;
-pub(crate) const MAX_DECISION_TIMEOUT_MS: u64 = 5_000;
-pub(crate) const DEFAULT_DECISION_TIMEOUT_MS: u64 = 2_000;
+pub(crate) const MAX_DECISION_TIMEOUT_MS: u64 = 30_000;
+pub(crate) const DEFAULT_DECISION_TIMEOUT_MS: u64 = 5_000;
 /// Decision completion bounds.
-pub(crate) const MAX_DECISION_OUTPUT_TOKENS: u32 = 1_024;
-pub(crate) const DEFAULT_DECISION_OUTPUT_TOKENS: u32 = 128;
+pub(crate) const MAX_DECISION_OUTPUT_TOKENS: u32 = 2_048;
+pub(crate) const DEFAULT_DECISION_OUTPUT_TOKENS: u32 = 256;
 /// Model alias bound, matching workspace policy aliases.
 pub(crate) const MAX_DECISION_MODEL_LEN: usize = 200;
 
@@ -128,7 +128,7 @@ impl DecisionRequest {
         let timeout_ms = self.timeout_ms.unwrap_or(DEFAULT_DECISION_TIMEOUT_MS);
         if !(MIN_DECISION_TIMEOUT_MS..=MAX_DECISION_TIMEOUT_MS).contains(&timeout_ms) {
             return Err(ApiError::decision_invalid_request(
-                "decision timeout_ms must be between 50 and 5000",
+                "decision timeout_ms must be between 50 and 30000",
             ));
         }
         let max_output_tokens = self
@@ -136,7 +136,7 @@ impl DecisionRequest {
             .unwrap_or(DEFAULT_DECISION_OUTPUT_TOKENS);
         if !(1..=MAX_DECISION_OUTPUT_TOKENS).contains(&max_output_tokens) {
             return Err(ApiError::decision_invalid_request(
-                "decision max_output_tokens must be between 1 and 1024",
+                "decision max_output_tokens must be between 1 and 2048",
             ));
         }
         Ok(ValidatedDecisionRequest {
@@ -566,6 +566,7 @@ struct ModelReply {
 enum DecisionCallError {
     Api(Box<ApiError>),
     Response(Box<Response>),
+    TimedOut,
 }
 
 async fn call_decision_model(
@@ -584,8 +585,11 @@ async fn call_decision_model(
         // upstream JSON-schema or JSON-mode enforcement, which providers differ
         // on; a malformed or incompatible document is rejected with explicit
         // decision evidence instead of being passed through as text.
+        // Disable thinking/reasoning when compatible so reasoning models do not
+        // exhaust max_output_tokens before emitting the JSON object.
         "max_tokens": request.max_output_tokens,
         "temperature": 0,
+        "reasoning": {"enabled": false},
         "stream": false,
     });
     let mut headers = HeaderMap::new();
@@ -597,21 +601,44 @@ async fn call_decision_model(
         project_id: Some(principal.scope().project_id),
         ..ModelRequirements::default()
     };
-    let response = Box::pin(super::inference::retry::execute(
-        state.clone(),
-        principal.clone(),
-        headers,
-        body,
-        request.model.clone(),
-        crate::guardrails::input::Protocol::Chat,
-        Some(requirements),
-        // One configured attempt: provider retry cannot multiply decision calls
-        // or decision spend.
-        false,
-    ))
-    .await
-    .map_err(|error| DecisionCallError::Api(Box::new(error)))?;
+    let state_cloned = state.clone();
+    let principal = principal.clone();
+    let model = request.model.clone();
+    let timeout = Duration::from_millis(request.timeout_ms);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.diagnostic_writes.spawn(async move {
+        let outcome = super::inference::retry::execute_with_extra(
+            state_cloned,
+            principal,
+            headers,
+            body,
+            model,
+            crate::guardrails::input::Protocol::Chat,
+            Some(requirements),
+            // One configured attempt: provider retry cannot multiply decision calls
+            // or decision spend.
+            false,
+            super::inference::retry::ProtocolExtra {
+                request_timeout: Some(timeout),
+                ..Default::default()
+            },
+        )
+        .await;
+        let _ = tx.send(outcome);
+    });
+    let response = rx
+        .await
+        .map_err(|_| DecisionCallError::Api(Box::new(ApiError::unavailable())))?
+        .map_err(|error| DecisionCallError::Api(Box::new(error)))?;
     let status = response.status();
+    if status == axum::http::StatusCode::GATEWAY_TIMEOUT
+        || response
+            .extensions()
+            .get::<niu_storage::RequestFailure>()
+            .is_some_and(|f| f.kind == niu_storage::RequestFailureKind::UpstreamTimeout)
+    {
+        return Err(DecisionCallError::TimedOut);
+    }
     if !status.is_success() {
         return Err(DecisionCallError::Response(Box::new(response)));
     }
@@ -811,14 +838,14 @@ impl DecisionFailure {
 ///               "timeout_ms": {
 ///                 "type": "integer",
 ///                 "minimum": 50,
-///                 "maximum": 5000,
-///                 "default": 2000
+///                 "maximum": 30000,
+///                 "default": 5000
 ///               },
 ///               "max_output_tokens": {
 ///                 "type": "integer",
 ///                 "minimum": 1,
-///                 "maximum": 1024,
-///                 "default": 128
+///                 "maximum": 2048,
+///                 "default": 256
 ///               }
 ///             }
 ///           }
@@ -995,16 +1022,18 @@ async fn execute(
         Bounded::Completed(Err(DecisionCallError::Response(response))) => Err(
             DecisionFailure::Response(response, DecisionEvidence::nested_failure()),
         ),
-        Bounded::TimedOut => Err(DecisionFailure::Api(
-            Box::new(ApiError::decision_timeout()),
-            DecisionEvidence {
-                outcome: "timeout",
-                failure: Some("timeout"),
-                calls: Some(1),
-                latency_ms: Some(elapsed_ms(started)),
-                ..DecisionEvidence::default()
-            },
-        )),
+        Bounded::Completed(Err(DecisionCallError::TimedOut)) | Bounded::TimedOut => {
+            Err(DecisionFailure::Api(
+                Box::new(ApiError::decision_timeout()),
+                DecisionEvidence {
+                    outcome: "timeout",
+                    failure: Some("timeout"),
+                    calls: Some(1),
+                    latency_ms: Some(elapsed_ms(started)),
+                    ..DecisionEvidence::default()
+                },
+            ))
+        }
         Bounded::Cancelled => {
             let evidence = DecisionEvidence {
                 outcome: "cancelled",
@@ -1348,9 +1377,9 @@ mod tests {
     fn bounds_are_explicit_and_rejected_before_any_call() {
         for (field, value) in [
             ("timeout_ms", json!(49)),
-            ("timeout_ms", json!(5_001)),
+            ("timeout_ms", json!(30_001)),
             ("max_output_tokens", json!(0)),
-            ("max_output_tokens", json!(1_025)),
+            ("max_output_tokens", json!(2_049)),
         ] {
             let mut raw = request_json();
             raw[field] = value.clone();

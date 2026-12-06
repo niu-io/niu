@@ -322,21 +322,99 @@ Location: **header**. Optional. Optional bounded JSON task context for an explic
       "maximum": 2
     },
     "reasoning": {
-      "type": "object",
-      "description": "Priced Chat supports explicit reasoning budgets on OpenRouter routes. max_tokens must be a positive integer strictly below the total output limit; it is a subset of that limit. exclude controls whether upstream reasoning text is requested in the response. Other reasoning options on priced routes are rejected. Model support remains upstream-specific.",
-      "required": [
-        "max_tokens"
+      "type": [
+        "object",
+        "null"
       ],
+      "description": "Priced Chat supports explicit reasoning controls on OpenAI-compatible and OpenRouter routes: enabled (boolean), effort (none/minimal/low/medium/high/xhigh), or non-negative max_tokens strictly below the total output limit (max_tokens: 0 normalizes to enabled: false), with optional boolean exclude. Benign disable hints are stripped automatically on routes that declare no reasoning support. Model support remains upstream-specific.",
       "additionalProperties": false,
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
         "max_tokens": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "exclude": {
           "type": "boolean"
         }
       }
+    },
+    "reasoning_effort": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        null
+      ],
+      "description": "OpenAI-compatible top-level reasoning effort shortcut. Mutually exclusive with reasoning."
+    },
+    "include_reasoning": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
+    },
+    "modalities": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image"
+        ]
+      },
+      "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+    },
+    "image_config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "aspect_ratio": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+        },
+        "image_size": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+        }
+      },
+      "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
     },
     "max_tokens": {
       "type": [

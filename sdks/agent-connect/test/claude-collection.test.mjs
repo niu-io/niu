@@ -67,7 +67,7 @@ test('Claude OTLP receiver authenticates locally, strips content, and writes sco
 
     assert.equal(requests.length, 1);
     assert.equal(requests[0].url,
-      `https://gateway.example.test/admin/v1/organizations/${organizationId}/projects/${projectId}/executions`);
+      `https://gateway.example.test/api/v1/organizations/${organizationId}/projects/${projectId}/executions`);
     assert.equal(requests[0].init.headers.authorization, `Bearer ${collectorKey}`);
     assert.equal(requests[0].init.redirect, 'error');
     const sent = JSON.parse(requests[0].init.body);

@@ -12,8 +12,8 @@ use crate::{error::ApiError, state::AppState};
 use axum::http::{HeaderMap, HeaderValue};
 use niu_storage::{
     AutoDecider, AutoDecision, AutoDecisionAttempt, AutoDecisionDocument, AutoDecisionFailure,
-    AutoDecisionUsage, AutoResponseType, AutoStrategy, AutoTaskContext, CUSTOMER_PRICE_UNIT,
-    evaluate_auto_decision, match_auto_context,
+    AutoDecisionUsage, AutoResponseType, AutoStrategy, AutoTaskContext, evaluate_auto_decision,
+    match_auto_context,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -208,23 +208,20 @@ pub(super) async fn preview(
         return Ok(unavailable(AutoDecisionFailure::ModelNotGranted));
     }
     let prices = super::routing_prices::load_workspace_customer_prices(state, scope).await?;
-    let Some(price) = prices.prices.get(&decider.model) else {
+    let Some(decider_price) = prices.decider_price(&decider.model, &decider.currency) else {
         return Ok(unavailable(AutoDecisionFailure::SpendUnknown));
     };
-    if prices.billing_mode != "currency"
-        || price.currency != decider.currency
-        || price.unit != CUSTOMER_PRICE_UNIT
-    {
-        return Ok(unavailable(AutoDecisionFailure::SpendUnknown));
-    }
-    let maximum_charge = match price.estimate_nanos(
-        u64::from(decider.max_input_tokens),
-        u64::from(decider.max_output_tokens),
-    ) {
-        Ok(charge) => charge,
-        Err(_) => {
-            return Ok(unavailable(AutoDecisionFailure::SpendUnknown));
-        }
+    let maximum_charge = match decider_price {
+        super::routing_prices::DeciderPrice::OwnerFunded => 0,
+        super::routing_prices::DeciderPrice::Tariff(price) => match price.estimate_nanos(
+            u64::from(decider.max_input_tokens),
+            u64::from(decider.max_output_tokens),
+        ) {
+            Ok(charge) => charge,
+            Err(_) => {
+                return Ok(unavailable(AutoDecisionFailure::SpendUnknown));
+            }
+        },
     };
     if maximum_charge > decider.max_spend_nanos {
         return Ok(unavailable(AutoDecisionFailure::SpendBoundExceeded));
@@ -332,12 +329,12 @@ pub(super) async fn decide_with_context(
         ));
     }
 
-    // The spend bound is only enforceable against a comparable customer
-    // selling price. Missing, foreign-currency or non-nanounit prices leave the
-    // cost unknown, so no paid decision call is made.
+    // The spend bound is enforced against a comparable customer selling price,
+    // a credits unit tariff, or an owner-funded/internal route (zero spend).
+    // Missing or foreign-currency commercial tariffs leave cost unknown.
     let prices =
         super::routing_prices::load_workspace_customer_prices(state, principal.scope()).await?;
-    let Some(price) = prices.prices.get(&decider.model) else {
+    let Some(decider_price) = prices.decider_price(&decider.model, &decider.currency) else {
         return Ok(bounded_failure(
             strategy,
             response_type,
@@ -347,34 +344,24 @@ pub(super) async fn decide_with_context(
             AutoDecisionUsage::default(),
         ));
     };
-    if prices.billing_mode != "currency"
-        || price.currency != decider.currency
-        || price.unit != CUSTOMER_PRICE_UNIT
-    {
-        return Ok(bounded_failure(
-            strategy,
-            response_type,
-            context,
-            &compatible,
-            AutoDecisionFailure::SpendUnknown,
-            AutoDecisionUsage::default(),
-        ));
-    }
-    let maximum_charge = match price.estimate_nanos(
-        u64::from(decider.max_input_tokens),
-        u64::from(decider.max_output_tokens),
-    ) {
-        Ok(charge) => charge,
-        Err(_) => {
-            return Ok(bounded_failure(
-                strategy,
-                response_type,
-                context,
-                &compatible,
-                AutoDecisionFailure::SpendUnknown,
-                AutoDecisionUsage::default(),
-            ));
-        }
+    let maximum_charge = match decider_price {
+        super::routing_prices::DeciderPrice::OwnerFunded => 0,
+        super::routing_prices::DeciderPrice::Tariff(price) => match price.estimate_nanos(
+            u64::from(decider.max_input_tokens),
+            u64::from(decider.max_output_tokens),
+        ) {
+            Ok(charge) => charge,
+            Err(_) => {
+                return Ok(bounded_failure(
+                    strategy,
+                    response_type,
+                    context,
+                    &compatible,
+                    AutoDecisionFailure::SpendUnknown,
+                    AutoDecisionUsage::default(),
+                ));
+            }
+        },
     };
     if maximum_charge > decider.max_spend_nanos {
         return Ok(bounded_failure(
@@ -416,9 +403,12 @@ pub(super) async fn decide_with_context(
                     true,
                 ),
             };
-            let charge = price
-                .estimate_nanos(input_tokens.unwrap_or(0), output_tokens.unwrap_or(0))
-                .ok();
+            let charge = match decider_price {
+                super::routing_prices::DeciderPrice::OwnerFunded => Some(0),
+                super::routing_prices::DeciderPrice::Tariff(price) => price
+                    .estimate_nanos(input_tokens.unwrap_or(0), output_tokens.unwrap_or(0))
+                    .ok(),
+            };
             if output_tokens.is_some_and(|tokens| tokens > u64::from(decider.max_output_tokens)) {
                 AutoDecisionAttempt::Failed {
                     reason: AutoDecisionFailure::OutputBoundExceeded,
@@ -442,12 +432,14 @@ pub(super) async fn decide_with_context(
                 }
             }
         }
-        Bounded::Completed(Err(_)) => AutoDecisionAttempt::Failed {
+        Bounded::Completed(Err(DeciderCallError::Timeout)) | Bounded::TimedOut => {
+            AutoDecisionAttempt::Failed {
+                reason: AutoDecisionFailure::Timeout,
+                usage: usage(1, None, None, false, None),
+            }
+        }
+        Bounded::Completed(Err(DeciderCallError::Transport)) => AutoDecisionAttempt::Failed {
             reason: AutoDecisionFailure::Transport,
-            usage: usage(1, None, None, false, None),
-        },
-        Bounded::TimedOut => AutoDecisionAttempt::Failed {
-            reason: AutoDecisionFailure::Timeout,
             usage: usage(1, None, None, false, None),
         },
         Bounded::Cancelled => AutoDecisionAttempt::Cancelled {
@@ -614,15 +606,25 @@ fn decider_headers() -> HeaderMap {
     headers
 }
 
+enum DeciderCallError {
+    Timeout,
+    Transport,
+}
+
 /// Invoke the configured decider through the normal inference pipeline. This
 /// reuses workspace model visibility, guardrails, admission and billing, and
 /// disables upstream retry so one decision round is one configured attempt.
+///
+/// The nested call runs on `state.diagnostic_writes` with an explicit
+/// `request_timeout` matching `decider.timeout_ms`, so dropping the caller
+/// future on timeout never aborts `finalize_response` or leaks unreleased
+/// balance reservations / concurrency slots.
 async fn call_decider(
     state: &AppState,
     principal: &niu_storage::Principal,
     decider: &AutoDecider,
     prompt: &str,
-) -> Result<DeciderResponse, ApiError> {
+) -> Result<DeciderResponse, DeciderCallError> {
     let body = json!({
         "model": decider.model,
         "messages": [
@@ -631,16 +633,17 @@ async fn call_decider(
         ],
         "max_tokens": decider.max_output_tokens,
         "temperature": 0,
+        "reasoning": {"enabled": false},
         "stream": false,
     });
-    // Box the nested inference future so the outer handler's async layout does
-    // not transitively embed the complete provider pipeline.
-    let state = state.clone();
+    let state_cloned = state.clone();
     let principal = principal.clone();
     let model = decider.model.clone();
-    let response = Box::pin(async move {
-        crate::web::inference::retry::execute(
-            state,
+    let timeout = Duration::from_millis(u64::from(decider.timeout_ms));
+    let (tx, rx) = oneshot::channel();
+    state.diagnostic_writes.spawn(async move {
+        let outcome = crate::web::inference::retry::execute_with_extra(
+            state_cloned,
             principal,
             decider_headers(),
             body,
@@ -648,19 +651,35 @@ async fn call_decider(
             crate::guardrails::input::Protocol::Chat,
             None,
             false,
+            crate::web::inference::retry::ProtocolExtra {
+                request_timeout: Some(timeout),
+                ..Default::default()
+            },
         )
+        .await;
+        let _ = tx.send(outcome);
+    });
+    let response = rx
         .await
-    })
-    .await?;
+        .map_err(|_| DeciderCallError::Transport)?
+        .map_err(|_| DeciderCallError::Transport)?;
     let status = response.status();
+    let is_timeout = status == axum::http::StatusCode::GATEWAY_TIMEOUT
+        || response
+            .extensions()
+            .get::<niu_storage::RequestFailure>()
+            .is_some_and(|f| f.kind == niu_storage::RequestFailureKind::UpstreamTimeout);
+    if is_timeout {
+        return Err(DeciderCallError::Timeout);
+    }
     let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
         .await
-        .map_err(|_| ApiError::unavailable())?;
+        .map_err(|_| DeciderCallError::Transport)?;
     if !status.is_success() {
-        return Err(ApiError::unavailable());
+        return Err(DeciderCallError::Transport);
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| ApiError::unavailable())?;
-    let content = chat_content(&value).ok_or_else(ApiError::unavailable)?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| DeciderCallError::Transport)?;
+    let content = chat_content(&value).ok_or(DeciderCallError::Transport)?;
     let usage = (
         value
             .pointer("/usage/prompt_tokens")
@@ -853,13 +872,17 @@ mod tests {
     fn decision_document_is_closed_and_bounded() {
         assert!(AutoDecisionDocument::from_json(r#"{"path":"deep","confidence":0.8}"#).is_ok());
         assert!(AutoDecisionDocument::from_json(r#"{"path":null,"confidence":0}"#).is_ok());
+        assert!(
+            AutoDecisionDocument::from_json("```json\n{\"path\":\"deep\",\"confidence\":0.8}\n```")
+                .is_ok()
+        );
         for invalid in [
             r#"{"path":"deep","confidence":1.2}"#,
             r#"{"path":"deep","confidence":-0.1}"#,
             r#"{"path":"deep"}"#,
             r#"{"path":"deep","confidence":0.5,"extra":true}"#,
             r#"{"path":"Deep","confidence":0.5}"#,
-            r#"```json {"path":null,"confidence":0} ```"#,
+            "Here is the decision:\n```json\n{\"path\":null,\"confidence\":0}\n```",
             r#"not json"#,
         ] {
             assert!(

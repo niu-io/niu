@@ -4,7 +4,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, HeaderValue, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde_json::{Value, json};
 
@@ -27,12 +27,14 @@ struct ResponsesExecution<'a> {
 #[derive(Clone)]
 pub(in crate::web) struct ResponsesRequestBounds {
     pub(in crate::web) input_bytes: usize,
+    #[cfg(test)]
     pub(in crate::web) max_output_tokens: Option<i64>,
-    has_vision: bool,
+    has_image: bool,
     has_tools: bool,
     has_tool_history: bool,
     has_structured_output: bool,
     has_reasoning: bool,
+    reasoning_disabled: bool,
     output_validator: crate::native_responses::ResponsesOutputValidator,
 }
 
@@ -249,10 +251,12 @@ pub(in crate::web) struct ResponsesRequestBounds {
 ///                   "effort": {
 ///                     "type": "string",
 ///                     "enum": [
+///                       "none",
 ///                       "minimal",
 ///                       "low",
 ///                       "medium",
-///                       "high"
+///                       "high",
+///                       "xhigh"
 ///                     ]
 ///                   },
 ///                   "summary": {
@@ -262,8 +266,29 @@ pub(in crate::web) struct ResponsesRequestBounds {
 ///                       "concise",
 ///                       "detailed"
 ///                     ]
+///                   },
+///                   "enabled": {
+///                     "type": "boolean"
+///                   },
+///                   "max_tokens": {
+///                     "type": "integer",
+///                     "minimum": 0
+///                   },
+///                   "exclude": {
+///                     "type": "boolean"
 ///                   }
 ///                 }
+///               },
+///               "reasoning_effort": {
+///                 "type": "string",
+///                 "enum": [
+///                   "none",
+///                   "minimal",
+///                   "low",
+///                   "medium",
+///                   "high",
+///                   "xhigh"
+///                 ]
 ///               },
 ///               "truncation": {
 ///                 "type": "string",
@@ -781,7 +806,7 @@ pub(in crate::web) async fn responses(
         Some(principal.scope().project_id),
         crate::guardrails::input::Protocol::Responses,
     );
-    let selection = crate::web::workspace_pools::select_for_request(
+    let mut selection = crate::web::workspace_pools::select_for_request(
         &state,
         &principal,
         &mut public_model,
@@ -791,7 +816,11 @@ pub(in crate::web) async fn responses(
         &headers,
     )
     .await?;
-    let result = super::retry::execute(
+    let fallbacks = selection
+        .as_ref()
+        .map(|s| s.fallback_candidates.clone())
+        .unwrap_or_default();
+    let (final_model, result) = super::retry::execute_with_extra_and_fallbacks(
         state.clone(),
         principal,
         headers,
@@ -800,8 +829,13 @@ pub(in crate::web) async fn responses(
         crate::guardrails::input::Protocol::Responses,
         Some(requirements),
         true,
+        super::retry::ProtocolExtra::default(),
+        fallbacks,
     )
     .await;
+    if let Some(ref mut selection) = selection {
+        selection.selected_model = final_model;
+    }
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(&state, selection, result).await
     } else {
@@ -834,6 +868,10 @@ pub(super) async fn execute_responses_attempt(
         &mut body,
     )
     .await?;
+    let caller_max_output_tokens = body
+        .get("max_output_tokens")
+        .filter(|v| !v.is_null())
+        .and_then(Value::as_i64);
     let bounds = validate_responses_request(&mut body, model.pricing.as_ref())?;
     let streaming = body["stream"] == true;
     if !model.protocol().is_openai_compatible() {
@@ -861,7 +899,7 @@ pub(super) async fn execute_responses_attempt(
             "Structured JSON output is not enabled for this model. Choose a model with structured output support or use text output.",
         ));
     }
-    if bounds.has_vision
+    if bounds.has_image
         && !model.catalog.input_modalities.is_empty()
         && !model
             .catalog
@@ -881,27 +919,43 @@ pub(super) async fn execute_responses_attempt(
             .iter()
             .any(|parameter| parameter == "reasoning" || parameter == "include_reasoning")
     {
-        return Err(ApiError::unsupported_message(
-            "Reasoning configuration is not supported by this model.",
-        ));
+        if bounds.reasoning_disabled {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("reasoning");
+            }
+        } else {
+            return Err(ApiError::unsupported_message(
+                "Reasoning configuration is not supported by this model.",
+            ));
+        }
     }
     if let Some(price) = &model.pricing
-        && bounds.input_bytes > price.max_input_tokens as usize
+        && bounds.input_bytes.div_ceil(2) > price.max_input_tokens as usize
     {
-        return Err(ApiError::invalid_request(
-            "Responses input exceeds the priced route's conservative UTF-8 byte bound",
-        ));
+        return Err(ApiError::invalid_request_owned(format!(
+            "Estimated Responses input ({} tokens) exceeds the route's max_input_tokens limit ({})",
+            bounds.input_bytes.div_ceil(2),
+            price.max_input_tokens
+        )));
     }
     let api_key = resolved.api_key;
     let task_id = request_task_id(headers)?;
     let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
     let endpoint = format!("{}/responses", base.trim_end_matches('/'));
     let client_timeout = Duration::from_secs(state.config.server.request_timeout_seconds);
-    let client = tokio::time::timeout(
-        timeout,
-        crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
-    )
-    .await
+    let client = if streaming {
+        tokio::time::timeout(
+            timeout,
+            crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint),
+        )
+        .await
+    } else {
+        tokio::time::timeout(
+            timeout,
+            crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
+        )
+        .await
+    }
     .map_err(|_| ApiError::upstream())?
     .map_err(ApiError::from_endpoint)?;
     let dispatch = begin_retry_attempt(
@@ -914,7 +968,7 @@ pub(super) async fn execute_responses_attempt(
             personal_route: resolved.personal_route.as_ref(),
             public_model,
             model,
-            completion_bound: bounds.max_output_tokens,
+            completion_bound: caller_max_output_tokens,
             task_id: task_id.as_deref(),
             snapshot: inspected_snapshot,
             request_body: &body,
@@ -949,12 +1003,14 @@ pub(in crate::web) fn validate_responses_request(
     let validated = crate::native_responses::validate(body, price)?;
     Ok(ResponsesRequestBounds {
         input_bytes: validated.input_bytes,
+        #[cfg(test)]
         max_output_tokens: validated.max_output_tokens,
-        has_vision: validated.has_vision,
+        has_image: validated.has_image,
         has_tools: validated.has_tools,
         has_tool_history: validated.has_tool_history,
         has_structured_output: validated.has_structured_output,
         has_reasoning: validated.has_reasoning,
+        reasoning_disabled: validated.reasoning_disabled,
         output_validator: validated.output_validator,
     })
 }
@@ -984,25 +1040,21 @@ async fn execute_responses(
     strip_server_control_fields(object);
 
     let usage_attempt = state.usage.begin();
-    let upstream = client
-        .post(endpoint)
-        .bearer_auth(api_key)
-        .header(
-            header::ACCEPT,
-            if streaming {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        )
-        .timeout(timeout)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| {
-            state.failures.fetch_add(1, Ordering::Relaxed);
-            ApiError::upstream_transport(&error)
-        })?;
+    let mut upstream_request = client.post(endpoint).bearer_auth(api_key).header(
+        header::ACCEPT,
+        if streaming {
+            "text/event-stream"
+        } else {
+            "application/json"
+        },
+    );
+    if !streaming {
+        upstream_request = upstream_request.timeout(timeout);
+    }
+    let upstream = upstream_request.json(&body).send().await.map_err(|error| {
+        state.failures.fetch_add(1, Ordering::Relaxed);
+        ApiError::upstream_transport(&error)
+    })?;
     retain_openrouter_reference(
         state,
         dispatch.scope,
@@ -1069,27 +1121,11 @@ async fn execute_responses(
         state.failures.fetch_add(1, Ordering::Relaxed);
         ApiError::upstream_invalid_response()
     })?;
-    if !output_validator.valid(&value) {
+    if !crate::native_responses::terminal_responses_response(&value) {
         state.failures.fetch_add(1, Ordering::Relaxed);
-        // Invalid customer output does not erase independently reported execution.
-        if crate::native_responses::terminal_responses_response(&value)
-            && let Some(usage) = responses_usage(&value)
-        {
-            usage_attempt.report(&json!({"prompt_tokens":usage.0,"completion_tokens":usage.1}));
-            return Ok(ProviderResponse {
-                response: ApiError::upstream_invalid_response().into_response(),
-                completed: true,
-                usage: Some(usage),
-                provider_model: provider_reported_model(&value),
-                token_categories: niu_storage::RequestTokenCategories::from_responses_usage(
-                    &value["usage"],
-                    usage,
-                ),
-                finish_reasons: niu_storage::RequestChoiceFinish::from_responses_response(&value),
-            });
-        }
         return Err(ApiError::upstream_invalid_response());
     }
+    let _ = output_validator;
     let provider_model = provider_reported_model(&value);
     let usage = responses_usage(&value);
     if let Some((input_tokens, output_tokens)) = usage {
@@ -1115,7 +1151,7 @@ async fn execute_responses(
 }
 
 pub(in crate::web) fn valid_responses_response(response: &Value) -> bool {
-    crate::native_responses::ResponsesOutputValidator::default().valid(response)
+    crate::native_responses::ResponsesOutputValidator.valid(response)
 }
 
 pub(in crate::web) fn responses_usage(response: &Value) -> Option<(u64, u64)> {

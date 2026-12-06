@@ -2,15 +2,17 @@
 
 //! Native Google Gemini GenerateContent & StreamGenerateContent projection,
 //! schema/tool validation, and bounded accounting.
-use super::{PendingStreamAttempt, StreamAttempt, StreamCompletion, persist_stream_failure};
+use super::{
+    PendingStreamAttempt, StreamAttempt, StreamCompletion, output_policy, persist_stream_failure,
+};
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const MAX_CHUNK_BYTES: usize = 262_144;
-const MAX_ASSEMBLED_JSON_BYTES: usize = 1_048_576;
+const MAX_CHUNK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BUFFERED_STREAM_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOKEN_VALUE: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Default)]
@@ -20,13 +22,11 @@ pub struct GenerateContentOutputValidator {
     pub require_tool_call: bool,
     pub forbid_tool_call: bool,
     pub json_mode: bool,
-    pub json_schema: Option<Arc<jsonschema::Validator>>,
 }
 
 pub(crate) struct UsageSnapshot {
     pub usage: Option<(u64, u64)>,
     pub token_categories: Option<niu_storage::RequestTokenCategories>,
-    pub sanitized_metadata: Value,
 }
 
 fn token_u64(usage: &Value, key: &str) -> Option<u64> {
@@ -43,26 +43,14 @@ fn optional_token_u64(usage: &Value, key: &str) -> Option<u64> {
     }
 }
 
-pub(crate) fn parse_usage_metadata(usage_meta: &Value, streaming: bool) -> UsageSnapshot {
+pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> UsageSnapshot {
     let usage = (|| {
         let prompt = token_u64(usage_meta, "promptTokenCount")?;
         let tool_use = optional_token_u64(usage_meta, "toolUsePromptTokenCount")?;
         let input = prompt.checked_add(tool_use)?;
-        let candidates = if streaming {
-            optional_token_u64(usage_meta, "candidatesTokenCount")?
-        } else {
-            token_u64(usage_meta, "candidatesTokenCount")?
-        };
+        let candidates = optional_token_u64(usage_meta, "candidatesTokenCount")?;
         let total = token_u64(usage_meta, "totalTokenCount")?;
         let output = total.checked_sub(input).filter(|n| *n >= candidates)?;
-        if let Some(thoughts_val) = usage_meta.get("thoughtsTokenCount")
-            && !thoughts_val.is_null()
-        {
-            let thoughts = token_u64(usage_meta, "thoughtsTokenCount")?;
-            if candidates.checked_add(thoughts)? != output {
-                return None;
-            }
-        }
         Some((input, output))
     })();
 
@@ -80,178 +68,47 @@ pub(crate) fn parse_usage_metadata(usage_meta: &Value, streaming: bool) -> Usage
         })
     });
 
-    let mut sanitized = serde_json::Map::new();
-    for key in [
-        "promptTokenCount",
-        "candidatesTokenCount",
-        "totalTokenCount",
-        "cachedContentTokenCount",
-        "thoughtsTokenCount",
-    ] {
-        sanitized.insert(key.into(), json!(token_u64(usage_meta, key)));
-    }
-    if let Some(tool_use) = token_u64(usage_meta, "toolUsePromptTokenCount") {
-        sanitized.insert("toolUsePromptTokenCount".into(), json!(tool_use));
-    }
-
     UsageSnapshot {
         usage,
         token_categories,
-        sanitized_metadata: Value::Object(sanitized),
     }
 }
 
-fn valid_part_text_signature(object: &serde_json::Map<String, Value>) -> Option<Value> {
-    if object
-        .keys()
-        .any(|key| !["text", "thought", "thoughtSignature"].contains(&key.as_str()))
-    {
-        return None;
-    }
-    let text = object.get("text").and_then(Value::as_str)?;
-    let thought = match object.get("thought") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(flag)) => Some(*flag),
-        Some(_) => return None,
-    };
-    let signature = match object.get("thoughtSignature") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(sig)) if sig.len() <= 262_144 => Some(sig.as_str()),
-        Some(_) => return None,
-    };
-    let mut out = json!({ "text": text });
-    if let Some(flag) = thought {
-        out["thought"] = json!(flag);
-    }
-    if let Some(sig) = signature {
-        out["thoughtSignature"] = json!(sig);
-    }
-    Some(out)
-}
-
-fn project_parts(
-    parts: &[Value],
-    validator: &GenerateContentOutputValidator,
-    assembled_text: &mut String,
-    collect_text: bool,
-    saw_function_call: &mut bool,
-) -> Option<Vec<Value>> {
-    if parts.len() > 128 {
-        return None;
-    }
-    let mut projected = Vec::with_capacity(parts.len());
-    for part in parts {
-        let object = part.as_object()?;
-        if let Some(call) = object.get("functionCall") {
-            if object
-                .keys()
-                .any(|key| !["functionCall", "thoughtSignature"].contains(&key.as_str()))
-            {
-                return None;
-            }
-            if validator.forbid_tool_call {
-                return None;
-            }
-            let call_obj = call.as_object()?;
-            if call_obj
-                .keys()
-                .any(|key| !["name", "args", "id"].contains(&key.as_str()))
-            {
-                return None;
-            }
-            let name = call_obj.get("name").and_then(Value::as_str)?;
-            let schema = validator.tools.get(name)?;
-            if let Some(allowed) = &validator.allowed_tools
-                && !allowed.contains(name)
-            {
-                return None;
-            }
-            let args = call_obj.get("args").filter(|v| v.is_object())?;
-            if let Some(compiled) = schema
-                && !compiled.is_valid(args)
-            {
-                return None;
-            }
-            let mut safe_call = json!({ "name": name, "args": args });
-            if let Some(id) = call_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
-            {
-                safe_call["id"] = json!(id);
-            }
-            let mut safe_part = json!({ "functionCall": safe_call });
-            if let Some(sig) = object.get("thoughtSignature") {
-                let sig = sig.as_str().filter(|s| s.len() <= 262_144)?;
-                safe_part["thoughtSignature"] = json!(sig);
-            }
-            *saw_function_call = true;
-            projected.push(safe_part);
-        } else {
-            let safe_part = valid_part_text_signature(object)?;
-            let is_thought = safe_part.get("thought").and_then(Value::as_bool) == Some(true);
-            if collect_text
-                && !is_thought
-                && let Some(text) = safe_part.get("text").and_then(Value::as_str)
-            {
-                if assembled_text
-                    .len()
-                    .checked_add(text.len())
-                    .is_none_or(|n| n > MAX_ASSEMBLED_JSON_BYTES)
-                {
-                    return None;
-                }
-                assembled_text.push_str(text);
-            }
-            projected.push(safe_part);
-        }
-    }
-    Some(projected)
+fn candidate_has_function_call(candidate: &Value) -> bool {
+    candidate
+        .pointer("/content/parts")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part.get("functionCall")
+                    .is_some_and(|call| call.is_object())
+            })
+        })
 }
 
 pub(crate) fn map_finish_reason(
     raw: &str,
     saw_function_call: bool,
 ) -> Option<niu_storage::RequestFinishReason> {
+    if raw.is_empty() {
+        return None;
+    }
     match raw {
-        "STOP" => Some(if saw_function_call {
+        "MAX_TOKENS" => Some(niu_storage::RequestFinishReason::Length),
+        "SAFETY"
+        | "RECITATION"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "IMAGE_SAFETY"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "IMAGE_RECITATION" => Some(niu_storage::RequestFinishReason::ContentFilter),
+        _ => Some(if saw_function_call {
             niu_storage::RequestFinishReason::ToolCalls
         } else {
             niu_storage::RequestFinishReason::Stop
         }),
-        "MAX_TOKENS" => Some(niu_storage::RequestFinishReason::Length),
-        "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
-            Some(niu_storage::RequestFinishReason::ContentFilter)
-        }
-        _ => None,
     }
-}
-
-pub(crate) fn check_structured_json(
-    validator: &GenerateContentOutputValidator,
-    assembled_text: &str,
-    saw_function_call: bool,
-    finish: niu_storage::RequestFinishReason,
-) -> bool {
-    if finish != niu_storage::RequestFinishReason::Stop
-        && finish != niu_storage::RequestFinishReason::ToolCalls
-    {
-        return true;
-    }
-    if validator.require_tool_call && !saw_function_call {
-        return false;
-    }
-    if !saw_function_call && (validator.json_mode || validator.json_schema.is_some()) {
-        let Ok(parsed) = serde_json::from_str::<Value>(assembled_text) else {
-            return false;
-        };
-        if let Some(schema) = &validator.json_schema
-            && !schema.is_valid(&parsed)
-        {
-            return false;
-        }
-    }
-    true
 }
 
 pub(crate) struct BufferedProjection {
@@ -266,7 +123,7 @@ pub(crate) struct BufferedProjection {
 pub(crate) fn sanitize_buffered_response(
     value: &Value,
     public_model: &str,
-    validator: &GenerateContentOutputValidator,
+    _validator: &GenerateContentOutputValidator,
 ) -> BufferedProjection {
     let usage_snapshot = parse_usage_metadata(&value["usageMetadata"], false);
     let provider_model = value["modelVersion"]
@@ -274,64 +131,38 @@ pub(crate) fn sanitize_buffered_response(
         .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
         .map(str::to_owned);
 
-    let projected = (|| -> Option<(Value, Vec<niu_storage::RequestChoiceFinish>)> {
-        if value.get("error").is_some_and(|e| !e.is_null()) {
+    let projected = (|| -> Option<(Value, Option<Vec<niu_storage::RequestChoiceFinish>>)> {
+        let obj = value.as_object()?;
+        if obj.get("error").is_some_and(|e| !e.is_null()) {
             return None;
         }
-        let candidate = value["candidates"]
-            .as_array()
-            .filter(|v| v.len() == 1)
-            .and_then(|v| v.first())?;
-        let stop = candidate.get("finishReason").and_then(Value::as_str)?;
-        let mut saw_function_call = false;
-        let finish = map_finish_reason(stop, false)?;
-        let allow_empty_parts = finish == niu_storage::RequestFinishReason::ContentFilter
-            || finish == niu_storage::RequestFinishReason::Length;
-        let collect_text = validator.json_mode || validator.json_schema.is_some();
-        let mut assembled_text = String::new();
-        let parts = if let Some(content) = candidate.get("content").and_then(Value::as_object) {
-            if content.get("role").and_then(Value::as_str) != Some("model") {
-                return None;
+        let has_envelope = obj.get("candidates").is_some_and(Value::is_array)
+            || obj.get("promptFeedback").is_some_and(Value::is_object);
+        if !has_envelope {
+            return None;
+        }
+        let mut finish_reasons = Vec::new();
+        if let Some(candidates) = obj.get("candidates").and_then(Value::as_array) {
+            for (fallback_idx, candidate) in candidates.iter().enumerate() {
+                let index = candidate
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or_else(|| u32::try_from(fallback_idx).unwrap_or(0));
+                if let Some(raw_finish) = candidate.get("finishReason").and_then(Value::as_str)
+                    && let Some(reason) =
+                        map_finish_reason(raw_finish, candidate_has_function_call(candidate))
+                {
+                    finish_reasons.push(niu_storage::RequestChoiceFinish { index, reason });
+                }
             }
-            let raw_parts = content.get("parts").and_then(Value::as_array)?;
-            if raw_parts.is_empty() && !allow_empty_parts {
-                return None;
-            }
-            project_parts(
-                raw_parts,
-                validator,
-                &mut assembled_text,
-                collect_text,
-                &mut saw_function_call,
-            )?
-        } else if allow_empty_parts {
-            Vec::new()
-        } else {
-            return None;
-        };
-        let final_finish = map_finish_reason(stop, saw_function_call)?;
-        if !check_structured_json(validator, &assembled_text, saw_function_call, final_finish) {
-            return None;
         }
-        let finish_reasons = vec![niu_storage::RequestChoiceFinish {
-            index: 0,
-            reason: final_finish,
-        }];
-        let mut sanitized = json!({
-            "candidates": [{
-                "index": 0,
-                "content": { "role": "model", "parts": parts },
-                "finishReason": stop,
-            }],
-            "modelVersion": public_model,
-            "usageMetadata": usage_snapshot.sanitized_metadata.clone(),
-        });
-        if let Some(id) = value["responseId"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
-        {
-            sanitized["responseId"] = json!(id);
+        let mut sanitized = value.clone();
+        crate::customer_response::sanitize(&mut sanitized);
+        if let Some(map) = sanitized.as_object_mut() {
+            map.insert("modelVersion".into(), json!(public_model));
         }
+        let finish_reasons = (!finish_reasons.is_empty()).then_some(finish_reasons);
         Some((sanitized, finish_reasons))
     })();
 
@@ -342,7 +173,7 @@ pub(crate) fn sanitize_buffered_response(
             usage: usage_snapshot.usage,
             token_categories: usage_snapshot.token_categories,
             provider_model,
-            finish_reasons: Some(finish_reasons),
+            finish_reasons,
         },
         None => BufferedProjection {
             valid: false,
@@ -594,42 +425,45 @@ impl SseScanner {
 
 struct GenerateContentStreamState {
     public_model: String,
-    validator: GenerateContentOutputValidator,
     sse: bool,
     sse_scanner: SseScanner,
     json_scanner: JsonArrayScanner,
     opened_json_array: bool,
-    assembled_text: String,
-    saw_parts: bool,
     saw_function_call: bool,
     finish_reason: Option<niu_storage::RequestFinishReason>,
     usage: Option<(u64, u64)>,
     token_categories: Option<niu_storage::RequestTokenCategories>,
     provider_model: Option<String>,
     has_output: bool,
+    buffered_chunks: Option<Vec<Value>>,
+    buffered_bytes: usize,
+    buffer_overflow: bool,
 }
 
 impl GenerateContentStreamState {
-    fn new(public_model: String, validator: GenerateContentOutputValidator, sse: bool) -> Self {
+    fn new(public_model: String, sse: bool, buffer_for_policy: bool) -> Self {
         Self {
             public_model,
-            validator,
             sse,
             sse_scanner: SseScanner::default(),
             json_scanner: JsonArrayScanner::default(),
             opened_json_array: false,
-            assembled_text: String::new(),
-            saw_parts: false,
             saw_function_call: false,
             finish_reason: None,
             usage: None,
             token_categories: None,
             provider_model: None,
             has_output: false,
+            buffered_chunks: buffer_for_policy.then(Vec::new),
+            buffered_bytes: 0,
+            buffer_overflow: false,
         }
     }
 
     fn observe_chunk(&mut self, value: Value) -> Result<Value, &'static str> {
+        if !value.is_object() {
+            return Err("Invalid GenerateContent stream chunk");
+        }
         if value.get("error").is_some_and(|e| !e.is_null()) {
             return Err("Upstream GenerateContent stream reported an error");
         }
@@ -640,81 +474,57 @@ impl GenerateContentStreamState {
         {
             self.provider_model = Some(model.to_owned());
         }
-        let mut sanitized = serde_json::Map::new();
-        sanitized.insert("modelVersion".into(), json!(self.public_model));
-        if let Some(id) = value
-            .get("responseId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
-        {
-            sanitized.insert("responseId".into(), json!(id));
-        }
 
-        if let Some(candidates) = value.get("candidates") {
-            let candidates = candidates
-                .as_array()
-                .filter(|v| v.len() == 1)
-                .ok_or("Invalid GenerateContent stream candidates")?;
-            let candidate = &candidates[0];
-            let collect_text = self.validator.json_mode || self.validator.json_schema.is_some();
-            let mut safe_candidate = serde_json::Map::new();
-            safe_candidate.insert("index".into(), json!(0));
-            if let Some(content) = candidate.get("content").and_then(Value::as_object) {
-                if let Some(role) = content.get("role").and_then(Value::as_str)
-                    && role != "model"
+        if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
+            for candidate in candidates {
+                if let Some(parts) = candidate
+                    .pointer("/content/parts")
+                    .and_then(Value::as_array)
+                    && !parts.is_empty()
                 {
-                    return Err("Invalid GenerateContent candidate role");
-                }
-                if let Some(raw_parts) = content.get("parts").and_then(Value::as_array) {
-                    let safe_parts = project_parts(
-                        raw_parts,
-                        &self.validator,
-                        &mut self.assembled_text,
-                        collect_text,
-                        &mut self.saw_function_call,
-                    )
-                    .ok_or("Invalid GenerateContent candidate part")?;
-                    if !safe_parts.is_empty() {
-                        self.saw_parts = true;
-                        self.has_output = true;
+                    self.has_output = true;
+                    if candidate_has_function_call(candidate) {
+                        self.saw_function_call = true;
                     }
-                    safe_candidate.insert(
-                        "content".into(),
-                        json!({ "role": "model", "parts": safe_parts }),
-                    );
+                }
+                if let Some(raw_finish) = candidate.get("finishReason").and_then(Value::as_str)
+                    && let Some(mapped) = map_finish_reason(raw_finish, self.saw_function_call)
+                {
+                    self.finish_reason = Some(mapped);
                 }
             }
-            if let Some(raw_finish) = candidate.get("finishReason").and_then(Value::as_str) {
-                let mapped = map_finish_reason(raw_finish, self.saw_function_call)
-                    .ok_or("Unsupported GenerateContent finishReason")?;
-                let allow_empty = matches!(
-                    mapped,
-                    niu_storage::RequestFinishReason::ContentFilter
-                        | niu_storage::RequestFinishReason::Length
-                );
-                if !self.saw_parts && !allow_empty {
-                    return Err("GenerateContent terminated without output parts");
-                }
-                self.finish_reason = Some(mapped);
-                safe_candidate.insert("finishReason".into(), json!(raw_finish));
-            }
-            sanitized.insert(
-                "candidates".into(),
-                Value::Array(vec![Value::Object(safe_candidate)]),
-            );
         }
 
         if let Some(usage_meta) = value.get("usageMetadata").filter(|v| !v.is_null()) {
             let snapshot = parse_usage_metadata(usage_meta, true);
-            if snapshot.usage.is_none() {
-                return Err("Invalid GenerateContent usageMetadata");
+            if snapshot.usage.is_some() {
+                self.usage = snapshot.usage;
+                self.token_categories = snapshot.token_categories;
             }
-            self.usage = snapshot.usage;
-            self.token_categories = snapshot.token_categories;
-            sanitized.insert("usageMetadata".into(), snapshot.sanitized_metadata);
         }
 
-        Ok(Value::Object(sanitized))
+        let mut sanitized = value;
+        crate::customer_response::sanitize(&mut sanitized);
+        if let Some(map) = sanitized.as_object_mut() {
+            map.insert("modelVersion".into(), json!(self.public_model));
+        }
+
+        if let Some(chunks) = self.buffered_chunks.as_mut()
+            && !self.buffer_overflow
+        {
+            let chunk_size = serde_json::to_vec(&sanitized)
+                .map(|v| v.len())
+                .unwrap_or(MAX_BUFFERED_STREAM_BYTES);
+            if self.buffered_bytes.saturating_add(chunk_size) > MAX_BUFFERED_STREAM_BYTES {
+                self.buffer_overflow = true;
+                chunks.clear();
+            } else {
+                self.buffered_bytes = self.buffered_bytes.saturating_add(chunk_size);
+                chunks.push(sanitized.clone());
+            }
+        }
+
+        Ok(sanitized)
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -726,47 +536,98 @@ impl GenerateContentStreamState {
         let mut out = Vec::new();
         for chunk in raw_chunks {
             let safe = self.observe_chunk(chunk)?;
-            if self.sse {
-                out.extend_from_slice(format!("data: {safe}\n\n").as_bytes());
-            } else {
-                if !self.opened_json_array {
-                    out.push(b'[');
-                    self.opened_json_array = true;
+            if self.buffered_chunks.is_none() {
+                if self.sse {
+                    out.extend_from_slice(format!("data: {safe}\n\n").as_bytes());
                 } else {
-                    out.push(b',');
+                    if !self.opened_json_array {
+                        out.push(b'[');
+                        self.opened_json_array = true;
+                    } else {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(&serde_json::to_vec(&safe).map_err(|_| "Encode error")?);
                 }
-                out.extend_from_slice(&serde_json::to_vec(&safe).map_err(|_| "Encode error")?);
             }
         }
         Ok(out)
     }
 
-    fn finish_eof(&mut self) -> Result<(Vec<u8>, bool), &'static str> {
+    fn finish_eof(&mut self) -> Result<Vec<u8>, &'static str> {
         let mut out = Vec::new();
         if self.sse {
             if let Some(chunk) = self.sse_scanner.finish_eof()? {
                 let safe = self.observe_chunk(chunk)?;
-                out.extend_from_slice(format!("data: {safe}\n\n").as_bytes());
+                if self.buffered_chunks.is_none() {
+                    out.extend_from_slice(format!("data: {safe}\n\n").as_bytes());
+                }
             }
         } else if self.json_scanner.state != JsonArrayState::Closed {
             return Err("GenerateContent JSON stream truncated before closing bracket");
         }
-        let finish = self
-            .finish_reason
-            .ok_or("GenerateContent stream ended without a terminal finishReason")?;
-        if self.usage.is_none() {
-            return Err("GenerateContent stream ended without valid usageMetadata");
+        if self.finish_reason.is_none() && self.usage.is_none() && !self.has_output {
+            return Err("GenerateContent stream ended without a terminal response");
         }
-        let valid_output = check_structured_json(
-            &self.validator,
-            &self.assembled_text,
-            self.saw_function_call,
-            finish,
-        );
-        if valid_output && !self.sse {
+        if self.buffered_chunks.is_none() && !self.sse && self.opened_json_array {
             out.push(b']');
         }
-        Ok((out, valid_output))
+        Ok(out)
+    }
+
+    fn take_assembled_response(
+        &mut self,
+    ) -> Result<Value, crate::guardrails::input::InspectionError> {
+        if self.buffer_overflow {
+            return Err(crate::guardrails::input::InspectionError::ResourceLimit);
+        }
+        let chunks = self.buffered_chunks.take().unwrap_or_default();
+        if chunks.is_empty() {
+            return Err(crate::guardrails::input::InspectionError::UnsupportedContent);
+        }
+        let mut merged_parts: Vec<Value> = Vec::new();
+        let mut last_candidate = serde_json::Map::new();
+        let mut last_chunk = serde_json::Map::new();
+        for chunk in chunks {
+            if let Some(obj) = chunk.as_object() {
+                for (k, v) in obj {
+                    if k != "candidates" {
+                        last_chunk.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Some(candidate) = obj
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(Value::as_object)
+                {
+                    for (k, v) in candidate {
+                        if k != "content" {
+                            last_candidate.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Some(parts) = candidate
+                        .get("content")
+                        .and_then(|c| c.get("parts"))
+                        .and_then(Value::as_array)
+                    {
+                        merged_parts.extend(parts.iter().cloned());
+                    }
+                }
+            }
+        }
+        last_candidate
+            .entry("index".to_owned())
+            .or_insert_with(|| json!(0));
+        last_candidate.insert(
+            "content".to_owned(),
+            json!({ "role": "model", "parts": merged_parts }),
+        );
+        last_chunk.insert(
+            "candidates".to_owned(),
+            Value::Array(vec![Value::Object(last_candidate)]),
+        );
+        last_chunk.insert("modelVersion".to_owned(), json!(self.public_model));
+        Ok(Value::Object(last_chunk))
     }
 
     fn completion(&self, invalid_output: bool) -> StreamCompletion {
@@ -786,16 +647,20 @@ pub fn tracked_generate_content_body<S>(
     upstream: S,
     attempt: StreamAttempt,
     public_model: String,
-    validator: GenerateContentOutputValidator,
+    _validator: GenerateContentOutputValidator,
     sse: bool,
+    output_policy: Option<output_policy::BufferedOutputPolicy>,
 ) -> Body
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
+    if let Some(policy) = output_policy {
+        return buffered_generate_content_body(upstream, attempt, public_model, sse, policy);
+    }
     let state = (
         Box::pin(upstream),
-        GenerateContentStreamState::new(public_model, validator, sse),
-        PendingStreamAttempt(Some(attempt)),
+        GenerateContentStreamState::new(public_model, sse, false),
+        PendingStreamAttempt::new(attempt),
         false,
         crate::request_timings::current(),
     );
@@ -809,6 +674,7 @@ where
                 match upstream.next().await {
                     Some(Ok(bytes)) => match state.feed(&bytes) {
                         Ok(out) => {
+                            attempt.record_partial_usage(state.completion(false));
                             if state.has_output
                                 && let Some(timing) = &timing
                             {
@@ -867,33 +733,14 @@ where
                         };
                     }
                     None => match state.finish_eof() {
-                        Ok((mut tail, valid_output)) => {
+                        Ok(tail) => {
                             if state.has_output
                                 && let Some(timing) = &timing
                             {
                                 timing.output();
                             }
                             if let Some(context) = attempt.take() {
-                                context.complete(state.completion(!valid_output)).await;
-                            }
-                            if !valid_output {
-                                return if state.sse {
-                                    let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":"Upstream output did not satisfy the requested format or tool constraints"}});
-                                    tail.extend_from_slice(
-                                        format!("event: error\ndata: {err_event}\n\n").as_bytes(),
-                                    );
-                                    Some((
-                                        Ok(Bytes::from(tail)),
-                                        (upstream, state, attempt, true, timing),
-                                    ))
-                                } else {
-                                    Some((
-                                        Err(std::io::Error::other(
-                                            "Upstream output did not satisfy the requested format or tool constraints",
-                                        )),
-                                        (upstream, state, attempt, true, timing),
-                                    ))
-                                };
+                                context.complete(state.completion(false)).await;
                             }
                             if tail.is_empty() {
                                 return None;
@@ -931,16 +778,119 @@ where
     ))
 }
 
+fn buffered_generate_content_body<S>(
+    upstream: S,
+    attempt: StreamAttempt,
+    public_model: String,
+    sse: bool,
+    policy: output_policy::BufferedOutputPolicy,
+) -> Body
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+{
+    let timing = crate::request_timings::current();
+    Body::from_stream(futures_util::stream::once(async move {
+        let mut upstream = Box::pin(upstream);
+        let mut state = GenerateContentStreamState::new(public_model, sse, true);
+        let mut attempt = PendingStreamAttempt::new(attempt);
+        let _slot = &policy.slot;
+
+        while let Some(chunk) = upstream.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    if let Err(reason) = state.feed(&bytes) {
+                        if let Some(context) = attempt.take() {
+                            persist_stream_failure(
+                                context,
+                                niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                            )
+                            .await;
+                        }
+                        return if sse {
+                            let err_event =
+                                json!({"error":{"code":502,"status":"INTERNAL","message":reason}});
+                            Ok(Bytes::from(format!("event: error\ndata: {err_event}\n\n")))
+                        } else {
+                            Err(std::io::Error::other(reason))
+                        };
+                    }
+                    if state.has_output
+                        && let Some(timing) = &timing
+                    {
+                        timing.output();
+                    }
+                }
+                Err(error) => {
+                    let kind = if error.is_timeout() {
+                        niu_storage::RequestFailureKind::UpstreamTimeout
+                    } else {
+                        niu_storage::RequestFailureKind::UpstreamTransportError
+                    };
+                    if let Some(context) = attempt.take() {
+                        persist_stream_failure(context, kind).await;
+                    }
+                    return if sse {
+                        let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":"Upstream GenerateContent stream interrupted"}});
+                        Ok(Bytes::from(format!("event: error\ndata: {err_event}\n\n")))
+                    } else {
+                        Err(std::io::Error::other("upstream stream interrupted"))
+                    };
+                }
+            }
+        }
+
+        if let Err(reason) = state.finish_eof() {
+            if let Some(context) = attempt.take() {
+                persist_stream_failure(
+                    context,
+                    niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                )
+                .await;
+            }
+            return if sse {
+                let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":reason}});
+                Ok(Bytes::from(format!("event: error\ndata: {err_event}\n\n")))
+            } else {
+                Err(std::io::Error::other(reason))
+            };
+        }
+
+        let assembled = state.take_assembled_response();
+        if let Some(context) = attempt.take() {
+            context.complete(state.completion(false)).await;
+        }
+        match (policy.inspect)(assembled).await {
+            Ok(filtered) => {
+                if sse {
+                    Ok(Bytes::from(format!("data: {filtered}\n\n")))
+                } else {
+                    match serde_json::to_vec(&Value::Array(vec![filtered])) {
+                        Ok(bytes) => Ok(Bytes::from(bytes)),
+                        Err(_) => Err(std::io::Error::other("Encode error")),
+                    }
+                }
+            }
+            Err(()) => {
+                let err_event = json!({"error":{"code":403,"status":"PERMISSION_DENIED","message":"Output withheld by workspace guardrail policy"}});
+                if sse {
+                    Ok(Bytes::from(format!("event: error\ndata: {err_event}\n\n")))
+                } else {
+                    Err(std::io::Error::other(
+                        "Output withheld by workspace guardrail policy",
+                    ))
+                }
+            }
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn json_array_and_sse_streaming_account_tool_use_prompt_tokens() {
-        let mut validator = GenerateContentOutputValidator::default();
-        validator.tools.insert("lookup".into(), None);
-        let mut state =
-            GenerateContentStreamState::new("gemini-2.5-flash".into(), validator.clone(), false);
+        let mut state = GenerateContentStreamState::new("gemini-2.5-flash".into(), false, false);
         let payload = json!([
             {
                 "candidates": [{
@@ -965,8 +915,7 @@ mod tests {
             }
         ]);
         let mut out = state.feed(payload.to_string().as_bytes()).unwrap();
-        let (tail, valid) = state.finish_eof().unwrap();
-        assert!(valid);
+        let tail = state.finish_eof().unwrap();
         out.extend_from_slice(&tail);
         let parsed: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(parsed[0]["modelVersion"], "gemini-2.5-flash");
@@ -985,12 +934,53 @@ mod tests {
             niu_storage::RequestFinishReason::ToolCalls
         );
 
-        let mut sse_state =
-            GenerateContentStreamState::new("gemini-2.5-flash".into(), validator, true);
+        let mut sse_state = GenerateContentStreamState::new("gemini-2.5-flash".into(), true, false);
         let sse_wire = format!("data: {}\n\n", payload[0]);
         let sse_out = sse_state.feed(sse_wire.as_bytes()).unwrap();
-        let (_, valid_sse) = sse_state.finish_eof().unwrap();
-        assert!(valid_sse);
+        let _ = sse_state.finish_eof().unwrap();
         assert!(String::from_utf8(sse_out).unwrap().contains("sig-2"));
+    }
+
+    #[test]
+    fn streaming_preserves_large_chunks_and_newer_part_types() {
+        let mut state = GenerateContentStreamState::new("gemini-2.5-pro".into(), false, false);
+        let big_code = "x".repeat(400_000);
+        let payload = json!([
+            {
+                "candidates": [{
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"executableCode": {"language": "PYTHON", "code": big_code}},
+                            {"inlineData": {"mimeType": "image/png", "data": "AAAA"}}
+                        ]
+                    },
+                    "finishReason": "MALFORMED_FUNCTION_CALL"
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 12,
+                    "candidatesTokenCount": 20,
+                    "totalTokenCount": 32
+                },
+                "modelVersion": "gemini-2.5-pro-exp"
+            }
+        ]);
+        let mut out = state.feed(payload.to_string().as_bytes()).unwrap();
+        let tail = state.finish_eof().unwrap();
+        out.extend_from_slice(&tail);
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            parsed[0]["candidates"][0]["content"]["parts"][0]["executableCode"]["language"],
+            "PYTHON"
+        );
+        assert_eq!(
+            parsed[0]["candidates"][0]["content"]["parts"][1]["inlineData"]["mimeType"],
+            "image/png"
+        );
+        assert_eq!(
+            parsed[0]["candidates"][0]["finishReason"],
+            "MALFORMED_FUNCTION_CALL"
+        );
     }
 }

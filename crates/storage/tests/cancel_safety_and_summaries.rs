@@ -245,8 +245,8 @@ async fn enrich_key_views_matches_sql_committed_and_capacity_functions(pool: PgP
         .await
         .unwrap();
 
-    // Attempt 3 on key2: HTTP 429 failure releases both concurrency and TPM immediately,
-    // while conservatively retaining its held financial reservation until resolved.
+    // Attempt 3 on key2: HTTP 429 failure confirms nonexecution and releases
+    // concurrency, TPM, and its held financial reservation immediately.
     let a3 = make_admission(key2.id, Some(400));
     let a3_id = a3.attempt_id;
     store
@@ -338,9 +338,10 @@ async fn enrich_key_views_matches_sql_committed_and_capacity_functions(pool: PgP
     let limits = key2_view["spending_limits"].as_array().unwrap();
     let usd_limit = limits.iter().find(|l| l["currency"] == "USD").unwrap();
     assert_eq!(usd_limit["committed_nanos"], expected_committed);
-    // Charge (5500) - partial refund (1500) + pending max reservation for a2 (5500) + a3 (5500) + a4 (5500) = 20500
-    assert_eq!(usd_limit["committed_nanos"], "20500");
-    assert_eq!(usd_limit["remaining_nanos"], "29500");
+    // Charge (5500) - partial refund (1500) + pending max reservation for a2 (5500) + a4 (5500) = 15000
+    // (a3 HTTP 429 released its reservation immediately).
+    assert_eq!(usd_limit["committed_nanos"], "15000");
+    assert_eq!(usd_limit["remaining_nanos"], "35000");
     assert_eq!(usd_limit["limit_nanos"], "50000");
 
     // Check independent key has 0 committed

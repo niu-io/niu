@@ -728,3 +728,41 @@ it('keeps wrapped TabsList height expandable, scopes .key-example headers off Ta
   expect(loginPage).not.toContain('bg-background px-2');
   expect(registerPage).not.toContain('bg-background px-2');
 });
+
+it('keeps every standalone auth/consent page on the unified .dashboard-login single-panel stage and keeps disabled-checked checkboxes legible', () => {
+  const standalonePages = [
+    'app/features/login/page.tsx',
+    'app/features/login/register-page.tsx',
+    'app/features/login/reset-page.tsx',
+    'app/features/login/setup-page.tsx',
+    'app/features/invitations/accept-page.tsx',
+    'app/features/connect/page.tsx',
+  ];
+  for (const file of standalonePages) {
+    const source = readFileSync(resolve(file), 'utf8');
+    expect(source, file).toContain('dashboard-login');
+    expect(source, file).toContain('dashboard-login-topbar');
+    expect(source, file).toContain('dashboard-login-stage');
+  }
+  const connectPage = readFileSync(resolve('app/features/connect/page.tsx'), 'utf8');
+  expect(connectPage).toContain('max-w-[600px]');
+  expect(connectPage).not.toContain('lg:grid-cols-[minmax(0,1fr)_22rem]');
+  expect(connectPage).not.toContain('ArrowUpRight');
+  expect(connectPage).not.toContain('className="-ml-2"');
+
+  const checkbox = readFileSync(resolve('app/components/ui/checkbox.tsx'), 'utf8');
+  expect(checkbox).toContain('disabled:data-[state=checked]:opacity-75');
+});
+
+it('keeps forms and text inputs out of Alert banners across the dashboard', () => {
+  const offenders: string[] = [];
+  for (const file of collectTsxFiles(resolve('app'))) {
+    const source = readFileSync(file, 'utf8');
+    for (const match of source.matchAll(/<Alert\b[^>]*>[\s\S]*?<\/Alert>/g)) {
+      if (/<(form|Input|Textarea)\b/.test(match[0])) {
+        offenders.push(relative(resolve('app'), file));
+      }
+    }
+  }
+  expect(offenders).toEqual([]);
+});

@@ -17,27 +17,41 @@ WITH anchor AS MATERIALIZED (
     WHERE a.organization_id=$1 AND a.project_id=$2 AND a.dispatched_at IS NOT NULL
       AND CASE WHEN $4='concurrency' THEN a.execution='may_have_executed'
                 AND a.completed_at IS NULL
-                AND (rf.attempt_id IS NULL OR rf.kind='response_stream_cancelled')
+                AND a.dispatched_at > statement_timestamp() - interval '10 minutes'
+                AND rf.attempt_id IS NULL
           ELSE a.execution<>'confirmed_not_executed'
             AND NOT(a.execution='confirmed_completed' AND a.usage_confidence='provider_reported'
                     AND a.prompt_tokens IS NOT NULL AND a.completion_tokens IS NOT NULL)
             AND NOT(rf.attempt_id IS NOT NULL
                     AND niu_request_failure_releases_tpm_immediately(rf.kind, rf.upstream_http_status, rf.transport_phase))
             AND (
-                COALESCE(
-                    a.completed_at,
-                    rf.recorded_at,
-                    CASE WHEN rf.attempt_id IS NOT NULL THEN
-                        a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
-                    END
-                ) IS NULL
-                OR COALESCE(
-                    a.completed_at,
-                    rf.recorded_at,
-                    CASE WHEN rf.attempt_id IS NOT NULL THEN
-                        a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
-                    END
-                ) > statement_timestamp()-interval '60 seconds'
+                (
+                    b.token_bound IS NOT NULL
+                    AND (
+                        (
+                            COALESCE(
+                                a.completed_at,
+                                rf.recorded_at,
+                                CASE WHEN rf.attempt_id IS NOT NULL THEN
+                                    a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
+                                END
+                            ) IS NULL
+                            AND a.dispatched_at > statement_timestamp() - interval '10 minutes'
+                        )
+                        OR COALESCE(
+                            a.completed_at,
+                            rf.recorded_at,
+                            CASE WHEN rf.attempt_id IS NOT NULL THEN
+                                a.dispatched_at + (COALESCE(rt.total_ms, 0) * interval '1 millisecond')
+                            END
+                        ) > statement_timestamp()-interval '60 seconds'
+                    )
+                )
+                OR (
+                    b.token_bound IS NULL
+                    AND rf.attempt_id IS NULL
+                    AND COALESCE(a.completed_at, a.dispatched_at) > statement_timestamp() - interval '60 seconds'
+                )
             ) END
 ), page AS (
     SELECT * FROM contributors WHERE $5::uuid IS NULL OR id>$5 ORDER BY id LIMIT ($6::bigint+1)

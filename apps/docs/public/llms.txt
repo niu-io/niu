@@ -1,27 +1,37 @@
 # Niu — The Model Platform for Agents
 
-> Niu gives coding agents and applications trustworthy model metadata, workspace routing policies, evaluation receipts, resource events, and multi-protocol inference under explicit human spending and scope boundaries.
+> Niu gives coding agents and applications trustworthy model metadata, drop-in multi-protocol inference, honest credit/usage accounting, and authorized workspace controls under explicit human spending and scope boundaries.
 
 All paths below are deployment-relative against your active Niu origin (`{ORIGIN}`, for example `https://niu.io` or a self-hosted gateway URL).
 
 ## Core operating rules
 
-- **Verify before acting**: Always call `GET /v1/key` (MCP: `inspect_key`) and `GET /v1/models` (MCP: `list_models`) after connecting. The public catalog (`/catalog/v1/models`) does not establish workspace access or model authorization.
-- **Model calls are opt-in**: Browser `/connect` approvals default `invocation_allowed` to `false`. Never attempt paid inference unless `invocation_allowed` is `true`, the target model alias is in `allowed_models`, and the endpoint matches `invocation_protocols`.
+- **Verify before acting**: Always call `GET /v1/key` (alias: `GET /v1/auth/key`; MCP: `inspect_key`), `GET /v1/credits`, and `GET /v1/models` (or `GET /v1/models/{id}`; MCP: `list_models`) after connecting. The public catalog (`/catalog/v1/models`) exposes published retail pricing and capabilities for discovery, not workspace authorization.
+- **Respect granted key scope**: Browser `/connect` approvals default `invocation_allowed` to `true` across all workspace models (`allowed_models: ["*"]`, 30-day default TTL, with explicit narrowing, non-expiring, or discovery-only opt-out available to the reviewer). Never attempt inference unless `invocation_allowed` is `true`, the target model alias matches `allowed_models`, and the endpoint matches `invocation_protocols`.
 - **Unknown is not zero**: Missing usage counts or missing customer prices mean *unknown*, never free. Customer billing surfaces exclude confidential Provider purchase costs and platform margins.
 - **Read back uncertain mutations**: Never blindly replay paid inference (`POST /v1/...`), evaluation runs, or secret-issuing webhook updates (`PUT /v1/events/{slug}`) after timeouts; inspect `/v1/generations/{id}`, `/v1/evaluations/{slug}/attempts`, `/v1/routing/{slug}`, or `/v1/events/{slug}` first.
 - **Protect secrets**: Never place `device_secret`, `NIU_API_KEY`, `signing_secret`, or passwords in URLs, source files, logs, or chat transcripts. Store client credentials in `0600` owner-only storage.
 
-## Connection tracks
+## Key discovery, balance & inference endpoints
 
-- **Track 1 — Universal Coding-Agent Connection (any HTTP agent or editor)**: Works from Cursor, Windsurf, Zed, OpenCode, Claude Code, Codex, DeepSeek Harness, or custom agents via `POST /api/v1/auth/agents`, browser review at `/connect?code={user_code}`, polling `POST /api/v1/auth/agents/token`, direct REST calls to `/v1/...`, or standalone stdio MCP (`niu-io-mcp-0.4.4.tgz`).
-- **Track 2 — Native Host Bundles**: Prepackaged Niu `v0.4.4` host bundles (verify `SHA256SUMS` and `SOURCE_COMMIT` before installation) (`niu-agent-marketplace.tar.gz` for Claude Code & Codex; `niu-deepseek-harness.tar.gz` for DeepSeek Harness `0.2.1-rc.5` local macOS hosts) bundling `niu-login` and `niu-mcp`.
+- `GET /catalog/v1/models` — Unauthenticated public catalog of callable models, capabilities, context/output limits, and standard retail pricing.
+- `GET /v1/key` & `GET /v1/auth/key` — Active API key scope, `invocation_allowed`, `allowed_models`, `invocation_protocols`, rate limits, and spending limits (OpenRouter-compatible alias at `/v1/auth/key`).
+- `GET /v1/credits` — Current organization credit balance, usage totals, and available spending capacity.
+- `GET /v1/models` & `GET /v1/models/{id}` — Authorized workspace models and single-model pricing/capability lookup.
+- `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/messages`, `POST /v1beta/models/{model}:generateContent`, `POST /v1/images/generations`, `POST /v1/embeddings` — Multi-protocol drop-in inference.
+- `GET /v1/generations/{id}` — Request diagnostics, token breakdown, and settled customer charge.
+
+## Connection tracks & lean MCP toolsets
+
+- **Track 1 — Universal Coding-Agent Connection (any HTTP agent or editor)**: Works from Cursor, Windsurf, Zed, OpenCode, Claude Code, Codex, DeepSeek Harness, or custom agents via `POST /api/v1/auth/agents`, browser review at `/connect?code={user_code}`, polling `POST /api/v1/auth/agents/token`, direct REST calls to `/v1/...`, or standalone stdio MCP (`niu-io-mcp-0.4.6.tgz`).
+- **Track 2 — Native Host Bundles**: Prepackaged Niu `v0.4.6` host bundles (verify `SHA256SUMS` and `SOURCE_COMMIT` before installation) (`niu-agent-marketplace.tar.gz` for Claude Code & Codex; `niu-deepseek-harness.tar.gz` for DeepSeek Harness `0.2.1-rc.5` local macOS hosts) bundling `niu-login` and `niu-mcp`.
+- **Lean MCP toolset configuration**: `@niu-io/mcp` (`niu-mcp`) exposes a compact 14-tool `core` Tier 1 toolset by default (onboarding, profiles, key/credit inspection, model discovery, chat inference/comparison, generation diagnostics, core routing CRUD) to keep agent tool context small. Enable optional toolsets (`pools` (alias: `routing`), `native_protocols`, `evaluations`, `events`, `video`, `media`, or `all`) explicitly via `NIU_MCP_TOOLSETS` (comma-separated) or `--toolsets <list>`.
 
 ## Agent contracts
 
-- [Install and connect](/docs/install.md): Track 1 universal HTTP device flow, `/connect` workspace hints, `0600` credential persistence, Track 2 host bundles, and standalone MCP (`niu-io-mcp-0.4.4.tgz`).
-- [Agent capabilities and verification](/docs/agents.md): Post-connection `/v1/key` & `/v1/models` inspection, authorization boundaries, and HTTP <-> MCP parity.
-- [Model inference and app integration](/docs/inference.md): Multi-protocol endpoints (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/{model}:generateContent`, `/v1/embeddings`, `/v1/decisions`, `/v1/video/jobs`), `pool/<slug>` aliases, SDK env vars, headers, and `GET /v1/generations/{id}` reconciliation.
+- [Install and connect](/docs/install.md): Track 1 universal HTTP device flow, `/connect` workspace hints, `0600` credential persistence, Track 2 host bundles, and standalone MCP (`niu-io-mcp-0.4.6.tgz`).
+- [Agent capabilities and verification](/docs/agents.md): Post-connection `/v1/key` (`/v1/auth/key`), `/v1/credits`, and `/v1/models` (`/v1/models/{id}`) inspection, authorization boundaries, and HTTP <-> MCP parity.
+- [Model inference and app integration](/docs/inference.md): Multi-protocol endpoints (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1beta/models/{model}:generateContent`, `/v1/images/generations`, `/v1/embeddings`, `/v1/decisions`, `/v1/video/jobs`), `pool/<slug>` aliases, SDK env vars, headers, and `GET /v1/generations/{id}` reconciliation.
 - [Workspace routing](/docs/routing.md): Delegated `pools:read` / `pools:write` policies (`pool/<slug>`), v1 `priority_weight`/`customer_price` and v2 `auto` strategies, dry-run preview, optimistic revisions, and selection logs (alias: `/docs/pools.md`).
 - [Task evaluations](/docs/evaluations.md): Canonical request fingerprinting (`POST /v1/evaluations/fingerprint`), versioned task/rubric definitions, attempt lookup, immutable run receipts, and sample-matched comparisons.
 - [Resource events and webhooks](/docs/events.md): Cursor-paginated event log (`GET /v1/events/log`), incident reconciliation (`GET /v1/incidents/{reference}`), and HMAC-SHA256 webhook subscriptions (`/v1/events/{slug}`).

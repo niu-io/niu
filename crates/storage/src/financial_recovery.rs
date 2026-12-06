@@ -176,13 +176,16 @@ impl Store {
                 }
                 FinancialStage::UpstreamCost => {
                     async {
-                        let nonexecuted: bool = sqlx::query_scalar(
-                            "SELECT execution='confirmed_not_executed' FROM attempts WHERE id=$1",
+                        let releasable: bool = sqlx::query_scalar(
+                            "SELECT a.execution IN ('not_sent','confirmed_not_executed') \
+                             OR EXISTS(SELECT 1 FROM cost_reservations r WHERE r.attempt_id=a.id AND r.state='held' \
+                                       AND niu_text_reservation_expired_or_cancelled(a.id, r.created_at, clock_timestamp())) \
+                             FROM attempts a WHERE a.id=$1",
                         )
                         .bind(attempt)
                         .fetch_one(&mut *row_tx)
                         .await?;
-                        if nonexecuted {
+                        if releasable {
                             Self::release_nonexecuted_cost_in_tx(&mut row_tx, scope, attempt).await
                         } else {
                             Self::settle_cost_in_tx(&mut row_tx, scope, attempt)

@@ -164,7 +164,7 @@ export function buildChatContextPanelData<
   formatCharge: (result: T) => string,
   catalogModels: Array<{ id: string; display_name?: string | null }> = [],
   workspaceRoot = '/workspaces/default',
-  settings?: { systemPrompt: string; maxTokens: number; temperature: number; logPayloads?: boolean },
+  settings?: { systemPrompt: string; maxTokens: number; temperature: number | null; logPayloads?: boolean },
 ): GenerationsContextPanelData {
   const runs: GenerationContextRun[] = [];
   const deliverables: GenerationContextDeliverable[] = [];
@@ -189,7 +189,7 @@ export function buildChatContextPanelData<
       if (settings) {
         settingsSummary.push(
           { label: translateUI('Max output tokens'), value: settings.maxTokens.toLocaleString(locale) },
-          { label: translateUI('Temperature'), value: String(settings.temperature) },
+          { label: translateUI('Temperature'), value: settings.temperature == null ? translateUI('Model default') : String(settings.temperature) },
           { label: translateUI('System instructions'), value: settings.systemPrompt.trim() ? translateUI('Configured') : translateUI('None') },
         );
       }

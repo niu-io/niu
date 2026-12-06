@@ -295,7 +295,18 @@ impl Store {
             .bind(attempt)
             .fetch_one(&mut **tx)
             .await?;
-        if !matches!(execution.as_str(), "not_sent" | "confirmed_not_executed") {
+        let releasable = matches!(execution.as_str(), "not_sent" | "confirmed_not_executed")
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS( \
+                     SELECT 1 FROM customer_unit_reservations r \
+                     WHERE r.attempt_id=$1 \
+                       AND niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, clock_timestamp()) \
+                 )",
+            )
+            .bind(attempt)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !releasable {
             return Err(StoreError::Unresolved);
         }
         Self::resolve_customer_unit_ranges_in_tx(tx, scope, attempt, None).await?;

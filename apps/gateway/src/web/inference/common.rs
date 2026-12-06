@@ -177,8 +177,83 @@ fn classify_upstream_rejection(
     }
 }
 
-/// Read only a bounded error envelope and classify a known regional or allowlisted refusal.
-/// Never expose the upstream message, metadata, URLs or credentials.
+/// Extract a bounded, credential- and URL-free upstream diagnostic error message
+/// for customer-actionable 4xx/429 rejections (e.g., invalid image dimensions,
+/// context length exceeded, content safety refusal, invalid JSON schema).
+/// Never exposes upstream credentials, supplier billing/account state, or URLs.
+pub(super) fn sanitize_upstream_error_message(
+    status: axum::http::StatusCode,
+    body: &[u8],
+) -> Option<String> {
+    // Never reflect provider account/auth/rate-limit internal messages on 401/402/403/429
+    // (supplier credential & quota boundary; 429 carries Retry-After cleanly instead).
+    if matches!(status.as_u16(), 401..=403 | 429) {
+        return None;
+    }
+    let parsed = serde_json::from_slice::<Value>(body).ok()?;
+    let raw = parsed
+        .pointer("/error/message")
+        .or_else(|| parsed.get("message"))
+        .or_else(|| parsed.get("detail"))
+        .and_then(Value::as_str)?;
+    let collapsed: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let lower = collapsed.to_ascii_lowercase();
+    for forbidden in [
+        "api key",
+        "api_key",
+        "apikey",
+        "authorization",
+        "bearer ",
+        "credit balance",
+        "insufficient credits",
+        "insufficient funds",
+        "billing",
+        "openrouter",
+        "qiniu",
+        "babelark",
+        "fastrouter",
+        "deepseek.com",
+        "private-upstream",
+        "stack trace",
+        "traceback",
+        "sk-",
+        "niu_",
+        "aiza",
+        "akia",
+    ] {
+        if lower.contains(forbidden) {
+            return None;
+        }
+    }
+    // Strip any URL tokens cleanly so internal upstream links never leak.
+    let scrubbed = collapsed
+        .split(' ')
+        .filter(|token| {
+            let t = token.to_ascii_lowercase();
+            !(t.starts_with("http://") || t.starts_with("https://") || t.contains("://"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = scrubbed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(400).collect();
+    Some(bounded)
+}
+
+/// Read only a bounded error envelope and classify a known regional or allowlisted refusal,
+/// preserving sanitized customer-actionable 4xx/429 diagnostic messages without exposing
+/// credentials, supplier account info, or URLs.
 pub(super) async fn provider_rejection(response: reqwest::Response) -> ApiError {
     provider_rejection_for_base(response, None).await
 }
@@ -210,14 +285,26 @@ pub(super) async fn provider_rejection_for_base(
         );
         return ApiError::upstream_status(status, true);
     }
-    if let Some((kind, message)) = classify_upstream_rejection(status, &body) {
+    let sanitized_detail = sanitize_upstream_error_message(status, &body);
+    if let Some((kind, fallback_message)) = classify_upstream_rejection(status, &body) {
         tracing::warn!(
             upstream_status = status.as_u16(),
             classified_kind = kind,
             retry_after_seconds = ?retry_after,
             "Provider rejected inference request"
         );
-        return ApiError::upstream_classified(status, kind, message, retry_after);
+        let effective_message: std::borrow::Cow<'static, str> = match sanitized_detail {
+            Some(detail) if matches!(status.as_u16(), 400 | 404 | 413 | 422 | 429) => {
+                std::borrow::Cow::Owned(detail)
+            }
+            _ => std::borrow::Cow::Borrowed(fallback_message),
+        };
+        let effective_retry = if status.as_u16() == 429 {
+            retry_after.or(Some(5))
+        } else {
+            retry_after
+        };
+        return ApiError::upstream_classified(status, kind, effective_message, effective_retry);
     }
     tracing::warn!(
         upstream_status = status.as_u16(),
@@ -225,7 +312,13 @@ pub(super) async fn provider_rejection_for_base(
         retry_after_seconds = ?retry_after,
         "Provider rejected inference request"
     );
-    ApiError::upstream_status(status, false).with_retry_after(retry_after)
+    let mut err = ApiError::upstream_status(status, false).with_retry_after(retry_after);
+    if let Some(detail) = sanitized_detail
+        && matches!(status.as_u16(), 400 | 404 | 413 | 422)
+    {
+        err = err.with_message(detail);
+    }
+    err
 }
 
 pub(super) async fn provider_json(mut response: reqwest::Response) -> Result<Value, ApiError> {
@@ -390,7 +483,9 @@ pub(super) async fn inspect_request_input_with_image_requirements(
     allow_image_requirements: bool,
 ) -> Result<niu_storage::GuardrailSnapshot, ApiError> {
     if allow_image_requirements && protocol != crate::guardrails::input::Protocol::VideoText {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "Image guardrail requirements are only supported on video text admission requests",
+        ));
     }
     let scope = principal.scope();
     let mut snapshot = state
@@ -398,7 +493,11 @@ pub(super) async fn inspect_request_input_with_image_requirements(
         .guardrail_snapshot(scope, principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace inference",
+            )
+        })?;
     let mut rules = Vec::new();
     let mut detectors = Vec::new();
     let mut output_rule_count = 0usize;
@@ -466,28 +565,7 @@ pub(super) async fn inspect_request_input_with_image_requirements(
                     | crate::guardrails::input::Protocol::VideoText
             )
             || (body.get("stream").and_then(Value::as_bool) == Some(true)
-                && (!matches!(
-                    protocol,
-                    crate::guardrails::input::Protocol::Chat
-                        | crate::guardrails::input::Protocol::Responses
-                ) || body.get("n").is_some_and(|n| n.as_u64() != Some(1))))
-            || body.get("tools").is_some()
-            || body.get("tool_choice").is_some()
-            || body.get("toolConfig").is_some()
-            || body.get("functions").is_some()
-            || body.get("response_format").is_some()
-            || body
-                .pointer("/text/format/type")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind != "text")
-            || body.get("thinking").is_some_and(|thinking| {
-                thinking.get("type").and_then(Value::as_str) != Some("disabled")
-            })
-            || body
-                .pointer("/generationConfig/responseMimeType")
-                .and_then(Value::as_str)
-                .is_some_and(|mime| mime != "text/plain")
-            || body.pointer("/generationConfig/thinkingConfig").is_some())
+                && body.get("n").is_some_and(|n| n.as_u64() != Some(1))))
     {
         state
             .store
@@ -543,7 +621,9 @@ pub(super) async fn inspect_request_input_with_image_requirements(
     }
     if !detectors.is_empty() {
         if detectors.len() > 8 {
-            return Err(ApiError::forbidden());
+            return Err(ApiError::permission_denied_message(
+                "This workspace guardrail configuration exceeds the supported detector limit",
+            ));
         }
         let text = crate::guardrails::input::detector_text(protocol, body);
         let evaluated = futures_util::future::join_all(detectors.iter().map(|binding| {
@@ -637,118 +717,148 @@ pub(super) struct AttemptRequest<'a> {
     pub protocol: crate::guardrails::input::Protocol,
 }
 
-fn request_token_bound(body: &Value, protocol: &crate::guardrails::input::Protocol) -> Option<i64> {
+pub(crate) const DEFAULT_RESERVATION_COMPLETION_BOUND: i64 = 4_096;
+const TOKENS_PER_MEDIA_ITEM: i64 = 2_000;
+const PROMPT_SAFETY_MARGIN_TOKENS: i64 = 16;
+
+fn walk_prompt_value(value: &Value, text_bytes: &mut usize, media_items: &mut usize) {
+    match value {
+        Value::Null | Value::Bool(_) => {}
+        Value::Number(_) => {
+            *text_bytes = text_bytes.saturating_add(3);
+        }
+        Value::String(s) => {
+            *text_bytes = text_bytes.saturating_add(s.len());
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk_prompt_value(item, text_bytes, media_items);
+            }
+        }
+        Value::Object(map) => {
+            if matches!(
+                map.get("type").and_then(Value::as_str),
+                Some(
+                    "image_url"
+                        | "input_image"
+                        | "input_file"
+                        | "input_audio"
+                        | "image"
+                        | "document"
+                )
+            ) {
+                *media_items = media_items.saturating_add(1);
+                return;
+            }
+            if map.contains_key("inlineData") || map.contains_key("fileData") {
+                *media_items = media_items.saturating_add(1);
+                for (key, child) in map {
+                    if key != "inlineData" && key != "fileData" {
+                        *text_bytes = text_bytes.saturating_add(key.len());
+                        walk_prompt_value(child, text_bytes, media_items);
+                    }
+                }
+                return;
+            }
+            for (key, child) in map {
+                *text_bytes = text_bytes.saturating_add(key.len());
+                walk_prompt_value(child, text_bytes, media_items);
+            }
+        }
+    }
+}
+
+fn collect_prompt_footprint(
+    body: &Value,
+    protocol: crate::guardrails::input::Protocol,
+    text_bytes: &mut usize,
+    media_items: &mut usize,
+) {
     use crate::guardrails::input::Protocol;
-    let output = match protocol {
-        Protocol::VideoText => return None,
-        Protocol::Messages => {
-            let messages = body.get("messages")?.as_array()?;
-            if messages.iter().any(|message| {
-                message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts.iter().any(|part| {
-                            let kind = part.get("type").and_then(Value::as_str);
-                            matches!(kind, Some("image" | "document"))
-                                || (kind == Some("tool_result")
-                                    && part.get("content").and_then(Value::as_array).is_some_and(
-                                        |nested| {
-                                            nested.iter().any(|item| {
-                                                matches!(
-                                                    item.get("type").and_then(Value::as_str),
-                                                    Some("image" | "document")
-                                                )
-                                            })
-                                        },
-                                    ))
-                        })
-                    })
-            }) {
-                return None;
-            }
-            body.get("max_tokens")?.as_i64()?
-        }
-        Protocol::GenerateContent => {
-            let has_inline_data = body
-                .get("contents")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .chain(body.get("systemInstruction"))
-                .any(|content| {
-                    content
-                        .get("parts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|parts| {
-                            parts.iter().any(|part| part.get("inlineData").is_some())
-                        })
-                });
-            if has_inline_data {
-                return None;
-            }
-            body.pointer("/generationConfig/maxOutputTokens")?
-                .as_i64()?
-        }
-        Protocol::Chat => {
-            if body.get("n").is_some_and(|n| n.as_u64() != Some(1))
-                || ["functions", "function_call", "modalities", "audio"]
-                    .iter()
-                    .any(|field| body.get(*field).is_some())
-                || body
-                    .get("messages")?
-                    .as_array()?
-                    .iter()
-                    .any(|message| !super::priced_chat::text_message(message))
-                || (body.get("max_tokens").is_some() && body.get("max_completion_tokens").is_some())
-            {
-                return None;
-            }
-            body.get("max_completion_tokens")
-                .or_else(|| body.get("max_tokens"))?
-                .as_i64()?
-        }
-        Protocol::Responses => {
-            let input = body.get("input")?;
-            if input.is_string() {
-                if input.as_str().is_none_or(str::is_empty) {
-                    return None;
-                }
-            } else {
-                let items = input.as_array().filter(|items| !items.is_empty())?;
-                let has_vision = items.iter().any(|item| {
-                    item.get("content")
-                        .and_then(Value::as_array)
-                        .is_some_and(|parts| {
-                            parts.iter().any(|part| {
-                                part.get("type").and_then(Value::as_str) == Some("input_image")
-                            })
-                        })
-                });
-                if has_vision {
-                    return None;
-                }
-            }
-            body.get("max_output_tokens")?.as_i64()?
-        }
-        Protocol::Embeddings => {
-            let input = body.get("input")?;
-            if !input.is_string()
-                && !input
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string))
-            {
-                return None;
-            }
-            0
+    let fields: &[&str] = match protocol {
+        Protocol::Chat => &["messages", "tools", "tool_choice", "response_format"],
+        Protocol::Responses => &["input", "instructions", "tools", "tool_choice", "text"],
+        Protocol::Messages => &["system", "messages", "tools", "tool_choice"],
+        Protocol::GenerateContent => &["systemInstruction", "contents", "tools", "toolConfig"],
+        Protocol::Embeddings => &["input"],
+        Protocol::VideoText => {
+            walk_prompt_value(body, text_bytes, media_items);
+            return;
         }
     };
-    if !(0..=1_000_000).contains(&output) {
-        return None;
+    let Some(object) = body.as_object() else {
+        walk_prompt_value(body, text_bytes, media_items);
+        return;
+    };
+    for field in fields {
+        if let Some(value) = object.get(*field) {
+            walk_prompt_value(value, text_bytes, media_items);
+        }
     }
-    i64::try_from(crate::inference_schema::json_serialized_len(body).ok()?)
-        .ok()?
-        .checked_add(output)
+}
+
+/// Estimate prompt tokens from actual request text bytes and media attachments
+/// instead of reserving the model's entire maximum context window. Base64 image
+/// and document payloads are priced using a bounded per-item allowance rather
+/// than raw byte length.
+pub(crate) fn estimate_prompt_tokens(
+    body: &Value,
+    protocol: crate::guardrails::input::Protocol,
+    max_input_tokens: Option<i64>,
+) -> i64 {
+    let mut text_bytes = 0usize;
+    let mut media_items = 0usize;
+    collect_prompt_footprint(body, protocol, &mut text_bytes, &mut media_items);
+    let text_tokens = i64::try_from(text_bytes.div_ceil(3)).unwrap_or(i64::MAX);
+    let media_tokens = i64::try_from(media_items)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(TOKENS_PER_MEDIA_ITEM);
+    let estimated = text_tokens
+        .saturating_add(media_tokens)
+        .saturating_add(PROMPT_SAFETY_MARGIN_TOKENS)
+        .max(1);
+    match max_input_tokens {
+        Some(limit) if limit > 0 => estimated.clamp(1, limit),
+        Some(0) => 0,
+        _ => estimated.min(1_000_000),
+    }
+}
+
+/// Estimate bounded completion tokens for balance reservation and TPM admission.
+/// When callers omit `max_tokens` / `max_completion_tokens` / `max_output_tokens`,
+/// reserve a bounded default (`min(max_output_tokens, 4_096)`) rather than the
+/// model's entire maximum output window (e.g. 128k).
+pub(crate) fn estimate_completion_tokens(
+    body: &Value,
+    protocol: crate::guardrails::input::Protocol,
+    caller_completion_bound: Option<i64>,
+    max_output_tokens: Option<i64>,
+) -> i64 {
+    if protocol == crate::guardrails::input::Protocol::Embeddings {
+        return 0;
+    }
+    let default_cap = match max_output_tokens {
+        Some(limit) if limit > 0 => limit.min(DEFAULT_RESERVATION_COMPLETION_BOUND),
+        Some(0) => 0,
+        _ => DEFAULT_RESERVATION_COMPLETION_BOUND,
+    };
+    let per_choice = match caller_completion_bound.filter(|&v| v > 0) {
+        Some(explicit) => match max_output_tokens {
+            Some(limit) if limit > 0 => explicit.min(limit),
+            Some(0) => 0,
+            _ => explicit.min(1_000_000),
+        },
+        None => default_cap,
+    };
+    let choices = if protocol == crate::guardrails::input::Protocol::Chat {
+        body.get("n")
+            .and_then(Value::as_i64)
+            .filter(|&n| n > 1)
+            .map_or(1, |n| n.min(16))
+    } else {
+        1
+    };
+    per_choice.saturating_mul(choices)
 }
 
 pub(super) async fn begin_attempt(
@@ -779,35 +889,34 @@ pub(super) async fn begin_retry_attempt(
         protocol,
     } = request;
     // Every shared route needs an explicit cost bound, including first attempts
-    // and non-prepaid workspaces. Personal credentials remain owner-funded.
-    if personal_route.is_none() && model.pricing.is_none() {
+    // and non-prepaid workspaces. Personal credentials and workspace-private
+    // Codex OAuth connections remain owner-funded.
+    let is_private_codex = model.provider == "codex" && public_model.starts_with("codex/");
+    if personal_route.is_none() && model.pricing.is_none() && !is_private_codex {
         return Err(ApiError::from_store(
             niu_storage::StoreError::ProcurementUnavailable,
         ));
     }
     let evaluation = request_evaluation_binding(headers, protocol, request_body)?;
-    let (token_bound, token_bound_estimator) = if protocol
-        == crate::guardrails::input::Protocol::Chat
-        && super::priced_chat::has_image_input(request_body)
-        && model.pricing.is_some()
-    {
-        // Image URLs and compressed bytes do not bound image tokens. Reserve the
-        // same operator-attested input ceiling used for monetary admission.
-        let bound = model.pricing.as_ref().and_then(|price| {
-            price
-                .max_input_tokens
-                .checked_add(completion_bound.unwrap_or(price.max_output_tokens))
-        });
-        (
-            bound,
-            niu_storage::TokenBoundEstimator::RouteInputLimitPlusOutput,
-        )
-    } else {
-        (
-            request_token_bound(request_body, &protocol),
-            niu_storage::TokenBoundEstimator::SerializedUtf8PlusOutput,
-        )
-    };
+    let max_input = model.pricing.as_ref().map(|price| price.max_input_tokens);
+    let max_output = model.pricing.as_ref().map(|price| price.max_output_tokens);
+    let estimated_prompt = estimate_prompt_tokens(request_body, protocol, max_input);
+    let reserved_completion =
+        estimate_completion_tokens(request_body, protocol, completion_bound, max_output);
+    let (token_bound, token_bound_estimator) =
+        if protocol == crate::guardrails::input::Protocol::VideoText {
+            (
+                None,
+                niu_storage::TokenBoundEstimator::SerializedUtf8PlusOutput,
+            )
+        } else {
+            (
+                estimated_prompt
+                    .checked_add(reserved_completion)
+                    .filter(|&total| total > 0),
+                niu_storage::TokenBoundEstimator::EstimatedPromptPlusOutput,
+            )
+        };
     let scope = principal.scope();
     let retained_input = [&snapshot.workspace_policy, &snapshot.key_policy]
         .into_iter()
@@ -839,8 +948,11 @@ pub(super) async fn begin_retry_attempt(
         let Some(policy) = policy.as_ref() else {
             continue;
         };
-        let policy =
-            parse_cached_policy_draft(cache_key, policy).map_err(|_| ApiError::forbidden())?;
+        let policy = parse_cached_policy_draft(cache_key, policy).map_err(|_| {
+            ApiError::permission_denied_message(
+                "This workspace guardrail policy could not be evaluated for this API key",
+            )
+        })?;
         if let Some(output) = &policy.output {
             match output.mode {
                 crate::guardrails::OutputMode::BufferedFull => {
@@ -914,7 +1026,7 @@ pub(super) async fn begin_retry_attempt(
                 retry.map(|(_, policy)| policy),
             )
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
         state
             .store
             .mark_dispatched(principal, attempt)
@@ -942,7 +1054,7 @@ pub(super) async fn begin_retry_attempt(
                 },
             )
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
         state
             .store
             .admit_priced_gateway_with_retry(
@@ -969,8 +1081,8 @@ pub(super) async fn begin_retry_attempt(
                     price_revision_id: price_id,
                     resource_id: public_model.to_owned(),
                     offer_revision: revision.clone(),
-                    prompt_bound: price.max_input_tokens,
-                    completion_bound: completion_bound.unwrap_or(price.max_output_tokens),
+                    prompt_bound: estimated_prompt,
+                    completion_bound: reserved_completion,
                     token_usage: niu_storage::GatewayTokenUsageCapabilities {
                         cached_input: !matches!(
                             protocol,
@@ -994,7 +1106,74 @@ pub(super) async fn begin_retry_attempt(
                 retry.map(|(_, policy)| policy),
             )
             .await
-            .map_err(ApiError::from_store)?
+            .map_err(ApiError::from_inference_store)?
+    } else if is_private_codex {
+        state
+            .gateway_writes
+            .admit_unpriced(
+                principal,
+                crate::admission::UnpricedAdmissionRequest {
+                    evaluation,
+                    route_generation,
+                    managed_route: managed_route.cloned(),
+                    token_bound,
+                    token_bound_estimator,
+                    inspected_guardrails: snapshot,
+                    scope,
+                    model: public_model,
+                    upstream_model: &model.upstream_model,
+                    provider: &model.provider,
+                    api_base: model.api_base.as_deref(),
+                    task_id,
+                    revision: &revision,
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                crate::admission::AdmissionError::EvaluationBindingMismatch => {
+                    ApiError::from_store(niu_storage::StoreError::EvaluationBindingMismatch)
+                }
+                crate::admission::AdmissionError::EvaluationGrantRequired => {
+                    ApiError::from_store(niu_storage::StoreError::EvaluationGrantRequired)
+                }
+                crate::admission::AdmissionError::TokenRateExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::KeyTokenRateExceeded)
+                }
+                crate::admission::AdmissionError::TokenBoundRequired => {
+                    ApiError::from_store(niu_storage::StoreError::KeyTokenBoundRequired)
+                }
+                crate::admission::AdmissionError::ConcurrencyExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::KeyConcurrencyExceeded)
+                }
+                crate::admission::AdmissionError::VendorRequestRateExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::VendorRequestRateExceeded)
+                }
+                crate::admission::AdmissionError::RequestRateExceeded => {
+                    ApiError::from_store(niu_storage::StoreError::KeyRequestRateExceeded)
+                }
+                crate::admission::AdmissionError::RequestRateDisabled => {
+                    ApiError::from_store(niu_storage::StoreError::KeyRequestRateDisabled)
+                }
+                crate::admission::AdmissionError::VendorRequestRateDisabled => {
+                    ApiError::from_store(niu_storage::StoreError::VendorRequestRateDisabled)
+                }
+                crate::admission::AdmissionError::Unauthorized => ApiError::unauthorized(),
+                crate::admission::AdmissionError::ManagedRouteChanged => {
+                    ApiError::from_store(niu_storage::StoreError::ManagedRouteChanged)
+                }
+                crate::admission::AdmissionError::GuardrailAdmissionConflict => {
+                    ApiError::from_store(niu_storage::StoreError::GuardrailAdmissionConflict)
+                }
+                crate::admission::AdmissionError::Conflict => {
+                    ApiError::from_store(niu_storage::StoreError::Conflict)
+                }
+                crate::admission::AdmissionError::AccountUnavailable => {
+                    ApiError::from_store(niu_storage::StoreError::AccountUnavailable)
+                }
+                crate::admission::AdmissionError::StorageUnavailable => {
+                    ApiError::storage_unavailable()
+                }
+            })?
     } else {
         // Shared commercial routes must never fall back to unpriced admission.
         return Err(ApiError::from_store(
@@ -1056,6 +1235,7 @@ pub(super) async fn begin_retry_attempt(
         output_observe_rules,
         protocol,
         scope,
+        key_id: principal.key_id(),
         operation,
         attempt,
         priced: model.pricing.is_some(),
@@ -1354,7 +1534,8 @@ async fn inspect_complete_output(
             .await;
         }
         if dispatch.output_rules.is_empty() {
-            return materialize_json_response(parts, original);
+            parts.extensions.insert(BufferedJsonOutput(original));
+            return Response::from_parts(parts, axum::body::Body::empty());
         }
         return match inspect_required_output(
             state,
@@ -1367,7 +1548,10 @@ async fn inspect_complete_output(
         )
         .await
         {
-            Ok(value) => materialize_json_response(parts, value),
+            Ok(value) => {
+                parts.extensions.insert(BufferedJsonOutput(value));
+                Response::from_parts(parts, axum::body::Body::empty())
+            }
             Err(()) => ApiError::guardrail_output_withheld().into_response(),
         };
     }
@@ -1409,7 +1593,10 @@ async fn inspect_complete_output(
     )
     .await
     {
-        Ok(value) => materialize_json_response(parts, value),
+        Ok(value) => {
+            parts.extensions.insert(BufferedJsonOutput(value));
+            Response::from_parts(parts, axum::body::Body::empty())
+        }
         Err(()) => ApiError::guardrail_output_withheld().into_response(),
     }
 }
@@ -1480,7 +1667,13 @@ async fn inspect_required_output(
         Err(error) => Err(error),
     }
     .and_then(|(value, changed)| {
-        if stream_replay {
+        if stream_replay
+            && matches!(
+                protocol,
+                crate::guardrails::input::Protocol::Chat
+                    | crate::guardrails::input::Protocol::Responses
+            )
+        {
             crate::streaming::output_policy::validate_filtered_replay(
                 &value,
                 protocol == crate::guardrails::input::Protocol::Responses,
@@ -1508,6 +1701,72 @@ async fn inspect_required_output(
     inspected.map(|(value, _)| value).map_err(|_| ())
 }
 
+fn extract_completion_id(value: &Value) -> Option<String> {
+    let raw = value
+        .get("id")
+        .or_else(|| value.get("responseId"))
+        .and_then(Value::as_str)?
+        .trim();
+    (!raw.is_empty() && raw.len() <= 200 && raw.bytes().all(|byte| byte.is_ascii_graphic()))
+        .then(|| raw.to_owned())
+}
+
+pub(super) async fn apply_key_rate_limit_headers(
+    state: &AppState,
+    scope: niu_storage::TenantScope,
+    key_id: Uuid,
+    headers: &mut HeaderMap,
+) {
+    let Ok(Ok(Some(snapshot))) = tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        state.store.key_rate_limit_snapshot(scope, key_id),
+    )
+    .await
+    else {
+        return;
+    };
+    if let Some(limit) = snapshot.requests_per_minute
+        && let Ok(val) = HeaderValue::from_str(&limit.to_string())
+    {
+        headers.insert("x-ratelimit-limit-requests", val);
+    }
+    if let Some(remaining) = snapshot.remaining_requests
+        && let Ok(val) = HeaderValue::from_str(&remaining.to_string())
+    {
+        headers.insert("x-ratelimit-remaining-requests", val);
+    }
+    if let Some(reset) = snapshot.reset_requests_seconds
+        && let Ok(val) = HeaderValue::from_str(&format!("{reset}s"))
+    {
+        headers.insert("x-ratelimit-reset-requests", val);
+    }
+    if let Some(limit) = snapshot.tokens_per_minute
+        && let Ok(val) = HeaderValue::from_str(&limit.to_string())
+    {
+        headers.insert("x-ratelimit-limit-tokens", val);
+    }
+    if let Some(remaining) = snapshot.remaining_tokens
+        && let Ok(val) = HeaderValue::from_str(&remaining.to_string())
+    {
+        headers.insert("x-ratelimit-remaining-tokens", val);
+    }
+    if let Some(reset) = snapshot.reset_tokens_seconds
+        && let Ok(val) = HeaderValue::from_str(&format!("{reset}s"))
+    {
+        headers.insert("x-ratelimit-reset-tokens", val);
+    }
+    if let Some(limit) = snapshot.max_concurrent_requests
+        && let Ok(val) = HeaderValue::from_str(&limit.to_string())
+    {
+        headers.insert("x-ratelimit-limit-concurrency", val);
+    }
+    if let Some(remaining) = snapshot.remaining_concurrency
+        && let Ok(val) = HeaderValue::from_str(&remaining.to_string())
+    {
+        headers.insert("x-ratelimit-remaining-concurrency", val);
+    }
+}
+
 pub(super) async fn finalize_response(
     state: &AppState,
     mut dispatch: DispatchContext,
@@ -1517,18 +1776,18 @@ pub(super) async fn finalize_response(
         Ok(mut result) if result.completed => {
             if !dispatch.output_rules.is_empty() || !dispatch.output_observe_rules.is_empty() {
                 result.response = inspect_complete_output(state, &dispatch, result.response).await;
-            } else if let Some(BufferedJsonOutput(value)) = result
+            }
+            let mut buffered_value = result
                 .response
                 .extensions_mut()
                 .remove::<BufferedJsonOutput>()
-            {
-                let (parts, _) = result.response.into_parts();
-                result.response = materialize_json_response(parts, value);
-            }
+                .map(|BufferedJsonOutput(value)| value);
+            let completion_id = buffered_value.as_ref().and_then(extract_completion_id);
             if let Some(mut guard) = dispatch.pending_cancellation.take() {
                 guard.disarmed = true;
             }
             let gateway_writes = state.gateway_writes.clone();
+            let store = state.store.clone();
             let scope = dispatch.scope;
             let attempt_id = dispatch.attempt;
             let priced = dispatch.priced;
@@ -1574,8 +1833,40 @@ pub(super) async fn finalize_response(
                             "unpriced completion writer is unavailable; the durable request remains unresolved"
                         );
                     }
+                    if let Some(cid) = completion_id
+                        && store
+                            .save_attempt_completion_id(scope, attempt_id, &cid)
+                            .await
+                            .is_err()
+                    {
+                        tracing::warn!(
+                            attempt_id = %attempt_id,
+                            "completion id metadata could not be saved"
+                        );
+                    }
                 })
                 .await;
+            if priced
+                && let Ok(Ok(Some(charge))) = tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    state.store.settled_customer_charge(scope, attempt_id),
+                )
+                .await
+            {
+                if let Some(value) = buffered_value.as_mut() {
+                    crate::customer_response::inject_customer_cost(value, charge.amount_nanos);
+                }
+                if let Ok(currency) = HeaderValue::from_str(&charge.currency) {
+                    result
+                        .response
+                        .headers_mut()
+                        .insert("x-niu-billing-currency", currency);
+                }
+            }
+            if let Some(value) = buffered_value {
+                let (parts, _) = result.response.into_parts();
+                result.response = materialize_json_response(parts, value);
+            }
             result.response
         }
         Ok(mut result) => {
@@ -1589,6 +1880,19 @@ pub(super) async fn finalize_response(
             }
             if let Some(mut guard) = dispatch.pending_cancellation.take() {
                 guard.disarmed = true;
+            }
+            if dispatch.priced
+                && let Ok(Ok(Some(tariff))) = tokio::time::timeout(
+                    std::time::Duration::from_millis(150),
+                    state.store.attempt_customer_tariff(dispatch.attempt),
+                )
+                .await
+                && let Ok(currency) = HeaderValue::from_str(&tariff.currency)
+            {
+                result
+                    .response
+                    .headers_mut()
+                    .insert("x-niu-billing-currency", currency);
             }
             result.response
         }
@@ -1634,8 +1938,18 @@ pub(super) async fn finalize_response(
         response.headers_mut().insert("x-niu-operation-id", value);
     }
     if let Ok(value) = HeaderValue::from_str(&dispatch.attempt.to_string()) {
-        response.headers_mut().insert("x-niu-attempt-id", value);
+        response
+            .headers_mut()
+            .insert("x-niu-attempt-id", value.clone());
+        response.headers_mut().insert("x-niu-generation-id", value);
     }
+    apply_key_rate_limit_headers(
+        state,
+        dispatch.scope,
+        dispatch.key_id,
+        response.headers_mut(),
+    )
+    .await;
     response
 }
 
@@ -1691,10 +2005,57 @@ pub(super) struct DispatchContext {
     protocol: crate::guardrails::input::Protocol,
     retained_input: Option<Value>,
     pub(super) scope: niu_storage::TenantScope,
+    pub(super) key_id: Uuid,
     pub(super) operation: Uuid,
     pub(super) attempt: Uuid,
     pub(super) priced: bool,
     pending_cancellation: Option<PendingDispatchAttempt>,
+}
+
+impl DispatchContext {
+    pub(super) fn buffered_stream_policy(
+        &self,
+        state: &AppState,
+    ) -> Result<Option<crate::streaming::output_policy::BufferedOutputPolicy>, ApiError> {
+        if let Some(existing) = self.buffered_stream_output.clone() {
+            return Ok(Some(existing));
+        }
+        if self.output_rules.is_empty() {
+            return Ok(None);
+        }
+        let slot = std::sync::Arc::new(
+            BUFFERED_OUTPUT_SLOTS
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::guardrail_output_busy())?,
+        );
+        let state = state.clone();
+        let rules = self.output_rules.clone();
+        let scope = self.scope;
+        let attempt = self.attempt;
+        let protocol = self.protocol;
+        Ok(Some(
+            crate::streaming::output_policy::BufferedOutputPolicy {
+                slot,
+                inspect: std::sync::Arc::new(move |original| {
+                    let state = state.clone();
+                    let rules = rules.clone();
+                    Box::pin(async move {
+                        inspect_required_output(
+                            &state,
+                            scope,
+                            attempt,
+                            protocol,
+                            RequiredOutputInput::Stream(original),
+                            &rules,
+                            std::time::Instant::now(),
+                        )
+                        .await
+                    })
+                }),
+            },
+        ))
+    }
 }
 
 pub(super) struct ProviderResponse {

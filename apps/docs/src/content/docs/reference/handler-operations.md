@@ -31712,14 +31712,14 @@ Content type: `application/json`.
     "timeout_ms": {
       "type": "integer",
       "minimum": 50,
-      "maximum": 5000,
-      "default": 2000
+      "maximum": 30000,
+      "default": 5000
     },
     "max_output_tokens": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 1024,
-      "default": 128
+      "maximum": 2048,
+      "default": 256
     }
   }
 }
@@ -36039,6 +36039,133 @@ HTTP 404: Saved Video task missing or actor-private
 
 HTTP 503: Saved diagnostics unavailable
 
+## Generate images with an OpenAI-compatible or OpenRouter image model
+
+`POST /v1/images/generations`
+
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+
+Implementation: `implemented`. Operation: `createImageGeneration`.
+
+### Supported scope
+
+Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`x-niu-log-payloads` (header, optional)
+
+Request and sanitized customer response content is retained until 24 hours after the original request creation time by default. Send false (case-insensitive) to disable capture for this request; true or an omitted header retains content. Invalid values or repeated headers are rejected before inference.
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "true",
+    "false"
+  ],
+  "default": "true"
+}
+```
+
+`X-Niu-Task-ID` (header, optional)
+
+Optional opaque task correlation key. Requests with the same value can be grouped in workspace activity. Niu stores the value as metadata and does not forward it to the provider.
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 200,
+  "pattern": "^[!-~]{1,200}$"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ImageGenerationRequest"
+}
+```
+
+### Responses
+
+HTTP 200: Generated image payload(s) sanitized of upstream commercial metadata, with public model alias and optional reported usage.
+
+Response header: `x-niu-attempt-id`.
+
+Niu attempt UUID, available once an attempt has been dispatched.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+Response header: `x-niu-operation-id`.
+
+Niu operation UUID grouping the request execution.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ImageGenerationResponse"
+}
+```
+
+HTTP 400: Invalid request body, unsupported field, or out-of-range parameter.
+
+HTTP 401: Missing or invalid gateway credentials.
+
+HTTP 402: Insufficient balance or configured spending limit exceeded.
+
+HTTP 403: Source IP, credential scope, or enforced Guardrails policy denies the request.
+
+HTTP 404: Model alias does not exist or is unavailable to this key.
+
+HTTP 409: Admission conflict before dispatch.
+
+HTTP 413: Request body exceeds 1 MiB.
+
+HTTP 422: Invalid JSON or unsupported token admission/pricing requirements.
+
+HTTP 429: API key request, concurrency, or token rate limit exceeded.
+
+HTTP 501: The selected model route does not declare image generation capability or uses an unsupported protocol.
+
+HTTP 502: Provider request failed or returned an invalid image payload.
+
+HTTP 503: Durable storage or configured route unavailable.
+
 ## Create a native Message, optionally streamed
 
 `POST /v1/messages`
@@ -37070,6 +37197,86 @@ Niu operation UUID grouping the request execution. Distinct from the attempt UUI
 }
 ```
 
+## Count input tokens for an Anthropic Messages payload
+
+`POST /v1/messages/count_tokens`
+
+Requires a workspace API key authorized for the messages protocol and target model. Accepts Authorization Bearer, x-api-key, or X-Niu-API-Key headers. Proxies to native Anthropic /v1/messages/count_tokens when supported by the upstream route, or returns a bounded local token estimate for OpenAI-compatible routes.
+
+Implementation: `implemented`. Operation: `countMessageTokens`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "model",
+    "messages"
+  ],
+  "properties": {
+    "model": {
+      "type": "string"
+    },
+    "messages": {
+      "type": "array"
+    },
+    "system": {
+      "description": "Optional system prompt string or Anthropic content block array."
+    },
+    "tools": {
+      "type": "array"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Input token count for the request payload.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "input_tokens"
+  ],
+  "properties": {
+    "input_tokens": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
+```
+
+HTTP 400: Invalid count_tokens request.
+
+HTTP 401: Missing or invalid workspace API key.
+
+HTTP 403: Key is not allowed to invoke this protocol or model.
+
 ## Create a native OpenAI Response
 
 `POST /v1/responses`
@@ -37301,10 +37508,12 @@ Content type: `application/json`.
         "effort": {
           "type": "string",
           "enum": [
+            "none",
             "minimal",
             "low",
             "medium",
-            "high"
+            "high",
+            "xhigh"
           ]
         },
         "summary": {
@@ -37314,8 +37523,29 @@ Content type: `application/json`.
             "concise",
             "detailed"
           ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exclude": {
+          "type": "boolean"
         }
       }
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
     },
     "truncation": {
       "type": "string",
@@ -42592,6 +42822,20 @@ Content type: `application/json`.
             "type": "string",
             "const": "niu"
           },
+          "callable": {
+            "type": "boolean"
+          },
+          "context_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1
+          },
           "customer_pricing": {
             "anyOf": [
               {
@@ -42613,13 +42857,21 @@ Content type: `application/json`.
             "additionalProperties": false,
             "required": [
               "tool_calls",
-              "streaming_tool_calls"
+              "streaming_tool_calls",
+              "structured_output",
+              "image_generation"
             ],
             "properties": {
               "tool_calls": {
                 "type": "boolean"
               },
               "streaming_tool_calls": {
+                "type": "boolean"
+              },
+              "structured_output": {
+                "type": "boolean"
+              },
+              "image_generation": {
                 "type": "boolean"
               }
             }
@@ -42636,6 +42888,47 @@ HTTP 401: Missing, revoked, expired or invalid key.
 HTTP 403: Current credential access policy denies the request.
 
 HTTP 503: Storage or route configuration unavailable.
+
+## Retrieve one accessible model by ID
+
+`GET /v1/models/{id}`
+
+Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.
+
+Implementation: `implemented`. Operation: `getModel`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Single OpenAI-compatible model object
+
+HTTP 401: Authentication required
+
+HTTP 404: Model not found or not granted
 
 ## Inspect the current workspace API key
 
@@ -42886,7 +43179,7 @@ Content type: `application/json`.
         },
         "management_capabilities": {
           "type": "array",
-          "maxItems": 6,
+          "maxItems": 7,
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -42896,12 +43189,60 @@ Content type: `application/json`.
               "events:read",
               "events:write",
               "evaluations:read",
-              "evaluations:write"
+              "evaluations:write",
+              "activity:read"
             ]
           },
           "description": "Additional workspace management rights, requiring explicit browser approval. Empty by default; no platform administration."
         }
       }
+    }
+  }
+}
+```
+
+HTTP 401: Missing, revoked, expired or invalid key.
+
+## OpenRouter-compatible alias for GET /v1/key
+
+`GET /v1/auth/key`
+
+Requires a current workspace API key. Returns the same key metadata, spending limits, rate limits, usage counters, and management capabilities payload as GET /v1/key.
+
+Implementation: `implemented`. Operation: `inspectAuthKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Current API key metadata, limits and recent usage window counters.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "description": "Same workspace API key introspection object returned by GET /v1/key."
     }
   }
 }
@@ -43382,6 +43723,49 @@ Content type: `application/json`.
 HTTP 401: Missing, revoked, expired or invalid key.
 
 HTTP 404: Generation not found in workspace.
+
+## Get generation usage and customer charge by query parameter id
+
+`GET /v1/generation`
+
+OpenRouter-compatible alias for GET /v1/generations/{id}. Accepts either the Niu attempt UUID or the returned completion ID (chatcmpl-..., resp_..., msg_...) scoped to the caller's API key (or workspace when activity:read is granted).
+
+Implementation: `implemented`. Operation: `getGenerationByQuery`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (query, required)
+
+```json
+{
+  "type": "string"
+}
+```
+
+### Responses
+
+HTTP 200: Generation telemetry and customer charge
+
+HTTP 400: Invalid generation id
+
+HTTP 401: Authentication required
+
+HTTP 404: Generation not found
 
 ## List saved workspace materials
 
@@ -45328,6 +45712,64 @@ HTTP 404: Scoped definition or run not found
 
 HTTP 409: Revision or immutable submission conflict
 
+## Delete a workspace evaluation definition
+
+`DELETE /v1/evaluations/{slug}`
+
+Requires a current workspace API key with evaluations:write. Tombstones the evaluation definition out of active workspace listings and records an audit history entry.
+
+Implementation: `implemented`. Operation: `deleteEvaluation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Evaluation deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Invalid, expired or revoked key
+
+HTTP 403: evaluations:write capability required
+
+HTTP 404: Evaluation not found
+
+HTTP 409: Expected revision conflict
+
 ## List workspace event subscriptions
 
 `GET /v1/events`
@@ -45898,6 +46340,64 @@ HTTP 404: Scoped subscription not found
 HTTP 409: Revision, quota or cursor conflict
 
 HTTP 503: Required encryption or storage unavailable
+
+## Delete a workspace event subscription
+
+`DELETE /v1/events/{slug}`
+
+Requires a current workspace API key with events:write. Tombstones the subscription out of the active workspace quota (freeing one of the 32 subscription slots), cancels pending/sending deliveries, and records a deletion revision in subscription history.
+
+Implementation: `implemented`. Operation: `deleteEventSubscription`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  },
+  {
+    "niuApiKeyAuth": []
+  }
+]
+```
+
+### Parameters
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Subscription deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Invalid, expired or revoked key
+
+HTTP 403: events:write capability required
+
+HTTP 404: Subscription not found
+
+HTTP 409: Expected revision conflict
 
 ## Reconcile an incident event in the current workspace
 
@@ -47924,6 +48424,134 @@ HTTP 404: Scoped definition or run not found
 
 HTTP 409: Revision or immutable submission conflict
 
+## Review: Delete a workspace event subscription
+
+`DELETE /api/v1/workspaces/{workspace}/events/{slug}`
+
+Deletes an active workspace event subscription under a member session with Write permission (Owner or Admin) or installation administrator, cancelling pending deliveries and freeing its workspace quota slot.
+
+Implementation: `implemented`. Operation: `deleteWorkspaceReviewEventSubscription`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Subscription deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Write permission required
+
+HTTP 404: Scoped subscription not found
+
+HTTP 409: Expected revision conflict
+
+## Review: Delete a workspace evaluation definition
+
+`DELETE /api/v1/workspaces/{workspace}/evaluations/{slug}`
+
+Deletes an active workspace evaluation definition under a member session with Write permission (Owner or Admin) or installation administrator.
+
+Implementation: `implemented`. Operation: `deleteWorkspaceReviewEvaluation`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`slug` (path, required)
+
+```json
+{
+  "type": "string",
+  "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "maxLength": 80
+}
+```
+
+`revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 204: Evaluation deleted
+
+HTTP 400: Invalid slug or revision
+
+HTTP 401: Authentication required
+
+HTTP 403: Write permission required
+
+HTTP 404: Scoped evaluation not found
+
+HTTP 409: Expected revision conflict
+
 ## Shared schemas
 
 Local `#/components/schemas/…` references resolve to these definitions.
@@ -48375,21 +49003,99 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "maximum": 2
     },
     "reasoning": {
-      "type": "object",
-      "description": "Priced Chat supports explicit reasoning budgets on OpenRouter routes. max_tokens must be a positive integer strictly below the total output limit; it is a subset of that limit. exclude controls whether upstream reasoning text is requested in the response. Other reasoning options on priced routes are rejected. Model support remains upstream-specific.",
-      "required": [
-        "max_tokens"
+      "type": [
+        "object",
+        "null"
       ],
+      "description": "Priced Chat supports explicit reasoning controls on OpenAI-compatible and OpenRouter routes: enabled (boolean), effort (none/minimal/low/medium/high/xhigh), or non-negative max_tokens strictly below the total output limit (max_tokens: 0 normalizes to enabled: false), with optional boolean exclude. Benign disable hints are stripped automatically on routes that declare no reasoning support. Model support remains upstream-specific.",
       "additionalProperties": false,
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
         "max_tokens": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "exclude": {
           "type": "boolean"
         }
       }
+    },
+    "reasoning_effort": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        null
+      ],
+      "description": "OpenAI-compatible top-level reasoning effort shortcut. Mutually exclusive with reasoning."
+    },
+    "include_reasoning": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
+    },
+    "modalities": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image"
+        ]
+      },
+      "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+    },
+    "image_config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "aspect_ratio": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+        },
+        "image_size": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+        }
+      },
+      "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
     },
     "max_tokens": {
       "type": [
@@ -51281,6 +51987,184 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "task",
     "intent"
   ]
+}
+```
+
+### ImageGenerationRequest
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "model",
+    "prompt"
+  ],
+  "properties": {
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32000
+    },
+    "n": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "maximum": 4
+    },
+    "size": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions (for example '1024x1024' or '1536x1024')."
+    },
+    "aspect_ratio": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Optional positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+    },
+    "quality": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "auto",
+        "standard",
+        "hd",
+        null
+      ]
+    },
+    "style": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "vivid",
+        "natural",
+        null
+      ]
+    },
+    "response_format": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "b64_json",
+        "url",
+        null
+      ]
+    },
+    "output_format": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "png",
+        "jpeg",
+        "webp",
+        null
+      ]
+    },
+    "background": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "transparent",
+        "opaque",
+        "auto",
+        null
+      ]
+    },
+    "user": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "store": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "const": false
+    }
+  }
+}
+```
+
+### ImageGenerationResponse
+
+```json
+{
+  "type": "object",
+  "required": [
+    "created",
+    "data"
+  ],
+  "properties": {
+    "created": {
+      "type": "integer"
+    },
+    "model": {
+      "type": "string"
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "b64_json": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "revised_prompt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
 }
 ```
 

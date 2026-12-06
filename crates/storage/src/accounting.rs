@@ -28,6 +28,7 @@ pub struct CostEntry {
 pub struct GatewayActivityEntry {
     pub attempt_id: Uuid,
     pub reference: String,
+    pub completion_id: Option<String>,
     pub operation_id: Uuid,
     pub retry: Option<serde_json::Value>,
     pub api_key_id: Option<Uuid>,
@@ -114,6 +115,7 @@ pub struct GatewayActivityFilter {
     pub pending_settlement: bool,
     pub search: Option<String>,
     pub operation_id: Option<Uuid>,
+    pub task_id: Option<String>,
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
     pub model_alias: Option<String>,
@@ -317,6 +319,9 @@ fn push_activity_scope_and_filters<'a>(
     if let Some(operation_id) = filter.operation_id {
         query.push(" AND a.operation_id = ").push_bind(operation_id);
     }
+    if let Some(task_id) = filter.task_id.as_deref() {
+        query.push(" AND o.task_id = ").push_bind(task_id);
+    }
     if let Some(from_ms) = filter.from_ms {
         query
             .push(" AND a.created_at >= to_timestamp(")
@@ -464,6 +469,78 @@ impl Store {
             .fetch_optional(&self.pool).await?)
     }
 
+    /// Persist the customer-visible response completion identifier (`chatcmpl-...`,
+    /// `resp_...`, `msg_...`, etc.) once on an attempt for OpenAI/OpenRouter lookup parity.
+    pub async fn save_attempt_completion_id(
+        &self,
+        scope: TenantScope,
+        attempt: Uuid,
+        completion_id: &str,
+    ) -> Result<(), StoreError> {
+        let trimmed = completion_id.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE attempts \
+             SET completion_id = $4 \
+             WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND completion_id IS NULL",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt)
+        .bind(trimmed)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn gateway_request_by_id_or_completion_id(
+        &self,
+        scope: TenantScope,
+        identifier: &str,
+        api_key_id: Option<Uuid>,
+    ) -> Result<Option<GatewayActivityEntry>, StoreError> {
+        let trimmed = identifier.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 || trimmed.chars().any(char::is_control) {
+            return Ok(None);
+        }
+        let filter = GatewayActivityFilter {
+            api_key_id,
+            ..Default::default()
+        };
+        if let Ok(attempt) = Uuid::parse_str(trimmed) {
+            return Ok(self
+                .gateway_activity_selection(scope, None, 1, &filter, Some(attempt))
+                .await?
+                .into_iter()
+                .next());
+        }
+        let attempt_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id \
+             FROM attempts \
+             WHERE organization_id = $1 AND project_id = $2 \
+               AND (completion_id = $3 OR public_reference = $3) \
+               AND ($4::uuid IS NULL OR api_key_id = $4) \
+             ORDER BY created_at DESC, id DESC \
+             LIMIT 1",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(trimmed)
+        .bind(api_key_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        match attempt_id {
+            Some(id) => Ok(self
+                .gateway_activity_selection(scope, None, 1, &filter, Some(id))
+                .await?
+                .into_iter()
+                .next()),
+            None => Ok(None),
+        }
+    }
+
     pub async fn gateway_request(
         &self,
         scope: TenantScope,
@@ -534,7 +611,7 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
         let mut query = QueryBuilder::new(
-            "SELECT a.id AS attempt_id, a.public_reference AS reference, a.operation_id, (SELECT jsonb_build_object('ordinal',r.ordinal,'predecessor_attempt_id',r.predecessor_id,'maximum_attempts',p.maximum_attempts,'policy_revision',p.policy_revision) FROM gateway_retry_attempts r JOIN gateway_retry_policies p ON p.operation_id=r.operation_id WHERE r.attempt_id=a.id) AS retry, a.api_key_id, k.name AS key_name, o.task_id, task.evidence AS task_evidence, CASE WHEN EXISTS(SELECT 1 FROM media_recovery_routes media WHERE media.organization_id=a.organization_id AND media.project_id=a.project_id AND media.attempt_id=a.id) THEN 'video' ELSE 'inference' END AS request_kind, o.model_alias AS model, a.provider_model, \
+            "SELECT a.id AS attempt_id, a.public_reference AS reference, a.completion_id, a.operation_id, (SELECT jsonb_build_object('ordinal',r.ordinal,'predecessor_attempt_id',r.predecessor_id,'maximum_attempts',p.maximum_attempts,'policy_revision',p.policy_revision) FROM gateway_retry_attempts r JOIN gateway_retry_policies p ON p.operation_id=r.operation_id WHERE r.attempt_id=a.id) AS retry, a.api_key_id, k.name AS key_name, o.task_id, task.evidence AS task_evidence, CASE WHEN EXISTS(SELECT 1 FROM media_recovery_routes media WHERE media.organization_id=a.organization_id AND media.project_id=a.project_id AND media.attempt_id=a.id) THEN 'video' ELSE 'inference' END AS request_kind, o.model_alias AS model, a.provider_model, \
              to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, \
              CASE WHEN a.dispatched_at IS NULL THEN NULL ELSE to_char(a.dispatched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END AS dispatched_at, \
              CASE WHEN a.completed_at IS NULL THEN NULL ELSE to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END AS completed_at, \
@@ -1490,24 +1567,106 @@ impl Store {
         let unit =
             Self::reserve_customer_unit_text_in_tx(tx, scope, attempt_id, reservation).await?;
         if prepaid && !unit {
-            let rates: Option<(i64, i64, i64, i64, serde_json::Value)> = sqlx::query_as("SELECT GREATEST(r.prompt_rate,COALESCE(r.cached_prompt_rate,r.prompt_rate),COALESCE(r.cache_write_prompt_rate,r.prompt_rate)),GREATEST(r.completion_rate,COALESCE(r.reasoning_completion_rate,r.completion_rate)),r.minimum_charge_nanos,r.request_fee_nanos,r.context_tiers FROM customer_attempt_tariffs b JOIN customer_tariff_revisions r ON r.id=b.revision_id JOIN customer_attempt_balance_accounts a ON a.attempt_id=b.attempt_id AND a.currency=r.currency WHERE b.attempt_id=$1 AND a.organization_id=$2 AND a.project_id=$3")
-                .bind(attempt_id).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?;
-            let (prompt, completion, minimum, request_fee, tiers_json) =
-                rates.ok_or(StoreError::InvalidPrice)?;
+            type PrepaidTariffRatesRow = (
+                i64,
+                i64,
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                i64,
+                i64,
+                serde_json::Value,
+            );
+            let rates: Option<PrepaidTariffRatesRow> = sqlx::query_as(
+                "SELECT r.prompt_rate, r.completion_rate, r.cached_prompt_rate, \
+                 r.cache_write_prompt_rate, r.reasoning_completion_rate, \
+                 r.minimum_charge_nanos, r.request_fee_nanos, r.context_tiers \
+                 FROM customer_attempt_tariffs b \
+                 JOIN customer_tariff_revisions r ON r.id=b.revision_id \
+                 JOIN customer_attempt_balance_accounts a ON a.attempt_id=b.attempt_id AND a.currency=r.currency \
+                 WHERE b.attempt_id=$1 AND a.organization_id=$2 AND a.project_id=$3",
+            )
+            .bind(attempt_id)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let (
+                base_prompt,
+                base_completion,
+                base_cached,
+                base_cache_write,
+                base_reasoning,
+                minimum,
+                request_fee,
+                tiers_json,
+            ) = rates.ok_or(StoreError::InvalidPrice)?;
             let tiers: Vec<crate::ContextPriceTier> =
                 serde_json::from_value(tiers_json).map_err(|_| StoreError::InvalidPrice)?;
-            let maximum = crate::pricing::customer_charge_with_fixed(
-                crate::context_token_reservation(
-                    TokenRates { prompt, completion }
-                        .charge(reservation.prompt_bound, reservation.completion_bound)?,
-                    &tiers,
-                    reservation.prompt_bound,
-                    reservation.completion_bound,
-                )?,
-                request_fee,
-                minimum,
-            )?;
-            crate::billing::reserve_customer_balance_in_tx(tx, scope, attempt_id, maximum).await?;
+            let selected = crate::select_context_tier(&tiers, reservation.prompt_bound)?;
+            let (eff_prompt, eff_completion) = if let Some(tier) = selected {
+                let p = if tier.ordinary.prompt > 0 {
+                    tier.ordinary.prompt
+                } else {
+                    tier.cached_prompt
+                        .unwrap_or(0)
+                        .max(tier.cache_write_prompt.unwrap_or(0))
+                };
+                let c = if tier.ordinary.completion > 0 {
+                    tier.ordinary.completion
+                } else {
+                    tier.reasoning_completion.unwrap_or(0)
+                };
+                (p, c)
+            } else {
+                let p = if base_prompt > 0 {
+                    base_prompt
+                } else {
+                    base_cached.unwrap_or(0).max(base_cache_write.unwrap_or(0))
+                };
+                let c = if base_completion > 0 {
+                    base_completion
+                } else {
+                    base_reasoning.unwrap_or(0)
+                };
+                (p, c)
+            };
+            let token_amount = TokenRates {
+                prompt: eff_prompt,
+                completion: eff_completion,
+            }
+            .charge(reservation.prompt_bound, reservation.completion_bound)?;
+            let mut maximum =
+                crate::pricing::customer_charge_with_fixed(token_amount, request_fee, minimum)?;
+            // Preserve zero-balance admission rejection (HTTP 402) and satisfy
+            // require_customer_balance_dispatch whenever any reachable tariff rate
+            // or fixed fee is non-zero.
+            let any_reachable_nonzero = eff_prompt > 0
+                || eff_completion > 0
+                || request_fee > 0
+                || minimum > 0
+                || base_prompt > 0
+                || base_completion > 0
+                || base_cached.unwrap_or(0) > 0
+                || base_cache_write.unwrap_or(0) > 0
+                || base_reasoning.unwrap_or(0) > 0
+                || tiers.iter().any(|tier| {
+                    tier.rates().is_ok_and(|rates| {
+                        rates.minimum_input_tokens <= reservation.prompt_bound
+                            && (rates.ordinary.prompt > 0
+                                || rates.ordinary.completion > 0
+                                || rates.cached_prompt.unwrap_or(0) > 0
+                                || rates.cache_write_prompt.unwrap_or(0) > 0
+                                || rates.reasoning_completion.unwrap_or(0) > 0)
+                    })
+                });
+            if any_reachable_nonzero && maximum == 0 {
+                maximum = 1;
+            }
+            if maximum > 0 {
+                crate::billing::reserve_customer_balance_in_tx(tx, scope, attempt_id, maximum)
+                    .await?;
+            }
         }
         let outcome: i64 = sqlx::query_scalar(
             "SELECT niu_reserve_and_dispatch_gateway_audited($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE)",
@@ -1644,14 +1803,9 @@ impl Store {
     ) -> Result<(), StoreError> {
         let row = sqlx::query("SELECT execution FROM attempts WHERE organization_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE")
             .bind(scope.organization_id).bind(scope.project_id).bind(id).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
-        if !matches!(
-            row.get::<String, _>("execution").as_str(),
-            "not_sent" | "confirmed_not_executed"
-        ) {
-            return Err(StoreError::Unresolved);
-        }
         let reservation = sqlx::query(
-            "SELECT r.state, r.reserved_nanos, p.currency \
+            "SELECT r.state, r.reserved_nanos, p.currency, \
+                    niu_text_reservation_expired_or_cancelled(r.attempt_id, r.created_at, clock_timestamp()) AS expired_or_cancelled \
              FROM cost_reservations r \
              JOIN price_revisions p ON p.id=r.price_revision_id \
              WHERE r.attempt_id=$1",
@@ -1660,6 +1814,13 @@ impl Store {
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(StoreError::Conflict)?;
+        let releasable = matches!(
+            row.get::<String, _>("execution").as_str(),
+            "not_sent" | "confirmed_not_executed"
+        ) || reservation.get::<bool, _>("expired_or_cancelled");
+        if !releasable {
+            return Err(StoreError::Unresolved);
+        }
         let state: String = reservation.get("state");
         if state == "released" {
             return Ok(());

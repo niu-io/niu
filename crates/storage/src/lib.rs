@@ -255,7 +255,9 @@ mod workspace_creation;
 pub use workspace_creation::{WorkspaceCreationKey, WorkspaceCreationLimit};
 mod bank_details;
 mod billing;
-pub use billing::{CustomerCategoryRates, CustomerTariffPublication};
+pub use billing::{
+    AttemptCustomerTariff, CustomerCategoryRates, CustomerTariffPublication, SettledCustomerCharge,
+};
 mod customer_balance_grants;
 mod prepared_customer_balance_grants;
 pub use customer_balance_grants::{CustomerBalanceGrantPolicy, CustomerBalanceGrantPublication};
@@ -298,7 +300,9 @@ mod vendor_request_rate;
 mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};
 mod keys;
-pub use keys::{KeyMetadataUpdate, KeySpendingLimitUpdate, UnifiedKeyPoliciesInput};
+pub use keys::{
+    KeyMetadataUpdate, KeyRateLimitSnapshot, KeySpendingLimitUpdate, UnifiedKeyPoliciesInput,
+};
 mod media_liability_qualifications;
 mod media_pricing;
 pub use media_liability_qualifications::{
@@ -460,12 +464,13 @@ pub struct ManagedRouteSnapshot {
     pub model_revision: i64,
 }
 
-/// Provenance of a conservative admission bound, not measured usage.
+/// Provenance of an admission bound, not measured usage.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum TokenBoundEstimator {
     #[default]
     SerializedUtf8PlusOutput,
     RouteInputLimitPlusOutput,
+    EstimatedPromptPlusOutput,
 }
 
 impl TokenBoundEstimator {
@@ -473,6 +478,7 @@ impl TokenBoundEstimator {
         match self {
             Self::SerializedUtf8PlusOutput => "serialized-utf8-plus-output-v1",
             Self::RouteInputLimitPlusOutput => "route-input-limit-plus-output-v1",
+            Self::EstimatedPromptPlusOutput => "estimated-prompt-plus-output-v2",
         }
     }
 }

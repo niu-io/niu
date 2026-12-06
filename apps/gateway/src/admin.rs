@@ -1951,6 +1951,7 @@ pub(super) fn gateway_activity_filter(
         model_alias: query.model_alias.clone(),
         api_key_id: query.key_id,
         execution: query.status.clone(),
+        task_id: None,
     })
 }
 

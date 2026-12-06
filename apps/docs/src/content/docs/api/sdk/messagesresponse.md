@@ -17,7 +17,7 @@ export type MessagesResponse = {
         type: 'text';
         text: string;
     } | MessagesThinkingBlock | MessagesRedactedThinkingBlock | MessagesToolUse>;
-    stop_reason: 'end_turn' | 'max_tokens' | 'stop_sequence' | 'tool_use';
+    stop_reason: MessagesStopReason;
     stop_sequence: string | null;
     /** Null categories do not establish zero usage or settled customer charges. */
     usage: {

@@ -152,7 +152,11 @@ pub(crate) async fn prepare(
         .guardrail_snapshot(principal.scope(), principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace image source uploads",
+            )
+        })?;
     let mut body = json!({"content":[{"type":"image_url","image_url":{"url":input.image}}]});
     let inspected =
         super::inference::video_images::inspect(&state, &principal, &snapshot, &mut body).await?;

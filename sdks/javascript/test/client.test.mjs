@@ -28,8 +28,8 @@ test('a completion exposes the attempt reference needed to read its customer cha
   const generation = await client.getGeneration(metadata.attemptId);
   assert.equal(generation.data.customer_charge.amount_nanos, '1000');
   assert.deepEqual(calls, [
-    {url: 'http://localhost:2555/v1/chat/completions', method: 'POST'},
-    {url: `http://localhost:2555/v1/generations/${attemptId}`, method: 'GET'},
+    {url: 'https://niu.io/v1/chat/completions', method: 'POST'},
+    {url: `https://niu.io/v1/generations/${attemptId}`, method: 'GET'},
   ]);
 });
 
@@ -287,10 +287,173 @@ test('breaking iteration cancels the response body', async () => {
 });
 
 test('truncated, malformed and oversized streams fail explicitly', async () => {
-  for (const wire of ['data: {}\n\n', 'data: broken\n\n', 'x'.repeat(65_537), 'event: error\ndata: {}\n\n']) {
+  for (const wire of ['data: {}\n\n', 'data: broken\n\n', 'event: error\ndata: {}\n\n']) {
     const client = new NiuClient({ apiKey: 'test', fetch: async () => new Response(wire, { headers: { 'content-type': 'text/event-stream' } }) });
     await assert.rejects(async () => { for await (const _chunk of client.chat.stream({ model: 'fast', messages: [] })) {} });
   }
+  const oversized = 'data: ' + 'x'.repeat(16 * 1024 * 1024 + 16) + '\n\n';
+  const oversizedClient = new NiuClient({ apiKey: 'test', fetch: async () => new Response(oversized, { headers: { 'content-type': 'text/event-stream' } }) });
+  await assert.rejects(
+    async () => { for await (const _chunk of oversizedClient.chat.stream({ model: 'fast', messages: [] })) {} },
+    (error) => error.name === 'NiuStreamError' && error.kind === 'invalid_stream' && /buffer limit/.test(error.message),
+  );
+});
+
+test('NiuClient defaults baseURL to https://niu.io/v1 and supports NIU_API_KEY / NIU_BASE_URL env fallbacks', async () => {
+  const prevKey = process.env.NIU_API_KEY;
+  const prevBase = process.env.NIU_BASE_URL;
+  try {
+    delete process.env.NIU_API_KEY;
+    delete process.env.NIU_BASE_URL;
+    assert.throws(() => new NiuClient(), /apiKey is required/);
+    assert.throws(() => new NiuClient({ apiKey: '   ' }), /apiKey is required/);
+
+    process.env.NIU_API_KEY = 'niu_from_env';
+    process.env.NIU_BASE_URL = 'https://staging.example.test/v1/';
+    const seen = [];
+    const envClient = new NiuClient({
+      fetch: async (url, init) => {
+        seen.push({ url: String(url), auth: new Headers(init?.headers).get('authorization') });
+        return Response.json({ object: 'list', data: [] });
+      },
+    });
+    await envClient.models.list();
+    assert.deepEqual(seen[0], {
+      url: 'https://staging.example.test/v1/models',
+      auth: 'Bearer niu_from_env',
+    });
+
+    // Explicit options override environment variables
+    const overrideClient = new NiuClient({
+      apiKey: 'explicit_key',
+      baseURL: 'https://custom.example.test/v1',
+      fetch: async (url, init) => {
+        seen.push({ url: String(url), auth: new Headers(init?.headers).get('authorization') });
+        return Response.json({ object: 'list', data: [] });
+      },
+    });
+    await overrideClient.models.list();
+    assert.deepEqual(seen[1], {
+      url: 'https://custom.example.test/v1/models',
+      auth: 'Bearer explicit_key',
+    });
+  } finally {
+    if (prevKey === undefined) delete process.env.NIU_API_KEY;
+    else process.env.NIU_API_KEY = prevKey;
+    if (prevBase === undefined) delete process.env.NIU_BASE_URL;
+    else process.env.NIU_BASE_URL = prevBase;
+  }
+});
+
+test('chat.stream respects caller-provided stream_options and merges extra_body cleanly', async () => {
+  const bodies = [];
+  const client = new NiuClient({
+    apiKey: 'test-token',
+    fetch: async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body));
+      bodies.push(parsed);
+      if (parsed.stream) {
+        return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return Response.json({ id: 'chat_1', object: 'chat.completion', model: parsed.model, choices: [] });
+    },
+  });
+
+  for await (const _chunk of client.chat.stream({
+    model: 'fast',
+    messages: [{ role: 'user', content: 'hi' }],
+    stream_options: { include_usage: false },
+    extra_body: { provider: { order: ['DeepInfra'] }, transforms: ['middle-out'] },
+  })) {}
+  assert.deepEqual(bodies[0].stream_options, { include_usage: false });
+  assert.deepEqual(bodies[0].provider, { order: ['DeepInfra'] });
+  assert.deepEqual(bodies[0].transforms, ['middle-out']);
+  assert.equal('extra_body' in bodies[0], false);
+
+  await client.chat.completions({
+    model: 'fast',
+    messages: [{ role: 'user', content: 'hi' }],
+    extra_body: { plugins: [{ id: 'web' }] },
+  });
+  assert.deepEqual(bodies[1].plugins, [{ id: 'web' }]);
+  assert.equal('extra_body' in bodies[1], false);
+});
+
+test('streams handle >256 KiB chunks across Chat SSE, Messages SSE, and Gemini SSE/JSON', async () => {
+  const bigText = 'A'.repeat(300_000);
+  const client = new NiuClient({
+    apiKey: 'test-token',
+    fetch: async (url) => {
+      const target = String(url);
+      if (target.endsWith('/chat/completions')) {
+        const chunk = JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: bigText } }] });
+        return new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (target.endsWith('/messages')) {
+        const delta = JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: bigText } });
+        return new Response(`data: ${delta}\n\ndata: {"type":"message_stop"}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (target.includes(':streamGenerateContent?alt=sse')) {
+        const payload = JSON.stringify({ candidates: [{ index: 0, content: { role: 'model', parts: [{ text: bigText }] }, finishReason: 'STOP' }], modelVersion: 'gemini-2.5' });
+        return new Response(`data: ${payload}\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      const payload = JSON.stringify([{ candidates: [{ index: 0, content: { role: 'model', parts: [{ text: bigText }] }, finishReason: 'STOP' }], modelVersion: 'gemini-2.5' }]);
+      return new Response(payload, { headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  const chatChunks = [];
+  for await (const chunk of client.chat.stream({ model: 'fast', messages: [] })) chatChunks.push(chunk);
+  assert.equal(chatChunks[0].choices[0].delta.reasoning_content.length, 300_000);
+
+  const msgEvents = [];
+  for await (const event of client.messages.stream({ model: 'claude', max_tokens: 100, messages: [] })) msgEvents.push(event);
+  assert.equal(msgEvents[0].delta.thinking.length, 300_000);
+
+  const gemSse = [];
+  for await (const chunk of client.streamGenerateContent('gemini-2.5', { contents: [] }, { alt: 'sse' })) gemSse.push(chunk);
+  assert.equal(gemSse[0].candidates[0].content.parts[0].text.length, 300_000);
+
+  const gemJson = [];
+  for await (const chunk of client.streamGenerateContent('gemini-2.5', { contents: [] })) gemJson.push(chunk);
+  assert.equal(gemJson[0].candidates[0].content.parts[0].text.length, 300_000);
+});
+
+test('timeoutMs aborts stalled requests and streams cleanly and rejects invalid timeouts', async () => {
+  assert.throws(() => new NiuClient({ apiKey: 'test', timeoutMs: 0 }), TypeError);
+  assert.throws(() => new NiuClient({ apiKey: 'test', timeoutMs: -5 }), TypeError);
+
+  const client = new NiuClient({
+    apiKey: 'test',
+    fetch: async (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    }),
+  });
+  await assert.rejects(
+    client.models.list({ timeoutMs: 25 }),
+    (error) => error.name === 'TimeoutError' || error.name === 'AbortError',
+  );
+
+  const streamClient = new NiuClient({
+    apiKey: 'test',
+    fetch: async () => new Response(new ReadableStream({ start() {} }), {
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+  });
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of streamClient.chat.stream({ model: 'fast', messages: [] }, { timeoutMs: 25 })) {}
+    },
+    (error) => error.name === 'TimeoutError' || error.name === 'AbortError',
+  );
 });
 
 

@@ -226,12 +226,17 @@ fn responses_contract_bounds_text_inputs_and_validates_output_items() {
     invalid_text["output"][1]["content"][0]["text"] = json!(false);
     assert!(!valid_responses_response(&invalid_text));
 
+    // Caller max_output_tokens above route bound is clamped instead of returning 400.
+    let mut clamped = json!({"model":"fast","input":"hi","max_output_tokens":11});
+    let clamped_bounds = validate_responses_request(&mut clamped, Some(&price)).unwrap();
+    assert_eq!(clamped_bounds.max_output_tokens, Some(10));
+    assert_eq!(clamped["max_output_tokens"], 10);
+
     for invalid in [
         json!({"model":"fast","input":[{"role":"invalid","content":"hi"}]}),
         json!({"model":"fast","input":[]}),
         json!({"model":"fast","input":"hi","stream":"true"}),
-        json!({"model":"fast","input":"hi","max_output_tokens":11}),
-        json!({"model":"fast","input":"hi","tools":[]}),
+        json!({"model":"fast","input":"hi","tools":[{"type":"web_search_preview"}]}),
         json!({"model":"fast","input":"hi","temperature":3}),
         json!({"model":"fast","input":"hi","metadata":{"bad":["value"]}}),
     ] {
@@ -425,7 +430,16 @@ async fn tool_calls_require_route_opt_in_and_persist_provider_usage(pool: PgPool
         )
         .await
         .unwrap();
-    assert_eq!(malformed.status(), StatusCode::BAD_GATEWAY);
+    // niu-e8z1.9: Never destroy billed upstream completions with HTTP 502 on format mismatch;
+    // return 200 OK faithfully with an advisory x-niu-output-warning header instead.
+    assert_eq!(malformed.status(), StatusCode::OK);
+    assert_eq!(
+        malformed
+            .headers()
+            .get("x-niu-output-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("format_mismatch")
+    );
     let unknown_attempts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM attempts WHERE execution = 'may_have_executed' AND usage_confidence = 'unknown'",
         )
@@ -439,8 +453,8 @@ async fn tool_calls_require_route_opt_in_and_persist_provider_usage(pool: PgPool
         "invalid"
     );
 
-    // Failed client delivery must not discard a terminal upstream completion
-    // with valid usage. Execution evidence and delivery status are separate.
+    // Format mismatch must deliver the upstream completion faithfully while
+    // preserving confirmed execution evidence and exact billing.
     let schema_mismatch = json!({
         "model":"fast","messages":[{"role":"user","content":"Return JSON"}],
         "response_format":{"type":"json_schema","json_schema":{
@@ -459,18 +473,20 @@ async fn tool_calls_require_route_opt_in_and_persist_provider_usage(pool: PgPool
         )
         .await
         .unwrap();
-    assert_eq!(mismatch.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(mismatch.status(), StatusCode::OK);
+    assert_eq!(
+        mismatch
+            .headers()
+            .get("x-niu-output-warning")
+            .and_then(|v| v.to_str().ok()),
+        Some("format_mismatch")
+    );
     let mismatch_attempt: Uuid = mismatch.headers()["x-niu-attempt-id"]
         .to_str()
         .unwrap()
         .parse()
         .unwrap();
-    let persisted = state
-        .store
-        .attempt(scope, mismatch_attempt)
-        .await
-        .unwrap()
-        .unwrap();
+    let persisted = wait_for_completed_attempt(&state, scope, mismatch_attempt).await;
     assert_eq!(persisted.execution, "confirmed_completed");
     assert_eq!(persisted.usage_confidence, "provider_reported");
     assert_eq!(
@@ -498,10 +514,40 @@ async fn tool_calls_require_route_opt_in_and_persist_provider_usage(pool: PgPool
     assert_eq!(charges, 1);
     assert!(captured.0.lock().unwrap().take().is_some());
 
-    for name in ["usage_missing", "usage_inconsistent", "usage_overflow"] {
+    // Mismatched total_tokens (e.g. reasoning tokens counted differently) still yields valid usage.
+    {
+        let mut inconsistent = schema_mismatch.clone();
+        inconsistent["response_format"]["json_schema"]["name"] = json!("usage_inconsistent");
+        let response = router(state.clone())
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {}", key.token))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(inconsistent.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let attempt: Uuid = response.headers()["x-niu-attempt-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let saved = wait_for_completed_attempt(&state, scope, attempt).await;
+        assert_eq!(saved.execution, "confirmed_completed");
+        assert_eq!(saved.usage_confidence, "provider_reported");
+        assert_eq!(
+            (saved.prompt_tokens, saved.completion_tokens),
+            (Some(11), Some(3))
+        );
+        assert!(captured.0.lock().unwrap().take().is_some());
+    }
+
+    for name in ["usage_missing", "usage_overflow"] {
         let mut incomplete = schema_mismatch.clone();
         incomplete["response_format"]["json_schema"]["name"] = json!(name);
-        let rejected = router(state.clone())
+        let delivered = router(state.clone())
             .oneshot(
                 Request::post("/v1/chat/completions")
                     .header("authorization", format!("Bearer {}", key.token))
@@ -511,8 +557,8 @@ async fn tool_calls_require_route_opt_in_and_persist_provider_usage(pool: PgPool
             )
             .await
             .unwrap();
-        assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
-        let attempt: Uuid = rejected.headers()["x-niu-attempt-id"]
+        assert_eq!(delivered.status(), StatusCode::OK);
+        let attempt: Uuid = delivered.headers()["x-niu-attempt-id"]
             .to_str()
             .unwrap()
             .parse()

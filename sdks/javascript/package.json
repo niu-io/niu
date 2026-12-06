@@ -1,9 +1,10 @@
 {
   "name": "@niu-io/sdk",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "TypeScript client for the Niu AI gateway",
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

@@ -151,6 +151,70 @@ impl Store {
         for (input, models) in seeds {
             changed |= Self::seed_vendor_in_tx(&mut tx, input, models).await?;
         }
+        // One-time backfill for legacy OpenAI-compatible Chat models imported
+        // before default-allow Chat capability semantics (niu-lb2h). Runs once
+        // inside the published routing-registry transaction so future explicit
+        // operator disable overrides are never overwritten on restart.
+        // Guard against rolling upgrades where migrations 0457 / 0463 have not
+        // applied yet so the backfill never fires `supplier_model_requires_new_review`
+        // and invalidates active commercial provider offers.
+        let has_backfills_table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('registry_capability_backfills')::text")
+                .fetch_one(&mut *tx)
+                .await?;
+        let has_backfill_trigger_guard: bool = if has_backfills_table.is_some() {
+            sqlx::query_scalar(
+                "SELECT CASE \
+                     WHEN to_regprocedure('niu_invalidate_supplier_model_qualification()') IS NOT NULL \
+                     THEN pg_get_functiondef(to_regprocedure('niu_invalidate_supplier_model_qualification()')) \
+                          LIKE '%niu.capability_backfill%' \
+                     ELSE FALSE \
+                 END",
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            false
+        };
+        let backfill_inserted: Option<String> = if has_backfill_trigger_guard {
+            sqlx::query_scalar(
+                "INSERT INTO registry_capability_backfills(name) \
+                 VALUES('openai_chat_default_capabilities_v2') \
+                 ON CONFLICT (name) DO NOTHING RETURNING name",
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
+        if backfill_inserted.is_some() {
+            sqlx::query("SELECT set_config('niu.capability_backfill', 'v2', true)")
+                .execute(&mut *tx)
+                .await?;
+            let candidates: Vec<(String, String, Value)> = sqlx::query_as(
+                "SELECT vm.alias, vm.upstream_model, vm.capabilities \
+                 FROM vendor_models vm \
+                 JOIN vendors v ON v.id = vm.vendor_id \
+                 WHERE v.adapter IN ('openai', 'openrouter') \
+                 FOR UPDATE OF vm",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (alias, upstream, mut caps) in candidates {
+                if upgrade_legacy_openai_chat_capabilities(&alias, &upstream, &mut caps) {
+                    sqlx::query(
+                        "UPDATE vendor_models \
+                         SET capabilities = $2, revision = revision + 1, updated_at = now() \
+                         WHERE alias = $1",
+                    )
+                    .bind(&alias)
+                    .bind(caps)
+                    .execute(&mut *tx)
+                    .await?;
+                    changed = true;
+                }
+            }
+        }
         // Validate before either publication or an idempotent restart succeeds.
         // The pure compiler also validates required static credential references.
         let compiled = compiler.compile(Self::routing_registry_inputs_in_tx(&mut tx).await?)?;
@@ -267,4 +331,57 @@ impl Store {
             compiled: row.1,
         })
     }
+}
+
+/// Upgrade a legacy imported OpenAI-compatible Chat route whose capability flags
+/// defaulted to `false` when upstream `/v1/models` omitted `supported_parameters`
+/// (or declared `tools` / `response_format` / `structured_outputs`).
+/// Non-chat modalities, embeddings, and video routes are never modified.
+fn upgrade_legacy_openai_chat_capabilities(
+    alias: &str,
+    upstream_model: &str,
+    capabilities: &mut Value,
+) -> bool {
+    let Some(object) = capabilities.as_object_mut() else {
+        return false;
+    };
+    if object
+        .get("supports_embeddings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || object
+            .get("video_schema")
+            .is_some_and(|schema| !schema.is_null())
+        || niu_media::has_non_chat_modality_token(alias)
+        || niu_media::has_non_chat_modality_token(upstream_model)
+    {
+        return false;
+    }
+    let catalog = object.get("catalog");
+    let non_text_output = catalog
+        .and_then(|c| c.get("output_modalities"))
+        .and_then(Value::as_array)
+        .is_some_and(|modes| {
+            !modes.is_empty() && !modes.iter().any(|m| m.as_str() == Some("text"))
+        });
+    if non_text_output {
+        return false;
+    }
+    // Upstream /v1/models responses often emit partial supported_parameters
+    // arrays (e.g. Qiniu advertising only ["tools"] while supporting JSON
+    // output). Never infer default-deny for modern OpenAI-compatible Chat
+    // routes; operators can still disable individual flags explicitly after
+    // the one-time backfill.
+    let mut modified = false;
+    for key in [
+        "supports_tool_calls",
+        "supports_streaming_tool_calls",
+        "supports_structured_output",
+    ] {
+        if object.get(key).and_then(Value::as_bool) != Some(true) {
+            object.insert(key.into(), Value::Bool(true));
+            modified = true;
+        }
+    }
+    modified
 }

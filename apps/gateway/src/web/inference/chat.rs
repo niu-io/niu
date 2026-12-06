@@ -5,7 +5,7 @@ use axum::{
     Json,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use litellm_core::chat_completions::{
     chat_completions, chat_completions_decline_reason, types::ChatCompletionsRequest,
@@ -591,21 +591,99 @@ struct CompatibleExecution<'a> {
 ///           "maximum": 2
 ///         },
 ///         "reasoning": {
-///           "type": "object",
-///           "description": "Priced Chat supports explicit reasoning budgets on OpenRouter routes. max_tokens must be a positive integer strictly below the total output limit; it is a subset of that limit. exclude controls whether upstream reasoning text is requested in the response. Other reasoning options on priced routes are rejected. Model support remains upstream-specific.",
-///           "required": [
-///             "max_tokens"
+///           "type": [
+///             "object",
+///             "null"
 ///           ],
+///           "description": "Priced Chat supports explicit reasoning controls on OpenAI-compatible and OpenRouter routes: enabled (boolean), effort (none/minimal/low/medium/high/xhigh), or non-negative max_tokens strictly below the total output limit (max_tokens: 0 normalizes to enabled: false), with optional boolean exclude. Benign disable hints are stripped automatically on routes that declare no reasoning support. Model support remains upstream-specific.",
 ///           "additionalProperties": false,
 ///           "properties": {
+///             "enabled": {
+///               "type": "boolean"
+///             },
+///             "effort": {
+///               "type": "string",
+///               "enum": [
+///                 "none",
+///                 "minimal",
+///                 "low",
+///                 "medium",
+///                 "high",
+///                 "xhigh"
+///               ]
+///             },
 ///             "max_tokens": {
 ///               "type": "integer",
-///               "minimum": 1
+///               "minimum": 0
 ///             },
 ///             "exclude": {
 ///               "type": "boolean"
 ///             }
 ///           }
+///         },
+///         "reasoning_effort": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "enum": [
+///             "none",
+///             "minimal",
+///             "low",
+///             "medium",
+///             "high",
+///             "xhigh",
+///             null
+///           ],
+///           "description": "OpenAI-compatible top-level reasoning effort shortcut. Mutually exclusive with reasoning."
+///         },
+///         "include_reasoning": {
+///           "type": [
+///             "boolean",
+///             "null"
+///           ],
+///           "description": "OpenRouter-compatible flag controlling whether reasoning tokens are included in the response."
+///         },
+///         "modalities": {
+///           "type": [
+///             "array",
+///             "null"
+///           ],
+///           "minItems": 1,
+///           "maxItems": 2,
+///           "uniqueItems": true,
+///           "items": {
+///             "type": "string",
+///             "enum": [
+///               "text",
+///               "image"
+///             ]
+///           },
+///           "description": "Requested output modalities. Include 'image' (for example ['image', 'text']) on routes declaring image output capability to receive OpenRouter-compatible generated images in choices[].message.images."
+///         },
+///         "image_config": {
+///           "type": [
+///             "object",
+///             "null"
+///           ],
+///           "additionalProperties": false,
+///           "properties": {
+///             "aspect_ratio": {
+///               "type": [
+///                 "string",
+///                 "null"
+///               ],
+///               "description": "Positive W:H aspect ratio such as '1:1', '16:9', or '9:16'."
+///             },
+///             "image_size": {
+///               "type": [
+///                 "string",
+///                 "null"
+///               ],
+///               "description": "Resolution preset ('0.5K', '1K', '2K', '4K', 'auto') or WxH dimensions."
+///             }
+///           },
+///           "description": "Optional OpenRouter-compatible image generation sizing hints when requesting image output."
 ///         },
 ///         "max_tokens": {
 ///           "type": [
@@ -825,7 +903,7 @@ async fn chat_as(
     };
     let mut requirements = chat_route_requirements(&body, stream)?;
     requirements.model.project_id = Some(principal.scope().project_id);
-    let selection = crate::web::workspace_pools::select_for_request(
+    let mut selection = crate::web::workspace_pools::select_for_request(
         &state,
         &principal,
         &mut public_model,
@@ -835,7 +913,11 @@ async fn chat_as(
         &headers,
     )
     .await?;
-    let result = super::retry::execute(
+    let fallbacks = selection
+        .as_ref()
+        .map(|s| s.fallback_candidates.clone())
+        .unwrap_or_default();
+    let (final_model, result) = super::retry::execute_with_extra_and_fallbacks(
         state.clone(),
         principal,
         headers,
@@ -844,8 +926,13 @@ async fn chat_as(
         crate::guardrails::input::Protocol::Chat,
         Some(requirements.model),
         true,
+        super::retry::ProtocolExtra::default(),
+        fallbacks,
     )
     .await;
+    if let Some(ref mut selection) = selection {
+        selection.selected_model = final_model;
+    }
     if let Some(selection) = selection {
         crate::web::workspace_pools::finish_selection(&state, selection, result).await
     } else {
@@ -900,29 +987,40 @@ pub(super) async fn execute_chat_attempt(
         ));
     }
     let route_requirements = validate_chat_capabilities_with_requirements(&body, model, stream)?;
+    let caller_completion_bound = body
+        .get("max_completion_tokens")
+        .filter(|v| !v.is_null())
+        .or_else(|| body.get("max_tokens").filter(|v| !v.is_null()))
+        .and_then(Value::as_i64);
     if let Some(price) = &model.pricing {
-        if body.get("reasoning").is_some() && model.provider != "openrouter" {
+        if (body.get("reasoning").is_some() || body.get("reasoning_effort").is_some())
+            && !protocol.is_openai_compatible()
+            && !matches!(model.provider.as_str(), "anthropic" | "bedrock")
+        {
             return Err(ApiError::unsupported_message(
-                "Explicit reasoning budgets on priced Chat routes currently require OpenRouter",
+                "Explicit reasoning controls on priced Chat routes require an OpenAI-compatible, Anthropic, or Bedrock protocol",
             ));
         }
         validate_priced_request(&mut body, price)?;
     }
-    let native_optional_params = if protocol.is_openai_compatible() {
-        None
+    if protocol.is_openai_compatible() {
+        super::priced_chat::normalize_openai_compatible_chat_request(&mut body, model);
+    }
+    let (native_optional_params, use_extended_native) = if protocol.is_openai_compatible() {
+        (None, false)
     } else {
         let optional_params = map_native_chat_params(&body, &model.provider)?;
-        if chat_completions_decline_reason(
+        let declined = chat_completions_decline_reason(
             &model.upstream_model,
             Some(&model.provider),
             messages.clone(),
             &optional_params,
         )
-        .is_some()
-        {
+        .is_some();
+        if declined && !matches!(model.provider.as_str(), "anthropic" | "bedrock") {
             return Err(ApiError::unsupported());
         }
-        Some(optional_params)
+        (Some(optional_params), declined)
     };
     let api_key = resolved.api_key;
     let task_id = request_task_id(headers)?;
@@ -930,15 +1028,34 @@ pub(super) async fn execute_chat_attempt(
     let upstream_client = if protocol.is_openai_compatible() {
         let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
         let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
-        Some(
+        let client_future = if stream {
+            tokio::time::timeout(
+                timeout,
+                crate::upstream::configured_streaming_client_for_endpoint(state, &endpoint),
+            )
+            .await
+        } else {
             tokio::time::timeout(
                 timeout,
                 crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
             )
             .await
-            .map_err(|_| ApiError::upstream())?
-            .map_err(ApiError::from_endpoint)?,
+        };
+        Some(
+            client_future
+                .map_err(|_| ApiError::upstream())?
+                .map_err(ApiError::from_endpoint)?,
         )
+    } else if use_extended_native {
+        let endpoint = super::native_chat::native_endpoint_url(model)?;
+        let client = tokio::time::timeout(
+            timeout,
+            crate::upstream::configured_client_for_endpoint(state, &endpoint, client_timeout),
+        )
+        .await
+        .map_err(|_| ApiError::upstream())?
+        .map_err(ApiError::from_endpoint)?;
+        Some(client)
     } else {
         if let Some(base) = model.endpoint_base() {
             tokio::time::timeout(
@@ -961,12 +1078,9 @@ pub(super) async fn execute_chat_attempt(
             personal_route: resolved.personal_route.as_ref(),
             public_model,
             model,
-            // Priced validation has already checked or inserted this limit.
-            // Reserve the forwarded bound, not the route's larger default.
-            completion_bound: body
-                .get("max_completion_tokens")
-                .or_else(|| body.get("max_tokens"))
-                .and_then(Value::as_i64),
+            // Reserve only the caller's explicit output limit (if provided); when
+            // omitted, begin_retry_attempt applies the bounded default completion cap.
+            completion_bound: caller_completion_bound,
             task_id: task_id.as_deref(),
             snapshot: inspected_snapshot,
             request_body: &body,
@@ -1070,6 +1184,27 @@ async fn execute_chat(
     }
 
     let optional_params = native_optional_params.ok_or_else(ApiError::unsupported)?;
+
+    if chat_completions_decline_reason(
+        &model.upstream_model,
+        Some(&model.provider),
+        messages.clone(),
+        &optional_params,
+    )
+    .is_some()
+    {
+        return super::native_chat::execute_native_chat(
+            state,
+            public_model,
+            model,
+            &api_key,
+            &messages,
+            optional_params,
+            timeout,
+            upstream_client.ok_or_else(ApiError::unavailable)?,
+        )
+        .await;
+    }
 
     // The native adapter normalizes absent usage fields to zero. Require a
     // positive total prompt token count whose text + cache breakdown sums to
@@ -1235,34 +1370,27 @@ async fn complete_openai_compatible(
         state.failures.fetch_add(1, Ordering::Relaxed);
         ApiError::upstream_invalid_response()
     })?;
-    if !value.get("choices").is_some_and(Value::is_array)
-        || !valid_chat_completion_features_with_validator(
-            &value,
-            &body,
-            route_requirements.schema_validator.as_ref(),
-        )
+    if !value
+        .get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| !choices.is_empty())
     {
         state.failures.fetch_add(1, Ordering::Relaxed);
-        // Delivery validation and upstream execution are separate facts. A
-        // terminal completion with valid usage remains accounting evidence
-        // even when its content cannot satisfy the client's output contract.
-        if terminal_chat_envelope(&value)
-            && let Some(usage) = reported_chat_usage(&value)
-        {
-            usage_attempt.report(&value["usage"]);
-            return Ok(ProviderResponse {
-                finish_reasons: niu_storage::RequestChoiceFinish::from_chat_response(&value),
-                token_categories: niu_storage::RequestTokenCategories::from_openai_usage(
-                    &value["usage"],
-                    usage,
-                ),
-                response: ApiError::upstream_invalid_response().into_response(),
-                completed: true,
-                usage: Some(usage),
-                provider_model: provider_reported_model(&value),
-            });
-        }
         return Err(ApiError::upstream_invalid_response());
+    }
+    // Never confiscate a real billed upstream completion with HTTP 502 if a model
+    // returned tool_calls with finish_reason="stop", markdown-fenced JSON, or a minor
+    // schema mismatch. Return the completion faithfully and attach a diagnostic header.
+    let output_format_mismatch = !valid_chat_completion_features_with_validator(
+        &value,
+        &body,
+        route_requirements.schema_validator.as_ref(),
+    );
+    if output_format_mismatch {
+        tracing::debug!(
+            model = public_model,
+            "Upstream Chat completion diverged from strict requested format/tool validator; returning completion faithfully to caller"
+        );
     }
     let provider_model = provider_reported_model(&value);
     if let Some(object) = value.as_object_mut() {
@@ -1277,29 +1405,32 @@ async fn complete_openai_compatible(
         usage_attempt.report(&value["usage"]);
     }
     crate::customer_response::sanitize(&mut value);
+    let finish_reasons = niu_storage::RequestChoiceFinish::from_chat_response(&value);
+    let token_categories = usage.and_then(|totals| {
+        niu_storage::RequestTokenCategories::from_openai_usage(&value["usage"], totals)
+    });
+    let mut http_response = buffered_json_response(value);
+    if output_format_mismatch {
+        http_response.headers_mut().insert(
+            "x-niu-output-warning",
+            axum::http::HeaderValue::from_static("format_mismatch"),
+        );
+    }
     Ok(ProviderResponse {
-        finish_reasons: niu_storage::RequestChoiceFinish::from_chat_response(&value),
-        token_categories: usage.and_then(|totals| {
-            niu_storage::RequestTokenCategories::from_openai_usage(&value["usage"], totals)
-        }),
-        response: buffered_json_response(value),
+        finish_reasons,
+        token_categories,
+        response: http_response,
         completed: true,
         usage,
         provider_model,
     })
 }
 
-fn reported_chat_usage(value: &Value) -> Option<(u64, u64)> {
+pub(super) fn reported_chat_usage(value: &Value) -> Option<(u64, u64)> {
     let prompt = value.pointer("/usage/prompt_tokens")?.as_u64()?;
     let completion = value.pointer("/usage/completion_tokens")?.as_u64()?;
-    let total = prompt.checked_add(completion)?;
+    prompt.checked_add(completion)?;
     if prompt > i64::MAX as u64 || completion > i64::MAX as u64 {
-        return None;
-    }
-    if value
-        .pointer("/usage/total_tokens")
-        .is_some_and(|reported| reported.as_u64() != Some(total))
-    {
         return None;
     }
     Some((prompt, completion))
@@ -1382,6 +1513,7 @@ fn validate_generation_parameters(body: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[cfg(test)]
 fn terminal_chat_envelope(value: &Value) -> bool {
     value.get("error").is_none()
         && value
@@ -1411,7 +1543,7 @@ async fn stream_openai_compatible(
         api_key,
         mut body,
         route_requirements,
-        timeout,
+        timeout: _,
         upstream_client,
         scope,
         attempt,
@@ -1455,11 +1587,13 @@ async fn stream_openai_compatible(
         _ => None,
     };
     let structured = structured.map(|output| output.with_tools(&body));
+    // Active streams rely on the streaming client's connect + per-chunk idle
+    // read timeout instead of a total wall-clock cap that would abort healthy
+    // long-running generations mid-stream.
     let upstream = upstream_client
         .post(endpoint)
         .bearer_auth(api_key)
         .header(header::ACCEPT, "text/event-stream")
-        .timeout(timeout)
         .json(&body)
         .send()
         .await
@@ -1509,6 +1643,7 @@ async fn stream_openai_compatible(
             usage: usage_attempt,
             failures: state.failures.clone(),
         },
+        public_model.to_owned(),
         structured,
         output_policy,
         output_observation,
@@ -1538,86 +1673,7 @@ fn map_native_chat_params(
     body: &Value,
     provider: &str,
 ) -> Result<serde_json::Map<String, Value>, ApiError> {
-    let mappings: &[(&str, &str)] = match provider {
-        "anthropic" => &[
-            ("max_tokens", "max_tokens"),
-            ("temperature", "temperature"),
-            ("top_p", "top_p"),
-            ("stop", "stop_sequences"),
-        ],
-        "bedrock" => &[
-            ("max_tokens", "maxTokens"),
-            ("temperature", "temperature"),
-            ("top_p", "topP"),
-            ("stop", "stopSequences"),
-        ],
-        _ => return Err(ApiError::unsupported()),
-    };
-    let mut params = body
-        .as_object()
-        .cloned()
-        .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
-    for field in ["model", "messages", "stream", "stream_options"] {
-        params.remove(field);
-    }
-    strip_server_control_fields(&mut params);
-
-    let mut mapped = serde_json::Map::new();
-    for (name, value) in params {
-        let target = mappings
-            .iter()
-            .find_map(|(source, target)| (*source == name).then_some(*target))
-            .ok_or_else(ApiError::unsupported)?;
-        let value = match name.as_str() {
-            "max_tokens"
-                if value
-                    .as_u64()
-                    .is_some_and(|tokens| (1..=1_000_000).contains(&tokens)) =>
-            {
-                value
-            }
-            "temperature"
-                if value
-                    .as_f64()
-                    .is_some_and(|temperature| (0.0..=1.0).contains(&temperature)) =>
-            {
-                value
-            }
-            "top_p"
-                if value
-                    .as_f64()
-                    .is_some_and(|top_p| (0.0..=1.0).contains(&top_p)) =>
-            {
-                value
-            }
-            "stop" => {
-                let stops = match value {
-                    Value::String(stop) if !stop.is_empty() && stop.len() <= 1000 => {
-                        vec![Value::String(stop)]
-                    }
-                    Value::Array(stops)
-                        if !stops.is_empty()
-                            && stops.len() <= 4
-                            && stops.iter().all(|stop| {
-                                stop.as_str()
-                                    .is_some_and(|stop| !stop.is_empty() && stop.len() <= 1000)
-                            }) =>
-                    {
-                        stops
-                    }
-                    _ => return Err(ApiError::invalid_request("stop is invalid for this route")),
-                };
-                Value::Array(stops)
-            }
-            _ => {
-                return Err(ApiError::invalid_request(
-                    "A native chat parameter is invalid",
-                ));
-            }
-        };
-        mapped.insert(target.to_owned(), value);
-    }
-    Ok(mapped)
+    super::native_chat::map_native_chat_params(body, provider)
 }
 
 #[cfg(test)]
@@ -1629,12 +1685,42 @@ pub(in crate::web) fn validate_chat_capabilities(
     validate_chat_capabilities_with_requirements(body, model, stream).map(|_| ())
 }
 
+pub(super) fn model_supports_image_output(model: &crate::config::ModelConfig) -> bool {
+    model_supports_image_output_for_alias("", model)
+}
+
+pub(in crate::web) fn model_supports_image_output_for_alias(
+    alias: &str,
+    model: &crate::config::ModelConfig,
+) -> bool {
+    if !model.protocol().is_openai_compatible() {
+        return false;
+    }
+    if !model.catalog.output_modalities.is_empty() {
+        return model
+            .catalog
+            .output_modalities
+            .iter()
+            .any(|mode| mode.eq_ignore_ascii_case("image"));
+    }
+    (!alias.is_empty() && niu_media::has_image_generation_modality_token(alias))
+        || niu_media::has_image_generation_modality_token(&model.upstream_model)
+}
+
 fn validate_chat_capabilities_with_requirements(
     body: &Value,
     model: &crate::config::ModelConfig,
     stream: bool,
 ) -> Result<ChatRouteRequirements, ApiError> {
     let requirements = chat_route_requirements(body, stream)?;
+    if let Some(object) = body.as_object() {
+        super::priced_chat::validate_chat_image_output_options(object)?;
+    }
+    if super::priced_chat::requests_image_output(body) && !model_supports_image_output(model) {
+        return Err(ApiError::unsupported_message(
+            "Image output is not enabled for this model. Choose a model with image output capability.",
+        ));
+    }
     if requirements.model.vision
         && !model
             .catalog
@@ -1673,59 +1759,62 @@ fn chat_route_requirements(body: &Value, stream: bool) -> Result<ChatRouteRequir
         .as_object()
         .ok_or_else(|| ApiError::invalid_request("The request body must be a JSON object"))?;
 
-    let tool_names = if let Some(tools) = object.get("tools") {
-        let Some(tools) = tools
-            .as_array()
-            .filter(|tools| !tools.is_empty() && tools.len() <= 128)
-        else {
+    let tool_names = if let Some(tools) = object.get("tools").filter(|v| !v.is_null()) {
+        let Some(tools) = tools.as_array().filter(|tools| tools.len() <= 128) else {
             return Err(ApiError::invalid_request(
-                "tools must contain between 1 and 128 function definitions",
+                "Invalid field 'tools': must be an array of at most 128 function definitions",
             ));
         };
-        let mut names = std::collections::HashSet::with_capacity(tools.len());
-        for tool in tools {
-            let function = tool
-                .get("function")
-                .filter(|_| tool.get("type").and_then(Value::as_str) == Some("function"))
-                .ok_or_else(|| ApiError::invalid_request("Each tool must be a function tool"))?;
-            let name = function
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|name| {
-                    !name.is_empty()
-                        && name.len() <= 64
-                        && name
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-                })
-                .ok_or_else(|| {
-                    ApiError::invalid_request("Each function tool needs a valid name")
-                })?;
-            if !names.insert(name) {
-                return Err(ApiError::invalid_request(
-                    "Function tool names must be unique",
-                ));
+        if tools.is_empty() {
+            None
+        } else {
+            let mut names = std::collections::HashSet::with_capacity(tools.len());
+            for tool in tools {
+                let function = tool
+                    .get("function")
+                    .filter(|_| tool.get("type").and_then(Value::as_str) == Some("function"))
+                    .ok_or_else(|| {
+                        ApiError::invalid_request("Each tool must be a function tool")
+                    })?;
+                let name = function
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.len() <= 128
+                            && name
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
+                    })
+                    .ok_or_else(|| {
+                        ApiError::invalid_request("Each function tool needs a valid name")
+                    })?;
+                if !names.insert(name) {
+                    return Err(ApiError::invalid_request(
+                        "Function tool names must be unique",
+                    ));
+                }
+                if let Some(parameters) = function.get("parameters")
+                    && !parameters.is_object()
+                {
+                    return Err(ApiError::invalid_request(
+                        "Function tool parameters must be a JSON Schema object",
+                    ));
+                }
+                if function
+                    .get("strict")
+                    .is_some_and(|strict| !strict.is_boolean())
+                {
+                    return Err(ApiError::invalid_request("Tool strict must be a boolean"));
+                }
             }
-            if let Some(parameters) = function.get("parameters")
-                && !parameters.is_object()
-            {
-                return Err(ApiError::invalid_request(
-                    "Function tool parameters must be a JSON Schema object",
-                ));
-            }
-            if function
-                .get("strict")
-                .is_some_and(|strict| !strict.is_boolean())
-            {
-                return Err(ApiError::invalid_request("Tool strict must be a boolean"));
-            }
+            Some(names)
         }
-        Some(names)
     } else {
         None
     };
 
-    if let Some(choice) = object.get("tool_choice") {
+    if let Some(choice) = object.get("tool_choice").filter(|v| !v.is_null()) {
         match choice {
             Value::String(choice) if matches!(choice.as_str(), "none" | "auto" | "required") => {
                 if choice != "none" && tool_names.is_none() {
@@ -2003,11 +2092,14 @@ mod native_effort_tests {
             "usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}});
         assert!(terminal_chat_envelope(&response));
         assert_eq!(reported_chat_usage(&response), Some((11, 3)));
+        // Non-matching total_tokens (e.g. providers counting reasoning/cache tokens differently)
+        // still yields valid prompt/completion usage instead of breaking billing.
+        response["usage"] = json!({"prompt_tokens":11,"completion_tokens":3,"total_tokens":99});
+        assert_eq!(reported_chat_usage(&response), Some((11, 3)));
         for invalid in [
             json!({"prompt_tokens":11}),
             json!({"prompt_tokens":-1,"completion_tokens":3}),
             json!({"prompt_tokens":11,"completion_tokens":1.5}),
-            json!({"prompt_tokens":11,"completion_tokens":3,"total_tokens":99}),
             json!({"prompt_tokens":u64::MAX,"completion_tokens":1}),
         ] {
             response["usage"] = invalid;
@@ -2092,30 +2184,101 @@ mod native_effort_tests {
     }
 
     #[test]
-    fn native_routes_reject_effort_parameters_instead_of_dropping_them() {
+    fn native_routes_map_extended_parameters_and_reject_unknown_parameters() {
         for provider in ["anthropic", "bedrock"] {
-            for parameter in [
-                json!({"reasoning_effort":"low"}),
-                json!({"reasoning":{"effort":"high"}}),
-                json!({"thinking":{"type":"enabled","budget_tokens":1024}}),
-            ] {
-                let mut body = json!({"model":"explicit-model","messages":[{
-                    "role":"user","content":"test"}],"max_tokens":32});
-                body.as_object_mut()
-                    .unwrap()
-                    .extend(parameter.as_object().unwrap().clone());
-                assert!(
-                    map_native_chat_params(&body, provider).is_err(),
-                    "unsupported effort must not be silently removed for {provider}"
+            let rich = json!({
+                "model": "explicit-model",
+                "messages": [{"role": "user", "content": "test"}],
+                "max_completion_tokens": 512,
+                "reasoning": {"effort": "high"},
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "description": "Look up a fact",
+                        "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}
+                    }
+                }],
+                "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+                    }
+                },
+                "seed": 42,
+                "user": "agent-user-1"
+            });
+            let mapped = map_native_chat_params(&rich, provider).expect("rich params must map");
+            if provider == "anthropic" {
+                assert_eq!(mapped["max_tokens"], 512);
+                assert_eq!(
+                    mapped["thinking"],
+                    json!({"type": "enabled", "budget_tokens": 16384})
                 );
+                assert_eq!(mapped["tools"][0]["name"], "lookup");
+                assert_eq!(
+                    mapped["tool_choice"],
+                    json!({"type": "tool", "name": "lookup"})
+                );
+                assert_eq!(mapped["output_config"]["format"]["type"], "json_schema");
+                assert_eq!(mapped["metadata"]["user_id"], "agent-user-1");
+            } else {
+                assert_eq!(mapped["maxTokens"], 512);
+                assert_eq!(
+                    mapped["additionalModelRequestFields"]["thinking"],
+                    json!({"type": "enabled", "budget_tokens": 16384})
+                );
+                assert_eq!(
+                    mapped["toolConfig"]["tools"][0]["toolSpec"]["name"],
+                    "lookup"
+                );
+                assert_eq!(
+                    mapped["toolConfig"]["toolChoice"],
+                    json!({"tool": {"name": "lookup"}})
+                );
+                assert_eq!(mapped["outputConfig"]["textFormat"]["type"], "json_schema");
             }
+            assert!(!mapped.contains_key("seed"));
+
+            let disabled = map_native_chat_params(
+                &json!({
+                    "model": "explicit-model",
+                    "messages": [{"role": "user", "content": "test"}],
+                    "reasoning": {"enabled": false}
+                }),
+                provider,
+            )
+            .expect("reasoning disable must map");
+            if provider == "anthropic" {
+                assert_eq!(disabled["thinking"], json!({"type": "disabled"}));
+            } else {
+                assert!(!disabled.contains_key("additionalModelRequestFields"));
+            }
+
+            // Unknown or unsupported parameters must still be rejected, never silently dropped.
             assert!(
                 map_native_chat_params(
-                    &json!({"model":"explicit-model",
-                "messages":[{"role":"user","content":"test"}],"max_tokens":32}),
+                    &json!({
+                        "model": "explicit-model",
+                        "messages": [{"role": "user", "content": "test"}],
+                        "logit_bias": {"1": 10}
+                    }),
                     provider
                 )
-                .is_ok()
+                .is_err()
+            );
+            assert!(
+                map_native_chat_params(
+                    &json!({
+                        "model": "explicit-model",
+                        "messages": [{"role": "user", "content": "test"}],
+                        "reasoning_effort": "bogus"
+                    }),
+                    provider
+                )
+                .is_err()
             );
         }
     }

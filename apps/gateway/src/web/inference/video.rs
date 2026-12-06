@@ -936,7 +936,11 @@ pub(super) async fn draft_terms(
         .guardrail_snapshot(scope, principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace video operations",
+            )
+        })?;
     if provider_references && super::video_images::inspection_required(&snapshot)? {
         return Err(ApiError::unsupported_message(
             "Required image inspection cannot inspect remote Provider assets",
@@ -947,7 +951,9 @@ pub(super) async fn draft_terms(
             && super::video_images::inspection_required(&snapshot)?
             && !super::video_images::permitted(state, &snapshot, principal)
     {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "This workspace guardrail policy does not permit this API key to run the requested video request",
+        ));
     }
     Ok(selling)
 }
@@ -1005,7 +1011,11 @@ pub(super) async fn validate_admission(
             .guardrail_snapshot(scope, principal.key_id())
             .await
             .map_err(ApiError::from_store)?
-            .ok_or_else(ApiError::forbidden)?;
+            .ok_or_else(|| {
+                ApiError::permission_denied_message(
+                    "This API key is no longer authorized for workspace video operations",
+                )
+            })?;
         Some(
             super::video_provider_assets::resolve(
                 state,
@@ -1787,7 +1797,11 @@ pub(super) async fn create_as(
             .guardrail_snapshot(scope, principal.key_id())
             .await
             .map_err(ApiError::from_store)?
-            .ok_or_else(ApiError::forbidden)?;
+            .ok_or_else(|| {
+                ApiError::permission_denied_message(
+                    "This API key is no longer authorized for workspace video operations",
+                )
+            })?;
         let workspace_reference = body["content"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item["type"] == "workspace_asset"));
@@ -1866,7 +1880,9 @@ pub(super) async fn create_as(
         body = text_body;
     }
     if !policy_permits_video_with_images(&snapshot, model, &route.vendor.adapter, images_present) {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::permission_denied_message(
+            "This workspace guardrail policy does not permit this API key to run the requested video request",
+        ));
     }
     if provider_assets.is_some() && super::video_images::inspection_required(&snapshot)? {
         return Err(ApiError::unsupported_message(
@@ -2022,7 +2038,7 @@ pub(super) async fn create_as(
                 Some(&route.vendor.api_base),
             )
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
     }
     state
         .store
@@ -2061,7 +2077,7 @@ pub(super) async fn create_as(
             .store
             .bind_and_reserve_customer_video_rate(scope, attempt, &route, rate)
             .await
-            .map_err(ApiError::from_store)?;
+            .map_err(ApiError::from_inference_store)?;
     }
     let dispatch = if let Some(provider) = &provider_assets {
         let assets = provider.dispatch_references();
@@ -2377,20 +2393,30 @@ async fn authorize_refresh_for_principal(
         .guardrail_snapshot(scope, principal.key_id())
         .await
         .map_err(ApiError::from_store)?
-        .ok_or_else(ApiError::forbidden)?;
+        .ok_or_else(|| {
+            ApiError::permission_denied_message(
+                "This API key is no longer authorized for workspace video operations",
+            )
+        })?;
     for stored in [&snapshot.workspace_policy, &snapshot.key_policy]
         .into_iter()
         .flatten()
     {
-        let policy: crate::guardrails::PolicyDraft =
-            serde_json::from_value(stored.clone()).map_err(|_| ApiError::forbidden())?;
+        let policy: crate::guardrails::PolicyDraft = serde_json::from_value(stored.clone())
+            .map_err(|_| {
+                ApiError::permission_denied_message(
+                    "This workspace guardrail policy could not be evaluated for this API key",
+                )
+            })?;
         if policy.validate_shape().is_err()
             || !crate::guardrails::EffectiveAccess::compose([policy.models])
                 .permits(saved["model"].as_str().ok_or_else(ApiError::not_found)?)
             || !crate::guardrails::EffectiveAccess::compose([policy.providers])
                 .permits(&route.adapter)
         {
-            return Err(ApiError::forbidden());
+            return Err(ApiError::permission_denied_message(
+                "This workspace guardrail policy does not permit this API key to access this video job",
+            ));
         }
     }
     Ok((saved, route, openrouter))
