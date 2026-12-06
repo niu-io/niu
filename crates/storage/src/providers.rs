@@ -1314,8 +1314,84 @@ impl Store {
         upstream: &str,
         endpoint: Option<&str>,
     ) -> Result<(), StoreError> {
-        let offer=sqlx::query("SELECT o.id,o.provider_id,o.current_revision,o.active,o.vendor_id,m.vendor_id AS route_vendor,m.upstream_model,v.api_base,m.enabled AS model_enabled,niu_model_has_enabled_vendor(m.alias) AS vendor_enabled,niu_offer_qualification_current(o.provider_id,o.id,o.current_revision) AS qualified FROM provider_offers o JOIN vendor_models m ON m.alias=o.model_alias JOIN vendors v ON v.id=m.vendor_id WHERE o.model_alias=$1 FOR SHARE OF o,m,v")
-            .bind(alias).fetch_optional(&mut **tx).await?;
+        Self::bind_provider_offer_fast_in_tx(
+            tx, scope, attempt, alias, upstream, endpoint, false, true, false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn bind_provider_offer_fast_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: TenantScope,
+        attempt: Uuid,
+        alias: &str,
+        upstream: &str,
+        endpoint: Option<&str>,
+        attempt_just_inserted: bool,
+        validate_published: bool,
+        require_selling_price: bool,
+    ) -> Result<(), StoreError> {
+        if attempt_just_inserted {
+            let (selling_price_bound, has_offer, inserted): (bool, bool, bool) = sqlx::query_as(
+                "WITH sp AS MATERIALIZED (\
+                    SELECT (NOT $5::boolean) \
+                        OR EXISTS(SELECT 1 FROM customer_attempt_tariffs WHERE attempt_id = $2) \
+                        OR EXISTS(SELECT 1 FROM customer_unit_attempt_tariffs WHERE attempt_id = $2) \
+                        AS bound\
+                 ), locked_offer AS MATERIALIZED (\
+                    SELECT o.id, o.provider_id, o.current_revision, o.active, o.vendor_id, \
+                           m.vendor_id AS route_vendor, m.upstream_model, v.api_base, \
+                           m.enabled AS model_enabled, \
+                           niu_model_has_enabled_vendor(m.alias) AS vendor_enabled, \
+                           niu_offer_qualification_current(o.provider_id, o.id, o.current_revision) AS qualified \
+                    FROM sp \
+                    JOIN provider_offers o ON o.model_alias = $1 \
+                    JOIN vendor_models m ON m.alias = o.model_alias \
+                    JOIN vendors v ON v.id = m.vendor_id \
+                    WHERE sp.bound \
+                    FOR SHARE OF o, m, v\
+                 ), ins AS (\
+                    INSERT INTO provider_attempt_offers(attempt_id, provider_id, offer_id, revision_id) \
+                    SELECT $2, o.provider_id, o.id, o.current_revision \
+                    FROM locked_offer o \
+                    WHERE o.model_enabled \
+                      AND o.vendor_enabled \
+                      AND o.active \
+                      AND o.qualified \
+                      AND o.current_revision IS NOT NULL \
+                      AND o.vendor_id = o.route_vendor \
+                      AND o.upstream_model = $3 \
+                      AND $4::text IS NOT NULL \
+                      AND rtrim(o.api_base, '/') = rtrim($4, '/') \
+                    RETURNING 1\
+                 ) \
+                 SELECT (SELECT bound FROM sp), \
+                        EXISTS(SELECT 1 FROM locked_offer), \
+                        EXISTS(SELECT 1 FROM ins)",
+            )
+            .bind(alias)
+            .bind(attempt)
+            .bind(upstream)
+            .bind(endpoint)
+            .bind(require_selling_price)
+            .fetch_one(&mut **tx)
+            .await?;
+            if require_selling_price && !selling_price_bound {
+                return Err(StoreError::ProcurementUnavailable);
+            }
+            if has_offer && !inserted {
+                return Err(StoreError::AccountUnavailable);
+            }
+            if validate_published {
+                Self::validate_published_offer_binding(tx, attempt, alias).await?;
+            }
+            return Ok(());
+        }
+        let offer = sqlx::query("SELECT o.id,o.provider_id,o.current_revision,o.active,o.vendor_id,m.vendor_id AS route_vendor,m.upstream_model,v.api_base,m.enabled AS model_enabled,niu_model_has_enabled_vendor(m.alias) AS vendor_enabled,niu_offer_qualification_current(o.provider_id,o.id,o.current_revision) AS qualified FROM provider_offers o JOIN vendor_models m ON m.alias=o.model_alias JOIN vendors v ON v.id=m.vendor_id WHERE o.model_alias=$1 FOR SHARE OF o,m,v")
+            .bind(alias)
+            .fetch_optional(&mut **tx)
+            .await?;
         if let Some(row) = offer {
             if !row.get::<bool, _>("model_enabled")
                 || !row.get::<bool, _>("vendor_enabled")
@@ -1328,10 +1404,24 @@ impl Store {
             {
                 return Err(StoreError::AccountUnavailable);
             }
-            sqlx::query("SELECT id FROM attempts WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND execution='not_sent' FOR UPDATE").bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
-            sqlx::query("INSERT INTO provider_attempt_offers(attempt_id,provider_id,offer_id,revision_id) VALUES($1,$2,$3,$4)").bind(attempt).bind(row.get::<Uuid,_>("provider_id")).bind(row.get::<Uuid,_>("id")).bind(row.get::<Uuid,_>("current_revision")).execute(&mut **tx).await?;
+            sqlx::query("SELECT id FROM attempts WHERE id=$1 AND organization_id=$2 AND project_id=$3 AND execution='not_sent' FOR UPDATE")
+                .bind(attempt)
+                .bind(scope.organization_id)
+                .bind(scope.project_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .ok_or(StoreError::Conflict)?;
+            sqlx::query("INSERT INTO provider_attempt_offers(attempt_id,provider_id,offer_id,revision_id) VALUES($1,$2,$3,$4)")
+                .bind(attempt)
+                .bind(row.get::<Uuid, _>("provider_id"))
+                .bind(row.get::<Uuid, _>("id"))
+                .bind(row.get::<Uuid, _>("current_revision"))
+                .execute(&mut **tx)
+                .await?;
         }
-        Self::validate_published_offer_binding(tx, attempt, alias).await?;
+        if validate_published {
+            Self::validate_published_offer_binding(tx, attempt, alias).await?;
+        }
         Ok(())
     }
 

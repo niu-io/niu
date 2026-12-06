@@ -1408,9 +1408,6 @@ SELECT jsonb_build_object(
         )
         .fetch_one(&mut **tx)
         .await?;
-        // Preserve operation -> workspace -> price -> account order for every
-        // caller, including the public storage binding path. The operation's
-        // immutable price must win before any live configuration is consulted.
         sqlx::query("SELECT o.id FROM operations o JOIN attempts a ON a.operation_id=o.id WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' AND o.organization_id=a.organization_id AND o.project_id=a.project_id AND o.model_alias=$4 FOR UPDATE OF o")
             .bind(attempt).bind(scope.organization_id).bind(scope.project_id).bind(alias)
             .fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
@@ -1420,27 +1417,58 @@ SELECT jsonb_build_object(
             .fetch_optional(&mut **tx)
             .await?
             .ok_or(StoreError::Conflict)?;
-        let candidate_alias: Option<String> = sqlx::query_scalar(
-            "SELECT m.model_alias FROM managed_attempt_routes m \
-             JOIN model_route_pools p ON p.alias = m.pool_alias \
-             WHERE m.attempt_id = $1 AND p.alias = $2 AND p.billing_mode = 'candidate_tariff'",
-        )
-        .bind(attempt)
-        .bind(alias)
-        .fetch_optional(&mut **tx)
-        .await?;
+        Self::bind_customer_tariff_prelocked_in_tx(tx, scope, attempt, alias, &mode, None, true)
+            .await
+    }
+
+    /// Streamlined tariff binding for callers that already hold SHARE locks on
+    /// `customer_unit_configuration`, `organizations`, and `projects`.
+    /// When `new_operation_id` is `Some(op)`, `operations(op)` was just inserted
+    /// in this transaction (already exclusively locked and cannot have legacy
+    /// `customer_operation_tariffs` or `customer_unit_operation_tariffs`).
+    pub(crate) async fn bind_customer_tariff_prelocked_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: TenantScope,
+        attempt: Uuid,
+        alias: &str,
+        mode: &str,
+        new_operation_id: Option<Uuid>,
+        check_pool_candidate: bool,
+    ) -> Result<(), StoreError> {
+        let candidate_alias: Option<String> = if check_pool_candidate {
+            sqlx::query_scalar(
+                "SELECT m.model_alias FROM managed_attempt_routes m \
+                 JOIN model_route_pools p ON p.alias = m.pool_alias \
+                 WHERE m.attempt_id = $1 AND p.alias = $2 AND p.billing_mode = 'candidate_tariff'",
+            )
+            .bind(attempt)
+            .bind(alias)
+            .fetch_optional(&mut **tx)
+            .await?
+        } else {
+            None
+        };
         let tariff_alias = candidate_alias.as_deref().unwrap_or(alias);
         if mode == "credits" {
             return Self::bind_customer_unit_text_in_tx(tx, scope, attempt, tariff_alias).await;
         }
-        let unit_operation: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_unit_operation_tariffs t JOIN attempts a ON a.operation_id=t.operation_id WHERE a.id=$1)")
-            .bind(attempt).fetch_one(&mut **tx).await?;
-        if unit_operation {
-            return Err(StoreError::Conflict);
+        if new_operation_id.is_none() {
+            let unit_operation: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_unit_operation_tariffs t JOIN attempts a ON a.operation_id=t.operation_id WHERE a.id=$1)")
+                .bind(attempt).fetch_one(&mut **tx).await?;
+            if unit_operation {
+                return Err(StoreError::Conflict);
+            }
         }
-        if !Self::bind_platform_retail_text_for_alias_in_tx(tx, scope, attempt, alias, tariff_alias)
-            .await?
-        {
+        let (matched_platform, bound_balance) = Self::bind_platform_retail_text_with_hint_in_tx(
+            tx,
+            scope,
+            attempt,
+            alias,
+            tariff_alias,
+            new_operation_id,
+        )
+        .await?;
+        if !matched_platform {
             sqlx::query(
                 "INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) \
                  SELECT a.id, COALESCE(pinned.revision_id, t.current_revision) \
@@ -1463,8 +1491,10 @@ SELECT jsonb_build_object(
             .execute(&mut **tx)
             .await?;
         }
-        sqlx::query("INSERT INTO customer_attempt_balance_accounts(attempt_id,organization_id,project_id,account_id,currency) SELECT a.id,a.organization_id,a.project_id,c.id,c.currency FROM attempts a JOIN customer_attempt_tariffs b ON b.attempt_id=a.id JOIN customer_tariff_revisions r ON r.id=b.revision_id JOIN customer_balance_accounts c ON c.organization_id=a.organization_id AND c.currency=r.currency WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.execution='not_sent' ON CONFLICT(attempt_id) DO NOTHING")
-            .bind(attempt).bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
+        if !bound_balance {
+            sqlx::query("INSERT INTO customer_attempt_balance_accounts(attempt_id,organization_id,project_id,account_id,currency) SELECT a.id,a.organization_id,a.project_id,c.id,c.currency FROM attempts a JOIN customer_attempt_tariffs b ON b.attempt_id=a.id JOIN customer_tariff_revisions r ON r.id=b.revision_id JOIN customer_balance_accounts c ON c.organization_id=a.organization_id AND c.currency=r.currency WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.execution='not_sent' ON CONFLICT(attempt_id) DO NOTHING")
+                .bind(attempt).bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
+        }
         Ok(())
     }
 }
@@ -2165,17 +2195,78 @@ pub(crate) async fn reserve_customer_balance_in_tx(
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(StoreError::Conflict)?;
-    // Pinning the attempt's account has already acquired a foreign-key KEY
-    // SHARE lock in this transaction. Concurrent admissions must not upgrade
-    // those compatible locks to FOR UPDATE and deadlock each other. We never
-    // change account keys here; NO KEY UPDATE still serializes all reservations
-    // and conflicts with policy/funding writers while allowing foreign-key pins.
-    let account: Uuid = sqlx::query_scalar("SELECT c.id FROM customer_balance_accounts c JOIN customer_attempt_balance_accounts b ON b.account_id=c.id AND b.organization_id=c.organization_id AND b.currency=c.currency WHERE b.attempt_id=$1 AND b.organization_id=$2 AND b.project_id=$3 FOR NO KEY UPDATE OF c")
-            .bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
-    let state: String = sqlx::query_scalar("SELECT execution FROM attempts WHERE id=$1 AND organization_id=$2 AND project_id=$3 FOR UPDATE")
-            .bind(attempt).bind(scope.organization_id).bind(scope.project_id).fetch_one(&mut **tx).await?;
-    reserve_customer_balance_for_locked_account_in_tx(tx, attempt, account, &state, maximum_nanos)
-        .await
+    reserve_customer_balance_prelocked_org_in_tx(tx, scope, attempt, maximum_nanos).await
+}
+
+/// Optimized balance reservation for callers that already hold `FOR SHARE` on `organizations`.
+/// Acquires `FOR NO KEY UPDATE` on `customer_balance_accounts` and `FOR UPDATE` on `attempts`,
+/// evaluates existing reservation & funding capacity in one query, then inserts the hold.
+pub(crate) async fn reserve_customer_balance_prelocked_org_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: TenantScope,
+    attempt: Uuid,
+    maximum_nanos: i64,
+) -> Result<(), StoreError> {
+    if maximum_nanos < 0 {
+        return Err(StoreError::InvalidPrice);
+    }
+    // Lock customer_balance_accounts FOR NO KEY UPDATE first (preserving exact lock order:
+    // organizations -> customer_balance_accounts -> attempts), verify execution/funding,
+    // and insert the reservation in one single writable-CTE round-trip.
+    let row: Option<(String, Option<i64>, Option<bool>, bool)> = sqlx::query_as(
+        "WITH locked_account AS MATERIALIZED (\
+            SELECT c.id, c.currency, c.unlimited_credit, c.posted_balance_nanos, c.credit_limit_nanos \
+            FROM customer_balance_accounts c \
+            JOIN customer_attempt_balance_accounts b \
+              ON b.account_id = c.id AND b.organization_id = c.organization_id AND b.currency = c.currency \
+            WHERE b.attempt_id = $1 AND b.organization_id = $2 AND b.project_id = $3 \
+            FOR NO KEY UPDATE OF c\
+         ), locked_attempt AS MATERIALIZED (\
+            SELECT a.execution \
+            FROM attempts a \
+            JOIN locked_account la ON true \
+            WHERE a.id = $1 AND a.organization_id = $2 AND a.project_id = $3 \
+            FOR UPDATE OF a\
+         ), checked AS MATERIALIZED (\
+            SELECT la.id AS account_id, la.currency, lat.execution, \
+                   r.amount_nanos AS prior_amount, \
+                   CASE WHEN r.attempt_id IS NULL THEN NULL ELSE (r.released_at IS NULL) END AS prior_held, \
+                   (la.unlimited_credit OR (la.posted_balance_nanos + la.credit_limit_nanos - niu_customer_account_outstanding(la.id) >= $4)) AS funded \
+            FROM locked_account la \
+            JOIN locked_attempt lat ON true \
+            LEFT JOIN customer_balance_reservations r ON r.attempt_id = $1\
+         ), ins AS (\
+            INSERT INTO customer_balance_reservations(attempt_id, organization_id, account_id, currency, amount_nanos) \
+            SELECT $1, $2, c.account_id, c.currency, $4 \
+            FROM checked c \
+            WHERE c.execution = 'not_sent' AND c.prior_amount IS NULL AND c.funded \
+            RETURNING 1\
+         ) \
+         SELECT c.execution, c.prior_amount, c.prior_held, c.funded \
+         FROM checked c",
+    )
+    .bind(attempt)
+    .bind(scope.organization_id)
+    .bind(scope.project_id)
+    .bind(maximum_nanos)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::accounting::map_reservation_error)?;
+    let (execution, prior_amount, prior_held, funded) = row.ok_or(StoreError::Conflict)?;
+    if execution != "not_sent" {
+        return Err(StoreError::Conflict);
+    }
+    if let (Some(amount), Some(held)) = (prior_amount, prior_held) {
+        return if amount == maximum_nanos && held {
+            Ok(())
+        } else {
+            Err(StoreError::Conflict)
+        };
+    }
+    if !funded {
+        return Err(StoreError::BudgetExceeded);
+    }
+    Ok(())
 }
 
 pub(crate) async fn reserve_customer_balance_for_locked_account_in_tx(

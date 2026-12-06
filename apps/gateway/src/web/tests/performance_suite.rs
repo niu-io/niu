@@ -206,8 +206,14 @@ async fn performance_end_to_end_gateway_proxy_latency_and_throughput_slo(pool: s
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let _ = resp.into_body().collect().await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "warmup failed: {}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     // 2. Concurrent JSON Chat Proxy Benchmark (96 requests across 12 workers)
@@ -350,4 +356,353 @@ async fn performance_end_to_end_gateway_proxy_latency_and_throughput_slo(pool: s
     );
 
     server.abort();
+}
+
+/// Regression gate for niu-e8z1.43: exercises the full production commercial
+/// prepaid admission path (published route registry, commercial Provider offer,
+/// Standard Platform Retail Price, prepaid customer balance hold, guardrails,
+/// and settlement) and enforces the local `dispatch_ms` latency SLO alongside
+/// complete accounting durability.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn performance_commercial_prepaid_dispatch_latency_slo(pool: sqlx::PgPool) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Method,
+    };
+    use niu_storage::{
+        CustomerBalanceGrantPublication, OperatorAuditActor, ProviderOfferInput, RetailSchedule,
+        RetailStandardPublication, TextRetailSchedule,
+    };
+
+    const ADMIN_TOKEN: &str = "niu-test-admin-token-that-is-long-1234";
+
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "id": "chatcmpl-perf-commercial",
+                "object": "chat.completion",
+                "created": 1750000000,
+                "model": "qwen/qwen3.8-flash",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    let compiler = crate::vendors::publication::Compiler::new(
+        state.config.models.clone(),
+        std::iter::once("PROVIDER_KEY".to_owned()).collect(),
+    )
+    .expect("compile static catalog");
+    state.store = state.store.clone().with_route_compiler(Arc::new(compiler));
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("CNY")
+        .await
+        .unwrap();
+    state.vendor_cipher = Some(Arc::new(
+        crate::vendors::crypto::CredentialCipher::new(
+            "commercial-dispatch-latency-test-secret-32-chars",
+        )
+        .unwrap(),
+    ));
+    let app = router(state.clone());
+
+    let admin_call = |method: Method, path: String, body: Value| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("authorization", format!("Bearer {ADMIN_TOKEN}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 256 * 1024).await.unwrap();
+            let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, parsed)
+        }
+    };
+
+    let (status, vendor) = admin_call(
+        Method::POST,
+        "/api/v1/admin/providers/connections".into(),
+        json!({
+            "name": "Perf OpenRouter",
+            "adapter": "openrouter",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "perf-secret-key"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vendor}");
+    let vendor_id: Uuid = vendor["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Register commercial model WITHOUT inline vendor_models.pricing so resolution
+    // exercises the production offer/platform-retail pricing path.
+    let (status, model_resp) = admin_call(
+        Method::POST,
+        format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": "qwen/qwen3.8-flash",
+            "upstream_model": "qwen/qwen3.8-flash",
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{model_resp}");
+
+    let supplier = state
+        .store
+        .create_provider_business("Perf supplier")
+        .await
+        .unwrap();
+    let vendor_rev: i64 = sqlx::query_scalar("SELECT revision FROM vendors WHERE id=$1")
+        .bind(vendor_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    state
+        .store
+        .associate_vendor_supplier(vendor_id, supplier, vendor_rev)
+        .await
+        .unwrap();
+    let offer_rev = state
+        .store
+        .publish_provider_offer(
+            supplier,
+            &ProviderOfferInput {
+                model_alias: "qwen/qwen3.8-flash".into(),
+                currency: "CNY".into(),
+                prompt_rate: "500000000".into(),
+                completion_rate: "1500000000".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias='qwen/qwen3.8-flash'",
+    )
+    .bind(supplier)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, auth_resp) = admin_call(
+        Method::PUT,
+        format!("/api/v1/admin/providers/{supplier}/offers/{offer_id}/authorization"),
+        json!({"rate_revision": offer_rev}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auth_resp}");
+
+    // Publish a Standard Platform Retail Price in CNY (1 CNY/M prompt, 3 CNY/M completion).
+    state
+        .store
+        .publish_retail_standard(
+            RetailStandardPublication {
+                model_alias: "qwen/qwen3.8-flash".into(),
+                currency: "CNY".into(),
+                schedule: RetailSchedule::Text(TextRetailSchedule {
+                    prompt_rate: "1000000000".into(),
+                    completion_rate: "3000000000".into(),
+                    cached_prompt_rate: None,
+                    cache_write_prompt_rate: None,
+                    reasoning_completion_rate: None,
+                    minimum_charge_nanos: "0".into(),
+                    request_fee_nanos: "0".into(),
+                    context_tiers: Vec::new(),
+                }),
+                expected_version: "0".into(),
+                idempotency_key: Uuid::new_v4(),
+                reason: "Performance fixture price".into(),
+            },
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let org = state
+        .store
+        .create_organization("perf-prepaid-org")
+        .await
+        .unwrap();
+    let scope = state
+        .store
+        .create_project(org, "perf-prepaid-ws")
+        .await
+        .unwrap();
+    state
+        .store
+        .create_budget(scope, "CNY", 100_000_000_000)
+        .await
+        .unwrap();
+    state
+        .store
+        .publish_customer_balance_grant(
+            org,
+            CustomerBalanceGrantPublication {
+                currency: "CNY",
+                amount_nanos: 50_000_000_000,
+                reason: "Perf prepaid funding",
+                idempotency_key: Uuid::new_v4(),
+            },
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let key = state
+        .store
+        .issue_key(
+            scope,
+            "Commercial Latency Key",
+            &["qwen/qwen3.8-flash".into()],
+            3600,
+        )
+        .await
+        .unwrap();
+
+    // Ensure published registry snapshot is active before measuring.
+    assert!(
+        crate::vendors::publication::snapshot(&state)
+            .await
+            .unwrap()
+            .is_some(),
+        "commercial latency fixture must use published route registry"
+    );
+
+    let payload = json!({
+        "model": "qwen/qwen3.8-flash",
+        "messages": [{"role": "user", "content": "Say ok."}]
+    })
+    .to_string();
+
+    // Warmup (includes one-time materialization and price revision publication).
+    for _ in 0..5 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {}", key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "warmup failed: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+
+    let measured = 30usize;
+    let mut attempt_ids = Vec::with_capacity(measured);
+    let mut wall_ms = Vec::with_capacity(measured);
+    for _ in 0..measured {
+        let started = Instant::now();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {}", key.token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let attempt_id: Uuid = resp
+            .headers()
+            .get("x-niu-attempt-id")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let _ = resp.into_body().collect().await.unwrap();
+        wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        attempt_ids.push(attempt_id);
+    }
+
+    // Flush async timing persistence and inspect recorded dispatch_ms + accounting rows.
+    state.gateway_writes.shutdown().await;
+    state.diagnostic_writes.close();
+    state.diagnostic_writes.wait().await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let dispatch_samples: Vec<i64> = sqlx::query_scalar(
+        "SELECT dispatch_ms FROM request_timings WHERE attempt_id = ANY($1) AND dispatch_ms IS NOT NULL",
+    )
+    .bind(&attempt_ids)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        dispatch_samples.len(),
+        measured,
+        "every measured attempt must record dispatch_ms"
+    );
+    let dispatch_f64: Vec<f64> = dispatch_samples.iter().map(|&v| v as f64).collect();
+    let dispatch_p50 = percentile_ms(&dispatch_f64, 0.50);
+    let dispatch_p95 = percentile_ms(&dispatch_f64, 0.95);
+    let wall_p50 = percentile_ms(&wall_ms, 0.50);
+    let wall_p95 = percentile_ms(&wall_ms, 0.95);
+    println!(
+        "[perf:commercial_prepaid_dispatch] samples={measured} dispatch_p50={dispatch_p50:.2}ms dispatch_p95={dispatch_p95:.2}ms wall_p50={wall_p50:.2}ms wall_p95={wall_p95:.2}ms"
+    );
+
+    // Verify full commercial durability on every measured attempt.
+    let (charged_count, offer_count, provenance_count, guardrail_count): (i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT \
+                (SELECT count(*) FROM customer_activity_charges WHERE attempt_id = ANY($1) AND currency = 'CNY' AND amount_nanos = 35000), \
+                (SELECT count(*) FROM provider_attempt_offers WHERE attempt_id = ANY($1)), \
+                (SELECT count(*) FROM retail_text_operation_prices p JOIN attempts a ON a.operation_id = p.operation_id WHERE a.id = ANY($1)), \
+                (SELECT count(*) FROM inspected_guardrail_bindings WHERE attempt_id = ANY($1))",
+        )
+        .bind(&attempt_ids)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(charged_count, measured as i64);
+    assert_eq!(offer_count, measured as i64);
+    assert_eq!(provenance_count, measured as i64);
+    assert_eq!(guardrail_count, measured as i64);
+
+    // Debug-build SLO gate: locally idle debug measures ~10ms P50 / ~12ms P95;
+    // keep generous headroom so shared debug CI runners do not flake while
+    // still catching accidental pre-dispatch round-trip regressions.
+    assert!(
+        dispatch_p50 < 80.0,
+        "Commercial prepaid dispatch_ms P50 ({dispatch_p50:.2}ms) exceeded 80ms debug SLO"
+    );
+    assert!(
+        dispatch_p95 < 150.0,
+        "Commercial prepaid dispatch_ms P95 ({dispatch_p95:.2}ms) exceeded 150ms debug SLO"
+    );
+
+    upstream_task.abort();
 }

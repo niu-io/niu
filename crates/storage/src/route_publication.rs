@@ -301,38 +301,52 @@ impl Store {
     pub async fn route_registry_live_eligibility(
         &self,
     ) -> Result<LiveRouteEligibility, StoreError> {
-        let mut snapshot = self.begin_bounded_read_snapshot().await?;
-        let row: (Vec<String>, Vec<uuid::Uuid>) = sqlx::query_as(
-            "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until>statement_timestamp())"
-        ).fetch_one(&mut *snapshot).await?;
-        // Guard rolling upgrades where migration 0464 has not applied yet.
-        let has_model_health: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
-                .fetch_one(&mut *snapshot)
-                .await?;
+        let has_model_health = self.has_vendor_model_health_table().await?;
+        let health_json_expr = if has_model_health {
+            "COALESCE((SELECT jsonb_agg(jsonb_build_object(\
+                'vendor_id', vendor_id, \
+                'model_alias', model_alias, \
+                'status', status, \
+                'http_status', http_status, \
+                'unhealthy_until', to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\
+            )) FROM vendor_model_health WHERE unhealthy_until > statement_timestamp()), '[]'::jsonb)"
+        } else {
+            "'[]'::jsonb"
+        };
+        let query = format!(
+            "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), \
+                    ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until > statement_timestamp()), \
+                    {health_json_expr}"
+        );
+        let row: (Vec<String>, Vec<uuid::Uuid>, Value) =
+            sqlx::query_as(&query).fetch_one(&self.pool).await?;
         let mut unhealthy_models = std::collections::BTreeMap::new();
-        if has_model_health.is_some() {
-            let health_rows: Vec<(uuid::Uuid, String, String, Option<i32>, String)> =
-                sqlx::query_as(
-                    "SELECT vendor_id, model_alias, status, http_status, \
-                            to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-                     FROM vendor_model_health \
-                     WHERE unhealthy_until > statement_timestamp()",
-                )
-                .fetch_all(&mut *snapshot)
-                .await?;
-            for (vendor_id, model_alias, status, http_status, unhealthy_until) in health_rows {
-                unhealthy_models.insert(
-                    (vendor_id, model_alias),
-                    crate::ModelHealthExclusion {
-                        status,
-                        http_status,
-                        unhealthy_until,
-                    },
-                );
+        if let Some(entries) = row.2.as_array() {
+            for entry in entries {
+                if let (Some(vendor_id), Some(model_alias), Some(status), Some(unhealthy_until)) = (
+                    entry
+                        .get("vendor_id")
+                        .and_then(Value::as_str)
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                    entry.get("model_alias").and_then(Value::as_str),
+                    entry.get("status").and_then(Value::as_str),
+                    entry.get("unhealthy_until").and_then(Value::as_str),
+                ) {
+                    let http_status = entry
+                        .get("http_status")
+                        .and_then(Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok());
+                    unhealthy_models.insert(
+                        (vendor_id, model_alias.to_owned()),
+                        crate::ModelHealthExclusion {
+                            status: status.to_owned(),
+                            http_status,
+                            unhealthy_until: unhealthy_until.to_owned(),
+                        },
+                    );
+                }
             }
         }
-        crate::commit_tx(snapshot).await?;
         Ok(LiveRouteEligibility {
             unavailable: row.0.into_iter().collect(),
             cooling_down: row.1.into_iter().collect(),

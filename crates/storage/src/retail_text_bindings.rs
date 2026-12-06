@@ -33,35 +33,39 @@ impl Store {
         scope: TenantScope,
         model: &str,
     ) -> Result<Option<Uuid>, StoreError> {
-        let explicit: Option<(Option<Uuid>, bool)> = sqlx::query_as(
-            "SELECT e.price_id, \
-                    CASE \
-                      WHEN e.price_id IS NULL THEN TRUE \
-                      ELSE EXISTS ( \
-                        SELECT 1 FROM platform_retail_price_heads h \
-                        WHERE h.id = e.price_id \
-                          AND ( \
-                            NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
-                            OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency) \
-                          ) \
-                      ) \
-                    END \
-             FROM retail_text_enrollments e \
-             WHERE e.organization_id=$1 AND e.project_id=$2 AND e.model_alias=$3",
+        let row: (bool, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "WITH explicit_enrollment AS (\
+                SELECT e.price_id, \
+                       CASE \
+                         WHEN e.price_id IS NULL THEN TRUE \
+                         ELSE EXISTS (\
+                           SELECT 1 FROM platform_retail_price_heads h \
+                           WHERE h.id = e.price_id \
+                             AND (\
+                               NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                               OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency)\
+                             )\
+                         ) \
+                       END AS currency_valid \
+                FROM retail_text_enrollments e \
+                WHERE e.organization_id = $1 AND e.project_id = $2 AND e.model_alias = $3\
+             ) \
+             SELECT COALESCE((SELECT currency_valid FROM explicit_enrollment LIMIT 1), FALSE) AS has_valid_explicit, \
+                    (SELECT price_id FROM explicit_enrollment LIMIT 1) AS explicit_price_id, \
+                    (SELECT h.id FROM platform_retail_price_heads h \
+                     JOIN platform_currency c ON c.singleton AND c.currency = h.currency \
+                     WHERE h.model_alias = $3 AND h.rate_kind = 'text' AND h.current_revision IS NOT NULL \
+                     LIMIT 1) AS default_price_id",
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
         .bind(model)
-        .fetch_optional(&mut **tx)
+        .fetch_one(&mut **tx)
         .await?;
-        if let Some((price, currency_valid)) = explicit
-            && currency_valid
-        {
-            return Ok(price);
+        if row.0 {
+            return Ok(row.1);
         }
-        Ok(sqlx::query_scalar(
-            "SELECT h.id FROM platform_retail_price_heads h JOIN platform_currency c ON c.singleton AND c.currency=h.currency WHERE h.model_alias=$1 AND h.rate_kind='text' AND h.current_revision IS NOT NULL",
-        ).bind(model).fetch_optional(&mut **tx).await?)
+        Ok(row.2)
     }
 
     /// Own workspace configuration only; no other-customer promotion history.
@@ -187,61 +191,237 @@ impl Store {
         )
     }
 
-    /// Called after the existing workspace SHARE lock, before legacy selection.
-    /// True supplies the attempt tariff; caller must still bind its balance
-    /// account and reserve against these exact rates in the same transaction.
-    pub(crate) async fn bind_platform_retail_text_for_alias_in_tx(
+    /// Select the workspace's effective platform retail text head, evaluate any
+    /// active promotions under a SHARE lock on the head, and look up an existing
+    /// immutable materialization — all in one database round-trip.
+    async fn select_retail_text_materialization_in_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        scope: TenantScope,
+        model: &str,
+    ) -> Result<Option<(crate::RetailSelection, Option<Uuid>)>, StoreError> {
+        #[derive(sqlx::FromRow)]
+        struct CombinedRow {
+            head_id: Option<Uuid>,
+            model_alias: Option<String>,
+            currency: Option<String>,
+            version: Option<i64>,
+            current_revision: Option<Uuid>,
+            schedule: Option<Value>,
+            selected_at: Option<i64>,
+            promotions_json: Option<Value>,
+            existing_revision: Option<Uuid>,
+        }
+        #[derive(serde::Deserialize)]
+        struct PromotionJson {
+            id: Uuid,
+            baseline_revision: Uuid,
+            customer_organization_id: Option<Uuid>,
+            schedule: Value,
+        }
+        let row: CombinedRow = sqlx::query_as(
+            "WITH explicit_enrollment AS (\
+                SELECT e.price_id, \
+                       CASE \
+                         WHEN e.price_id IS NULL THEN TRUE \
+                         ELSE EXISTS (\
+                           SELECT 1 FROM platform_retail_price_heads h \
+                           WHERE h.id = e.price_id \
+                             AND (\
+                               NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton) \
+                               OR EXISTS (SELECT 1 FROM platform_currency c WHERE c.singleton AND c.currency = h.currency)\
+                             )\
+                         ) \
+                       END AS currency_valid \
+                FROM retail_text_enrollments e \
+                WHERE e.organization_id = $1 AND e.project_id = $2 AND e.model_alias = $3\
+             ), chosen_head AS (\
+                SELECT CASE \
+                         WHEN COALESCE((SELECT currency_valid FROM explicit_enrollment LIMIT 1), FALSE) \
+                           THEN (SELECT price_id FROM explicit_enrollment LIMIT 1) \
+                         ELSE (SELECT h.id FROM platform_retail_price_heads h \
+                               JOIN platform_currency c ON c.singleton AND c.currency = h.currency \
+                               WHERE h.model_alias = $3 AND h.rate_kind = 'text' AND h.current_revision IS NOT NULL \
+                               LIMIT 1) \
+                       END AS head_id\
+             ), locked_head AS MATERIALIZED (\
+                SELECT h.id, h.model_alias, h.currency, h.version, h.current_revision, s.schedule \
+                FROM chosen_head ch \
+                JOIN platform_retail_price_heads h ON h.id = ch.head_id \
+                JOIN platform_retail_standard_revisions s ON s.id = h.current_revision \
+                FOR SHARE OF h\
+             ), ts AS MATERIALIZED (\
+                SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS selected_at \
+                FROM locked_head\
+             ), active_promos AS MATERIALIZED (\
+                SELECT p.id, p.baseline_revision, p.customer_organization_id, p.schedule \
+                FROM locked_head lh \
+                CROSS JOIN ts \
+                JOIN platform_retail_promotions p ON p.head_id = lh.id \
+                LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id \
+                WHERE (p.customer_organization_id IS NULL OR p.customer_organization_id = $1) \
+                  AND p.effective_from <= ts.selected_at \
+                  AND LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)) > ts.selected_at \
+                ORDER BY (p.customer_organization_id IS NOT NULL) DESC \
+                LIMIT 3\
+             ), top_promo AS (\
+                SELECT id, baseline_revision FROM active_promos LIMIT 1\
+             ) \
+             SELECT ch.head_id, \
+                    lh.model_alias, \
+                    lh.currency, \
+                    lh.version, \
+                    lh.current_revision, \
+                    lh.schedule, \
+                    ts.selected_at, \
+                    CASE WHEN lh.id IS NULL THEN NULL ELSE COALESCE((\
+                        SELECT jsonb_agg(jsonb_build_object(\
+                            'id', ap.id, \
+                            'baseline_revision', ap.baseline_revision, \
+                            'customer_organization_id', ap.customer_organization_id, \
+                            'schedule', ap.schedule\
+                        ) ORDER BY (ap.customer_organization_id IS NOT NULL) DESC) \
+                        FROM active_promos ap\
+                    ), '[]'::jsonb) END AS promotions_json, \
+                    m.revision_id AS existing_revision \
+             FROM chosen_head ch \
+             LEFT JOIN locked_head lh ON lh.id = ch.head_id \
+             LEFT JOIN ts ON lh.id IS NOT NULL \
+             LEFT JOIN top_promo tp ON lh.id IS NOT NULL \
+             LEFT JOIN customer_tariffs t \
+               ON lh.id IS NOT NULL AND t.organization_id = $1 AND t.project_id = $2 AND t.model_alias = $3 \
+             LEFT JOIN retail_text_materializations m \
+               ON t.id IS NOT NULL \
+              AND m.tariff_id = t.id \
+              AND m.price_id = lh.id \
+              AND m.standard_revision = COALESCE(tp.baseline_revision, lh.current_revision) \
+              AND m.promotion_revision IS NOT DISTINCT FROM tp.id",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(model)
+        .fetch_one(&mut **tx)
+        .await?;
+        let Some(head) = row.head_id else {
+            return Ok(None);
+        };
+        let (
+            Some(model_alias),
+            Some(currency),
+            Some(version),
+            Some(current_revision),
+            Some(base_schedule),
+            Some(selected_at),
+            Some(promotions_json),
+        ) = (
+            row.model_alias,
+            row.currency,
+            row.version,
+            row.current_revision,
+            row.schedule,
+            row.selected_at,
+            row.promotions_json,
+        )
+        else {
+            return Err(StoreError::Conflict);
+        };
+        let promotions: Vec<PromotionJson> =
+            serde_json::from_value(promotions_json).map_err(|_| StoreError::InvalidPrice)?;
+        if promotions
+            .iter()
+            .filter(|p| p.customer_organization_id.is_some())
+            .count()
+            > 1
+            || promotions
+                .iter()
+                .filter(|p| p.customer_organization_id.is_none())
+                .count()
+                > 1
+        {
+            return Err(StoreError::Conflict);
+        }
+        let (baseline_revision, promotion_revision, promotion_scope, schedule_val) =
+            if let Some(selected) = promotions.into_iter().next() {
+                (
+                    selected.baseline_revision,
+                    Some(selected.id),
+                    Some(if selected.customer_organization_id.is_some() {
+                        "customer"
+                    } else {
+                        "global"
+                    }),
+                    selected.schedule,
+                )
+            } else {
+                (current_revision, None, None, base_schedule)
+            };
+        let schedule: RetailSchedule =
+            serde_json::from_value(schedule_val).map_err(|_| StoreError::InvalidPrice)?;
+        schedule.validate()?;
+        Ok(Some((
+            crate::RetailSelection {
+                price_id: head,
+                model_alias,
+                currency,
+                version: version.to_string(),
+                current_standard_revision: current_revision,
+                baseline_revision,
+                promotion_revision,
+                promotion_scope,
+                selected_at: selected_at.to_string(),
+                schedule,
+            },
+            row.existing_revision,
+        )))
+    }
+
+    /// Optimized variant for fresh non-retry admission where `operation_id` was
+    /// just inserted in this transaction (already exclusively locked and cannot
+    /// have a prior `customer_operation_tariffs` row).
+    /// Returns `(matched_platform_retail, bound_balance_account)`.
+    pub(crate) async fn bind_platform_retail_text_with_hint_in_tx(
         tx: &mut Transaction<'_, Postgres>,
         scope: TenantScope,
         attempt: Uuid,
         operation_alias: &str,
         tariff_alias: &str,
-    ) -> Result<bool, StoreError> {
-        let operation:Uuid=sqlx::query_scalar("SELECT o.id FROM operations o JOIN attempts a ON a.operation_id=o.id WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' AND o.organization_id=a.organization_id AND o.project_id=a.project_id AND o.model_alias=$4 FOR UPDATE OF o")
-            .bind(attempt).bind(scope.organization_id).bind(scope.project_id).bind(operation_alias)
-            .fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
-        let pinned: Option<Uuid> = sqlx::query_scalar(
-            "SELECT revision_id FROM customer_operation_tariffs WHERE operation_id=$1",
-        )
-        .bind(operation)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(revision) = pinned {
-            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_tariff_revisions r JOIN customer_tariffs t ON t.id=r.tariff_id WHERE r.id=$1 AND t.organization_id=$2 AND t.project_id=$3 AND t.model_alias=$4)")
-                .bind(revision).bind(scope.organization_id).bind(scope.project_id).bind(tariff_alias)
-                .fetch_one(&mut **tx).await?;
-            if !valid {
-                return Err(StoreError::Conflict);
+        new_operation_id: Option<Uuid>,
+    ) -> Result<(bool, bool), StoreError> {
+        let operation = if let Some(op_id) = new_operation_id {
+            op_id
+        } else {
+            let op_id: Uuid = sqlx::query_scalar("SELECT o.id FROM operations o JOIN attempts a ON a.operation_id=o.id WHERE a.id=$1 AND a.organization_id=$2 AND a.project_id=$3 AND a.resource_id=$4 AND a.execution='not_sent' AND o.organization_id=a.organization_id AND o.project_id=a.project_id AND o.model_alias=$4 FOR UPDATE OF o")
+                .bind(attempt).bind(scope.organization_id).bind(scope.project_id).bind(operation_alias)
+                .fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
+            let pinned: Option<Uuid> = sqlx::query_scalar(
+                "SELECT revision_id FROM customer_operation_tariffs WHERE operation_id=$1",
+            )
+            .bind(op_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(revision) = pinned {
+                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_tariff_revisions r JOIN customer_tariffs t ON t.id=r.tariff_id WHERE r.id=$1 AND t.organization_id=$2 AND t.project_id=$3 AND t.model_alias=$4)")
+                    .bind(revision).bind(scope.organization_id).bind(scope.project_id).bind(tariff_alias)
+                    .fetch_one(&mut **tx).await?;
+                if !valid {
+                    return Err(StoreError::Conflict);
+                }
+                bind_revision(tx, attempt, revision).await?;
+                return Ok((true, false));
             }
-            bind_revision(tx, attempt, revision).await?;
-            return Ok(true);
-        }
-        let head = Self::retail_text_price_in_tx(tx, scope, tariff_alias).await?;
-        let Some(head) = head else {
-            return Ok(false);
+            op_id
         };
-        let selected = Self::select_retail_price_in_tx(tx, head, scope.organization_id).await?;
+        let Some((selected, existing_revision)) =
+            Self::select_retail_text_materialization_in_tx(tx, scope, tariff_alias).await?
+        else {
+            return Ok((false, false));
+        };
+        let head = selected.price_id;
         if selected.model_alias != tariff_alias {
             return Err(StoreError::Conflict);
         }
         let RetailSchedule::Text(ref result) = selected.schedule else {
             return Err(StoreError::InvalidPrice);
         };
-        let existing_revision: Option<Uuid> = sqlx::query_scalar(
-            "SELECT m.revision_id FROM retail_text_materializations m \
-             JOIN customer_tariffs t ON t.id=m.tariff_id \
-             WHERE t.organization_id=$1 AND t.project_id=$2 AND t.model_alias=$3 \
-             AND m.price_id=$4 AND m.standard_revision=$5 \
-             AND m.promotion_revision IS NOT DISTINCT FROM $6",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.project_id)
-        .bind(tariff_alias)
-        .bind(head)
-        .bind(selected.baseline_revision)
-        .bind(selected.promotion_revision)
-        .fetch_optional(&mut **tx)
-        .await?;
         let revision = if let Some(revision) = existing_revision {
             revision
         } else {
@@ -296,15 +476,58 @@ impl Store {
                 baseline_revision
             }
         };
-        bind_revision(tx, attempt, revision).await?;
         let selected_at = selected
             .selected_at
             .parse::<i64>()
             .map_err(|_| StoreError::InvalidPrice)?;
+        let bound_balance = if new_operation_id.is_some() {
+            // Fresh attempt: bind tariff and balance account in one writable-CTE round-trip.
+            let inserted: bool = sqlx::query_scalar(
+                "WITH t_ins AS (\
+                    INSERT INTO customer_attempt_tariffs(attempt_id, revision_id) \
+                    VALUES ($1, $2) \
+                    ON CONFLICT(attempt_id) DO NOTHING \
+                    RETURNING attempt_id\
+                 ), b_ins AS (\
+                    INSERT INTO customer_attempt_balance_accounts(attempt_id, organization_id, project_id, account_id, currency) \
+                    SELECT $1, $3, $4, c.id, c.currency \
+                    FROM customer_balance_accounts c \
+                    WHERE c.organization_id = $3 AND c.currency = $5 \
+                      AND EXISTS (SELECT 1 FROM t_ins) \
+                    ON CONFLICT(attempt_id) DO NOTHING \
+                    RETURNING attempt_id\
+                 ) \
+                 SELECT EXISTS (SELECT 1 FROM t_ins)",
+            )
+            .bind(attempt)
+            .bind(revision)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(&selected.currency)
+            .fetch_one(&mut **tx)
+            .await?;
+            if !inserted {
+                let saved: Uuid = sqlx::query_scalar(
+                    "SELECT revision_id FROM customer_attempt_tariffs WHERE attempt_id=$1",
+                )
+                .bind(attempt)
+                .fetch_one(&mut **tx)
+                .await?;
+                if saved != revision {
+                    return Err(StoreError::Conflict);
+                }
+                false
+            } else {
+                true
+            }
+        } else {
+            bind_revision(tx, attempt, revision).await?;
+            false
+        };
         sqlx::query("INSERT INTO retail_text_operation_prices(operation_id,organization_id,project_id,revision_id,selected_at,promotion_scope) VALUES($1,$2,$3,$4,$5,$6)")
             .bind(operation).bind(scope.organization_id).bind(scope.project_id).bind(revision)
             .bind(selected_at).bind(selected.promotion_scope).execute(&mut **tx).await?;
-        Ok(true)
+        Ok((true, bound_balance))
     }
 }
 
@@ -313,8 +536,17 @@ async fn bind_revision(
     attempt: Uuid,
     revision: Uuid,
 ) -> Result<(), StoreError> {
-    sqlx::query("INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) VALUES($1,$2) ON CONFLICT(attempt_id) DO NOTHING")
-        .bind(attempt).bind(revision).execute(&mut **tx).await?;
+    let inserted = sqlx::query(
+        "INSERT INTO customer_attempt_tariffs(attempt_id,revision_id) VALUES($1,$2) ON CONFLICT(attempt_id) DO NOTHING",
+    )
+    .bind(attempt)
+    .bind(revision)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if inserted == 1 {
+        return Ok(());
+    }
     let saved: Uuid =
         sqlx::query_scalar("SELECT revision_id FROM customer_attempt_tariffs WHERE attempt_id=$1")
             .bind(attempt)
