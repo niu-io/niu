@@ -176,6 +176,9 @@ function readinessIssues(model: Model): string[] {
 function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => string): string {
   const issues = readinessIssues(model);
   if (issues.includes('credential_cooling_down')) return uiT("Credential cooling down", "凭证冷却中");
+  if (issues.includes('upstream_region_unavailable')) return uiT("Region unavailable (403)", "上游区域受限");
+  if (issues.includes('upstream_model_not_found')) return uiT("Upstream not found (404)", "上游模型不存在");
+  if (issues.includes('upstream_refused')) return uiT("Upstream refused (403)", "上游拒绝调用");
   if (issues.includes('zero_price_on_paid_route')) return uiT("Selling price is $0 on paid route", "付费路由售价为 0");
   const missingProcurement = issues.includes('procurement_pricing_missing');
   const missingSelling = issues.includes('selling_price_missing');
@@ -191,6 +194,11 @@ function readinessDetailText(model: Model, isPlatformAdmin: boolean, uiT: (en: s
     return isPlatformAdmin
       ? uiT("All upstream API keys for this model are currently in cooldown after repeated refusals. Inspect or clear cooldown in Providers.", "该模型的所有上游 API 密钥在连续拒答后正处于冷却期。请在供应商页面排查或手动解除冷却。")
       : uiT("This model is temporarily unavailable while its upstream provider recovers. Try again shortly.", "该模型上游供应商正在恢复中，请稍后重试。");
+  }
+  if (issues.includes('upstream_region_unavailable') || issues.includes('upstream_refused') || issues.includes('upstream_model_not_found')) {
+    return isPlatformAdmin
+      ? uiT("The upstream provider recently rejected this model (HTTP 403/404), so it is excluded from customer discovery. Check or clear model health in Providers, or rotate the upstream API key.", "上游供应商近期拒绝了该模型（HTTP 403/404），系统已自动将其从客户可用目录中排除。请在供应商页“限流与健康”中探测或清除标记，或轮换上游密钥。")
+      : uiT("This model is currently unavailable from its upstream provider.", "该模型当前上游不可用。");
   }
   if (issues.includes('zero_price_on_paid_route')) {
     return isPlatformAdmin

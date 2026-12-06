@@ -124,6 +124,10 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 .as_ref()
                 .is_some_and(|route| route.pool_alias.is_some() || pooled_key_count > 1);
         let vendor = resolved.managed_route.as_ref().map(|route| route.vendor_id);
+        let managed_model_alias = resolved
+            .managed_route
+            .as_ref()
+            .map(|route| route.model_alias.clone());
         let timeout = deadline.saturating_duration_since(std::time::Instant::now());
         if timeout.is_zero() {
             return (
@@ -247,6 +251,14 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             .extensions()
             .get::<niu_storage::RequestFailure>()
             .copied();
+        super::common::record_per_model_health_outcome(
+            &state,
+            vendor,
+            managed_model_alias.as_deref(),
+            response.status().is_success(),
+            failure,
+        )
+        .await;
         if let (Some(vendor_id), Some(retry_after)) = (
             vendor,
             response
@@ -273,9 +285,14 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             (failure.kind == niu_storage::RequestFailureKind::UpstreamHttpError
                 && matches!(
                     failure.upstream_http_status,
-                    Some(401 | 429 | 502 | 503 | 504 | 529)
+                    Some(401 | 403 | 404 | 429 | 502 | 503 | 504 | 529)
                 ))
-                || failure.kind == niu_storage::RequestFailureKind::UpstreamConnectionError
+                || matches!(
+                    failure.kind,
+                    niu_storage::RequestFailureKind::UpstreamConnectionError
+                        | niu_storage::RequestFailureKind::UpstreamRegionUnavailable
+                        | niu_storage::RequestFailureKind::UpstreamAccountRestricted
+                )
         });
         if rejected
             && qualified

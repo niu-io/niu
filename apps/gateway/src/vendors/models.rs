@@ -356,6 +356,11 @@ async fn resolve_pool(
         return Err(ApiError::not_found());
     }
     let (active_candidates, _) = select_pool_rule_candidates(&pool, protocol, requirements)?;
+    let eligibility = state
+        .store
+        .route_registry_live_eligibility()
+        .await
+        .map_err(ApiError::from_store)?;
     let mut eligible = Vec::new();
     for route in state
         .store
@@ -367,7 +372,11 @@ async fn resolve_pool(
         .await
         .map_err(ApiError::from_store)?
     {
-        if excluded_vendors.contains(&route.vendor.id) {
+        if excluded_vendors.contains(&route.vendor.id)
+            || eligibility
+                .unhealthy_models
+                .contains_key(&(route.vendor.id, route.model.alias.clone()))
+        {
             continue;
         }
         let Some(candidate) = active_candidates
@@ -641,15 +650,16 @@ pub(crate) async fn scoped_managed_catalog(
 ) -> Result<Vec<niu_storage::VendorCatalogRoute>, ApiError> {
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
     if let Some(published) = super::publication::snapshot(state).await? {
-        let (unavailable, cooling_down) = state
+        let eligibility = state
             .store
             .route_registry_live_eligibility()
             .await
             .map_err(ApiError::from_store)?;
         let visible = super::catalog_compiler::compile_published_catalog(
             &published.registry,
-            &unavailable,
-            &cooling_down,
+            &eligibility.unavailable,
+            &eligibility.cooling_down,
+            &eligibility.unhealthy_models,
             Some(organization_id),
             allow_internal,
         )?;
@@ -692,15 +702,16 @@ async fn catalog_models(
 ) -> Result<BTreeMap<String, ModelConfig>, ApiError> {
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
     if let Some(published) = super::publication::snapshot(state).await? {
-        let (unavailable, cooling_down) = state
+        let eligibility = state
             .store
             .route_registry_live_eligibility()
             .await
             .map_err(ApiError::from_store)?;
         return super::catalog_compiler::compile_published_catalog(
             &published.registry,
-            &unavailable,
-            &cooling_down,
+            &eligibility.unavailable,
+            &eligibility.cooling_down,
+            &eligibility.unhealthy_models,
             organization_id,
             allow_internal,
         );
@@ -722,6 +733,7 @@ pub(crate) struct GenerationCatalog {
     pub routes: BTreeMap<String, niu_storage::VendorCatalogRoute>,
     pub pools: BTreeMap<String, niu_storage::ModelRoutePool>,
     pub cooling_down_models: std::collections::BTreeSet<String>,
+    pub unhealthy_models: BTreeMap<String, niu_storage::ModelHealthExclusion>,
 }
 
 pub(crate) async fn generation_catalog_with_pools(
@@ -730,15 +742,16 @@ pub(crate) async fn generation_catalog_with_pools(
 ) -> Result<GenerationCatalog, ApiError> {
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
     if let Some(published) = super::publication::snapshot(state).await? {
-        let (unavailable, cooling_down) = state
+        let eligibility = state
             .store
             .route_registry_live_eligibility()
             .await
             .map_err(ApiError::from_store)?;
         let models = super::catalog_compiler::compile_published_catalog(
             &published.registry,
-            &unavailable,
-            &cooling_down,
+            &eligibility.unavailable,
+            &eligibility.cooling_down,
+            &eligibility.unhealthy_models,
             organization_id,
             allow_internal,
         )?;
@@ -757,11 +770,24 @@ pub(crate) async fn generation_catalog_with_pools(
                 !super::catalog_compiler::route_has_active_vendor(
                     route,
                     &published.registry.pooled_vendors,
-                    &cooling_down,
+                    &eligibility.cooling_down,
                     &[],
                 )
             })
             .map(|(alias, _)| alias.clone())
+            .collect();
+        let unhealthy_models = routes
+            .iter()
+            .filter_map(|(alias, route)| {
+                super::catalog_compiler::route_unhealthy_exclusion(
+                    route,
+                    &published.registry.pooled_vendors,
+                    &eligibility.cooling_down,
+                    &eligibility.unhealthy_models,
+                    &[],
+                )
+                .map(|excl| (alias.clone(), excl))
+            })
             .collect();
         let pools = published
             .registry
@@ -775,6 +801,7 @@ pub(crate) async fn generation_catalog_with_pools(
             routes,
             pools,
             cooling_down_models,
+            unhealthy_models,
         });
     }
     let (static_models, inputs) = super::publication::catalog_inputs(state).await?;
@@ -810,11 +837,25 @@ pub(crate) async fn generation_catalog_with_pools(
         })
         .map(|(alias, _)| alias.clone())
         .collect();
+    let unhealthy_models = routes
+        .iter()
+        .filter_map(|(alias, route)| {
+            super::catalog_compiler::route_unhealthy_exclusion(
+                route,
+                &inputs.pooled_vendors,
+                &inputs.cooling_down,
+                &inputs.unhealthy_models,
+                &[],
+            )
+            .map(|excl| (alias.clone(), excl))
+        })
+        .collect();
     Ok(GenerationCatalog {
         models,
         routes,
         pools,
         cooling_down_models,
+        unhealthy_models,
     })
 }
 
@@ -984,7 +1025,7 @@ async fn resolve_published(
             return Err(ApiError::not_found());
         }
         let (active_candidates, _) = select_pool_rule_candidates(pool, protocol, requirements)?;
-        let (unavailable, cooling_down) = state
+        let eligibility = state
             .store
             .route_registry_live_eligibility()
             .await
@@ -996,10 +1037,11 @@ async fn resolve_published(
                 let metadata = &route.metadata;
                 (candidate.enabled
                     && metadata.model.enabled
-                    && super::catalog_compiler::route_has_active_vendor(
+                    && super::catalog_compiler::route_has_healthy_vendor(
                         metadata,
                         &registry.pooled_vendors,
-                        &cooling_down,
+                        &eligibility.cooling_down,
+                        &eligibility.unhealthy_models,
                         excluded_vendors,
                     )
                     && metadata.model.capabilities.get("video_schema").is_none()
@@ -1012,7 +1054,7 @@ async fn resolve_published(
                             || registry.offers.get(&candidate.alias).is_some_and(|offer| {
                                 offer.active && offer.rate_kind.as_deref() != Some("media")
                             }))
-                            && !unavailable.contains(&candidate.alias)))
+                            && !eligibility.unavailable.contains(&candidate.alias)))
                     && protocol.is_none_or(|protocol| supports_protocol(&route.model, protocol))
                     && requirements.is_none_or(|required| required.allows(&route.model)))
                 .then_some((candidate, route))

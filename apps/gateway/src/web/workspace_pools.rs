@@ -1632,18 +1632,24 @@ pub(super) async fn select_for_request(
     if rejected {
         return Err(ApiError::route_pool_unavailable());
     }
-    let models = crate::vendors::scoped_models(state, principal.scope().organization_id).await?;
+    let catalog = crate::vendors::generation_catalog_with_pools(
+        state,
+        Some(principal.scope().organization_id),
+    )
+    .await?;
+    let models = &catalog.models;
     let eligible: Vec<(&RoutePoolCandidate, String)> = candidates
         .iter()
         .filter_map(|candidate| {
-            candidate_rejection(
-                candidate,
-                models.get(&candidate.alias),
-                Some(principal),
-                &protocol,
-                requirements,
-            )
-            .is_none()
+            (!catalog.unhealthy_models.contains_key(&candidate.alias)
+                && candidate_rejection(
+                    candidate,
+                    models.get(&candidate.alias),
+                    Some(principal),
+                    &protocol,
+                    requirements,
+                )
+                .is_none())
             .then_some((candidate, candidate.alias.clone()))
         })
         .collect();

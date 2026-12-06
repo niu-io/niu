@@ -39,6 +39,71 @@ pub(super) fn route_has_active_vendor(
     })
 }
 
+/// Returns `Some(exclusion)` when at least one active vendor serves `route`,
+/// AND every active serving vendor currently has an active per-model health
+/// exclusion (`403`/`404`/regional refusal) for `route.model.alias`.
+/// If any active sibling key in the pool is healthy for this alias, returns `None`.
+pub(super) fn route_unhealthy_exclusion(
+    route: &niu_storage::VendorCatalogRoute,
+    pooled_vendors: &[niu_storage::VendorPoolMember],
+    cooling_down: &BTreeSet<uuid::Uuid>,
+    unhealthy_models: &BTreeMap<(uuid::Uuid, String), niu_storage::ModelHealthExclusion>,
+    excluded_vendors: &[uuid::Uuid],
+) -> Option<niu_storage::ModelHealthExclusion> {
+    if unhealthy_models.is_empty() {
+        return None;
+    }
+    let mut saw_active = false;
+    let mut first_exclusion: Option<&niu_storage::ModelHealthExclusion> = None;
+    if route.vendor.enabled
+        && route.vendor.has_credential
+        && !cooling_down.contains(&route.vendor.id)
+        && !excluded_vendors.contains(&route.vendor.id)
+    {
+        saw_active = true;
+        let excl = unhealthy_models.get(&(route.vendor.id, route.model.alias.clone()))?;
+        first_exclusion = Some(excl);
+    }
+    for member in pooled_vendors {
+        if member.id != route.vendor.id
+            && member.enabled
+            && member.has_credential
+            && !cooling_down.contains(&member.id)
+            && !excluded_vendors.contains(&member.id)
+            && member.matches_route(route)
+        {
+            saw_active = true;
+            let excl = unhealthy_models.get(&(member.id, route.model.alias.clone()))?;
+            if first_exclusion.is_none() {
+                first_exclusion = Some(excl);
+            }
+        }
+    }
+    if saw_active {
+        first_exclusion.cloned()
+    } else {
+        None
+    }
+}
+
+pub(super) fn route_has_healthy_vendor(
+    route: &niu_storage::VendorCatalogRoute,
+    pooled_vendors: &[niu_storage::VendorPoolMember],
+    cooling_down: &BTreeSet<uuid::Uuid>,
+    unhealthy_models: &BTreeMap<(uuid::Uuid, String), niu_storage::ModelHealthExclusion>,
+    excluded_vendors: &[uuid::Uuid],
+) -> bool {
+    route_has_active_vendor(route, pooled_vendors, cooling_down, excluded_vendors)
+        && route_unhealthy_exclusion(
+            route,
+            pooled_vendors,
+            cooling_down,
+            unhealthy_models,
+            excluded_vendors,
+        )
+        .is_none()
+}
+
 pub(super) fn compile_catalog(
     static_models: &BTreeMap<String, ModelConfig>,
     inputs: &niu_storage::VendorCatalogInputs,
@@ -107,10 +172,11 @@ pub(super) fn compile_catalog(
                 let route = *routes.get(candidate.alias.as_str())?;
                 (candidate.enabled
                     && route.model.enabled
-                    && route_has_active_vendor(
+                    && route_has_healthy_vendor(
                         route,
                         &inputs.pooled_vendors,
                         &inputs.cooling_down,
+                        &inputs.unhealthy_models,
                         &[],
                     )
                     && route.model.capabilities.get("video_schema").is_none()
@@ -154,6 +220,7 @@ pub(super) fn compile_published_catalog(
     registry: &super::publication::Registry,
     unavailable: &std::collections::BTreeSet<String>,
     cooling_down: &std::collections::BTreeSet<uuid::Uuid>,
+    unhealthy_models: &BTreeMap<(uuid::Uuid, String), niu_storage::ModelHealthExclusion>,
     organization_id: Option<uuid::Uuid>,
     allow_internal_scope: bool,
 ) -> Result<BTreeMap<String, ModelConfig>, ApiError> {
@@ -200,36 +267,41 @@ pub(super) fn compile_published_catalog(
         if pool.candidates.len() > 64 {
             return Err(ApiError::unavailable());
         }
-        let representative = pool
-            .candidates
-            .iter()
-            .filter_map(|candidate| {
-                let compiled = registry.routes.get(candidate.alias.as_str())?;
-                let route = &compiled.metadata;
-                (candidate.enabled
-                    && route.model.enabled
-                    && route_has_active_vendor(route, &registry.pooled_vendors, cooling_down, &[])
-                    && route.model.capabilities.get("video_schema").is_none()
-                    && (route.personal_organization_id == pool.organization_id
-                        || (allow_internal_scope
-                            && pool.organization_id.is_some()
-                            && route.is_internal_shared()))
-                    && (pool.organization_id.is_some()
-                        || ((route.model.pricing.is_some()
-                            || registry
-                                .offers
-                                .get(&route.model.alias)
-                                .is_some_and(|offer| {
-                                    offer.active && offer.rate_kind.as_deref() != Some("media")
-                                }))
-                            && !unavailable.contains(&route.model.alias))))
-                .then_some((candidate, compiled))
-            })
-            .max_by(|(a, _), (b, _)| {
-                a.priority
-                    .cmp(&b.priority)
-                    .then_with(|| b.alias.cmp(&a.alias))
-            });
+        let representative =
+            pool.candidates
+                .iter()
+                .filter_map(|candidate| {
+                    let compiled = registry.routes.get(candidate.alias.as_str())?;
+                    let route = &compiled.metadata;
+                    (candidate.enabled
+                        && route.model.enabled
+                        && route_has_healthy_vendor(
+                            route,
+                            &registry.pooled_vendors,
+                            cooling_down,
+                            unhealthy_models,
+                            &[],
+                        )
+                        && route.model.capabilities.get("video_schema").is_none()
+                        && (route.personal_organization_id == pool.organization_id
+                            || (allow_internal_scope
+                                && pool.organization_id.is_some()
+                                && route.is_internal_shared()))
+                        && (pool.organization_id.is_some()
+                            || ((route.model.pricing.is_some()
+                                || registry.offers.get(&route.model.alias).is_some_and(
+                                    |offer| {
+                                        offer.active && offer.rate_kind.as_deref() != Some("media")
+                                    },
+                                ))
+                                && !unavailable.contains(&route.model.alias))))
+                    .then_some((candidate, compiled))
+                })
+                .max_by(|(a, _), (b, _)| {
+                    a.priority
+                        .cmp(&b.priority)
+                        .then_with(|| b.alias.cmp(&a.alias))
+                });
         if let Some((_, compiled)) = representative {
             let mut model = compiled.model.clone();
             model.public_catalog = pool.organization_id.is_none() && pool.public_catalog;

@@ -89,6 +89,11 @@ Location: **path**. **Required.**
     "expected_revision": {
       "type": "integer",
       "minimum": 1
+    },
+    "preserve_active_offers": {
+      "type": "boolean",
+      "default": true,
+      "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
     }
   }
 }
@@ -204,6 +209,11 @@ Content type: `application/json`.
           }
         }
       }
+    },
+    "reauthorized_offers": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
     }
   }
 }

@@ -12,6 +12,14 @@ pub trait RouteRegistryCompiler: Send + Sync {
 
 /// Server-only serialized compilation. It contains no credential material.
 /// Endpoint and procurement metadata must never be projected directly to clients.
+#[derive(Clone, Debug, Default)]
+pub struct LiveRouteEligibility {
+    pub unavailable: std::collections::BTreeSet<String>,
+    pub cooling_down: std::collections::BTreeSet<uuid::Uuid>,
+    pub unhealthy_models:
+        std::collections::BTreeMap<(uuid::Uuid, String), crate::ModelHealthExclusion>,
+}
+
 pub struct RouteRegistryPublication {
     pub generation: i64,
     pub static_identity: String,
@@ -292,19 +300,44 @@ impl Store {
     /// connection indefinitely. Transaction-local bounds do not alter the pool.
     pub async fn route_registry_live_eligibility(
         &self,
-    ) -> Result<
-        (
-            std::collections::BTreeSet<String>,
-            std::collections::BTreeSet<uuid::Uuid>,
-        ),
-        StoreError,
-    > {
+    ) -> Result<LiveRouteEligibility, StoreError> {
         let mut snapshot = self.begin_bounded_read_snapshot().await?;
         let row: (Vec<String>, Vec<uuid::Uuid>) = sqlx::query_as(
             "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until>statement_timestamp())"
         ).fetch_one(&mut *snapshot).await?;
+        // Guard rolling upgrades where migration 0464 has not applied yet.
+        let has_model_health: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
+                .fetch_one(&mut *snapshot)
+                .await?;
+        let mut unhealthy_models = std::collections::BTreeMap::new();
+        if has_model_health.is_some() {
+            let health_rows: Vec<(uuid::Uuid, String, String, Option<i32>, String)> =
+                sqlx::query_as(
+                    "SELECT vendor_id, model_alias, status, http_status, \
+                            to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                     FROM vendor_model_health \
+                     WHERE unhealthy_until > statement_timestamp()",
+                )
+                .fetch_all(&mut *snapshot)
+                .await?;
+            for (vendor_id, model_alias, status, http_status, unhealthy_until) in health_rows {
+                unhealthy_models.insert(
+                    (vendor_id, model_alias),
+                    crate::ModelHealthExclusion {
+                        status,
+                        http_status,
+                        unhealthy_until,
+                    },
+                );
+            }
+        }
         crate::commit_tx(snapshot).await?;
-        Ok((row.0.into_iter().collect(), row.1.into_iter().collect()))
+        Ok(LiveRouteEligibility {
+            unavailable: row.0.into_iter().collect(),
+            cooling_down: row.1.into_iter().collect(),
+            unhealthy_models,
+        })
     }
 
     pub async fn route_registry_generation(&self) -> Result<Option<i64>, StoreError> {

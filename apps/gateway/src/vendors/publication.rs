@@ -224,7 +224,7 @@ pub(crate) async fn catalog_inputs(
                 .map_err(ApiError::from_store)?,
         ));
     };
-    let (unavailable, cooling_down) = state
+    let eligibility = state
         .store
         .route_registry_live_eligibility()
         .await
@@ -246,8 +246,9 @@ pub(crate) async fn catalog_inputs(
                 .map(|route| route.metadata.clone())
                 .collect(),
             pools: published.registry.pools.values().cloned().collect(),
-            unavailable,
-            cooling_down,
+            unavailable: eligibility.unavailable,
+            cooling_down: eligibility.cooling_down,
+            unhealthy_models: eligibility.unhealthy_models,
             text_offer_aliases,
             pooled_vendors: published.registry.pooled_vendors.clone(),
         },

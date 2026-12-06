@@ -1536,6 +1536,12 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
             axum::routing::post(crate::vendors::check_model),
         )
         .route(
+            "/api/v1/admin/providers/connections/{id}/health",
+            get(crate::vendors::list_model_health)
+                .post(crate::vendors::probe_model_health)
+                .delete(crate::vendors::clear_model_health),
+        )
+        .route(
             "/api/v1/workspaces/{workspace}/spending-limit",
             get(crate::admin::workspace_spending::list),
         )
@@ -2491,6 +2497,7 @@ async fn build_public_model_list(
                 provider_offer_models: &provider_offer_models,
                 paid_procurement_models: &paid_procurement_models,
                 cooling_down_models: &catalog.cooling_down_models,
+                unhealthy_models: &catalog.unhealthy_models,
                 own_api_key_models: &own_api_key_models,
             };
             let (callable, _) = commercial_model_readiness(
@@ -2605,6 +2612,7 @@ struct CommercialReadinessContext<'a> {
     provider_offer_models: &'a std::collections::BTreeSet<String>,
     paid_procurement_models: &'a std::collections::BTreeSet<String>,
     cooling_down_models: &'a std::collections::BTreeSet<String>,
+    unhealthy_models: &'a std::collections::BTreeMap<String, niu_storage::ModelHealthExclusion>,
     own_api_key_models: &'a std::collections::BTreeSet<String>,
 }
 
@@ -2671,6 +2679,14 @@ fn commercial_model_readiness(
 ) -> (bool, Vec<&'static str>) {
     if ctx.cooling_down_models.contains(name) {
         return (false, vec!["credential_cooling_down"]);
+    }
+    if let Some(health) = ctx.unhealthy_models.get(name) {
+        let issue = match health.status.as_str() {
+            "region_unavailable" => "upstream_region_unavailable",
+            "not_found" => "upstream_model_not_found",
+            _ => "upstream_refused",
+        };
+        return (false, vec![issue]);
     }
     if ctx.operating_mode == crate::state::OperatingMode::Internal || is_own_api_key {
         return (true, Vec::new());
@@ -3763,6 +3779,7 @@ async fn catalog_models(State(state): State<AppState>) -> Result<Json<Value>, Ap
                 provider_offer_models: &provider_offer_models,
                 paid_procurement_models: &paid_procurement_models,
                 cooling_down_models: &catalog.cooling_down_models,
+                unhealthy_models: &catalog.unhealthy_models,
                 own_api_key_models: &empty_own_api_key,
             };
             let (callable, _) = commercial_model_readiness(
@@ -4045,6 +4062,7 @@ async fn admin_models(
                 provider_offer_models: &provider_offer_models,
                 paid_procurement_models: &paid_procurement_models,
                 cooling_down_models: &catalog.cooling_down_models,
+                unhealthy_models: &catalog.unhealthy_models,
                 own_api_key_models: &personal_models,
             };
             let (callable, readiness_issues) = commercial_model_readiness(

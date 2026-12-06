@@ -1233,3 +1233,249 @@ async fn provider_model_policy_defaults_validation_and_discovery_filtering(pool:
     assert!(allowed.enabled);
     assert!(!blocked.enabled);
 }
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoint_change_invalidates(
+    pool: PgPool,
+) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    let supplier = store
+        .create_provider_business("Rotation Provider")
+        .await
+        .unwrap();
+    let vendor = store
+        .create_vendor_for_supplier(
+            niu_storage::VendorInput {
+                id: Uuid::new_v4(),
+                name: "Primary OpenRouter Key".into(),
+                adapter: "openrouter".into(),
+                api_base: "https://openrouter.ai/api/v1".into(),
+                enabled: true,
+                credential_ciphertext: vec![1u8; 48],
+            },
+            false,
+            Some(supplier),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_vendor_model(
+            vendor.id,
+            niu_storage::VendorModelInput {
+                alias: "openrouter/cn-fast".into(),
+                upstream_model: "qwen/qwen3-coder".into(),
+                public_catalog: true,
+                enabled: true,
+                capabilities: json!({"chat": true}),
+                pricing: None,
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let revision = store
+        .publish_provider_offer(
+            supplier,
+            &ProviderOfferInput {
+                model_alias: "openrouter/cn-fast".into(),
+                currency: "USD".into(),
+                prompt_rate: "100".into(),
+                completion_rate: "200".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer: Uuid = sqlx::query_scalar("SELECT id FROM provider_offers WHERE provider_id=$1")
+        .bind(supplier)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    seed_legacy_review(&pool, supplier, offer, revision, default_review_expiry_ms()).await;
+    sqlx::query("UPDATE provider_offers SET active=TRUE WHERE id=$1")
+        .bind(offer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .supplier_model_available("openrouter/cn-fast")
+            .await
+            .unwrap()
+    );
+
+    // Seed an active per-model health exclusion on this key.
+    store
+        .record_vendor_model_unhealthy(vendor.id, "openrouter/cn-fast", "refused", Some(403), 900)
+        .await
+        .unwrap();
+    let health = store.list_vendor_model_health(vendor.id).await.unwrap();
+    assert_eq!(health.len(), 1);
+    assert!(health[0].active_unhealthy);
+
+    // Rotate ONLY api_key on the unchanged api_base with preserve_active_offers=true.
+    let (rotated, reauthorized) = store
+        .update_vendor_with_actor(
+            vendor.id,
+            niu_storage::VendorUpdate {
+                name: "Primary OpenRouter Key".into(),
+                api_base: "https://openrouter.ai/api/v1/".into(), // normalized match!
+                enabled: true,
+                expected_revision: vendor.revision,
+                credential_ciphertext: Some(vec![2u8; 48]),
+            },
+            OperatorAuditActor::Installation,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reauthorized, 1);
+    assert!(
+        store
+            .supplier_model_available("openrouter/cn-fast")
+            .await
+            .unwrap(),
+        "key-only rotation must keep active commercial offers online atomically"
+    );
+    let auth_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM provider_offer_authorizations WHERE offer_id=$1")
+            .bind(offer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        auth_count, 1,
+        "fresh immutable authorization row must be recorded"
+    );
+    assert!(
+        store
+            .list_vendor_model_health(vendor.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "rotating the API key must clear stale per-model health flags"
+    );
+
+    // Changing api_base must STILL invalidate commercial offers even when preserve_active_offers=true.
+    let (_, reauthorized_after_endpoint_change) = store
+        .update_vendor_with_actor(
+            vendor.id,
+            niu_storage::VendorUpdate {
+                name: "Primary OpenRouter Key".into(),
+                api_base: "https://other.openrouter.example/api/v1".into(),
+                enabled: true,
+                expected_revision: rotated.revision,
+                credential_ciphertext: Some(vec![3u8; 48]),
+            },
+            OperatorAuditActor::Installation,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reauthorized_after_endpoint_change, 0);
+    assert!(
+        !store
+            .supplier_model_available("openrouter/cn-fast")
+            .await
+            .unwrap(),
+        "changing api_base must still invalidate offers and require fresh review"
+    );
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn refresh_vendor_catalog_preserves_active_commercial_offers(pool: PgPool) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    let supplier = store
+        .create_provider_business("Catalog Refresh Provider")
+        .await
+        .unwrap();
+    let vendor = store
+        .create_vendor_for_supplier(
+            niu_storage::VendorInput {
+                id: Uuid::new_v4(),
+                name: "Catalog Key".into(),
+                adapter: "openrouter".into(),
+                api_base: "https://openrouter.ai/api/v1".into(),
+                enabled: true,
+                credential_ciphertext: vec![9u8; 48],
+            },
+            false,
+            Some(supplier),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_vendor_model(
+            vendor.id,
+            niu_storage::VendorModelInput {
+                alias: "openrouter/refresh-safe".into(),
+                upstream_model: "qwen/qwen3-coder".into(),
+                public_catalog: true,
+                enabled: true,
+                capabilities: json!({"supports_tool_calls": true, "catalog": {"name": "Old Name"}}),
+                pricing: None,
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let revision = store
+        .publish_provider_offer(
+            supplier,
+            &ProviderOfferInput {
+                model_alias: "openrouter/refresh-safe".into(),
+                currency: "USD".into(),
+                prompt_rate: "100".into(),
+                completion_rate: "200".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer: Uuid = sqlx::query_scalar("SELECT id FROM provider_offers WHERE provider_id=$1")
+        .bind(supplier)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    seed_legacy_review(&pool, supplier, offer, revision, default_review_expiry_ms()).await;
+    sqlx::query("UPDATE provider_offers SET active=TRUE WHERE id=$1")
+        .bind(offer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .supplier_model_available("openrouter/refresh-safe")
+            .await
+            .unwrap()
+    );
+
+    let updated = store
+        .refresh_vendor_catalog(
+            vendor.id,
+            vendor.revision,
+            vec![(
+                "qwen/qwen3-coder".into(),
+                json!({"name": "Updated Qwen3 Coder", "context_length": 131072}),
+            )],
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated, 1);
+    assert!(
+        store
+            .supplier_model_available("openrouter/refresh-safe")
+            .await
+            .unwrap(),
+        "refresh_vendor_catalog must preserve active commercial offers"
+    );
+    let refreshed_models = store.vendor_models(vendor.id).await.unwrap();
+    assert_eq!(
+        refreshed_models[0].capabilities["catalog"]["name"],
+        json!("Updated Qwen3 Coder")
+    );
+}

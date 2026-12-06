@@ -126,6 +126,7 @@ describe('provider API key administration workflow', () => {
       const path = String(input);
       if (path.endsWith('/request-rate-limit')) return jsonResponse({ data: { requests_per_minute: null, revision: '0' } });
       if (path.endsWith('/cooldown')) return jsonResponse({ data: { policy_revision: 'openrouter-auth-cooldown-v1', failure_threshold: 3, window_seconds: 60, cooldown_seconds: 60, active: false, qualifying_failures: 0, cooldown_until: null } });
+      if (path.endsWith('/health')) return jsonResponse({ data: [] });
       return origImpl(input, init);
     });
     const user = userEvent.setup();
@@ -138,10 +139,11 @@ describe('provider API key administration workflow', () => {
     expect(screen.queryByRole('button', { name: /Model routes/ })).toBeNull();
     expect(api.calls.some(call => call.path.endsWith('/models') || call.path.endsWith('/check') || call.path.endsWith('/catalog'))).toBe(false);
 
-    await user.click(screen.getByRole('button', { name: 'Rate limit & cooldown' }));
+    await user.click(screen.getByRole('button', { name: 'Limits & health' }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('Unlimited')).toBeTruthy();
     expect(await within(dialog).findByText('No active cooldown')).toBeTruthy();
+    expect(await within(dialog).findByText('Per-model upstream health')).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'Edit limit' }));
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(within(dialog).getByLabelText('Limit')).toBeTruthy();

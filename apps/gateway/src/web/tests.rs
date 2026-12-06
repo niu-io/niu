@@ -505,6 +505,7 @@ mod failover_and_diagnostics;
 mod holds_locks_ddl;
 mod parity_and_catalog;
 mod release_031_fixes;
+mod v047_ops_and_health;
 // Completion evidence is queued after the provider response. Tests must observe
 // the committed result rather than assume the background writer has run already.
 async fn wait_for_attempt_evidence(

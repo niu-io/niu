@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-06
+
+### Added
+
+- **Per-model upstream health tracking & live probe API (`GET|POST|DELETE /api/v1/admin/providers/connections/{id}/health`)**: Record model-scoped upstream refusals (`403` `refused` / `region_unavailable`) and missing models (`404` `not_found`) with bounded backoff without cooling down healthy sibling models on the same API key. Unhealthy models are automatically excluded from `/catalog/v1/models`, `/v1/models`, `/v1/models/{id}`, platform routing pools, and workspace routing pools (`pool/<slug>`), surface explicit readiness diagnostics in admin views, and self-heal automatically on live `2xx` responses, key rotation, or manual health clears.
+- **Standard Pricing currency-mismatch safeguard**: Detect active commercial models whose standard retail prices exist only in a non-platform currency (e.g., `USD` when platform billing currency is `CNY`), surface an actionable warning banner on Admin → Standard pricing (`/admin/pricing`), and provide a one-click **Convert to `<currency>`** dialog with exact BigInt FX scaling across every pricing dimension and context tier.
+- **Human spot-check Workspace Overview**: Display the live organization available balance directly on the Workspace Overview status tile, add a one-click **Connect agent** header action (with `llms.txt`, MCP, Claude Code, Codex, Cursor, and `/connect` device-approval instructions), and add a compact **Errors only** toggle on Recent requests.
+
+### Fixed
+
+- **Zero-downtime Provider API key rotation**: Rotating only `api_key` on an unchanged enabled `api_base` (`PUT /api/v1/admin/providers/connections/{id}`, default `preserve_active_offers: true`) now atomically re-authorizes active commercial offers under the rotating administrator's audit identity and clears stale per-model health flags, while endpoint (`api_base`) changes still require fresh review.
+- **Catalog-refresh commercial offer protection**: Guard `refresh_vendor_catalog` metadata updates to `capabilities->'catalog'` under `niu.capability_backfill = 'catalog_refresh'` so refreshing upstream catalog descriptions or context lengths never deactivates active commercial offers.
+
 ## [0.4.6] - 2026-12-06
 
 ### Added
@@ -709,7 +722,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/niu-io/niu/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/niu-io/niu/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/niu-io/niu/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/niu-io/niu/compare/v0.4.2...v0.4.4
