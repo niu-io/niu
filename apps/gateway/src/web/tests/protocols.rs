@@ -224,7 +224,7 @@ async fn responses_protocol_tools_streaming_structured_reasoning_and_vision(pool
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 1_000_000,
             max_input_tokens: 10_000,
-            max_output_tokens: 512,
+            max_output_tokens: Some(512),
         });
         config.models.insert("priced-resp".into(), priced);
     }
@@ -585,7 +585,7 @@ async fn messages_protocol_betas_thinking_tool_result_array_and_media_bounds(poo
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 1_000_000,
             max_input_tokens: 100_000,
-            max_output_tokens: 4096,
+            max_output_tokens: Some(4096),
         });
         config.models.insert("claude".into(), claude);
         config.models.insert("claude-priced".into(), priced);
@@ -1021,7 +1021,7 @@ async fn generate_content_streaming_tools_schema_thinking_and_uncertainty(pool: 
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 1_000_000,
             max_input_tokens: 100_000,
-            max_output_tokens: 1024,
+            max_output_tokens: Some(1024),
         });
         let slash_gemini = gemini.clone();
         config.models.insert("gemini".into(), gemini);

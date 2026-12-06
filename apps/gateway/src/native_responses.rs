@@ -121,9 +121,18 @@ pub struct ValidatedResponsesRequest {
     pub output_validator: ResponsesOutputValidator,
 }
 
+#[cfg(test)]
 pub(crate) fn validate(
     body: &mut Value,
     price: Option<&crate::config::RoutePricing>,
+) -> Result<ValidatedResponsesRequest, ApiError> {
+    validate_with_catalog(body, price, None)
+}
+
+pub(crate) fn validate_with_catalog(
+    body: &mut Value,
+    price: Option<&crate::config::RoutePricing>,
+    catalog_max_completion: Option<u64>,
 ) -> Result<ValidatedResponsesRequest, ApiError> {
     let object = body
         .as_object_mut()
@@ -698,19 +707,26 @@ pub(crate) fn validate(
         ),
     };
     if let Some(price) = price {
+        let effective_max_output = price.effective_max_output_tokens(catalog_max_completion);
         if let Some(output) = max_output_tokens {
-            if output > price.max_output_tokens {
-                max_output_tokens = Some(price.max_output_tokens);
+            if output > effective_max_output {
+                max_output_tokens = Some(effective_max_output);
                 object.insert(
                     "max_output_tokens".into(),
-                    serde_json::json!(price.max_output_tokens),
+                    serde_json::json!(effective_max_output),
                 );
             }
         } else {
-            max_output_tokens = Some(price.max_output_tokens);
+            let estimated_input = input_bytes.div_ceil(2).min(i64::MAX as usize) as i64;
+            let remaining_context = price
+                .max_input_tokens
+                .saturating_sub(estimated_input)
+                .max(1);
+            let default_output = effective_max_output.min(remaining_context);
+            max_output_tokens = Some(default_output);
             object.insert(
                 "max_output_tokens".into(),
-                serde_json::json!(price.max_output_tokens),
+                serde_json::json!(default_output),
             );
         }
     }
@@ -1003,7 +1019,7 @@ mod tests {
             cash_prompt_rate: 1_000_000,
             cash_completion_rate: 1_000_000,
             max_input_tokens: 4096,
-            max_output_tokens: 256,
+            max_output_tokens: Some(256),
         };
         for (mut invalid, expected_token) in [
             (

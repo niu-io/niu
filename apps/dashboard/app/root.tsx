@@ -43,7 +43,7 @@ export function Layout({ children }: { children: ReactNode }) {
           sizes="180x180"
           href={`${import.meta.env.BASE_URL}assets/apple-touch-icon.png`}
         />
-        <title>Niu</title>
+        <title suppressHydrationWarning>Niu</title>
         <Meta />
         <Links />
       </head>

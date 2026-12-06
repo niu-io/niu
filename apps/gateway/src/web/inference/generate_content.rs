@@ -990,20 +990,21 @@ pub(super) async fn execute_generate_content_attempt(
     }
     let caller_completion_bound = validated.bound;
     if let Some(price) = &model.pricing {
+        let effective_max_output = model.effective_max_output_tokens();
         if validated.bound.is_none() {
             if let Some(object) = body.as_object_mut() {
                 let config = object
                     .entry("generationConfig")
                     .or_insert_with(|| json!({}));
                 if let Some(cfg_obj) = config.as_object_mut() {
-                    cfg_obj.insert("maxOutputTokens".into(), json!(price.max_output_tokens));
+                    cfg_obj.insert("maxOutputTokens".into(), json!(effective_max_output));
                 }
             }
-            validated.bound = Some(price.max_output_tokens);
+            validated.bound = Some(effective_max_output);
         }
-        let bound = validated.bound.unwrap_or(price.max_output_tokens);
+        let bound = validated.bound.unwrap_or(effective_max_output);
         let estimated_input = estimate_generate_content_input_bound(&body);
-        if bound > price.max_output_tokens
+        if bound > effective_max_output
             || price.max_input_tokens <= 0
             || estimated_input > price.max_input_tokens as usize
         {

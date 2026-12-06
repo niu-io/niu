@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 pub(super) fn validate_priced_request(
     body: &mut Value,
     price: &crate::config::RoutePricing,
+    catalog_max_completion: Option<u64>,
 ) -> Result<(), ApiError> {
     let object = body
         .as_object_mut()
@@ -153,21 +154,29 @@ pub(super) fn validate_priced_request(
     } else {
         None
     };
+    let effective_max_output = price.effective_max_output_tokens(catalog_max_completion);
     if let Some(field) = output_field {
         let Some(requested) = object.get(field).and_then(Value::as_i64).filter(|&v| v > 0) else {
             return Err(ApiError::invalid_request_owned(format!(
                 "Invalid field '{field}': must be a positive integer"
             )));
         };
-        if requested > price.max_output_tokens {
+        if requested > effective_max_output {
             // Clamp to the route's effective max_output_tokens instead of rejecting
             // standard OpenAI/OpenRouter/Pi SDK defaults (e.g. 16384/32768) with 400.
-            object.insert(field.into(), json!(price.max_output_tokens));
+            object.insert(field.into(), json!(effective_max_output));
         }
     } else {
+        // Bound auto-injected max_completion_tokens by remaining context capacity so
+        // models with very large output windows (e.g. 943K in 1M context) never
+        // trigger upstream input+output > context rejections when callers omit max_tokens.
+        let remaining_context = price
+            .max_input_tokens
+            .saturating_sub(estimated_tokens.min(i64::MAX as u128) as i64)
+            .max(1);
         object.insert(
             "max_completion_tokens".into(),
-            json!(price.max_output_tokens),
+            json!(effective_max_output.min(remaining_context)),
         );
     }
     if let Some(include_reasoning) = object.get("include_reasoning")
@@ -696,7 +705,7 @@ mod tests {
             cash_prompt_rate: 1,
             cash_completion_rate: 1,
             max_input_tokens: 4096,
-            max_output_tokens: 128,
+            max_output_tokens: Some(128),
         };
         let mut body = json!({
             "model": "test",
@@ -706,7 +715,7 @@ mod tests {
             "stream_options": {"include_usage": true},
             "max_completion_tokens": 64
         });
-        validate_priced_request(&mut body, &price).unwrap();
+        validate_priced_request(&mut body, &price, None).unwrap();
         assert_eq!(body["store"], false);
     }
 
@@ -733,7 +742,7 @@ mod tests {
             cash_prompt_rate: 1,
             cash_completion_rate: 1,
             max_input_tokens: 4096,
-            max_output_tokens: 256,
+            max_output_tokens: Some(256),
         };
         let base = |extra: Value| {
             let mut body = json!({
@@ -764,14 +773,14 @@ mod tests {
         ] {
             let mut body = base(valid.clone());
             assert!(
-                validate_priced_request(&mut body, &price).is_ok(),
+                validate_priced_request(&mut body, &price, None).is_ok(),
                 "expected valid reasoning payload: {valid}"
             );
         }
 
         // max_tokens: 0 normalizes cleanly to enabled: false while preserving exclude.
         let mut zero_budget = base(json!({"reasoning": {"max_tokens": 0, "exclude": true}}));
-        validate_priced_request(&mut zero_budget, &price).unwrap();
+        validate_priced_request(&mut zero_budget, &price, None).unwrap();
         assert_eq!(
             zero_budget["reasoning"],
             json!({"enabled": false, "exclude": true})
@@ -793,7 +802,7 @@ mod tests {
         ] {
             let mut body = base(invalid.clone());
             assert!(
-                validate_priced_request(&mut body, &price).is_err(),
+                validate_priced_request(&mut body, &price, None).is_err(),
                 "expected invalid reasoning payload to fail: {invalid}"
             );
         }

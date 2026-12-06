@@ -184,7 +184,7 @@ fn responses_contract_bounds_text_inputs_and_validates_output_items() {
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 1_000_000,
         max_input_tokens: 20,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     };
     let mut body = json!({
         "model":"fast","input":"hi","instructions":"Be terse",
@@ -1019,7 +1019,7 @@ async fn responses_are_opt_in_text_only_and_persist_reported_usage(pool: PgPool)
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 1_000_000,
         max_input_tokens: 32,
-        max_output_tokens: 10,
+        max_output_tokens: Some(10),
     });
     let organization = state.store.create_organization("responses").await.unwrap();
     let scope = state
@@ -1259,7 +1259,7 @@ async fn embeddings_use_scoped_admission_and_settle_input_usage(pool: PgPool) {
         cash_prompt_rate: 1_000_000,
         cash_completion_rate: 2_000_000,
         max_input_tokens: 10,
-        max_output_tokens: 8,
+        max_output_tokens: Some(8),
     });
     let org = state.store.create_organization("embeddings").await.unwrap();
     let scope = state.store.create_project(org, "embeddings").await.unwrap();
