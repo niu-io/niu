@@ -149,8 +149,7 @@ niu/
 ├── sdks/
 │   ├── javascript/       # @niu-io/sdk client library
 │   ├── agent-connect/    # @niu-io/agent-connect browser device-auth & credential persistence helper
-│   ├── mcp/              # @niu-io/mcp local stdio MCP server (niu-mcp)
-│   └── agent-observability/ # @niu-io/collector opt-in metadata telemetry companion for coding agents
+│   └── mcp/              # @niu-io/mcp local stdio MCP server (niu-mcp)
 ├── vendor/litellm-rust/  # Selectively imported, checksum-verified LiteLLM Rust protocol crates
 ├── branding/             # Shared Niu brand assets, theme tokens, and public header contracts
 ├── scripts/              # Dev runner, self-hosted installer, OpenAPI checks, and boundary verifiers

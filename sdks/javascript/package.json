@@ -3,6 +3,31 @@
   "version": "0.4.7",
   "description": "TypeScript client for the Niu AI gateway",
   "license": "MIT",
+  "homepage": "https://niu.io",
+  "bugs": {
+    "url": "https://github.com/niu-io/niu/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niu-io/niu.git",
+    "directory": "sdks/javascript"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "niu",
+    "ai",
+    "llm",
+    "gateway",
+    "sdk",
+    "openai",
+    "anthropic",
+    "gemini"
+  ],
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",

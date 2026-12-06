@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/sdk.yml'
       - 'sdks/javascript/**'
+      - 'sdks/agent-connect/**'
       - 'sdks/mcp/**'
       - 'apps/docs/scripts/generate-api-docs.mjs'
       - 'apps/docs/src/content/docs/api/**'
@@ -19,6 +20,7 @@ on:
     paths:
       - '.github/workflows/sdk.yml'
       - 'sdks/javascript/**'
+      - 'sdks/agent-connect/**'
       - 'sdks/mcp/**'
       - 'apps/docs/scripts/generate-api-docs.mjs'
       - 'apps/docs/src/content/docs/api/**'
@@ -56,6 +58,10 @@ jobs:
         run: pnpm --dir sdks/javascript check
       - name: Build SDK JavaScript and declarations
         run: pnpm --dir sdks/javascript build
+      - name: Check Agent Connect types
+        run: pnpm --dir sdks/agent-connect check
+      - name: Build Agent Connect CLI and library
+        run: pnpm --dir sdks/agent-connect build
       - name: Check MCP server types
         run: pnpm --dir sdks/mcp check
       - name: Build MCP server
