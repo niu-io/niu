@@ -449,12 +449,11 @@ async fn bootstrap_capability_backfill_preserves_active_commercial_offers(pool: 
         )
         .await
         .unwrap();
-    let auth_offer: Uuid = sqlx::query_scalar(
-        "SELECT id FROM provider_offers WHERE model_alias = 'qiniu/auth-chat'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let auth_offer: Uuid =
+        sqlx::query_scalar("SELECT id FROM provider_offers WHERE model_alias = 'qiniu/auth-chat'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let auth_id = store
         .enable_authorized_provider_offer(
             supplier,
@@ -529,14 +528,12 @@ async fn bootstrap_capability_backfill_preserves_active_commercial_offers(pool: 
         .execute(&mut *tx)
         .await
         .unwrap();
-        sqlx::query(
-            "UPDATE provider_offers SET current_qualification_review=$2 WHERE id=$1",
-        )
-        .bind(review_offer)
-        .bind(offer_review)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE provider_offers SET current_qualification_review=$2 WHERE id=$1")
+            .bind(review_offer)
+            .bind(offer_review)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         sqlx::query("UPDATE provider_offers SET active=TRUE WHERE id=$1")
             .bind(review_offer)
             .execute(&mut *tx)
@@ -564,8 +561,18 @@ async fn bootstrap_capability_backfill_preserves_active_commercial_offers(pool: 
         tx.commit().await.unwrap();
     }
 
-    assert!(store.supplier_model_available("qiniu/auth-chat").await.unwrap());
-    assert!(store.supplier_model_available("qiniu/review-chat").await.unwrap());
+    assert!(
+        store
+            .supplier_model_available("qiniu/auth-chat")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .supplier_model_available("qiniu/review-chat")
+            .await
+            .unwrap()
+    );
 
     // Simulate a fresh upgrade where openai_chat_default_capabilities_v2 has not run yet.
     sqlx::query("DELETE FROM registry_capability_backfills WHERE name = 'openai_chat_default_capabilities_v2'")
@@ -577,16 +584,23 @@ async fn bootstrap_capability_backfill_preserves_active_commercial_offers(pool: 
 
     // Both models must be upgraded to supports_structured_output = true...
     for alias in ["qiniu/auth-chat", "qiniu/review-chat"] {
-        let caps: serde_json::Value = sqlx::query_scalar(
-            "SELECT capabilities FROM vendor_models WHERE alias = $1",
-        )
-        .bind(alias)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(caps["supports_structured_output"], json!(true), "alias={alias}");
+        let caps: serde_json::Value =
+            sqlx::query_scalar("SELECT capabilities FROM vendor_models WHERE alias = $1")
+                .bind(alias)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            caps["supports_structured_output"],
+            json!(true),
+            "alias={alias}"
+        );
         assert_eq!(caps["supports_tool_calls"], json!(true), "alias={alias}");
-        assert_eq!(caps["supports_streaming_tool_calls"], json!(true), "alias={alias}");
+        assert_eq!(
+            caps["supports_streaming_tool_calls"],
+            json!(true),
+            "alias={alias}"
+        );
         // ...and BOTH commercial offers must remain active and routable!
         assert!(
             store.supplier_model_available(alias).await.unwrap(),
@@ -594,13 +608,12 @@ async fn bootstrap_capability_backfill_preserves_active_commercial_offers(pool: 
         );
     }
 
-    let auth_state: (bool, Option<Uuid>) = sqlx::query_as(
-        "SELECT active, current_authorization FROM provider_offers WHERE id = $1",
-    )
-    .bind(auth_offer)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let auth_state: (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT active, current_authorization FROM provider_offers WHERE id = $1")
+            .bind(auth_offer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(auth_state, (true, Some(auth_id)));
 
     let review_state: (bool, Option<Uuid>) = sqlx::query_as(
@@ -648,7 +661,10 @@ async fn migration_0463_recovers_offers_invalidated_by_legacy_capability_backfil
         Store::from_pool(pool.clone()).with_route_compiler(Arc::new(StaticTestCompiler(identity)));
     store.bootstrap_route_registry(vec![], None).await.unwrap();
 
-    let supplier = store.create_provider_business("Staging Qiniu").await.unwrap();
+    let supplier = store
+        .create_provider_business("Staging Qiniu")
+        .await
+        .unwrap();
     let vendor_id = Uuid::new_v4();
     store
         .create_vendor_with_personal_owner(
@@ -809,31 +825,49 @@ async fn migration_0463_recovers_offers_invalidated_by_legacy_capability_backfil
         .unwrap();
 
     // Confirm both offers are currently unavailable before 0463.
-    assert!(!store.supplier_model_available("qiniu/recover-auth").await.unwrap());
-    assert!(!store.supplier_model_available("qiniu/revoked-stay-off").await.unwrap());
+    assert!(
+        !store
+            .supplier_model_available("qiniu/recover-auth")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .supplier_model_available("qiniu/revoked-stay-off")
+            .await
+            .unwrap()
+    );
 
     // Now apply migration 0463!
     MIGRATOR.run(&pool).await.unwrap();
 
     // The un-revoked offer must be cleanly restored and active.
-    assert!(store.supplier_model_available("qiniu/recover-auth").await.unwrap());
-    let ok_state: (bool, Option<Uuid>) = sqlx::query_as(
-        "SELECT active, current_authorization FROM provider_offers WHERE id = $1",
-    )
-    .bind(offer_ok)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    assert!(
+        store
+            .supplier_model_available("qiniu/recover-auth")
+            .await
+            .unwrap()
+    );
+    let ok_state: (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT active, current_authorization FROM provider_offers WHERE id = $1")
+            .bind(offer_ok)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(ok_state, (true, Some(auth_ok)));
 
     // The explicitly revoked offer must stay inactive!
-    assert!(!store.supplier_model_available("qiniu/revoked-stay-off").await.unwrap());
-    let revoked_state: (bool, Option<Uuid>) = sqlx::query_as(
-        "SELECT active, current_authorization FROM provider_offers WHERE id = $1",
-    )
-    .bind(offer_revoked)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    assert!(
+        !store
+            .supplier_model_available("qiniu/revoked-stay-off")
+            .await
+            .unwrap()
+    );
+    let revoked_state: (bool, Option<Uuid>) =
+        sqlx::query_as("SELECT active, current_authorization FROM provider_offers WHERE id = $1")
+            .bind(offer_revoked)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(revoked_state, (false, None));
 }
