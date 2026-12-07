@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { IconPlugConnected } from '@tabler/icons-react';
+import { IconServer2 } from '@tabler/icons-react';
 import type { ProviderPreset } from '../provider-presets';
 import { providerLogoSource, providerLogoIsMonochrome } from '../provider-logos';
 
@@ -10,6 +10,6 @@ export default function ProviderMark({ url = '', preset }: { url?: string; prese
   return <span className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted" aria-hidden="true">
     {source && !broken
       ? <img src={source} alt="" className={`size-6 object-contain${(url ? providerLogoIsMonochrome(url) : preset?.monochrome) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
-      : <IconPlugConnected className="size-5 text-muted-foreground" />}
+      : <IconServer2 className="size-5 text-muted-foreground" />}
   </span>;
 }

@@ -3,7 +3,7 @@ import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { IconChevronDown as ChevronDown } from "@tabler/icons-react";
 import { IconPlus as Plus } from "@tabler/icons-react";
-import { IconPlugConnected as Router } from "@tabler/icons-react";
+import { IconServer2 as Router } from "@tabler/icons-react";
 import { Button } from '@/components/ui/button';
 import { DialogClose, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';

@@ -1367,7 +1367,7 @@ it('localizes Niu charge summary, breakdown states, and request charge hints cle
   expect(await within(totals).findByText('待结算')).toBeTruthy();
   expect(within(totals).getByText('12 个请求待结算')).toBeTruthy();
   expect(within(totals).getByRole('link', { name: '查看请求' }).getAttribute('href')).toBe('/workspaces/default/executions?status=may_have_executed');
-  expect(within(totals).getByText('49 个请求使用自有 API 密钥（不经 Niu 扣费，Provider 仍可能计费）')).toBeTruthy();
+  expect(within(totals).getByText('49 个请求使用自有 API 密钥（不经 Niu 扣费，供应商仍可能计费）')).toBeTruthy();
   expect(within(totals).queryByText(/未核定/)).toBeNull();
 
   const user = userEvent.setup();
