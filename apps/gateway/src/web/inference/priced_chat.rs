@@ -254,11 +254,7 @@ pub(super) fn validate_priced_request(
         ));
     }
     validate_chat_image_output_options(object)?;
-    if object.contains_key("reasoning") && object.contains_key("reasoning_effort") {
-        return Err(ApiError::invalid_request(
-            "Specify either reasoning or reasoning_effort, not both",
-        ));
-    }
+    merge_compatible_reasoning_fields(object)?;
     if let Some(effort) = object.get("reasoning_effort")
         && !is_valid_reasoning_effort(effort)
     {
@@ -329,6 +325,7 @@ pub(super) fn normalize_openai_compatible_chat_request(
     let Some(object) = body.as_object_mut() else {
         return;
     };
+    let _ = merge_compatible_reasoning_fields(object);
     normalize_reasoning_zero_budget(object);
     object.remove("provider");
     object.remove("route");
@@ -461,6 +458,72 @@ pub(super) fn validate_chat_image_output_options(
             ));
         }
     }
+    Ok(())
+}
+
+/// Merge compatible `reasoning` and `reasoning_effort` fields into a single
+/// canonical `reasoning` object (dropping top-level `reasoning_effort`), while
+/// rejecting genuinely contradictory combinations (such as `enabled: false` with
+/// `reasoning_effort: "high"`, `enabled: true` with `reasoning_effort: "none"`,
+/// or mismatched `reasoning.effort` vs `reasoning_effort`).
+fn merge_compatible_reasoning_fields(
+    object: &mut serde_json::Map<String, Value>,
+) -> Result<(), ApiError> {
+    if object.get("reasoning").is_some_and(Value::is_null) {
+        object.remove("reasoning");
+    }
+    if object.get("reasoning_effort").is_some_and(Value::is_null) {
+        object.remove("reasoning_effort");
+    }
+    if !(object.contains_key("reasoning") && object.contains_key("reasoning_effort")) {
+        return Ok(());
+    }
+    let effort_val = object.remove("reasoning_effort").unwrap_or(Value::Null);
+    if !is_valid_reasoning_effort(&effort_val) {
+        return Err(ApiError::invalid_request(
+            "reasoning_effort must be one of none, minimal, low, medium, high, or xhigh",
+        ));
+    }
+    let effort_str = effort_val.as_str().unwrap_or_default();
+    let Some(reasoning_obj) = object.get_mut("reasoning").and_then(Value::as_object_mut) else {
+        return Err(ApiError::invalid_request(
+            "Priced reasoning must be a JSON object",
+        ));
+    };
+    if let Some(existing_budget) = reasoning_obj.get("max_tokens") {
+        if existing_budget.as_i64() == Some(0) && effort_str.eq_ignore_ascii_case("none") {
+            return Ok(());
+        }
+        return Err(ApiError::invalid_request(
+            "Conflicting reasoning.max_tokens and reasoning_effort",
+        ));
+    }
+    if let Some(existing_effort) = reasoning_obj.get("effort") {
+        if existing_effort
+            .as_str()
+            .is_some_and(|e| e.eq_ignore_ascii_case(effort_str))
+        {
+            return Ok(());
+        }
+        return Err(ApiError::invalid_request(
+            "Conflicting reasoning.effort and reasoning_effort values",
+        ));
+    }
+    if reasoning_obj.get("enabled") == Some(&Value::Bool(false))
+        && !effort_str.eq_ignore_ascii_case("none")
+    {
+        return Err(ApiError::invalid_request(
+            "Conflicting reasoning.enabled: false with non-none reasoning_effort",
+        ));
+    }
+    if reasoning_obj.get("enabled") == Some(&Value::Bool(true))
+        && effort_str.eq_ignore_ascii_case("none")
+    {
+        return Err(ApiError::invalid_request(
+            "Conflicting reasoning.enabled: true with reasoning_effort: none",
+        ));
+    }
+    reasoning_obj.insert("effort".to_owned(), effort_val);
     Ok(())
 }
 
@@ -769,6 +832,11 @@ mod tests {
             json!({"reasoning": {"effort": "none"}}),
             json!({"reasoning": {"effort": "medium", "exclude": true}}),
             json!({"reasoning": {"max_tokens": 64, "exclude": false}}),
+            json!({"reasoning": {"enabled": true}, "reasoning_effort": "medium"}),
+            json!({"reasoning": {"enabled": false}, "reasoning_effort": "none"}),
+            json!({"reasoning": {"effort": "low", "exclude": true}, "reasoning_effort": "low"}),
+            json!({"reasoning": {"exclude": true}, "reasoning_effort": "high"}),
+            json!({"reasoning": {"max_tokens": 0}, "reasoning_effort": "none"}),
             json!({"include_reasoning": false, "provider": {"allow_fallbacks": true}, "transforms": ["middle-out"], "route": "fallback", "metadata": {"app": "decken"}}),
         ] {
             let mut body = base(valid.clone());
@@ -777,6 +845,16 @@ mod tests {
                 "expected valid reasoning payload: {valid}"
             );
         }
+
+        // Compatible reasoning + reasoning_effort merges cleanly and drops top-level reasoning_effort.
+        let mut merged =
+            base(json!({"reasoning": {"enabled": true}, "reasoning_effort": "medium"}));
+        validate_priced_request(&mut merged, &price, None).unwrap();
+        assert!(merged.get("reasoning_effort").is_none());
+        assert_eq!(
+            merged["reasoning"],
+            json!({"enabled": true, "effort": "medium"})
+        );
 
         // max_tokens: 0 normalizes cleanly to enabled: false while preserving exclude.
         let mut zero_budget = base(json!({"reasoning": {"max_tokens": 0, "exclude": true}}));
@@ -796,7 +874,10 @@ mod tests {
             json!({"reasoning": {"enabled": false, "max_tokens": 32}}),
             json!({"reasoning": {"enabled": false, "effort": "low"}}),
             json!({"reasoning": {"effort": "low", "max_tokens": 32}}),
-            json!({"reasoning": {"enabled": false}, "reasoning_effort": "none"}),
+            json!({"reasoning": {"enabled": false}, "reasoning_effort": "low"}),
+            json!({"reasoning": {"enabled": true}, "reasoning_effort": "none"}),
+            json!({"reasoning": {"effort": "low"}, "reasoning_effort": "high"}),
+            json!({"reasoning": {"max_tokens": 32}, "reasoning_effort": "low"}),
             json!({"reasoning": {"unknown": true}}),
             json!({"include_reasoning": "no"}),
         ] {

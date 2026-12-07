@@ -11,17 +11,39 @@ A coding agent (such as Claude Code, Codex, DeepSeek Harness, Cursor, Windsurf, 
 
 Each model call is a normal Niu request and uses the exact model or workspace routing policy (`pool/<slug>`) the agent specifies. The server never guesses or substitutes another model, does not sign in to the dashboard, and never exposes Provider purchase costs or platform margins.
 
-## Zero-install hosted MCP (Streamable HTTP)
+## Zero-install hosted MCP (Streamable HTTP + 1-click OAuth 2.1)
 
-Connect directly to Niu's stateless Streamable HTTP MCP endpoint at `https://niu.io/mcp` with zero local package installation. Authenticate with a standard workspace API key (`Authorization: Bearer niu_...` or `x-niu-api-key`).
+Connect directly to Niu's stateless Streamable HTTP MCP endpoint at `https://niu.io/mcp` with zero local package installation.
 
-**Claude Code:**
+### 1-click OAuth 2.1 (recommended for Cursor, Claude Desktop, VS Code, Claude Code)
+
+Niu implements MCP 2025-03-26 OAuth 2.1 + PKCE (`S256`) + RFC 7591 Dynamic Client Registration (including RFC 8252 §7.3 loopback ephemeral ports). Unauthenticated requests to `https://niu.io/mcp` return HTTP `401` with `WWW-Authenticate: Bearer realm="niu-mcp", resource_metadata="https://niu.io/.well-known/oauth-protected-resource"`, so OAuth-capable MCP clients automatically discover `/.well-known/oauth-authorization-server`, open `/connect` in your browser to approve exact workspace/model/capability scopes, and exchange the code for a scoped Bearer credential without copying API keys.
+
+**Claude Code (OAuth 2.1):**
+
+```sh
+claude mcp add --transport http niu https://niu.io/mcp
+```
+
+**Cursor / VS Code / standard `mcpServers` JSON (OAuth 2.1):**
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "url": "https://niu.io/mcp"
+    }
+  }
+}
+```
+
+### Static API key (headless agents & CI)
+
+Headless agents can also authenticate directly with a workspace API key (`Authorization: Bearer niu_...` or `x-niu-api-key`):
 
 ```sh
 claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: Bearer $NIU_API_KEY"
 ```
-
-**Cursor / Windsurf / standard `mcpServers` JSON:**
 
 ```json
 {
@@ -36,7 +58,7 @@ claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: 
 }
 ```
 
-By default, `tools/list` exposes the lean `core` toolset (`connect_guide`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `get_generation`, `list_recent_requests`, `create_chat_completion`, `compare_models`). Append `?toolsets=all` (or pass header `X-Niu-Mcp-Toolsets: all`) to expose Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Discovery calls (`initialize`, `tools/list`, `connect_guide`, `list_catalog_models`) also work without a key.
+By default, `tools/list` exposes the lean `core` toolset (`connect_guide`, `inspect_key`, `get_credits`, `list_models`, `list_catalog_models`, `get_generation`, `list_recent_requests`, `create_chat_completion`, `compare_models`). Append `?toolsets=all` (or pass header `X-Niu-Mcp-Toolsets: all`) to expose Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). To inspect public metadata (`initialize`, `tools/list`, `connect_guide`, `list_catalog_models`) without credentials, opt in explicitly with `?discovery=public` (or header `X-Niu-Mcp-Public-Discovery: 1`); protected workspace tools and resources still return HTTP `401` with the OAuth 2.1 `WWW-Authenticate` challenge.
 
 ## Install `@niu-io/mcp`
 
@@ -217,17 +239,39 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 
 每次模型调用都是一次标准的 Niu 请求，并严格使用智能体显式指定的模型或工作空间路由策略（`pool/<slug>`）。服务器绝不会猜测或替换为其他模型，不会登录控制台，也绝不会暴露模型供应商采购成本或平台利润率。
 
-## 零安装托管 MCP（Streamable HTTP）
+## 零安装托管 MCP（Streamable HTTP + 一键 OAuth 2.1）
 
-无需本地安装任何软件包，直接连接 Niu 托管的无状态 Streamable HTTP MCP 端点 `https://niu.io/mcp`，并使用标准工作空间 API 密钥（`Authorization: Bearer niu_...` 或 `x-niu-api-key`）认证。
+无需本地安装任何软件包，直接连接 Niu 托管的无状态 Streamable HTTP MCP 端点 `https://niu.io/mcp`。
 
-**Claude Code：**
+### 一键 OAuth 2.1 授权（推荐：Cursor、Claude Desktop、VS Code、Claude Code）
+
+Niu 实现了 MCP 2025-03-26 OAuth 2.1 + PKCE（`S256`）+ RFC 7591 动态客户端注册（支持 RFC 8252 §7.3 本地回环临时端口匹配）。未携带凭证访问 `https://niu.io/mcp` 会默认返回 HTTP `401` 及 `WWW-Authenticate: Bearer realm="niu-mcp", resource_metadata="https://niu.io/.well-known/oauth-protected-resource"`，支持 OAuth 的 MCP 客户端会自动发现 `/.well-known/oauth-authorization-server`、在浏览器打开 `/connect` 审阅工作空间/模型/权限范围并换取受限 Bearer 凭证，全程无需手动复制 API 密钥。
+
+**Claude Code（OAuth 2.1）：**
+
+```sh
+claude mcp add --transport http niu https://niu.io/mcp
+```
+
+**Cursor / VS Code / 标准 `mcpServers` JSON（OAuth 2.1）：**
+
+```json
+{
+  "mcpServers": {
+    "niu": {
+      "url": "https://niu.io/mcp"
+    }
+  }
+}
+```
+
+### 静态 API 密钥（无头智能体与 CI）
+
+无头智能体也可以直接携带标准工作空间 API 密钥（`Authorization: Bearer niu_...` 或 `x-niu-api-key`）：
 
 ```sh
 claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: Bearer $NIU_API_KEY"
 ```
-
-**Cursor / Windsurf / 标准 `mcpServers` JSON：**
 
 ```json
 {
@@ -242,7 +286,7 @@ claude mcp add --transport http niu https://niu.io/mcp --header "Authorization: 
 }
 ```
 
-`tools/list` 默认返回精简的 `core` 核心工具集（`connect_guide`、`inspect_key`、`get_credits`、`list_models`、`list_catalog_models`、`get_generation`、`list_recent_requests`、`create_chat_completion`、`compare_models`）。追加 `?toolsets=all`（或请求头 `X-Niu-Mcp-Toolsets: all`）即可启用完整二层工具集（`native_protocols`、`video`、`pools`、`evaluations`、`events`）。发现类方法（`initialize`、`tools/list`、`connect_guide`、`list_catalog_models`）无需密钥即可调用。
+`tools/list` 默认返回精简的 `core` 核心工具集（`connect_guide`、`inspect_key`、`get_credits`、`list_models`、`list_catalog_models`、`get_generation`、`list_recent_requests`、`create_chat_completion`、`compare_models`）。追加 `?toolsets=all`（或请求头 `X-Niu-Mcp-Toolsets: all`）即可启用完整二层工具集（`native_protocols`、`video`、`pools`、`evaluations`、`events`）。如需在无凭证状态下探测公开元数据（`initialize`、`tools/list`、`connect_guide`、`list_catalog_models`），可显式追加 `?discovery=public`（或请求头 `X-Niu-Mcp-Public-Discovery: 1`）；受保护的工作空间工具与资源调用仍会返回 HTTP `401` 与 OAuth 2.1 `WWW-Authenticate` 质询。
 
 ## 安装 `@niu-io/mcp`
 

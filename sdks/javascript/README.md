@@ -1,26 +1,32 @@
 # Niu TypeScript SDK
 
-The `@niu-io/sdk` package is a small, fetch-based client for Niu's OpenAI-compatible API.
+The `@niu-io/sdk` package is a small, zero-dependency, fetch-based TypeScript client for Niu's multi-protocol gateway API (`https://niu.io/v1` by default, with `NIU_API_KEY` and `NIU_BASE_URL` environment fallbacks in Node.js).
 
 ```ts
 import { NiuClient } from '@niu-io/sdk';
 
+// Uses process.env.NIU_API_KEY and defaults to https://niu.io/v1 (or process.env.NIU_BASE_URL)
 const niu = new NiuClient({
-  apiKey: process.env.NIU_API_KEY!,
-  baseURL: 'https://gateway.example.com/v1',
+  apiKey: process.env.NIU_API_KEY,
+  baseURL: 'https://niu.io/v1',
 });
 
 const models = await niu.models.list();
 const completion = await niu.chat.completions({
-  model: 'fast',
+  model: 'qwen/qwen3.8-flash',
   messages: [{ role: 'user', content: 'Summarize this report.' }],
 });
+// Billed responses include explicit currency-tagged cost metadata:
+// completion.usage?.cost_currency (e.g. 'USD' | 'CNY')
+// completion.usage?.niu_cost ({ amount, amount_nanos, currency })
+// completion.usage?.cost (populated on USD deployments for OpenRouter compatibility)
+
 const response = await niu.responses.create({
-  model: 'fast',
+  model: 'qwen/qwen3.8-flash',
   input: 'Summarize this report.',
 });
 const embeddings = await niu.embeddings.create({
-  model: 'embedding',
+  model: 'openai/text-embedding-3-small',
   input: ['A short text to embed.'],
 });
 ```
@@ -39,9 +45,9 @@ Use your installation's `/v1` endpoint and an enabled text model supporting stre
 
 Embedding calls use the configured OpenAI-compatible route and are available only when that route explicitly enables embeddings. Optional dimensions and base64 output must also be enabled on the route. The SDK does not add retries.
 
-`chat.completions()` types OpenAI-compatible function tools, tool choices, JSON response formats, tool-call results, and usage. The selected route must enable the matching server-side capability. Niu returns tool requests to the client; the application remains responsible for reviewing and executing them. Niu checks structured JSON against the supplied schema within its documented offline validation bounds; invalid schemas are rejected before dispatch, and nonconforming outputs fail delivery.
+`chat.completions()` types OpenAI/OpenRouter-compatible function tools, tool choices, JSON Schema `response_format`, `reasoning` / `reasoning_effort`, image output (`modalities`, `image_config`), tool-call results, and usage (including `cost_currency` and `niu_cost: { amount, amount_nanos, currency }`). The selected route must enable the matching server-side capability. Niu returns tool requests to the client; the application remains responsible for reviewing and executing them. Invalid JSON schemas are rejected before dispatch; upstream responses are forwarded cleanly without mid-stream truncation.
 
-`responses.create()` and `responses.stream()` support OpenAI's stateless Responses API on routes with `supports_responses` enabled: string or multi-turn `input` item arrays (`message`, `function_call`, `function_call_output`, `reasoning`, unpriced `input_image`), client `function` `tools`, `tool_choice`, `parallel_tool_calls`, structured JSON Schema via `text.format`, `reasoning`, and `truncation` (`store: false`). Stateful `previous_response_id` and hosted server tools remain unsupported. `messages.create()` / `messages.stream()` support native Anthropic Messages with Extended Thinking, safe `anthropic-beta` flags via `{ anthropicBeta }`, client tools, array `tool_result.content`, `cache_control`, and unpriced media; `generateContent()` / `streamGenerateContent()` support native Gemini `:generateContent` and `:streamGenerateContent` (JSON array or `{ alt: 'sse' }`) with `functionDeclarations`, `toolConfig`, `thinkingConfig`, `responseMimeType` / `responseSchema`, and unpriced `inlineData`. The SDK passes `AbortSignal` through to requests and ends streams on validated terminal events.
+`responses.create()` and `responses.stream()` support OpenAI's stateless Responses API on routes with `supports_responses` enabled: string or multi-turn `input` item arrays (`message`, `function_call`, `function_call_output`, `reasoning`, `input_image`), client `function` `tools`, `tool_choice`, `parallel_tool_calls`, structured JSON Schema via `text.format`, `reasoning`, and `truncation` (`store: false`). Stateful `previous_response_id` and hosted server tools remain unsupported. `messages.create()` / `messages.stream()` support native Anthropic Messages with Extended Thinking, safe `anthropic-beta` flags via `{ anthropicBeta }`, client tools, array `tool_result.content`, `cache_control`, and image/document blocks; `generateContent()` / `streamGenerateContent()` support native Gemini `:generateContent` and `:streamGenerateContent` (JSON array or `{ alt: 'sse' }`) with `functionDeclarations`, `toolConfig`, `thinkingConfig`, `responseMimeType` / `responseSchema`, and `inlineData` image/PDF blocks. The SDK passes `AbortSignal` through to requests and ends streams on validated terminal events.
 
 `createDecision()` invokes the explicit System 1 capability separately from Chat generation and Auto routing. It requires a concrete workspace model with a declared structured-output capability and a key grant; `pool/…` and `codex/…` aliases are rejected so routing cannot substitute a generated response. The caller supplies a bounded `input` and a closed flat `output_schema`; Niu validates the model's JSON itself.
 

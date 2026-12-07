@@ -2301,10 +2301,33 @@ export const toolDefinitions = [
           type: "object",
           description:
             "Reasoning token configuration: {enabled?: boolean, effort?: 'none'|'minimal'|'low'|'medium'|'high'|'xhigh', max_tokens?: number, exclude?: boolean}.",
+          properties: {
+            enabled: {
+              type: "boolean",
+              description: "Enable or disable reasoning tokens.",
+            },
+            effort: {
+              type: "string",
+              enum: ["none", "minimal", "low", "medium", "high", "xhigh"],
+              description: "Reasoning effort level.",
+            },
+            max_tokens: {
+              type: "integer",
+              minimum: 0,
+              description: "Explicit reasoning token budget below the output limit.",
+            },
+            exclude: {
+              type: "boolean",
+              description: "Omit reasoning text from the returned message while retaining reasoning execution.",
+            },
+          },
+          additionalProperties: false,
         },
         reasoning_effort: {
           type: "string",
-          description: "Reasoning effort level (e.g. 'none', 'minimal', 'low', 'medium', 'high', 'xhigh').",
+          enum: ["none", "minimal", "low", "medium", "high", "xhigh"],
+          description:
+            "Reasoning effort level ('none', 'minimal', 'low', 'medium', 'high', 'xhigh'). Compatible with reasoning.enabled or a matching reasoning.effort.",
         },
         include_reasoning: {
           type: "boolean",

@@ -1308,9 +1308,12 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
             .delete(super::inference::video_results::delete),
     )
     .route("/v1/video/jobs/{id}", get(super::inference::video::status))
+    .route("/v1beta/models", get(gemini_models))
     .route(
         "/v1beta/models/{*model_action}",
-        post(generate_content).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        get(gemini_model_by_id)
+            .post(generate_content)
+            .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
     )
     .route(
         "/v1/messages",
@@ -2127,7 +2130,7 @@ async fn enterprise_ready(
 ///   "operation": {
 ///     "operationId": "listModels",
 ///     "summary": "List key-accessible model aliases and workspace customer prices",
-///     "description": "Requires a current workspace API key and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Listing a model or tariff does not qualify generation or guarantee admission, balance or upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.",
+///     "description": "Requires a current workspace API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key) and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Listing a model or tariff does not qualify generation or guarantee admission, balance or upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -2710,14 +2713,14 @@ async fn public_models(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = state
-        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .authorize_discovery_api_headers(&headers, niu_storage::AdminPermission::Read)
         .await?;
     let data = build_public_model_list(&state, &principal).await?;
     Ok(Json(json!({"object": "list", "data": data})))
 }
 
 /// ```openapi
-/// {"path":"/v1/models/{id}","method":"get","operation":{"operationId":"getModel","summary":"Retrieve one accessible model by ID","description":"Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.","security":[{"bearerAuth":[]},{"niuApiKeyAuth":[]}],"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Single OpenAI-compatible model object"},"401":{"description":"Authentication required"},"404":{"description":"Model not found or not granted"}},"x-niu-implementation":"implemented"}}
+/// {"path":"/v1/models/{id}","method":"get","operation":{"operationId":"getModel","summary":"Retrieve one accessible model by ID","description":"Returns a single OpenAI-compatible model object for the authenticated workspace key (accepting Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key), supporting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.","security":[{"bearerAuth":[]},{"niuApiKeyAuth":[]}],"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Single OpenAI-compatible model object"},"401":{"description":"Authentication required"},"404":{"description":"Model not found or not granted"}},"x-niu-implementation":"implemented"}}
 /// ```
 async fn public_model_by_id(
     State(state): State<AppState>,
@@ -2725,7 +2728,7 @@ async fn public_model_by_id(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = state
-        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .authorize_discovery_api_headers(&headers, niu_storage::AdminPermission::Read)
         .await?;
     let model_id = percent_decode_model_id(&raw_id);
     if model_id.is_empty() || model_id.len() > 200 || model_id.chars().any(char::is_control) {
@@ -2737,6 +2740,263 @@ async fn public_model_by_id(
         .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model_id.as_str()))
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(entry))
+}
+
+fn project_gemini_model_entry(entry: &Value) -> Value {
+    let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+    let display_name = entry
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id);
+    let description = entry
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let caps = entry.get("capabilities");
+    let mut methods: Vec<&'static str> = Vec::new();
+    if caps
+        .and_then(|c| c.get("generate_content"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        methods.push("generateContent");
+        if caps
+            .and_then(|c| c.get("generate_content_streaming"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            methods.push("streamGenerateContent");
+        }
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert("name".to_owned(), Value::String(format!("models/{id}")));
+    obj.insert("baseModelId".to_owned(), Value::String(id.to_owned()));
+    obj.insert("version".to_owned(), Value::String("1".to_owned()));
+    obj.insert(
+        "displayName".to_owned(),
+        Value::String(display_name.to_owned()),
+    );
+    obj.insert(
+        "description".to_owned(),
+        Value::String(description.to_owned()),
+    );
+    if let Some(input_limit) = entry.get("context_length").and_then(Value::as_i64) {
+        obj.insert("inputTokenLimit".to_owned(), json!(input_limit));
+    }
+    if let Some(output_limit) = entry.get("max_output_tokens").and_then(Value::as_i64) {
+        obj.insert("outputTokenLimit".to_owned(), json!(output_limit));
+    }
+    obj.insert("supportedGenerationMethods".to_owned(), json!(methods));
+    Value::Object(obj)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GeminiModelsQuery {
+    #[serde(default, rename = "pageSize")]
+    page_size: Option<usize>,
+    #[serde(default, rename = "pageToken")]
+    page_token: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// ```openapi
+/// {
+///   "path": "/v1beta/models",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listGeminiModels",
+///     "summary": "List accessible models in Google GenAI v1beta format",
+///     "description": "Requires a current workspace API key sent via x-goog-api-key, Authorization: Bearer, X-Niu-API-Key, or x-api-key (query ?key= is rejected). Returns key-accessible models formatted for official Google GenAI SDKs (`ai.models.list()`). supportedGenerationMethods honestly reflects whether generateContent / streamGenerateContent is configured on each route.",
+///     "security": [
+///       { "bearerAuth": [] },
+///       { "niuApiKeyAuth": [] }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "pageSize",
+///         "in": "query",
+///         "required": false,
+///         "description": "Optional maximum number of models to return (clamped to 1..1000).",
+///         "schema": { "type": "integer", "minimum": 1, "maximum": 1000 }
+///       },
+///       {
+///         "name": "pageToken",
+///         "in": "query",
+///         "required": false,
+///         "description": "Optional pagination offset token returned by a previous page.",
+///         "schema": { "type": "string" }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Google GenAI v1beta model list.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["models"],
+///               "properties": {
+///                 "models": {
+///                   "type": "array",
+///                   "items": {
+///                     "type": "object",
+///                     "required": ["name", "baseModelId", "displayName", "supportedGenerationMethods"],
+///                     "properties": {
+///                       "name": { "type": "string" },
+///                       "baseModelId": { "type": "string" },
+///                       "version": { "type": "string" },
+///                       "displayName": { "type": "string" },
+///                       "description": { "type": "string" },
+///                       "inputTokenLimit": { "type": "integer" },
+///                       "outputTokenLimit": { "type": "integer" },
+///                       "supportedGenerationMethods": {
+///                         "type": "array",
+///                         "items": { "type": "string" }
+///                       }
+///                     }
+///                   }
+///                 },
+///                 "nextPageToken": { "type": "string" }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Unsupported query parameter such as ?key=." },
+///       "401": { "description": "Missing, revoked, expired or invalid key." }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+async fn gemini_models(
+    State(state): State<AppState>,
+    Query(query): Query<GeminiModelsQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    if query.key.is_some() {
+        return Err(ApiError::invalid_request(
+            "Pass API keys in headers (x-goog-api-key, Authorization: Bearer, or X-Niu-API-Key), not query parameters",
+        ));
+    }
+    let principal = state
+        .authorize_discovery_api_headers(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    let data = build_public_model_list(&state, &principal).await?;
+    let all_models: Vec<Value> = data.iter().map(project_gemini_model_entry).collect();
+    let start = match query.page_token.as_deref().map(str::trim) {
+        None | Some("") => 0,
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| ApiError::invalid_request("Invalid pageToken"))?,
+    };
+    let page_size = query.page_size.map(|n| n.clamp(1, 1000));
+    let slice_start = start.min(all_models.len());
+    let (models, next_token) = match page_size {
+        Some(limit) => {
+            let end = (slice_start + limit).min(all_models.len());
+            let next = (end < all_models.len()).then(|| end.to_string());
+            (all_models[slice_start..end].to_vec(), next)
+        }
+        None => (all_models[slice_start..].to_vec(), None),
+    };
+    let mut payload = serde_json::Map::new();
+    payload.insert("models".to_owned(), Value::Array(models));
+    if let Some(token) = next_token {
+        payload.insert("nextPageToken".to_owned(), Value::String(token));
+    }
+    Ok(Json(Value::Object(payload)))
+}
+
+/// ```openapi
+/// {
+///   "path": "/v1beta/models/{model_action}",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "getGeminiModel",
+///     "summary": "Retrieve one accessible model in Google GenAI v1beta format",
+///     "description": "Requires a current workspace API key sent via x-goog-api-key, Authorization: Bearer, X-Niu-API-Key, or x-api-key (query ?key= is rejected). Accepts slash aliases (e.g. google/gemini-2.5-pro) or percent-encoded aliases, and returns the Google GenAI v1beta Model object.",
+///     "security": [
+///       { "bearerAuth": [] },
+///       { "niuApiKeyAuth": [] }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "model_action",
+///         "in": "path",
+///         "required": true,
+///         "description": "Public model alias (with optional leading models/ prefix).",
+///         "schema": { "type": "string" }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Single Google GenAI v1beta Model object.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": ["name", "baseModelId", "displayName", "supportedGenerationMethods"],
+///               "properties": {
+///                 "name": { "type": "string" },
+///                 "baseModelId": { "type": "string" },
+///                 "version": { "type": "string" },
+///                 "displayName": { "type": "string" },
+///                 "description": { "type": "string" },
+///                 "inputTokenLimit": { "type": "integer" },
+///                 "outputTokenLimit": { "type": "integer" },
+///                 "supportedGenerationMethods": {
+///                   "type": "array",
+///                   "items": { "type": "string" }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": { "description": "Unsupported query parameter such as ?key=." },
+///       "401": { "description": "Authentication required." },
+///       "404": { "description": "Model not found or not granted." }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+async fn gemini_model_by_id(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    Query(query): Query<GeminiModelsQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    if query.key.is_some() {
+        return Err(ApiError::invalid_request(
+            "Pass API keys in headers (x-goog-api-key, Authorization: Bearer, or X-Niu-API-Key), not query parameters",
+        ));
+    }
+    let principal = state
+        .authorize_discovery_api_headers(&headers, niu_storage::AdminPermission::Read)
+        .await?;
+    let decoded = percent_decode_model_id(&raw_id);
+    let trimmed = decoded.trim_start_matches('/');
+    if trimmed.is_empty()
+        || trimmed.len() > 200
+        || trimmed.contains(':')
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(ApiError::not_found());
+    }
+    let data = build_public_model_list(&state, &principal).await?;
+    let stripped = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+    let entry = data
+        .iter()
+        .find(|entry| {
+            let id = entry.get("id").and_then(Value::as_str);
+            id == Some(trimmed) || id == Some(stripped)
+        })
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(project_gemini_model_entry(entry)))
 }
 
 fn format_nanos_per_million_as_per_token(nanos_per_million: i64) -> String {
@@ -3076,7 +3336,7 @@ fn commercial_model_readiness(
 ///   "operation": {
 ///     "operationId": "getCurrentKey",
 ///     "summary": "Inspect the current workspace API key",
-///     "description": "Returns the existing customer-safe key projection: object, label, allowed_models, expires_at_ms and last_used_at_ms (Unix milliseconds), revoked/expired flags, spending_limits (limit_nanos, committed_nanos, remaining_nanos), flat rate_limits, usage_window and allowed_cidrs. Does not rename fields or change the HTTP response. Workspace policies and live authorization still apply. Unknown usage remains explicit and model grants do not establish upstream availability. Authenticates an inference API key, or the workspace key selected via X-Niu-Key-Id with an authorized console session. Never returns the secret token, internal platform UUIDs or Provider procurement costs.",
+///     "description": "Returns the customer-safe key projection: object, label, workspace_slug, workspace_name, allowed_models, expires_at_ms and last_used_at_ms (Unix milliseconds), revoked/expired flags, spending_limits (limit_nanos, committed_nanos, remaining_nanos), flat rate_limits, usage_window and allowed_cidrs. Workspace policies and live authorization still apply. Unknown usage remains explicit and model grants do not establish upstream availability. Authenticates an inference API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key), or the workspace key selected via X-Niu-Key-Id with an authorized console session. Never returns the secret token, internal platform UUIDs or Provider procurement costs.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -3143,6 +3403,20 @@ fn commercial_model_readiness(
 ///                     },
 ///                     "label": {
 ///                       "type": "string"
+///                     },
+///                     "workspace_slug": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "description": "Public route slug of the workspace this API key belongs to."
+///                     },
+///                     "workspace_name": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "description": "Display name of the workspace this API key belongs to."
 ///                     },
 ///                     "allowed_models": {
 ///                       "type": "array",
@@ -3345,7 +3619,7 @@ async fn inspect_key(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = state
-        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .authorize_discovery_api_headers(&headers, niu_storage::AdminPermission::Read)
         .await?;
     let mut data = state
         .store
@@ -3525,7 +3799,7 @@ async fn key_credits(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = state
-        .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+        .authorize_discovery_api_headers(&headers, niu_storage::AdminPermission::Read)
         .await?;
     let organization = principal.scope().organization_id;
     let platform_currency = state

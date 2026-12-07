@@ -3,10 +3,11 @@ title: "Install and Connect Coding Agents to Niu"
 ---
 
 
-Niu supports two connection tracks against any deployment origin (`{ORIGIN}`, such as `https://niu.io` or a self-hosted Niu gateway):
+Niu supports three connection tracks against any deployment origin (`{ORIGIN}`, such as `https://niu.io` or a self-hosted Niu gateway):
 
-1. **Track 1 (Universal)**: Any coding agent capable of HTTP requests (Cursor, Windsurf, Zed, OpenCode, Claude Code, Codex, DeepSeek Harness, or a custom harness) can connect directly via Niu's browser device-authorization flow, optionally paired with the standalone `@niu-io/mcp` (`niu-mcp`) stdio server.
-2. **Track 2 (Native Host Bundles)**: Prepackaged host bundles (`niu-agent-marketplace.tar.gz` and `niu-deepseek-harness.tar.gz`) bundle local `niu-login` and `niu-mcp` runtime helpers with Niu skills.
+1. **Hosted Streamable HTTP MCP + OAuth 2.1 (Zero-install)**: Point any MCP 2025-03-26 client (Cursor, Claude Desktop, VS Code, Claude Code) at `{ORIGIN}/mcp`. Unauthenticated requests return HTTP `401` with an RFC 9728 `WWW-Authenticate` Bearer challenge pointing at `{ORIGIN}/.well-known/oauth-protected-resource`, triggering OAuth 2.1 + PKCE (`S256`) + RFC 7591 Dynamic Client Registration (with RFC 8252 §7.3 loopback ephemeral port support) automatically. Headless agents can also send `Authorization: Bearer niu_...` (or `x-niu-api-key`) directly, or opt into unauthenticated metadata discovery with `?discovery=public`.
+2. **Track 1 (Universal Device-Auth)**: Any coding agent capable of HTTP requests (Cursor, Windsurf, Zed, OpenCode, Claude Code, Codex, DeepSeek Harness, or a custom harness) can connect directly via Niu's browser device-authorization flow (`/connect`), optionally paired with the standalone `@niu-io/mcp` (`niu-mcp`) stdio server.
+3. **Track 2 (Native Host Bundles)**: Prepackaged host bundles (`niu-agent-marketplace.tar.gz` and `niu-deepseek-harness.tar.gz`) bundle local `niu-login` and `niu-mcp` runtime helpers with Niu skills.
 
 Always check the active deployment origin selected by the user and verify release identity (`SHA256SUMS` and `SOURCE_COMMIT`) before installation. Release assets for `v0.4.9` are published at `https://github.com/niu-io/niu/releases/tag/v0.4.9`:
 
@@ -24,7 +25,7 @@ require the full commit to equal `SOURCE_COMMIT`. Matching checksums alone do no
 prove that a release was built from its named tag.
 
 Inspect the extracted native plugin manifest or npm package version before installation: its version
-must match the selected Niu release (`0.4.6`). Preserve the release tag, full source commit, selected archive hash,
+must match the selected Niu release (`0.4.9`). Preserve the release tag, full source commit, selected archive hash,
 and native manifest version in the installation receipt. Stop on an identity
 mismatch; do not silently choose a different tag or an unverified source build.
 These integrity checks establish consistency, not a signature or independent

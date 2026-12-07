@@ -625,6 +625,17 @@ impl Store {
         .await?
         .ok_or(StoreError::Unauthorized)?;
 
+        let workspace_row: Option<(String, String)> = sqlx::query_as(
+            "SELECT route_slug, name FROM projects WHERE organization_id=$1 AND id=$2",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (workspace_slug, workspace_name) = workspace_row
+            .map(|(slug, name)| (Some(slug), Some(name)))
+            .unwrap_or((None, None));
+
         let mut enriched = self
             .enrich_key_views(scope, vec![key])
             .await?
@@ -699,6 +710,8 @@ impl Store {
             "invocation_protocols": self.key_invocation_protocols(principal).await?,
             "management_capabilities": self.agent_key_capabilities(scope, id).await?,
             "label": name,
+            "workspace_slug": workspace_slug,
+            "workspace_name": workspace_name,
             "allowed_models": allowed_models,
             "expires_at_ms": expires_at_ms,
             "last_used_at_ms": last_used_at_ms,

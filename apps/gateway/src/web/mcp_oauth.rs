@@ -526,11 +526,15 @@ pub(in crate::web) async fn authorize(
             );
         }
     };
-    if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
+    if !client
+        .redirect_uris
+        .iter()
+        .any(|u| niu_storage::mcp_redirect_uri_matches(u, redirect_uri))
+    {
         return oauth_error_json(
             StatusCode::BAD_REQUEST,
             "invalid_request",
-            "redirect_uri does not exactly match any registered URI for this client",
+            "redirect_uri does not match any registered URI for this client",
         );
     }
 

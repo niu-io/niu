@@ -56,6 +56,8 @@ pub(in crate::web) struct McpQuery {
     pub toolsets: Option<String>,
     #[serde(default)]
     pub auth: Option<String>,
+    #[serde(default)]
+    pub discovery: Option<String>,
 }
 
 /// ```openapi
@@ -65,11 +67,11 @@ pub(in crate::web) struct McpQuery {
 ///   "operation": {
 ///     "operationId": "mcpStreamableHttp",
 ///     "summary": "Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint",
-///     "description": "Zero-install stateless MCP Streamable HTTP endpoint (protocol versions 2025-06-18, 2025-03-26, 2024-11-05). Discovery methods (initialize, ping, tools/list, resources/list, prompts/list) and public tools (connect_guide, list_catalog_models) work unauthenticated; workspace tools and resources authenticate via Authorization: Bearer niu_... or x-niu-api-key and enforce the exact key grants, guardrails, rate limits, and spending caps of the Niu REST API. Pass ?toolsets=all or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols, video, pools, evaluations, events) alongside core tools.",
+///     "description": "Zero-install stateless MCP Streamable HTTP endpoint (protocol versions 2025-06-18, 2025-03-26, 2024-11-05). By default, unauthenticated requests return HTTP 401 with an RFC 9728 WWW-Authenticate Bearer challenge pointing at /.well-known/oauth-protected-resource so MCP clients (Cursor, Claude Desktop, VS Code, Claude Code) initiate 1-click OAuth 2.1 + PKCE automatically. Headless agents can also authenticate directly via Authorization: Bearer niu_... or x-niu-api-key. Pass ?discovery=public (or header X-Niu-Mcp-Public-Discovery: 1) to allow unauthenticated metadata discovery (initialize, tools/list, connect_guide, list_catalog_models) while still challenging protected workspace tool/resource calls with HTTP 401. Pass ?toolsets=all or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols, video, pools, evaluations, events) alongside core tools.",
 ///     "security": [
-///       {},
 ///       { "bearerAuth": [] },
-///       { "niuApiKeyAuth": [] }
+///       { "niuApiKeyAuth": [] },
+///       {}
 ///     ],
 ///     "parameters": [
 ///       {
@@ -78,6 +80,20 @@ pub(in crate::web) struct McpQuery {
 ///         "required": false,
 ///         "description": "Comma-separated MCP toolsets to advertise in tools/list (core, native_protocols, video, pools, evaluations, events, or all). Defaults to core.",
 ///         "schema": { "type": "string" }
+///       },
+///       {
+///         "name": "discovery",
+///         "in": "query",
+///         "required": false,
+///         "description": "Set to `public` to allow unauthenticated metadata discovery (initialize, tools/list, connect_guide, list_catalog_models). Protected tools and resources still return HTTP 401 with an OAuth 2.1 WWW-Authenticate challenge.",
+///         "schema": { "type": "string", "enum": ["public"] }
+///       },
+///       {
+///         "name": "auth",
+///         "in": "query",
+///         "required": false,
+///         "description": "Optional explicit authentication mode (`oauth` or `required`). Authentication is required by default unless `discovery=public` is set.",
+///         "schema": { "type": "string", "enum": ["oauth", "required"] }
 ///       },
 ///       {
 ///         "name": "MCP-Protocol-Version",
@@ -91,6 +107,13 @@ pub(in crate::web) struct McpQuery {
 ///         "in": "header",
 ///         "required": false,
 ///         "description": "Optional header alternative to the toolsets query parameter.",
+///         "schema": { "type": "string" }
+///       },
+///       {
+///         "name": "X-Niu-Mcp-Public-Discovery",
+///         "in": "header",
+///         "required": false,
+///         "description": "Set to `1` or `true` as a header alternative to ?discovery=public.",
 ///         "schema": { "type": "string" }
 ///       }
 ///     ],
@@ -126,6 +149,9 @@ pub(in crate::web) struct McpQuery {
 ///       },
 ///       "400": {
 ///         "description": "Malformed JSON or invalid MCP request payload."
+///       },
+///       "401": {
+///         "description": "Authentication required or invalid token. Includes RFC 9728 WWW-Authenticate Bearer challenge with resource_metadata pointing to /.well-known/oauth-protected-resource."
 ///       }
 ///     },
 ///     "x-niu-implementation": "implemented"
@@ -145,14 +171,12 @@ pub(in crate::web) async fn handle_post(
         .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
         .unwrap_or(DEFAULT_PROTOCOL_VERSION);
 
-    let require_auth = query
-        .auth
-        .as_deref()
-        .is_some_and(|mode| matches!(mode.trim(), "oauth" | "required"));
-    if require_auth && !has_caller_auth(&headers) {
+    let authenticated = has_caller_auth(&headers);
+    let public_discovery = allows_public_discovery(&query, &headers);
+    if !authenticated && !public_discovery {
         return mcp_unauthorized_response(&headers, negotiated_header, None);
     }
-    if has_caller_auth(&headers)
+    if authenticated
         && state
             .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
             .await
@@ -171,6 +195,10 @@ pub(in crate::web) async fn handle_post(
             );
         }
     };
+
+    if !authenticated && rpc_payload_requires_auth(&parsed) {
+        return mcp_unauthorized_response(&headers, negotiated_header, None);
+    }
 
     match parsed {
         Value::Object(_) => {
@@ -252,7 +280,28 @@ pub(in crate::web) async fn handle_delete() -> Response {
     response
 }
 
-pub(in crate::web) async fn handle_get() -> Response {
+pub(in crate::web) async fn handle_get(
+    State(state): State<AppState>,
+    Query(query): Query<McpQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let negotiated_header = headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
+        .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+    let authenticated = has_caller_auth(&headers);
+    if !authenticated && !allows_public_discovery(&query, &headers) {
+        return mcp_unauthorized_response(&headers, negotiated_header, None);
+    }
+    if authenticated
+        && state
+            .authorize_api_headers_with_permission(&headers, niu_storage::AdminPermission::Read)
+            .await
+            .is_err()
+    {
+        return mcp_unauthorized_response(&headers, negotiated_header, Some("invalid_token"));
+    }
     let mut response = (
         StatusCode::METHOD_NOT_ALLOWED,
         Json(json!({
@@ -272,6 +321,63 @@ pub(in crate::web) async fn handle_get() -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn allows_public_discovery(query: &McpQuery, headers: &HeaderMap) -> bool {
+    if query
+        .auth
+        .as_deref()
+        .is_some_and(|mode| matches!(mode.trim(), "oauth" | "required"))
+    {
+        return false;
+    }
+    query
+        .discovery
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("public"))
+        || headers
+            .get("x-niu-mcp-public-discovery")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn rpc_message_requires_auth(message: &Value) -> bool {
+    let Some(obj) = message.as_object() else {
+        return false;
+    };
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return false;
+    };
+    match method {
+        "tools/call" => {
+            let name = obj
+                .get("params")
+                .and_then(Value::as_object)
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str);
+            !matches!(name, Some("connect_guide" | "list_catalog_models"))
+        }
+        "resources/read" => {
+            let uri = obj
+                .get("params")
+                .and_then(Value::as_object)
+                .and_then(|p| p.get("uri"))
+                .and_then(Value::as_str)
+                .map(str::trim);
+            !matches!(uri, Some("niu://catalog/models" | "niu://branding"))
+        }
+        _ => false,
+    }
+}
+
+fn rpc_payload_requires_auth(parsed: &Value) -> bool {
+    match parsed {
+        Value::Object(_) => rpc_message_requires_auth(parsed),
+        Value::Array(items) => items.iter().any(rpc_message_requires_auth),
+        _ => false,
+    }
 }
 
 fn mcp_unauthorized_response(
@@ -474,7 +580,7 @@ fn handle_initialize(params: &Value) -> Value {
             "name": "niu",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Hosted Niu Streamable HTTP MCP server. Authenticate workspace calls by passing `Authorization: Bearer niu_...` (or `x-niu-api-key`) on HTTP requests; call `connect_guide` if credentials are missing. Use `inspect_key`, `get_credits`, `list_models`, and `list_catalog_models` to discover workspace grants, balances, protocol capabilities, and customer pricing. Call `create_chat_completion` or `compare_models` with explicit model IDs, and use `get_generation` or `list_recent_requests` to inspect latency phases, tokens, and customer charges. By default `tools/list` exposes the lean `core` toolset; pass `?toolsets=all` (or `X-Niu-Mcp-Toolsets: all`) to list Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Each model call is a billed Niu request; Niu never chooses or substitutes a model."
+        "instructions": "Hosted Niu Streamable HTTP MCP server. Connect with 1-click OAuth 2.1 (PKCE + DCR via /.well-known/oauth-protected-resource) or pass `Authorization: Bearer niu_...` (or `x-niu-api-key`) on HTTP requests; pass `?discovery=public` for unauthenticated metadata/catalog inspection. Use `inspect_key`, `get_credits`, `list_models`, and `list_catalog_models` to discover workspace grants, balances, protocol capabilities, and customer pricing. Call `create_chat_completion` or `compare_models` with explicit model IDs, and use `get_generation` or `list_recent_requests` to inspect latency phases, tokens, and customer charges. By default `tools/list` exposes the lean `core` toolset; pass `?toolsets=all` (or `X-Niu-Mcp-Toolsets: all`) to list Tier-2 toolsets (`native_protocols`, `video`, `pools`, `evaluations`, `events`). Each model call is a billed Niu request; Niu never chooses or substitutes a model."
     })
 }
 
@@ -847,28 +953,31 @@ async fn execute_tool(
             tool_ok(json!({
                 "authenticated_header_present": authenticated,
                 "hosted_mcp_url": format!("{origin}/mcp"),
-                "hosted_mcp_oauth_url": format!("{origin}/mcp?auth=oauth"),
+                "hosted_mcp_public_discovery_url": format!("{origin}/mcp?discovery=public"),
                 "hosted_mcp_all_toolsets_url": format!("{origin}/mcp?toolsets=all"),
                 "oauth_protected_resource_metadata": format!("{origin}/.well-known/oauth-protected-resource"),
                 "oauth_authorization_server_metadata": format!("{origin}/.well-known/oauth-authorization-server"),
                 "transport": "streamable_http",
+                "oauth_1_click_clients": format!(
+                    "Point Cursor, Claude Desktop, VS Code, or Claude Code at {origin}/mcp — unauthenticated requests return HTTP 401 with RFC 9728 WWW-Authenticate to trigger OAuth 2.1 + PKCE automatically."
+                ),
                 "claude_code_command": format!(
+                    "claude mcp add --transport http niu {origin}/mcp"
+                ),
+                "claude_code_static_key_command": format!(
                     "claude mcp add --transport http niu {origin}/mcp --header \"Authorization: Bearer $NIU_API_KEY\""
                 ),
                 "cursor_or_mcp_json": {
                     "mcpServers": {
                         "niu": {
-                            "url": format!("{origin}/mcp"),
-                            "headers": {
-                                "Authorization": "Bearer ${NIU_API_KEY}"
-                            }
+                            "url": format!("{origin}/mcp")
                         }
                     }
                 },
                 "local_stdio_alternative": "npx -y @niu-io/agent-connect login && npx -y @niu-io/mcp",
                 "next_steps": [
-                    "Obtain a workspace API key (`niu_...`) from Niu or via `npx @niu-io/agent-connect login`.",
-                    "Pass `Authorization: Bearer niu_...` (or `x-niu-api-key`) on POST /mcp requests.",
+                    "Connect directly to /mcp in any OAuth 2.1 MCP client (Cursor, Claude Desktop, VS Code, Claude Code) for 1-click browser approval via /connect.",
+                    "For headless agents, pass `Authorization: Bearer niu_...` (or `x-niu-api-key`) on POST /mcp requests.",
                     "Call `inspect_key`, `get_credits`, and `list_models` to verify accessible models and balances."
                 ]
             }))
@@ -1728,8 +1837,22 @@ fn tool_definitions(enabled: &BTreeSet<String>) -> Vec<Value> {
                         "response_format": { "type": "object" },
                         "tools": { "type": "array", "items": { "type": "object" } },
                         "tool_choice": {},
-                        "reasoning": { "type": "object" },
-                        "reasoning_effort": { "type": "string" },
+                        "reasoning": {
+                            "type": "object",
+                            "description": "Reasoning token configuration: {enabled?: boolean, effort?: 'none'|'minimal'|'low'|'medium'|'high'|'xhigh', max_tokens?: number, exclude?: boolean}.",
+                            "properties": {
+                                "enabled": { "type": "boolean", "description": "Enable or disable reasoning tokens." },
+                                "effort": { "type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh"], "description": "Reasoning effort level." },
+                                "max_tokens": { "type": "integer", "minimum": 0, "description": "Explicit reasoning token budget below the output limit." },
+                                "exclude": { "type": "boolean", "description": "Omit reasoning text from the returned message while retaining reasoning execution." }
+                            },
+                            "additionalProperties": false
+                        },
+                        "reasoning_effort": {
+                            "type": "string",
+                            "enum": ["none", "minimal", "low", "medium", "high", "xhigh"],
+                            "description": "Shorthand reasoning effort level (compatible with reasoning.enabled or matching reasoning.effort)."
+                        },
                         "task_id": { "type": "string" },
                         "evaluation": { "type": "string" }
                     },
@@ -1996,6 +2119,7 @@ mod tests {
             &McpQuery {
                 toolsets: Some("all".into()),
                 auth: None,
+                discovery: None,
             },
             &headers,
         );

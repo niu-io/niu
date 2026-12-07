@@ -20,6 +20,9 @@ export type EmbeddingResponse = {
         prompt_tokens: number;
         total_tokens?: number;
         completion_tokens?: number;
+        cost?: number;
+        cost_currency?: string;
+        niu_cost?: NiuUsageCost;
     };
 };
 ```
