@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-07
+
+### Added
+
+- **Two-tier Platform Administration & Root Admin-First Login (`0470`)**: Add `admin_operators.root_admin` (automatically backfilling the earliest active non-demo platform administrator on existing deployments, and assigning initial `/setup` accounts as Root Administrators) alongside delegated Platform Administrators. Root Administrators now enter `/admin` directly after browser password/OAuth sign-in with `admin_mode_until` active while keeping the sidebar workspace switcher, and can grant, promote, demote, or revoke administrators via `GET/POST /api/v1/admin/administrators` and `PUT/DELETE /api/v1/admin/administrators/{operator}` (with `current_password` verification, real actor attribution in `platform_admin_events`, last-root `409 Conflict` protection, and the new **Admin → Settings → Administrators** management UI).
+
+### Fixed
+
+- **Chinese Provider localization (`供应商`) & infrastructure iconography**: Localize all mixed-Chinese `Provider` copy across dashboard messages and components to `供应商`, replace electrical plug icons (`IconPlugConnected`) across Provider navigation and editors with `IconServer2`, and enforce both invariants with automated regression tests (`LabelConsistency.test.ts`).
+
 ## [0.4.10] - 2026-12-07
 
 ### Added
@@ -773,7 +783,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.10...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.11...HEAD
+[0.4.11]: https://github.com/niu-io/niu/compare/v0.4.10...v0.4.11
 [0.4.10]: https://github.com/niu-io/niu/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/niu-io/niu/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/niu-io/niu/compare/v0.4.7...v0.4.8
