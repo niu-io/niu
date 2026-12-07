@@ -593,7 +593,7 @@ async fn session_identity_rechecks_role_scope_expiry_and_revocation(pool: sqlx::
     assert!(identity["data"]["operator"].is_null());
     assert_eq!(
         identity["data"]["permissions"],
-        json!({"read":true,"write":true,"manage_operators":true,"platform_admin":true})
+        json!({"read":true,"write":true,"manage_operators":true,"platform_admin":true,"root_admin":true})
     );
 
     for (role, write, manage) in [
@@ -636,7 +636,7 @@ async fn session_identity_rechecks_role_scope_expiry_and_revocation(pool: sqlx::
         );
         assert_eq!(
             identity["data"]["permissions"],
-            json!({"read":true,"write":write,"manage_operators":manage,"platform_admin":false})
+            json!({"read":true,"write":write,"manage_operators":manage,"platform_admin":false,"root_admin":false})
         );
         assert!(!identity.to_string().contains(&issued.token));
         store
@@ -1017,4 +1017,354 @@ async fn workspace_key_last_use_is_reader_safe_and_not_inference_accessible(pool
             .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn root_admin_delegation_admin_first_login_and_last_root_protection(pool: sqlx::PgPool) {
+    let mut state = test_state(None, pool.clone());
+    state.password_auth = Some(Arc::new(
+        crate::admin::passwords::Runtime::new("https://niu.example.test")
+            .await
+            .unwrap(),
+    ));
+    let store = state.store.clone();
+    let app = router(state.clone());
+
+    let browser_call = |method: Method,
+                        path: String,
+                        cookie: Option<String>,
+                        bearer: Option<String>,
+                        body: Option<Value>| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header("origin", "https://niu.example.test")
+                .header("sec-fetch-site", "same-origin");
+            if let Some(cookie) = cookie {
+                req = req.header("cookie", cookie);
+            }
+            if let Some(bearer) = bearer {
+                req = req.header("authorization", format!("Bearer {bearer}"));
+            }
+            let body = match body {
+                Some(v) => {
+                    req = req.header("content-type", "application/json");
+                    axum::body::Body::from(v.to_string())
+                }
+                None => axum::body::Body::empty(),
+            };
+            let res = app.oneshot(req.body(body).unwrap()).await.unwrap();
+            let status = res.status();
+            let headers = res.headers().clone();
+            let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let json = if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap()
+            };
+            (status, headers, json)
+        }
+    };
+
+    let extract_cookie = |headers: &HeaderMap| -> String {
+        headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|s| s.split(';').next().map(str::to_owned))
+            .expect("browser session cookie")
+    };
+
+    // 1. Initial /setup creates the first Root Administrator.
+    let (status, _setup_headers, setup_body) = browser_call(
+        Method::POST,
+        "/api/v1/setup".to_string(),
+        None,
+        Some(BOOTSTRAP.to_string()),
+        Some(json!({
+            "name": "Alice Root",
+            "email": "root@example.test",
+            "password": "RootPassword123!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{setup_body}");
+    let root_operator_id: Uuid = setup_body["data"]["session"]["operator_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 2. Fresh browser login for Root Admin starts with active admin mode + root_admin permission.
+    let (status, root_login_headers, _) = browser_call(
+        Method::POST,
+        "/api/v1/auth/browser/login".to_string(),
+        None,
+        None,
+        Some(json!({
+            "email": "root@example.test",
+            "password": "RootPassword123!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let root_cookie = extract_cookie(&root_login_headers);
+
+    let (status, _, root_session) = browser_call(
+        Method::GET,
+        "/api/v1/session".to_string(),
+        Some(root_cookie.clone()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(root_session["data"]["permissions"]["platform_admin"], true);
+    assert_eq!(root_session["data"]["permissions"]["root_admin"], true);
+    assert_eq!(root_session["data"]["admin_mode"]["enabled"], true);
+
+    // Create a second regular user with password login (ops@example.test).
+    let scope = store.default_workspace().await.unwrap();
+    let ops = store
+        .create_operator(
+            OperatorScope {
+                organization_id: scope.organization_id,
+                project_id: None,
+            },
+            "Bob Ops",
+            OperatorRole::Owner,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let (status, _, _) = browser_call(
+        Method::PUT,
+        format!("/api/v1/members/{}/password", ops.operator_id),
+        None,
+        Some(BOOTSTRAP.to_string()),
+        Some(json!({
+            "email": "ops@example.test",
+            "password": "OpsPassword1234!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Root admin must supply correct current_password to grant platform_admin.
+    let (status, _, err_body) = browser_call(
+        Method::POST,
+        "/api/v1/admin/administrators".to_string(),
+        Some(root_cookie.clone()),
+        None,
+        Some(json!({
+            "email": "ops@example.test",
+            "level": "platform_admin",
+            "current_password": "WrongPassword!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(err_body["error"]["type"], "password_confirmation_failed");
+
+    let (status, _, granted) = browser_call(
+        Method::POST,
+        "/api/v1/admin/administrators".to_string(),
+        Some(root_cookie.clone()),
+        None,
+        Some(json!({
+            "email": "ops@example.test",
+            "level": "platform_admin",
+            "reason": "Daily provider operations",
+            "current_password": "RootPassword123!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    assert_eq!(granted["data"]["administrator"]["level"], "platform_admin");
+    assert_eq!(granted["data"]["administrator"]["root_admin"], false);
+    assert_eq!(granted["data"]["administrator"]["granted_by"], "Alice Root");
+
+    // Audit log projects real root admin actor label.
+    let (status, _, audit) = browser_call(
+        Method::GET,
+        "/api/v1/admin/audit?category=access".to_string(),
+        Some(root_cookie.clone()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let events = audit["data"].as_array().unwrap();
+    let grant_event = events
+        .iter()
+        .find(|e| e["action"] == "platform_access_granted" && e["target_label"] == "Bob Ops")
+        .expect("platform_access_granted audit event");
+    assert_eq!(grant_event["actor_kind"], "root_admin");
+    assert_eq!(grant_event["actor_label"], "Alice Root");
+
+    // 4. Delegated platform admin signs in: starts in user mode, can activate admin mode,
+    //    can read administrators list, but gets 403 on mutations.
+    let (status, ops_login_headers, _) = browser_call(
+        Method::POST,
+        "/api/v1/auth/browser/login".to_string(),
+        None,
+        None,
+        Some(json!({
+            "email": "ops@example.test",
+            "password": "OpsPassword1234!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ops_cookie = extract_cookie(&ops_login_headers);
+
+    let (status, _, ops_session) = browser_call(
+        Method::GET,
+        "/api/v1/session".to_string(),
+        Some(ops_cookie.clone()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ops_session["data"]["permissions"]["platform_admin"], false);
+    assert_eq!(ops_session["data"]["permissions"]["root_admin"], false);
+    assert_eq!(ops_session["data"]["admin_mode"]["available"], true);
+
+    let (status, _, ops_elevated) = browser_call(
+        Method::PUT,
+        "/api/v1/session/role".to_string(),
+        Some(ops_cookie.clone()),
+        None,
+        Some(json!({ "role": "admin" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ops_elevated["data"]["permissions"]["platform_admin"], true);
+    assert_eq!(ops_elevated["data"]["permissions"]["root_admin"], false);
+
+    let (status, _, list_for_ops) = browser_call(
+        Method::GET,
+        "/api/v1/admin/administrators".to_string(),
+        Some(ops_cookie.clone()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list_for_ops["data"]["can_manage"], false);
+    assert_eq!(list_for_ops["data"]["root_admin_count"], 1);
+    assert_eq!(
+        list_for_ops["data"]["administrators"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let (status, _, _) = browser_call(
+        Method::POST,
+        "/api/v1/admin/administrators".to_string(),
+        Some(ops_cookie.clone()),
+        None,
+        Some(json!({
+            "email": "root@example.test",
+            "level": "platform_admin",
+            "current_password": "OpsPassword1234!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = browser_call(
+        Method::DELETE,
+        format!("/api/v1/admin/administrators/{root_operator_id}"),
+        Some(ops_cookie.clone()),
+        None,
+        Some(json!({ "current_password": "OpsPassword1234!" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 5. Last remaining root administrator cannot be demoted or revoked.
+    let (status, _, err_demote) = browser_call(
+        Method::PUT,
+        format!("/api/v1/admin/administrators/{root_operator_id}"),
+        Some(root_cookie.clone()),
+        None,
+        Some(json!({
+            "level": "platform_admin",
+            "current_password": "RootPassword123!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(err_demote["error"]["type"], "last_root_administrator");
+
+    let (status, _, err_revoke) = browser_call(
+        Method::DELETE,
+        format!("/api/v1/admin/administrators/{root_operator_id}"),
+        Some(root_cookie.clone()),
+        None,
+        Some(json!({ "current_password": "RootPassword123!" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(err_revoke["error"]["type"], "last_root_administrator");
+
+    let (status, _, _) = browser_call(
+        Method::PUT,
+        format!("/api/v1/admin/members/{root_operator_id}/role"),
+        None,
+        Some(BOOTSTRAP.to_string()),
+        Some(json!({ "enabled": false, "expected_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 6. Promote Bob Ops to root_admin -> now Bob can revoke Alice Root, immediately clearing Alice's admin mode.
+    let (status, _, promoted) = browser_call(
+        Method::PUT,
+        format!("/api/v1/admin/administrators/{}", ops.operator_id),
+        Some(root_cookie.clone()),
+        None,
+        Some(json!({
+            "level": "root_admin",
+            "reason": "Secondary root custodian",
+            "current_password": "RootPassword123!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{promoted}");
+    assert_eq!(promoted["data"]["administrator"]["root_admin"], true);
+
+    let (status, _, revoked) = browser_call(
+        Method::DELETE,
+        format!("/api/v1/admin/administrators/{root_operator_id}"),
+        Some(ops_cookie.clone()),
+        None,
+        Some(json!({
+            "reason": "Role handoff complete",
+            "current_password": "OpsPassword1234!"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+
+    // Alice's previously active root browser session immediately loses admin access.
+    let (status, _, _) = browser_call(
+        Method::GET,
+        "/api/v1/admin/administrators".to_string(),
+        Some(root_cookie.clone()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

@@ -27,9 +27,9 @@ export default function LoginRoute() {
   const registrationIntent =
     location.pathname.replace(/\/+$/, '') === '/register' || searchParams.get('intent') === 'register';
   const requestedReturn = (location.state as { from?: unknown } | null)?.from;
-  const returnTo = safeLoginReturn(requestedReturn)
-    ?? safeLoginReturn(searchParams.get('returnTo'))
-    ?? '/workspaces/default/';
+  const explicitReturn = safeLoginReturn(requestedReturn)
+    ?? safeLoginReturn(searchParams.get('returnTo'));
+  const returnTo = explicitReturn ?? '/workspaces/default/';
   const cachedConfig = peekAuthConfig();
   const initialUsableConfig =
     cachedConfig &&
@@ -124,14 +124,18 @@ export default function LoginRoute() {
   }, [configurationAttempt, applyAuthConfig]);
 
   useEffect(() => {
-    if (context.token) {
-      // Public pages are served as static artifacts; leave the dashboard router after login.
-      const destination = new URL(returnTo, window.location.origin);
-      const publicPath = destination.pathname;
-      if (publicPath === '/' || /^\/(?:docs|blog|compare)(?:\/|$)/.test(publicPath)) window.location.replace(returnTo);
-      else navigate(returnTo, { replace: true });
-    }
-  }, [context.token, navigate, returnTo]);
+    if (!context.token) return;
+    if (!explicitReturn && !context.session && !context.sessionChecked) return;
+    const effectiveReturn = explicitReturn
+      ?? (context.session?.permissions?.root_admin === true
+        ? '/admin'
+        : '/workspaces/default/');
+    // Public pages are served as static artifacts; leave the dashboard router after login.
+    const destination = new URL(effectiveReturn, window.location.origin);
+    const publicPath = destination.pathname;
+    if (publicPath === '/' || /^\/(?:docs|blog|compare)(?:\/|$)/.test(publicPath)) window.location.replace(effectiveReturn);
+    else navigate(effectiveReturn, { replace: true });
+  }, [context.token, context.session, context.sessionChecked, explicitReturn, navigate]);
 
   useEffect(() => () => request.current?.abort(), []);
 

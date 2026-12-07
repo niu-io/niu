@@ -40,8 +40,89 @@ pub struct OperatorPrincipal {
     pub session_id: Uuid,
     pub id: Uuid,
     pub platform_admin: bool,
+    pub root_admin: bool,
     pub role: OperatorRole,
     pub scope: OperatorScope,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformAdminLevel {
+    PlatformAdmin,
+    RootAdmin,
+}
+
+impl PlatformAdminLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PlatformAdmin => "platform_admin",
+            Self::RootAdmin => "root_admin",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StoreError> {
+        match raw {
+            "platform_admin" => Ok(Self::PlatformAdmin),
+            "root_admin" => Ok(Self::RootAdmin),
+            _ => Err(StoreError::InvalidOperator),
+        }
+    }
+
+    pub fn is_root(self) -> bool {
+        self == Self::RootAdmin
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformAdminActor {
+    Installation,
+    RootAdmin(Uuid),
+}
+
+impl PlatformAdminActor {
+    fn kind_and_id(self) -> (&'static str, Option<Uuid>) {
+        match self {
+            Self::Installation => ("installation", None),
+            Self::RootAdmin(id) => ("root_admin", Some(id)),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlatformAdministratorView {
+    pub operator_id: Uuid,
+    pub name: String,
+    pub email: Option<String>,
+    pub level: PlatformAdminLevel,
+    pub root_admin: bool,
+    pub organization_id: Option<Uuid>,
+    pub organization_name: Option<String>,
+    pub created_at: String,
+    pub granted_at: Option<String>,
+    pub granted_by: Option<String>,
+    pub granted_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlatformAdminEventView {
+    pub id: Uuid,
+    pub operator_id: Uuid,
+    pub operator_name: String,
+    pub operator_email: Option<String>,
+    pub granted: bool,
+    pub role_level: PlatformAdminLevel,
+    pub actor_kind: String,
+    pub actor_operator_id: Option<Uuid>,
+    pub actor_label: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlatformAdministratorsSummary {
+    pub root_admin_count: usize,
+    pub administrators: Vec<PlatformAdministratorView>,
+    pub events: Vec<PlatformAdminEventView>,
 }
 
 impl OperatorRole {
@@ -135,9 +216,81 @@ struct PrincipalRow {
     session_id: Uuid,
     id: Uuid,
     platform_admin: bool,
+    root_admin: bool,
     role: String,
     organization_id: Uuid,
     project_id: Option<Uuid>,
+}
+
+#[derive(FromRow)]
+struct PlatformAdministratorRow {
+    operator_id: Uuid,
+    name: String,
+    email: Option<String>,
+    root_admin: bool,
+    organization_id: Option<Uuid>,
+    organization_name: Option<String>,
+    created_at: String,
+    granted_at: Option<String>,
+    granted_by: Option<String>,
+    granted_reason: Option<String>,
+}
+
+impl From<PlatformAdministratorRow> for PlatformAdministratorView {
+    fn from(row: PlatformAdministratorRow) -> Self {
+        Self {
+            operator_id: row.operator_id,
+            name: row.name,
+            email: row.email,
+            level: if row.root_admin {
+                PlatformAdminLevel::RootAdmin
+            } else {
+                PlatformAdminLevel::PlatformAdmin
+            },
+            root_admin: row.root_admin,
+            organization_id: row.organization_id,
+            organization_name: row.organization_name,
+            created_at: row.created_at,
+            granted_at: row.granted_at,
+            granted_by: row.granted_by,
+            granted_reason: row.granted_reason,
+        }
+    }
+}
+
+#[derive(FromRow)]
+struct PlatformAdminEventRow {
+    id: Uuid,
+    operator_id: Uuid,
+    operator_name: String,
+    operator_email: Option<String>,
+    granted: bool,
+    role_level: String,
+    actor_kind: String,
+    actor_operator_id: Option<Uuid>,
+    actor_label: String,
+    reason: Option<String>,
+    created_at: String,
+}
+
+impl TryFrom<PlatformAdminEventRow> for PlatformAdminEventView {
+    type Error = StoreError;
+
+    fn try_from(row: PlatformAdminEventRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: row.id,
+            operator_id: row.operator_id,
+            operator_name: row.operator_name,
+            operator_email: row.operator_email,
+            granted: row.granted,
+            role_level: PlatformAdminLevel::parse(&row.role_level)?,
+            actor_kind: row.actor_kind,
+            actor_operator_id: row.actor_operator_id,
+            actor_label: row.actor_label,
+            reason: row.reason,
+            created_at: row.created_at,
+        })
+    }
 }
 
 #[derive(FromRow)]
@@ -182,24 +335,337 @@ impl Store {
         enabled: bool,
         expected_enabled: bool,
     ) -> Result<(), StoreError> {
+        self.set_member_platform_administration_by(
+            member,
+            enabled,
+            expected_enabled,
+            PlatformAdminActor::Installation,
+        )
+        .await
+    }
+
+    pub async fn set_member_platform_administration_by(
+        &self,
+        member: Uuid,
+        enabled: bool,
+        expected_enabled: bool,
+        actor: PlatformAdminActor,
+    ) -> Result<(), StoreError> {
         let mut tx = self.begin_tx().await?;
-        let current: Option<bool> = sqlx::query_scalar("SELECT platform_admin FROM admin_operators WHERE id=$1 AND revoked_at IS NULL FOR UPDATE")
-            .bind(member).fetch_optional(&mut *tx).await?;
-        if current.ok_or(StoreError::Conflict)? != expected_enabled {
+        lock_platform_administrators_in_tx(&mut tx).await?;
+        let current: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT platform_admin, root_admin FROM admin_operators WHERE id=$1 AND revoked_at IS NULL FOR UPDATE",
+        )
+        .bind(member)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (current_platform_admin, current_root_admin) = current.ok_or(StoreError::Conflict)?;
+        if current_platform_admin != expected_enabled {
             return Err(StoreError::Conflict);
         }
         if enabled != expected_enabled {
-            sqlx::query("UPDATE admin_operators SET platform_admin=$2 WHERE id=$1")
-                .bind(member)
-                .bind(enabled)
-                .execute(&mut *tx)
-                .await?;
+            if !enabled && current_root_admin {
+                ensure_another_root_admin_exists_in_tx(&mut tx, member).await?;
+            }
+            sqlx::query(
+                "UPDATE admin_operators \
+                 SET platform_admin = $2, root_admin = CASE WHEN $2 THEN root_admin ELSE false END \
+                 WHERE id = $1",
+            )
+            .bind(member)
+            .bind(enabled)
+            .execute(&mut *tx)
+            .await?;
             // Never reactivate a previously elevated browser session on regrant.
             sqlx::query("UPDATE admin_sessions SET admin_mode_until=NULL WHERE operator_id=$1 AND browser_session")
-                .bind(member).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO platform_admin_events(operator_id,granted,actor_kind) VALUES($1,$2,'installation')")
-                .bind(member).bind(enabled).execute(&mut *tx).await?;
+                .bind(member)
+                .execute(&mut *tx)
+                .await?;
+            let (actor_kind, actor_operator_id) = actor.kind_and_id();
+            let role_level = if !enabled && current_root_admin {
+                PlatformAdminLevel::RootAdmin.as_str()
+            } else {
+                PlatformAdminLevel::PlatformAdmin.as_str()
+            };
+            sqlx::query(
+                "INSERT INTO platform_admin_events(operator_id, granted, actor_kind, actor_operator_id, role_level) \
+                 VALUES($1, $2, $3, $4, $5)",
+            )
+            .bind(member)
+            .bind(enabled)
+            .bind(actor_kind)
+            .bind(actor_operator_id)
+            .bind(role_level)
+            .execute(&mut *tx)
+            .await?;
         }
+        crate::commit_tx(tx).await?;
+        Ok(())
+    }
+
+    pub async fn list_platform_administrators(
+        &self,
+    ) -> Result<PlatformAdministratorsSummary, StoreError> {
+        let mut tx = self.begin_bounded_read_snapshot().await?;
+        let admin_rows: Vec<PlatformAdministratorRow> = sqlx::query_as(
+            "SELECT \
+                o.id AS operator_id, \
+                o.name, \
+                COALESCE(c_direct.email, c_ident.email, ai.email) AS email, \
+                o.root_admin, \
+                o.organization_id, \
+                org.name AS organization_name, \
+                to_jsonb(o.created_at)#>>'{}' AS created_at, \
+                to_jsonb(latest.created_at)#>>'{}' AS granted_at, \
+                latest.granted_by, \
+                latest.reason AS granted_reason \
+             FROM admin_operators o \
+             LEFT JOIN organizations org ON org.id = o.organization_id \
+             LEFT JOIN account_memberships m ON m.operator_id = o.id \
+             LEFT JOIN account_identities ai ON ai.id = COALESCE(m.identity_id, o.id) \
+             LEFT JOIN member_password_credentials c_direct ON c_direct.operator_id = o.id \
+             LEFT JOIN member_password_credentials c_ident ON c_ident.operator_id = COALESCE(m.identity_id, o.id) \
+             LEFT JOIN LATERAL ( \
+                 SELECT \
+                     e.created_at, \
+                     e.reason, \
+                     CASE \
+                         WHEN e.actor_kind = 'installation' THEN 'Installation administrator' \
+                         WHEN e.actor_kind = 'root_admin' THEN COALESCE(actor.name, 'Root administrator') \
+                         ELSE 'Database administrator' \
+                     END AS granted_by \
+                 FROM platform_admin_events e \
+                 LEFT JOIN admin_operators actor ON actor.id = e.actor_operator_id \
+                 WHERE e.operator_id = o.id AND e.granted \
+                 ORDER BY e.created_at DESC, e.id DESC \
+                 LIMIT 1 \
+             ) latest ON true \
+             WHERE o.platform_admin AND o.revoked_at IS NULL \
+             ORDER BY o.root_admin DESC, o.created_at ASC, o.id ASC \
+             LIMIT 200",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let event_rows: Vec<PlatformAdminEventRow> = sqlx::query_as(
+            "SELECT \
+                e.id, \
+                e.operator_id, \
+                target.name AS operator_name, \
+                COALESCE(c_direct.email, c_ident.email, ai.email) AS operator_email, \
+                e.granted, \
+                e.role_level, \
+                e.actor_kind, \
+                e.actor_operator_id, \
+                CASE \
+                    WHEN e.actor_kind = 'installation' THEN 'Installation administrator' \
+                    WHEN e.actor_kind = 'root_admin' THEN COALESCE(actor.name, 'Root administrator') \
+                    ELSE 'Database administrator' \
+                END AS actor_label, \
+                e.reason, \
+                to_jsonb(e.created_at)#>>'{}' AS created_at \
+             FROM platform_admin_events e \
+             JOIN admin_operators target ON target.id = e.operator_id \
+             LEFT JOIN admin_operators actor ON actor.id = e.actor_operator_id \
+             LEFT JOIN account_memberships m ON m.operator_id = target.id \
+             LEFT JOIN account_identities ai ON ai.id = COALESCE(m.identity_id, target.id) \
+             LEFT JOIN member_password_credentials c_direct ON c_direct.operator_id = target.id \
+             LEFT JOIN member_password_credentials c_ident ON c_ident.operator_id = COALESCE(m.identity_id, target.id) \
+             ORDER BY e.created_at DESC, e.id DESC \
+             LIMIT 50",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        crate::commit_tx(tx).await?;
+
+        let administrators: Vec<PlatformAdministratorView> =
+            admin_rows.into_iter().map(Into::into).collect();
+        let root_admin_count = administrators.iter().filter(|a| a.root_admin).count();
+        let events = event_rows
+            .into_iter()
+            .map(PlatformAdminEventView::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(PlatformAdministratorsSummary {
+            root_admin_count,
+            administrators,
+            events,
+        })
+    }
+
+    pub async fn grant_platform_administrator(
+        &self,
+        email: Option<&str>,
+        operator_id: Option<Uuid>,
+        level: PlatformAdminLevel,
+        reason: Option<&str>,
+        actor: PlatformAdminActor,
+    ) -> Result<PlatformAdministratorView, StoreError> {
+        let normalized_reason = normalize_admin_reason(reason)?;
+        let normalized_email = match email {
+            Some(raw) => Some(
+                crate::password_logins::email_address(raw).ok_or(StoreError::InvalidOperator)?,
+            ),
+            None => None,
+        };
+        if normalized_email.is_none() && operator_id.is_none() {
+            return Err(StoreError::InvalidOperator);
+        }
+
+        let mut tx = self.begin_tx().await?;
+        lock_platform_administrators_in_tx(&mut tx).await?;
+
+        let target_id = if let Some(id) = operator_id {
+            let exists: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM admin_operators WHERE id = $1 AND revoked_at IS NULL FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            exists.ok_or(StoreError::AdministratorAccountNotFound)?
+        } else {
+            let Some(ref email_addr) = normalized_email else {
+                return Err(StoreError::InvalidOperator);
+            };
+            let found: Option<Uuid> = sqlx::query_scalar(
+                "SELECT o.id \
+                 FROM admin_operators o \
+                 LEFT JOIN account_memberships m ON m.operator_id = o.id \
+                 LEFT JOIN account_identities ai ON ai.id = COALESCE(m.identity_id, o.id) \
+                 LEFT JOIN member_password_credentials c_direct ON c_direct.operator_id = o.id \
+                 LEFT JOIN member_password_credentials c_ident ON c_ident.operator_id = COALESCE(m.identity_id, o.id) \
+                 WHERE o.revoked_at IS NULL \
+                   AND (c_direct.email = $1 OR c_ident.email = $1 OR ai.email = $1) \
+                 ORDER BY (c_direct.operator_id IS NOT NULL) DESC, \
+                          (o.id = COALESCE(m.identity_id, o.id)) DESC, \
+                          o.created_at ASC, \
+                          o.id ASC \
+                 LIMIT 1 \
+                 FOR UPDATE OF o",
+            )
+            .bind(email_addr)
+            .fetch_optional(&mut *tx)
+            .await?;
+            found.ok_or(StoreError::AdministratorAccountNotFound)?
+        };
+
+        let (was_platform, was_root): (bool, bool) = sqlx::query_as(
+            "SELECT platform_admin, root_admin FROM admin_operators WHERE id = $1 FOR UPDATE",
+        )
+        .bind(target_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let want_root = level.is_root();
+        if was_root && !want_root {
+            ensure_another_root_admin_exists_in_tx(&mut tx, target_id).await?;
+        }
+
+        let (actor_kind, actor_operator_id) = actor.kind_and_id();
+        if !was_platform || was_root != want_root {
+            sqlx::query(
+                "UPDATE admin_operators SET platform_admin = true, root_admin = $2 WHERE id = $1",
+            )
+            .bind(target_id)
+            .bind(want_root)
+            .execute(&mut *tx)
+            .await?;
+
+            if !was_platform {
+                // Never reactivate a previously elevated browser session on regrant.
+                sqlx::query(
+                    "UPDATE admin_sessions SET admin_mode_until = NULL WHERE operator_id = $1 AND browser_session",
+                )
+                .bind(target_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            if was_root && !want_root {
+                sqlx::query(
+                    "INSERT INTO platform_admin_events(operator_id, granted, actor_kind, actor_operator_id, role_level, reason) \
+                     VALUES($1, false, $2, $3, 'root_admin', $4)",
+                )
+                .bind(target_id)
+                .bind(actor_kind)
+                .bind(actor_operator_id)
+                .bind(normalized_reason.as_deref())
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO platform_admin_events(operator_id, granted, actor_kind, actor_operator_id, role_level, reason) \
+                     VALUES($1, true, $2, $3, $4, $5)",
+                )
+                .bind(target_id)
+                .bind(actor_kind)
+                .bind(actor_operator_id)
+                .bind(level.as_str())
+                .bind(normalized_reason.as_deref())
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        let view = fetch_platform_administrator_in_tx(&mut tx, target_id).await?;
+        crate::commit_tx(tx).await?;
+        Ok(view)
+    }
+
+    pub async fn revoke_platform_administrator(
+        &self,
+        operator_id: Uuid,
+        reason: Option<&str>,
+        actor: PlatformAdminActor,
+    ) -> Result<(), StoreError> {
+        let normalized_reason = normalize_admin_reason(reason)?;
+        let mut tx = self.begin_tx().await?;
+        lock_platform_administrators_in_tx(&mut tx).await?;
+
+        let current: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT platform_admin, root_admin FROM admin_operators WHERE id = $1 AND revoked_at IS NULL FOR UPDATE",
+        )
+        .bind(operator_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (was_platform, was_root) = current.ok_or(StoreError::AdministratorAccountNotFound)?;
+        if !was_platform {
+            return Err(StoreError::Conflict);
+        }
+        if was_root {
+            ensure_another_root_admin_exists_in_tx(&mut tx, operator_id).await?;
+        }
+
+        sqlx::query(
+            "UPDATE admin_operators SET platform_admin = false, root_admin = false WHERE id = $1",
+        )
+        .bind(operator_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE admin_sessions SET admin_mode_until = NULL WHERE operator_id = $1 AND browser_session",
+        )
+        .bind(operator_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let (actor_kind, actor_operator_id) = actor.kind_and_id();
+        let role_level = if was_root {
+            PlatformAdminLevel::RootAdmin.as_str()
+        } else {
+            PlatformAdminLevel::PlatformAdmin.as_str()
+        };
+        sqlx::query(
+            "INSERT INTO platform_admin_events(operator_id, granted, actor_kind, actor_operator_id, role_level, reason) \
+             VALUES($1, false, $2, $3, $4, $5)",
+        )
+        .bind(operator_id)
+        .bind(actor_kind)
+        .bind(actor_operator_id)
+        .bind(role_level)
+        .bind(normalized_reason.as_deref())
+        .execute(&mut *tx)
+        .await?;
+
         crate::commit_tx(tx).await?;
         Ok(())
     }
@@ -288,7 +754,10 @@ impl Store {
         }
         let digest = token_hash(token);
         let principal: Option<PrincipalRow> = sqlx::query_as(
-            "SELECT s.expires_at_unix, s.id AS session_id, o.id, (o.platform_admin AND (NOT s.browser_session OR s.admin_mode_until > clock_timestamp())) IS TRUE AS platform_admin, o.role, o.organization_id, o.project_id \
+            "SELECT s.expires_at_unix, s.id AS session_id, o.id, \
+                    (o.platform_admin AND (NOT s.browser_session OR s.admin_mode_until > clock_timestamp())) IS TRUE AS platform_admin, \
+                    (o.root_admin AND o.platform_admin AND (NOT s.browser_session OR s.admin_mode_until > clock_timestamp())) IS TRUE AS root_admin, \
+                    o.role, o.organization_id, o.project_id \
              FROM admin_sessions s JOIN admin_operators o ON o.id=s.operator_id \
              WHERE s.token_hash=$1 AND s.expires_at_unix > extract(epoch FROM now())::bigint \
                AND s.revoked_at IS NULL AND o.revoked_at IS NULL",
@@ -302,6 +771,7 @@ impl Store {
                 session_id: principal.session_id,
                 id: principal.id,
                 platform_admin: principal.platform_admin,
+                root_admin: principal.root_admin,
                 role: OperatorRole::parse(&principal.role)?,
                 scope: OperatorScope {
                     organization_id: principal.organization_id,
@@ -333,8 +803,15 @@ impl Store {
         let (_, actor_id) = actor.kind_and_id();
         let row: Option<OperatorRow> = sqlx::query_as(
             "SELECT id,name,role,organization_id,project_id,revoked_at IS NOT NULL AS revoked \
-             FROM admin_operators WHERE id=$1 AND (NOT platform_admin OR $2 OR EXISTS(\
-                 SELECT 1 FROM admin_operators actor WHERE actor.id=$3 AND actor.platform_admin AND actor.revoked_at IS NULL))",
+             FROM admin_operators WHERE id=$1 AND (\
+                 (NOT platform_admin AND NOT root_admin) \
+                 OR $2 \
+                 OR EXISTS(\
+                     SELECT 1 FROM admin_operators actor \
+                     WHERE actor.id=$3 AND actor.platform_admin AND actor.revoked_at IS NULL \
+                       AND (NOT admin_operators.root_admin OR actor.root_admin)\
+                 )\
+             )",
         )
         .bind(id)
         .bind(actor == OperatorAuditActor::Installation)
@@ -807,16 +1284,20 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         lock_operator_management_target(&mut tx, operator_id, actor).await?;
-        let row: Option<(String, Option<Uuid>, bool)> = sqlx::query_as(
-            "SELECT role,project_id,revoked_at IS NOT NULL FROM admin_operators WHERE id=$1 AND organization_id=$2 FOR UPDATE",
+        let row: Option<(String, Option<Uuid>, bool, bool)> = sqlx::query_as(
+            "SELECT role,project_id,revoked_at IS NOT NULL,root_admin FROM admin_operators WHERE id=$1 AND organization_id=$2 FOR UPDATE",
         )
         .bind(operator_id)
         .bind(organization_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let (role, project_id, revoked) = row.ok_or(StoreError::Conflict)?;
+        let (role, project_id, revoked, is_root_admin) = row.ok_or(StoreError::Conflict)?;
         if revoked {
             return Err(StoreError::Conflict);
+        }
+        if is_root_admin {
+            lock_platform_administrators_in_tx(&mut tx).await?;
+            ensure_another_root_admin_exists_in_tx(&mut tx, operator_id).await?;
         }
         if role == "owner"
             && matches!(actor, OperatorAuditActor::Operator(actor_id) if actor_id != operator_id)
@@ -871,21 +1352,24 @@ pub(crate) async fn lock_operator_management_target(
     operator_id: Uuid,
     actor: OperatorAuditActor,
 ) -> Result<(Uuid, Option<Uuid>), StoreError> {
-    let target: Option<(Uuid, Option<Uuid>, bool, bool)> = sqlx::query_as(
-        "SELECT organization_id,project_id,platform_admin,revoked_at IS NOT NULL \
+    let target: Option<(Uuid, Option<Uuid>, bool, bool, bool)> = sqlx::query_as(
+        "SELECT organization_id,project_id,platform_admin,root_admin,revoked_at IS NOT NULL \
          FROM admin_operators WHERE id=$1 FOR UPDATE",
     )
     .bind(operator_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let (organization_id, project_id, platform_admin, revoked) =
+    let (organization_id, project_id, platform_admin, root_admin, revoked) =
         target.ok_or(StoreError::Conflict)?;
-    if platform_admin && let OperatorAuditActor::Operator(actor_id) = actor {
+    if (platform_admin || root_admin)
+        && let OperatorAuditActor::Operator(actor_id) = actor
+    {
         let permitted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM admin_operators \
-             WHERE id=$1 AND platform_admin AND revoked_at IS NULL)",
+             WHERE id=$1 AND platform_admin AND revoked_at IS NULL AND (NOT $2 OR root_admin))",
         )
         .bind(actor_id)
+        .bind(root_admin)
         .fetch_one(&mut **tx)
         .await?;
         if !permitted {
@@ -898,6 +1382,91 @@ pub(crate) async fn lock_operator_management_target(
         return Err(StoreError::Conflict);
     }
     Ok((organization_id, project_id))
+}
+
+async fn lock_platform_administrators_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), StoreError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niu-platform-administrators', 0))")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn ensure_another_root_admin_exists_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    excluding_operator_id: Uuid,
+) -> Result<(), StoreError> {
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM admin_operators \
+         WHERE root_admin AND platform_admin AND revoked_at IS NULL AND id <> $1",
+    )
+    .bind(excluding_operator_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if remaining < 1 {
+        return Err(StoreError::LastRootAdministrator);
+    }
+    Ok(())
+}
+
+fn normalize_admin_reason(reason: Option<&str>) -> Result<Option<String>, StoreError> {
+    let Some(raw) = reason else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 240 || trimmed.chars().any(char::is_control) {
+        return Err(StoreError::InvalidOperator);
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+async fn fetch_platform_administrator_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    operator_id: Uuid,
+) -> Result<PlatformAdministratorView, StoreError> {
+    let row: PlatformAdministratorRow = sqlx::query_as(
+        "SELECT \
+            o.id AS operator_id, \
+            o.name, \
+            COALESCE(c_direct.email, c_ident.email, ai.email) AS email, \
+            o.root_admin, \
+            o.organization_id, \
+            org.name AS organization_name, \
+            to_jsonb(o.created_at)#>>'{}' AS created_at, \
+            to_jsonb(latest.created_at)#>>'{}' AS granted_at, \
+            latest.granted_by, \
+            latest.reason AS granted_reason \
+         FROM admin_operators o \
+         LEFT JOIN organizations org ON org.id = o.organization_id \
+         LEFT JOIN account_memberships m ON m.operator_id = o.id \
+         LEFT JOIN account_identities ai ON ai.id = COALESCE(m.identity_id, o.id) \
+         LEFT JOIN member_password_credentials c_direct ON c_direct.operator_id = o.id \
+         LEFT JOIN member_password_credentials c_ident ON c_ident.operator_id = COALESCE(m.identity_id, o.id) \
+         LEFT JOIN LATERAL ( \
+             SELECT \
+                 e.created_at, \
+                 e.reason, \
+                 CASE \
+                     WHEN e.actor_kind = 'installation' THEN 'Installation administrator' \
+                     WHEN e.actor_kind = 'root_admin' THEN COALESCE(actor.name, 'Root administrator') \
+                     ELSE 'Database administrator' \
+                 END AS granted_by \
+             FROM platform_admin_events e \
+             LEFT JOIN admin_operators actor ON actor.id = e.actor_operator_id \
+             WHERE e.operator_id = o.id AND e.granted \
+             ORDER BY e.created_at DESC, e.id DESC \
+             LIMIT 1 \
+         ) latest ON true \
+         WHERE o.id = $1",
+    )
+    .bind(operator_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(row.into())
 }
 
 pub(crate) async fn issue_session(

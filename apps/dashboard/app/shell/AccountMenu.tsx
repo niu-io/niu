@@ -69,7 +69,7 @@ export default function AccountMenu({ context, workspacePath, supplierArea = fal
             <Avatar className="size-9 shrink-0" aria-hidden="true"><AvatarImage src={profile?.avatar_data_url ?? undefined} alt=""/><AvatarFallback>{avatarInitial}</AvatarFallback></Avatar>
             <div className="account-identity-details"><strong>{label}</strong>
             <span>{profile?.email || (installation ? t('Administrator token session', '管理员令牌会话') : token ? t('Account settings', '账户设置') : t('Sign in', '登录'))}</span>
-            {roles && roles.available.length > 1 && <span className="text-xs text-muted-foreground">{roles.active === 'admin' ? t('Platform administrator mode', '平台管理员模式') : t('User mode', '普通用户模式')}</span>}</div>
+            {roles && roles.available.length > 1 && <span className="text-xs text-muted-foreground">{roles.active === 'admin' ? (session?.permissions?.root_admin ? t('Root administrator mode', '根管理员模式') : t('Platform administrator mode', '平台管理员模式')) : t('User mode', '普通用户模式')}</span>}</div>
           </DropdownMenuLabel>
           {roles && roles.available.length > 1 && <>
             <DropdownMenuSeparator />
@@ -80,7 +80,7 @@ export default function AccountMenu({ context, workspacePath, supplierArea = fal
             }}>
               {roles.available.map(role => <DropdownMenuRadioItem key={role} value={role} disabled={roles.saving} onSelect={event => event.preventDefault()}>
                 {role === 'admin' ? <IconShieldLock /> : <IconUser />}
-                <span>{role === 'admin' ? t('Platform administrator', '平台管理员') : t('User', '普通用户')}</span>
+                <span>{role === 'admin' ? (session?.permissions?.root_admin ? t('Root administrator', '根管理员') : t('Platform administrator', '平台管理员')) : t('User', '普通用户')}</span>
               </DropdownMenuRadioItem>)}
             </DropdownMenuRadioGroup>
             {roles.active === 'admin' && !location.pathname.startsWith('/admin') && <DropdownMenuItem asChild><Link onClick={() => { setAccountMenuOpen(false); dismissMobileSidebar(); }} to="/admin/providers"><IconShieldLock />{t('Open Admin console', '打开管理后台')}</Link></DropdownMenuItem>}

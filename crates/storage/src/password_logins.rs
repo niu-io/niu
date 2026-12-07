@@ -245,8 +245,8 @@ impl Store {
         }
         let operator_id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO admin_operators(id, name, role, organization_id, project_id, platform_admin) \
-             VALUES($1, $2, 'owner', $3, NULL, true)",
+            "INSERT INTO admin_operators(id, name, role, organization_id, project_id, platform_admin, root_admin) \
+             VALUES($1, $2, 'owner', $3, NULL, true, true)",
         )
         .bind(operator_id)
         .bind(&name)
@@ -279,8 +279,8 @@ impl Store {
             }
         })?;
         sqlx::query(
-            "INSERT INTO platform_admin_events(operator_id, granted, actor_kind) \
-             VALUES($1, true, 'installation')",
+            "INSERT INTO platform_admin_events(operator_id, granted, actor_kind, role_level) \
+             VALUES($1, true, 'installation', 'root_admin')",
         )
         .bind(operator_id)
         .execute(&mut *tx)
@@ -823,8 +823,8 @@ impl Store {
         verified: VerifiedPasswordLogin,
     ) -> Result<IssuedOperatorSession, StoreError> {
         let mut tx = self.begin_tx().await?;
-        let primary_scope: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            "SELECT organization_id, project_id \
+        let primary_scope: Option<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT organization_id, project_id, (root_admin AND platform_admin) \
              FROM admin_operators \
              WHERE id = $1 AND revoked_at IS NULL \
              FOR UPDATE",
@@ -832,13 +832,16 @@ impl Store {
         .bind(verified.operator_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let (target_operator_id, organization_id, project_id) = match primary_scope {
-            Some((organization_id, project_id)) => {
-                (verified.operator_id, organization_id, project_id)
-            }
+        let (target_operator_id, organization_id, project_id, is_root_admin) = match primary_scope {
+            Some((organization_id, project_id, is_root_admin)) => (
+                verified.operator_id,
+                organization_id,
+                project_id,
+                is_root_admin,
+            ),
             None => {
-                let fallback: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
-                    "SELECT o.id, o.organization_id, o.project_id \
+                let fallback: Option<(Uuid, Uuid, Option<Uuid>, bool)> = sqlx::query_as(
+                    "SELECT o.id, o.organization_id, o.project_id, (o.root_admin AND o.platform_admin) \
                      FROM account_memberships m \
                      JOIN admin_operators o ON o.id = m.operator_id AND o.organization_id = m.organization_id \
                      WHERE m.identity_id = COALESCE(
@@ -866,10 +869,30 @@ impl Store {
             return Err(StoreError::Unauthorized);
         }
         let issued = issue_session(&mut tx, target_operator_id, 28800).await?;
-        sqlx::query("UPDATE admin_sessions SET browser_session=true WHERE id=$1")
+        if is_root_admin {
+            sqlx::query(
+                "UPDATE admin_sessions \
+                 SET browser_session = true, \
+                     admin_mode_until = LEAST(to_timestamp(expires_at_unix), clock_timestamp() + interval '6 hours') \
+                 WHERE id = $1",
+            )
             .bind(issued.session.id)
             .execute(&mut *tx)
             .await?;
+            sqlx::query(
+                "INSERT INTO admin_mode_events(operator_id, session_id, enabled) \
+                 VALUES($1, $2, true)",
+            )
+            .bind(target_operator_id)
+            .bind(issued.session.id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query("UPDATE admin_sessions SET browser_session=true WHERE id=$1")
+                .bind(issued.session.id)
+                .execute(&mut *tx)
+                .await?;
+        }
         insert_operator_audit_event(
             &mut tx,
             OperatorAuditActor::Operator(target_operator_id),

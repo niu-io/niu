@@ -45,6 +45,7 @@ pub enum OAuthSignInOutcome {
     SignedIn {
         issued: IssuedOperatorSession,
         created: bool,
+        root_admin: bool,
     },
     RegistrationClosed,
 }
@@ -209,11 +210,12 @@ impl Store {
             let target = active_operator_for_identity(&mut tx, identity_id)
                 .await?
                 .ok_or(StoreError::Unauthorized)?;
-            let issued = issue_browser_oauth_session(&mut tx, target).await?;
+            let (issued, root_admin) = issue_browser_oauth_session(&mut tx, target).await?;
             crate::commit_tx(tx).await?;
             return Ok(OAuthSignInOutcome::SignedIn {
                 issued,
                 created: false,
+                root_admin,
             });
         }
 
@@ -263,11 +265,12 @@ impl Store {
             .bind(&email)
             .execute(&mut *tx)
             .await?;
-            let issued = issue_browser_oauth_session(&mut tx, target).await?;
+            let (issued, root_admin) = issue_browser_oauth_session(&mut tx, target).await?;
             crate::commit_tx(tx).await?;
             return Ok(OAuthSignInOutcome::SignedIn {
                 issued,
                 created: false,
+                root_admin,
             });
         }
 
@@ -362,12 +365,13 @@ impl Store {
             scope,
         )
         .await?;
-        let issued =
+        let (issued, root_admin) =
             issue_browser_oauth_session(&mut tx, (operator_id, organization_id, None)).await?;
         crate::commit_tx(tx).await?;
         Ok(OAuthSignInOutcome::SignedIn {
             issued,
             created: true,
+            root_admin,
         })
     }
 }
@@ -406,12 +410,38 @@ async fn active_operator_for_identity(
 async fn issue_browser_oauth_session(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     (operator_id, organization_id, project_id): (Uuid, Uuid, Option<Uuid>),
-) -> Result<IssuedOperatorSession, StoreError> {
+) -> Result<(IssuedOperatorSession, bool), StoreError> {
+    let is_root_admin: bool = sqlx::query_scalar(
+        "SELECT (root_admin AND platform_admin) FROM admin_operators WHERE id = $1",
+    )
+    .bind(operator_id)
+    .fetch_one(&mut **tx)
+    .await?;
     let issued = issue_session(tx, operator_id, 28800).await?;
-    sqlx::query("UPDATE admin_sessions SET browser_session = true WHERE id = $1")
+    if is_root_admin {
+        sqlx::query(
+            "UPDATE admin_sessions \
+             SET browser_session = true, \
+                 admin_mode_until = LEAST(to_timestamp(expires_at_unix), clock_timestamp() + interval '6 hours') \
+             WHERE id = $1",
+        )
         .bind(issued.session.id)
         .execute(&mut **tx)
         .await?;
+        sqlx::query(
+            "INSERT INTO admin_mode_events(operator_id, session_id, enabled) \
+             VALUES($1, $2, true)",
+        )
+        .bind(operator_id)
+        .bind(issued.session.id)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        sqlx::query("UPDATE admin_sessions SET browser_session = true WHERE id = $1")
+            .bind(issued.session.id)
+            .execute(&mut **tx)
+            .await?;
+    }
     insert_operator_audit_event(
         tx,
         OperatorAuditActor::Operator(operator_id),
@@ -424,5 +454,5 @@ async fn issue_browser_oauth_session(
         },
     )
     .await?;
-    Ok(issued)
+    Ok((issued, is_root_admin))
 }

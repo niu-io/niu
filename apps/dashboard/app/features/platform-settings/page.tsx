@@ -7,6 +7,7 @@ import PageHeader, { PageHeaderTabsTargetContext } from '@/components/PageHeader
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { PlatformAdministratorsSection } from './administrators';
 import { PlatformCurrencySetting } from './platform-currency';
 import { PlatformUnitsSetting } from './platform-units';
 import { RegistrationPolicySection } from './registration-review';
@@ -15,10 +16,18 @@ import RegistrationReviewLink from './RegistrationReviewLink';
 import BrandingTab from '@/features/branding/page';
 import PaymentsTab from '@/features/platform/page';
 
-type SettingsTab = 'general' | 'registration' | 'branding' | 'payments' | 'units';
+type SettingsTab = 'general' | 'administrators' | 'registration' | 'branding' | 'payments' | 'units';
 
 function parseTab(value: string | null): SettingsTab {
-  if (value === 'registration' || value === 'branding' || value === 'payments' || value === 'units') return value;
+  if (
+    value === 'administrators' ||
+    value === 'registration' ||
+    value === 'branding' ||
+    value === 'payments' ||
+    value === 'units'
+  ) {
+    return value;
+  }
   return 'general';
 }
 
@@ -49,6 +58,7 @@ export default function PlatformSettingsRoute() {
           tabs={
             <TabsList variant="line" aria-label={uiT('Platform settings')}>
               <TabsTrigger value="general">{uiT('General & currency', '基础与币种')}</TabsTrigger>
+              <TabsTrigger value="administrators">{uiT('Administrators', '管理员')}</TabsTrigger>
               <TabsTrigger value="registration">{uiT('Registration policy', '注册策略')}</TabsTrigger>
               <TabsTrigger value="branding">{uiT('Branding', '品牌定制')}</TabsTrigger>
               <TabsTrigger value="payments">{uiT('Payments', '收款配置')}</TabsTrigger>
@@ -81,6 +91,10 @@ export default function PlatformSettingsRoute() {
               {uiT('Manage billing mode', '管理计费模式')}
             </Button>
           </div>
+        </TabsContent>
+
+        <TabsContent value="administrators">
+          <PlatformAdministratorsSection token={token} />
         </TabsContent>
 
         <TabsContent value="registration">

@@ -403,6 +403,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1finance~1recovery'
   /api/v1/admin/audit:
     $ref: './platform-configuration.openapi.yaml#/paths/~1api~1v1~1admin~1audit'
+  /api/v1/admin/administrators:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1administrators'
+  /api/v1/admin/administrators/{operator}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1administrators~1{operator}'
   /api/v1/admin/configuration:
     $ref: './platform-configuration.openapi.yaml#/paths/~1api~1v1~1admin~1configuration'
   /api/v1/auth/password:
