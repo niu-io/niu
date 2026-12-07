@@ -7,7 +7,7 @@ description: "GET /v1/models/{id}"
 
 `GET /v1/models/{id}`
 
-Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.
+Returns a single OpenAI-compatible model object for the authenticated workspace key (accepting Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key), supporting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.
 
 Operation: `getModel`.
 
@@ -76,6 +76,6 @@ Model not found or not granted
 
 ## Behavior and supported scope
 
-Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.
+Returns a single OpenAI-compatible model object for the authenticated workspace key (accepting Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key), supporting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.
 
 **Supported scope:** implemented

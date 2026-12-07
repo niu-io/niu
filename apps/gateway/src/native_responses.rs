@@ -431,22 +431,57 @@ pub(crate) fn validate_with_catalog(
         false
     };
 
-    if object.get("reasoning").is_some_and(|v| !v.is_null())
-        && object.get("reasoning_effort").is_some_and(|v| !v.is_null())
-    {
-        return Err(ApiError::invalid_request(
-            "Specify either reasoning or reasoning_effort, not both",
-        ));
-    }
     if let Some(effort) = object.remove("reasoning_effort")
         && !effort.is_null()
     {
-        if effort.as_str().is_none_or(|s| s.trim().is_empty()) {
+        let Some(effort_str) = effort.as_str().filter(|s| !s.trim().is_empty()) else {
             return Err(ApiError::invalid_request(
                 "reasoning_effort must be a non-empty string",
             ));
+        };
+        if let Some(existing_reasoning) = object.get_mut("reasoning").filter(|v| !v.is_null()) {
+            let reasoning_obj = existing_reasoning
+                .as_object_mut()
+                .ok_or_else(|| ApiError::invalid_request("reasoning must be a JSON object"))?;
+            if let Some(existing_budget) = reasoning_obj.get("max_tokens").filter(|v| !v.is_null())
+            {
+                if !(existing_budget.as_i64() == Some(0) && effort_str.eq_ignore_ascii_case("none"))
+                {
+                    return Err(ApiError::invalid_request(
+                        "Conflicting reasoning.max_tokens and reasoning_effort",
+                    ));
+                }
+            } else if let Some(existing_effort) =
+                reasoning_obj.get("effort").filter(|v| !v.is_null())
+            {
+                if !existing_effort
+                    .as_str()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(effort_str))
+                {
+                    return Err(ApiError::invalid_request(
+                        "Conflicting reasoning.effort and reasoning_effort values",
+                    ));
+                }
+            } else {
+                if reasoning_obj.get("enabled") == Some(&Value::Bool(false))
+                    && !effort_str.eq_ignore_ascii_case("none")
+                {
+                    return Err(ApiError::invalid_request(
+                        "Conflicting reasoning.enabled: false with non-none reasoning_effort",
+                    ));
+                }
+                if reasoning_obj.get("enabled") == Some(&Value::Bool(true))
+                    && effort_str.eq_ignore_ascii_case("none")
+                {
+                    return Err(ApiError::invalid_request(
+                        "Conflicting reasoning.enabled: true with reasoning_effort: none",
+                    ));
+                }
+                reasoning_obj.insert("effort".into(), effort);
+            }
+        } else {
+            object.insert("reasoning".into(), serde_json::json!({ "effort": effort }));
         }
-        object.insert("reasoning".into(), serde_json::json!({ "effort": effort }));
     }
 
     let (has_reasoning, reasoning_disabled) =

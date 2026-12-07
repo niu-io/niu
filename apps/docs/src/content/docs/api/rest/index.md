@@ -50,6 +50,8 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /v1/routing/{slug}/history` — Read immutable workspace policy revisions](/docs/api/rest/getworkspacepoolhistory/)
 - [`GET /v1/routing/{slug}/selections` — Read the latest 100 workspace pool selections](/docs/api/rest/getworkspacepoolselections/)
 - [`POST /v1/routing/preview` — Validate a workspace model policy without dispatch](/docs/api/rest/previewworkspacepool/)
+- [`GET /v1beta/models` — List accessible models in Google GenAI v1beta format](/docs/api/rest/listgeminimodels/)
+- [`GET /v1beta/models/{model_action}` — Retrieve one accessible model in Google GenAI v1beta format](/docs/api/rest/getgeminimodel/)
 - [`POST /v1beta/models/{model_action}` — Generate native Gemini content or streamGenerateContent](/docs/api/rest/generatecontent/)
 
 ## Video and media APIs

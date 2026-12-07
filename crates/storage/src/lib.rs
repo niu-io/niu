@@ -25,7 +25,8 @@ pub use agent_authorizations::{
 mod mcp_oauth;
 pub use mcp_oauth::{
     McpOAuthClient, McpOAuthRedirect, McpOAuthToken, compute_pkce_s256_challenge,
-    valid_mcp_redirect_uri, valid_pkce_code_challenge, valid_pkce_code_verifier,
+    mcp_redirect_uri_matches, valid_mcp_redirect_uri, valid_pkce_code_challenge,
+    valid_pkce_code_verifier,
 };
 mod customer_balance_conversions;
 pub use customer_balance_conversions::{CustomerBalanceConversionInput, ExactExchangeRate};
