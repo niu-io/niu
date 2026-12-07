@@ -624,6 +624,68 @@ impl AppState {
         Ok(principal)
     }
 
+    /// Authorize read-only model discovery and key/credits introspection
+    /// endpoints (`/v1/models`, `/v1/models/{id}`, `/v1/key`, `/v1/auth/key`,
+    /// `/v1/credits`, `/v1beta/models`, `/v1beta/models/{id}`) accepting
+    /// standard Niu/Bearer credentials as well as native Anthropic (`x-api-key`)
+    /// and Google GenAI (`x-goog-api-key`) headers so official multi-protocol
+    /// SDKs can discover models and inspect credentials without changing headers.
+    ///
+    /// Rejects duplicate headers or conflicting distinct tokens when multiple
+    /// auth headers are supplied without an explicit `x-niu-api-key` / `x-niu-key-id`.
+    pub async fn authorize_discovery_api_headers(
+        &self,
+        headers: &HeaderMap,
+        dashboard_permission: niu_storage::AdminPermission,
+    ) -> Result<niu_storage::Principal, ApiError> {
+        if headers.contains_key("x-niu-api-key") || headers.contains_key("x-niu-key-id") {
+            return self
+                .authorize_api_headers_with_permission(headers, dashboard_permission)
+                .await;
+        }
+        let mut tokens: Vec<&str> = Vec::new();
+        let auth_values = headers
+            .get_all(axum::http::header::AUTHORIZATION)
+            .iter()
+            .collect::<Vec<_>>();
+        if auth_values.len() > 1 {
+            return Err(ApiError::unauthorized());
+        }
+        if let Some(value) = auth_values.first() {
+            let token = value
+                .to_str()
+                .ok()
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .filter(|t| !t.is_empty() && t.trim() == *t)
+                .ok_or_else(ApiError::unauthorized)?;
+            tokens.push(token);
+        }
+        for header_name in ["x-api-key", "x-goog-api-key"] {
+            let values = headers.get_all(header_name).iter().collect::<Vec<_>>();
+            if values.len() > 1 {
+                return Err(ApiError::unauthorized());
+            }
+            if let Some(value) = values.first() {
+                let token = value
+                    .to_str()
+                    .ok()
+                    .filter(|t| !t.is_empty() && t.trim() == *t)
+                    .ok_or_else(ApiError::unauthorized)?;
+                tokens.push(token);
+            }
+        }
+        let Some(&agreed) = tokens.first() else {
+            return Err(ApiError::unauthorized());
+        };
+        if tokens.iter().any(|&t| t != agreed) {
+            return Err(ApiError::unauthorized());
+        }
+        self.store
+            .authenticate_with_ip(agreed, crate::request_source::current_ip())
+            .await
+            .map_err(ApiError::from_store)
+    }
+
     pub async fn authorize_api_headers_with_permission(
         &self,
         headers: &HeaderMap,

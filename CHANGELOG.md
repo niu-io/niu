@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-07
+
+### Added
+
+- **Google GenAI v1beta model discovery (`GET /v1beta/models` & `GET /v1beta/models/{id}`)**: Return key-accessible models formatted for official Google GenAI SDKs (`{ models: [{ name, baseModelId, displayName, inputTokenLimit, outputTokenLimit, supportedGenerationMethods }] }`) with optional `pageSize` / `pageToken` pagination and strict header-only auth (rejecting `?key=`).
+- **Workspace identity in `GET /v1/key` (`/v1/auth/key`)**: Expose `workspace_slug` and `workspace_name` so multi-workspace applications and coding agents immediately know which workspace a `/connect` or OAuth credential belongs to.
+
+### Changed
+
+- **Hosted `/mcp` 1-click OAuth 2.1 auto-trigger & RFC 8252 §7.3 loopback ephemeral ports**: Require authentication by default on `POST /mcp` and `GET /mcp` per MCP 2025-03-26, returning HTTP `401` with `WWW-Authenticate: Bearer realm="niu-mcp", resource_metadata="<origin>/.well-known/oauth-protected-resource"` so Cursor, Claude Desktop, VS Code, and Claude Code initiate OAuth 2.1 + PKCE + DCR automatically. Added explicit `?discovery=public` (`X-Niu-Mcp-Public-Discovery: 1`) for unauthenticated metadata/catalog inspection while keeping protected tool/resource calls challenged with HTTP `401`, enabled RFC 8252 §7.3 loopback ephemeral port matching at `GET /oauth/authorize` (preserving exact `redirect_uri` verification at `POST /oauth/token`), and documented 1-click OAuth setup in `/docs/guides/mcp/` and `/docs/install.md`.
+- **Native `x-api-key` & `x-goog-api-key` on discovery/introspection endpoints**: Accept Anthropic `x-api-key` and Google `x-goog-api-key` headers (alongside `Authorization: Bearer`, `X-Niu-API-Key`, and `X-Niu-Key-Id`) on `GET /v1/models`, `GET /v1/models/{id}`, `GET /v1/key`, `GET /v1/auth/key`, and `GET /v1/credits` so official Anthropic and Google GenAI SDKs list models and inspect credentials without changing headers, while failing closed on duplicate or conflicting credentials.
+- **Compatible `reasoning` + `reasoning_effort` merging & MCP reasoning schema**: Cleanly merge compatible `reasoning` and `reasoning_effort` fields on `/v1/chat/completions` and `/v1/responses` (rejecting only contradictory combinations), and expose structured `reasoning` property definitions (`enabled`, `effort`, `max_tokens`, `exclude`) on `create_chat_completion` in both hosted `/mcp` and `@niu-io/mcp`.
+- **`@niu-io/sdk` usage cost types & README refresh**: Export `NiuUsageCost` (`{ amount, amount_nanos, currency }`), add `cost_currency?` and `niu_cost?` across SDK usage types plus `workspace_slug?` / `workspace_name?` on `KeyIntrospection`, and update `sdks/javascript/README.md` to reflect `https://niu.io/v1` defaults and current multi-protocol capabilities.
+- **Pre-dispatch hot-cache TTL polish**: Raise mutation-invalidated `hot_cache` TTLs (`AUTH_TTL`, `GUARDRAIL_TTL`, `FUNDING_TTL`) from 5s to 30s and `publication::snapshot` TTL from 3s to 15s to eliminate periodic refresh spikes under steady traffic while keeping synchronous local invalidation and atomic PostgreSQL enforcement unchanged.
+
 ## [0.4.9] - 2026-12-07
 
 ### Added
@@ -758,7 +773,8 @@ Agent-oriented UX, documentation and native coding-agent integrations.
   - OpenAPI 3.1 contract specifications (`contracts/`) and TypeScript client SDKs (`sdks/javascript`, `sdks/agent-connect`).
   - Single-container `Dockerfile`, `compose.yaml`, and Render Blueprint (`render.yaml`).
 
-[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.9...HEAD
+[Unreleased]: https://github.com/niu-io/niu/compare/v0.4.10...HEAD
+[0.4.10]: https://github.com/niu-io/niu/compare/v0.4.9...v0.4.10
 [0.4.9]: https://github.com/niu-io/niu/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/niu-io/niu/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/niu-io/niu/compare/v0.4.6...v0.4.7

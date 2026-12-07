@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "niu-benchmark"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "niu-execution",
  "serde",
@@ -2531,11 +2531,11 @@ dependencies = [
 
 [[package]]
 name = "niu-cost"
-version = "0.4.9"
+version = "0.4.10"
 
 [[package]]
 name = "niu-execution"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "niu-gateway"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "niu-media"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "niu-metered-cost"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "niu-payments"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "futures-util",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-api"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "niu-execution",
  "serde",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-hello-echo"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "niu-plugin-api",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-request-tagger"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "niu-plugin-api",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-sdk"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2691,7 +2691,7 @@ dependencies = [
 
 [[package]]
 name = "niu-plugin-webhook-audit"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "niu-execution",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "niu-reference-extension"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "niu-execution",
  "niu-plugin-api",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "niu-storage"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "argon2",
  "axum",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "niu-upstream"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "axum",
  "futures-util",

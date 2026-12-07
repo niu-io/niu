@@ -12,6 +12,10 @@ export type KeyIntrospection = {
     management_capabilities?: AgentManagementCapability[];
     object: 'api_key';
     label: string;
+    /** Public route slug of the workspace this API key belongs to. */
+    workspace_slug?: string | null;
+    /** Display name of the workspace this API key belongs to. */
+    workspace_name?: string | null;
     allowed_models: string[];
     /** Unix milliseconds; null means no automatic expiration. */
     expires_at_ms: number | null;

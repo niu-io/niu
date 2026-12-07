@@ -141,7 +141,7 @@ pub(crate) async fn snapshot(
     if let Some(cached) = state.route_registry.read().await.as_ref()
         && let Ok(checked) = cached.checked.lock()
         && checked.0 == compile_seq
-        && checked.1.elapsed() < std::time::Duration::from_secs(3)
+        && checked.1.elapsed() < std::time::Duration::from_secs(15)
     {
         return Ok(Some(cached.clone()));
     }

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Gateway API",
-    "version": "0.4.9",
+    "version": "0.4.10",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session or explicit delegated workspace capability stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` field names refer to workspaces.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units;\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -199,15 +199,15 @@
       "post": {
         "operationId": "mcpStreamableHttp",
         "summary": "Hosted Streamable HTTP Model Context Protocol (MCP) JSON-RPC endpoint",
-        "description": "Zero-install stateless MCP Streamable HTTP endpoint (protocol versions 2025-06-18, 2025-03-26, 2024-11-05). Discovery methods (initialize, ping, tools/list, resources/list, prompts/list) and public tools (connect_guide, list_catalog_models) work unauthenticated; workspace tools and resources authenticate via Authorization: Bearer niu_... or x-niu-api-key and enforce the exact key grants, guardrails, rate limits, and spending caps of the Niu REST API. Pass ?toolsets=all or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols, video, pools, evaluations, events) alongside core tools.",
+        "description": "Zero-install stateless MCP Streamable HTTP endpoint (protocol versions 2025-06-18, 2025-03-26, 2024-11-05). By default, unauthenticated requests return HTTP 401 with an RFC 9728 WWW-Authenticate Bearer challenge pointing at /.well-known/oauth-protected-resource so MCP clients (Cursor, Claude Desktop, VS Code, Claude Code) initiate 1-click OAuth 2.1 + PKCE automatically. Headless agents can also authenticate directly via Authorization: Bearer niu_... or x-niu-api-key. Pass ?discovery=public (or header X-Niu-Mcp-Public-Discovery: 1) to allow unauthenticated metadata discovery (initialize, tools/list, connect_guide, list_catalog_models) while still challenging protected workspace tool/resource calls with HTTP 401. Pass ?toolsets=all or X-Niu-Mcp-Toolsets: all to expose Tier-2 toolsets (native_protocols, video, pools, evaluations, events) alongside core tools.",
         "security": [
-          {},
           {
             "bearerAuth": []
           },
           {
             "niuApiKeyAuth": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -217,6 +217,31 @@
             "description": "Comma-separated MCP toolsets to advertise in tools/list (core, native_protocols, video, pools, evaluations, events, or all). Defaults to core.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "discovery",
+            "in": "query",
+            "required": false,
+            "description": "Set to `public` to allow unauthenticated metadata discovery (initialize, tools/list, connect_guide, list_catalog_models). Protected tools and resources still return HTTP 401 with an OAuth 2.1 WWW-Authenticate challenge.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "public"
+              ]
+            }
+          },
+          {
+            "name": "auth",
+            "in": "query",
+            "required": false,
+            "description": "Optional explicit authentication mode (`oauth` or `required`). Authentication is required by default unless `discovery=public` is set.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "oauth",
+                "required"
+              ]
             }
           },
           {
@@ -233,6 +258,15 @@
             "in": "header",
             "required": false,
             "description": "Optional header alternative to the toolsets query parameter.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Niu-Mcp-Public-Discovery",
+            "in": "header",
+            "required": false,
+            "description": "Set to `1` or `true` as a header alternative to ?discovery=public.",
             "schema": {
               "type": "string"
             }
@@ -284,6 +318,9 @@
           },
           "400": {
             "description": "Malformed JSON or invalid MCP request payload."
+          },
+          "401": {
+            "description": "Authentication required or invalid token. Includes RFC 9728 WWW-Authenticate Bearer challenge with resource_metadata pointing to /.well-known/oauth-protected-resource."
           }
         },
         "x-niu-implementation": "implemented",
@@ -27337,7 +27374,7 @@
       "get": {
         "operationId": "listModels",
         "summary": "List key-accessible model aliases and workspace customer prices",
-        "description": "Requires a current workspace API key and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Listing a model or tariff does not qualify generation or guarantee admission, balance or upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.",
+        "description": "Requires a current workspace API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key) and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Listing a model or tariff does not qualify generation or guarantee admission, balance or upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.",
         "security": [
           {
             "bearerAuth": []
@@ -27598,7 +27635,7 @@
       "get": {
         "operationId": "getModel",
         "summary": "Retrieve one accessible model by ID",
-        "description": "Returns a single OpenAI-compatible model object for the authenticated workspace key, accepting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.",
+        "description": "Returns a single OpenAI-compatible model object for the authenticated workspace key (accepting Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key), supporting both slash aliases (e.g. openai/gpt-6-luna) and percent-encoded aliases (openai%2Fgpt-6-luna). Returns 404 when the model does not exist, is not callable, or is not granted to the key.",
         "security": [
           {
             "bearerAuth": []
@@ -28620,6 +28657,123 @@
         }
       }
     },
+    "/v1beta/models": {
+      "get": {
+        "operationId": "listGeminiModels",
+        "summary": "List accessible models in Google GenAI v1beta format",
+        "description": "Requires a current workspace API key sent via x-goog-api-key, Authorization: Bearer, X-Niu-API-Key, or x-api-key (query ?key= is rejected). Returns key-accessible models formatted for official Google GenAI SDKs (`ai.models.list()`). supportedGenerationMethods honestly reflects whether generateContent / streamGenerateContent is configured on each route.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "Optional maximum number of models to return (clamped to 1..1000).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "description": "Optional pagination offset token returned by a previous page.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Google GenAI v1beta model list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "models"
+                  ],
+                  "properties": {
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "baseModelId",
+                          "displayName",
+                          "supportedGenerationMethods"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "baseModelId": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "inputTokenLimit": {
+                            "type": "integer"
+                          },
+                          "outputTokenLimit": {
+                            "type": "integer"
+                          },
+                          "supportedGenerationMethods": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "nextPageToken": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported query parameter such as ?key=."
+          },
+          "401": {
+            "description": "Missing, revoked, expired or invalid key."
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Messages and GenerateContent"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
     "/v1beta/models/{model_action}": {
       "post": {
         "operationId": "generateContent",
@@ -29355,6 +29509,99 @@
             "console_key_selection"
           ],
           "required_capability": "inference",
+          "scope": "workspace"
+        }
+      },
+      "get": {
+        "operationId": "getGeminiModel",
+        "summary": "Retrieve one accessible model in Google GenAI v1beta format",
+        "description": "Requires a current workspace API key sent via x-goog-api-key, Authorization: Bearer, X-Niu-API-Key, or x-api-key (query ?key= is rejected). Accepts slash aliases (e.g. google/gemini-2.5-pro) or percent-encoded aliases, and returns the Google GenAI v1beta Model object.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "niuApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model_action",
+            "in": "path",
+            "required": true,
+            "description": "Public model alias (with optional leading models/ prefix).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Single Google GenAI v1beta Model object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "baseModelId",
+                    "displayName",
+                    "supportedGenerationMethods"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "baseModelId": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "displayName": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "inputTokenLimit": {
+                      "type": "integer"
+                    },
+                    "outputTokenLimit": {
+                      "type": "integer"
+                    },
+                    "supportedGenerationMethods": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported query parameter such as ?key=."
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "404": {
+            "description": "Model not found or not granted."
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Messages and GenerateContent"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "read",
           "scope": "workspace"
         }
       }
@@ -34973,7 +35220,7 @@
       "get": {
         "operationId": "getCurrentKey",
         "summary": "Inspect the current workspace API key",
-        "description": "Returns the existing customer-safe key projection: object, label, allowed_models, expires_at_ms and last_used_at_ms (Unix milliseconds), revoked/expired flags, spending_limits (limit_nanos, committed_nanos, remaining_nanos), flat rate_limits, usage_window and allowed_cidrs. Does not rename fields or change the HTTP response. Workspace policies and live authorization still apply. Unknown usage remains explicit and model grants do not establish upstream availability. Authenticates an inference API key, or the workspace key selected via X-Niu-Key-Id with an authorized console session. Never returns the secret token, internal platform UUIDs or Provider procurement costs.",
+        "description": "Returns the customer-safe key projection: object, label, workspace_slug, workspace_name, allowed_models, expires_at_ms and last_used_at_ms (Unix milliseconds), revoked/expired flags, spending_limits (limit_nanos, committed_nanos, remaining_nanos), flat rate_limits, usage_window and allowed_cidrs. Workspace policies and live authorization still apply. Unknown usage remains explicit and model grants do not establish upstream availability. Authenticates an inference API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key), or the workspace key selected via X-Niu-Key-Id with an authorized console session. Never returns the secret token, internal platform UUIDs or Provider procurement costs.",
         "security": [
           {
             "bearerAuth": []
@@ -35040,6 +35287,20 @@
                         },
                         "label": {
                           "type": "string"
+                        },
+                        "workspace_slug": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Public route slug of the workspace this API key belongs to."
+                        },
+                        "workspace_name": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Display name of the workspace this API key belongs to."
                         },
                         "allowed_models": {
                           "type": "array",

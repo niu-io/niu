@@ -401,6 +401,7 @@ fn customer_feature(path: &str) -> bool {
             | "/v1/auth/key"
             | "/v1/models"
             | "/v1/models/{*id}"
+            | "/v1beta/models"
             | "/v1/credits"
             | "/v1/generations"
             | "/v1/generations/{id}"
@@ -498,6 +499,7 @@ fn saved_history(path: &str, method: &axum::http::Method) -> bool {
     if matches!(
         path,
         "/v1/incidents/{reference}"
+            | "/v1beta/models/{*model_action}"
             | "/api/v1/workspaces/{workspace}/incidents"
             | "/api/v1/workspaces/{workspace}/billing"
             | "/api/v1/workspaces/{workspace}/billing/invoices"
