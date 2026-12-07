@@ -64,6 +64,20 @@ impl ApiError {
             }
         }
         match error {
+            niu_storage::StoreError::LastRootAdministrator => Self {
+                failure: None,
+                status: StatusCode::CONFLICT,
+                kind: "last_root_administrator",
+                message: Cow::Borrowed("At least one active root administrator must remain"),
+                retry_after_seconds: None,
+            },
+            niu_storage::StoreError::AdministratorAccountNotFound => Self {
+                failure: None,
+                status: StatusCode::NOT_FOUND,
+                kind: "administrator_account_not_found",
+                message: Cow::Borrowed("No active user account matches that email address"),
+                retry_after_seconds: None,
+            },
             niu_storage::StoreError::RequestExportTooLarge => Self::export_too_large(),
             niu_storage::StoreError::CandidatePriceMissing => Self {
                 kind: "candidate_price_missing",
@@ -605,6 +619,16 @@ impl ApiError {
             status: StatusCode::FORBIDDEN,
             kind: "permission_denied",
             message: Cow::Borrowed("This administrator role cannot perform the requested action"),
+            retry_after_seconds: None,
+        }
+    }
+
+    pub(crate) fn password_confirmation_failed() -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::FORBIDDEN,
+            kind: "password_confirmation_failed",
+            message: Cow::Borrowed("Current password is incorrect"),
             retry_after_seconds: None,
         }
     }

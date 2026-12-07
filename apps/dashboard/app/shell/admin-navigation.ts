@@ -2,7 +2,7 @@ import {
   IconChartLine,
   IconHistory,
   IconLayoutDashboard,
-  IconPlugConnected,
+  IconServer2,
   IconSettings,
   IconTag,
   IconUsers,
@@ -32,7 +32,7 @@ const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     id: 'core',
     items: [
       { to: '/admin', labelEn: 'Overview', labelZh: '总览', icon: IconLayoutDashboard, end: true },
-      { to: '/admin/providers', labelEn: 'Providers', labelZh: '模型供应商', icon: IconPlugConnected },
+      { to: '/admin/providers', labelEn: 'Providers', labelZh: '模型供应商', icon: IconServer2 },
       { to: '/admin/pricing', labelEn: 'Standard pricing', labelZh: '标准售价', icon: IconTag, resaleOnly: true },
       {
         to: '/admin/customers',

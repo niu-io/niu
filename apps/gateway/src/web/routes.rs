@@ -815,6 +815,20 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
 
 fn auth_and_operator_routes(app: Router<AppState>) -> Router<AppState> {
     app.route(
+        "/api/v1/admin/administrators",
+        get(crate::admin::administrators::list_administrators)
+            .post(crate::admin::administrators::grant_administrator)
+            .layer(DefaultBodyLimit::max(4096))
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
+        "/api/v1/admin/administrators/{operator}",
+        axum::routing::put(crate::admin::administrators::update_administrator)
+            .delete(crate::admin::administrators::revoke_administrator)
+            .layer(DefaultBodyLimit::max(4096))
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
         "/api/v1/admin/members/{operator}/role",
         get(crate::admin::member_administration)
             .put(crate::admin::set_member_administration)

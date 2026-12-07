@@ -1,7 +1,7 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
 import { Link, useSearchParams } from 'react-router';
-import { IconGauge, IconKey, IconPencil as Pencil, IconPlugConnected as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert, IconX as X } from '@tabler/icons-react';
+import { IconGauge, IconKey, IconPencil as Pencil, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert, IconX as X } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';

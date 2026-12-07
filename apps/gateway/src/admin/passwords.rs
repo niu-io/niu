@@ -255,6 +255,36 @@ impl Runtime {
         .map_err(|_| ApiError::storage_unavailable())?;
         self.workers.hash(password).await.map_err(worker_error)
     }
+
+    pub(super) async fn verify_operator_password(
+        &self,
+        store: &niu_storage::Store,
+        operator_id: Uuid,
+        current_password: &str,
+        rate_limit_prefix: &str,
+    ) -> Result<(), ApiError> {
+        if current_password.is_empty() || current_password.len() > 1024 {
+            return Err(ApiError::password_confirmation_failed());
+        }
+        let (_email, credential) = store
+            .member_password_change_credential(operator_id)
+            .await
+            .map_err(ApiError::from_store)?
+            .ok_or_else(ApiError::password_confirmation_failed)?;
+        if !store
+            .admit_member_password_login(&format!("{rate_limit_prefix}:{operator_id}@niu.internal"))
+            .await
+            .map_err(ApiError::from_store)?
+        {
+            return Err(ApiError::sign_in_limited());
+        }
+        self.workers
+            .verify(credential, current_password.to_owned())
+            .await
+            .map_err(worker_error)?
+            .ok_or_else(ApiError::password_confirmation_failed)?;
+        Ok(())
+    }
 }
 
 pub async fn browser_login(

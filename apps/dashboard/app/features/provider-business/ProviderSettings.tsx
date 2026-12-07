@@ -8,7 +8,7 @@ import { providerLogoPresets, providerLogoSource, providerLogoIsMonochrome } fro
 import ProviderLogo from '@/components/ProviderLogo';
 import { identifyProvider } from '@/lib/providers';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
-import { IconPlugConnected } from '@tabler/icons-react';
+import { IconServer2 } from '@tabler/icons-react';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { Button } from '@/components/ui/button';
@@ -142,7 +142,7 @@ export default function ProviderSettings() {
             ) : builtInBrandIdentity?.logo ? (
               <ProviderLogo provider={builtInBrandIdentity} />
             ) : (
-              <IconPlugConnected className="size-5 text-muted-foreground" aria-hidden="true" />
+              <IconServer2 className="size-5 text-muted-foreground" aria-hidden="true" />
             )}
           </div>
           <dl className="grid min-w-0 flex-1 gap-4 text-sm sm:grid-cols-3">
@@ -196,7 +196,7 @@ export default function ProviderSettings() {
               <fieldset disabled={busy} className="space-y-5">
                 <div className="flex items-start gap-4">
                   <div className="flex size-16 shrink-0 items-center justify-center rounded-lg bg-muted overflow-hidden" aria-label={uiT("Provider logo preview")}>
-                    {draft.logo_url && /^https?:\/\//i.test(draft.logo_url) && !brokenLogo ? <img src={providerLogoSource(draft.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(draft.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBrokenLogo(true)} /> : builtInBrandIdentity?.logo ? <ProviderLogo provider={builtInBrandIdentity} size="large" /> : <IconPlugConnected className="size-7 text-muted-foreground" aria-hidden="true" />}
+                    {draft.logo_url && /^https?:\/\//i.test(draft.logo_url) && !brokenLogo ? <img src={providerLogoSource(draft.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(draft.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setBrokenLogo(true)} /> : builtInBrandIdentity?.logo ? <ProviderLogo provider={builtInBrandIdentity} size="large" /> : <IconServer2 className="size-7 text-muted-foreground" aria-hidden="true" />}
                   </div>
                   <div className="min-w-0 flex-1 space-y-2">
                     <Label htmlFor="supplier-logo">{uiT("Logo URL")}</Label>
@@ -208,7 +208,7 @@ export default function ProviderSettings() {
                   <DropdownMenuTrigger asChild><Button type="button" variant="outline">{providerLogoPresets.find(preset => preset.url === draft.logo_url)?.name ?? (draft.logo_url ? uiT("Custom logo") : uiT("Default logo"))}<ChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
                   <DropdownMenuContent align="start">
                     <DropdownMenuRadioGroup value={draft.logo_url} onValueChange={value => change('logo_url', value)}>
-                      <DropdownMenuRadioItem value=""><IconPlugConnected aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
                       {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
                     </DropdownMenuRadioGroup>
                   </DropdownMenuContent>

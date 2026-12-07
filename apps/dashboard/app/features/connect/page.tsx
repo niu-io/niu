@@ -593,7 +593,7 @@ export default function ConnectAgent() {
           ),
           actions: [
             {
-              label: isPlatformAdmin ? t('Configure Providers', '去配置模型 / Provider') : t('Open workspace models', '去查看工作空间模型'),
+              label: isPlatformAdmin ? t('Configure Providers', '去配置模型 / 供应商') : t('Open workspace models', '去查看工作空间模型'),
               href: configureModelsHref,
               external: true,
               icon: 'external',

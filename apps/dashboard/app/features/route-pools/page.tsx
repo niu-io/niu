@@ -1016,7 +1016,7 @@ function RoutePoolEditorDialog({
             {isNew
               ? t(
                   'Publish one model alias backed by multiple Provider routes, with conditional routing rules, priority/weight failover, and unified or per-candidate billing.',
-                  '创建一个由多个 Provider 模型路由支撑的模型别名，支持条件分流、优先级与权重容灾，以及统一售价或按命中模型分别计费。',
+                  '创建一个由多个供应商模型路由支撑的模型别名，支持条件分流、优先级与权重容灾，以及统一售价或按命中模型分别计费。',
                 )
               : `${poolScopeLabel(base!.organization_id, organizations, t)}. ${t('Saving publishes your changes.', '保存后将发布更改。')}`}
           </DialogDescription>
@@ -1241,7 +1241,7 @@ function RoutePoolEditorDialog({
                               onChange={event => setCandidateQuery(event.target.value)}
                             />
                           </div>
-                          <DropdownMenuLabel>{t('Configured Provider models', '已配置的 Provider 模型')}</DropdownMenuLabel>
+                          <DropdownMenuLabel>{t('Configured Provider models', '已配置的供应商模型')}</DropdownMenuLabel>
                           <DropdownMenuRadioGroup value={candidate.alias} className="max-h-52 overflow-y-auto">
                             {discoveredRoutes.filter(route =>
                               `${route.alias} ${route.providerName} ${route.upstreamModel}`.toLowerCase().includes(candidateQuery.trim().toLowerCase()),
@@ -1650,7 +1650,7 @@ function RoutePoolEditorDialog({
           </div>
 
           {discoveryIncomplete && (
-            <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{t('Some Provider models could not be loaded. You can enter an existing model alias or retry.', '部分 Provider 模型无法加载。您可以输入已有模型别名，或重试加载。')}</span><Button type="button" variant="outline" size="sm" disabled={discovering} onClick={() => setDiscoveryAttempt(value => value + 1)}>{discovering ? t('Loading…', '正在加载…') : t('Retry loading models', '重试加载模型')}</Button></AlertDescription></Alert>
+            <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{t('Some Provider models could not be loaded. You can enter an existing model alias or retry.', '部分供应商模型无法加载。您可以输入已有模型别名，或重试加载。')}</span><Button type="button" variant="outline" size="sm" disabled={discovering} onClick={() => setDiscoveryAttempt(value => value + 1)}>{discovering ? t('Loading…', '正在加载…') : t('Retry loading models', '重试加载模型')}</Button></AlertDescription></Alert>
           )}
           {recoveryNotice && <Alert><AlertDescription>{recoveryNotice}</AlertDescription></Alert>}
           {formError && (

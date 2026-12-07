@@ -514,8 +514,8 @@ impl Store {
             return Err(StoreError::Unauthorized);
         };
 
-        let target_member: Option<(Uuid, String, bool, Option<Uuid>, bool)> = sqlx::query_as(
-            "SELECT o.id, o.role, o.platform_admin, o.project_id, o.revoked_at IS NOT NULL \
+        let target_member: Option<(Uuid, String, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
+            "SELECT o.id, o.role, o.platform_admin, o.root_admin, o.project_id, o.revoked_at IS NOT NULL \
              FROM account_memberships m \
              JOIN admin_operators o ON o.id = m.operator_id AND o.organization_id = m.organization_id \
              WHERE m.identity_id = $1 AND m.organization_id = $2 \
@@ -529,6 +529,7 @@ impl Store {
             target_operator_id,
             target_role_raw,
             target_platform_admin,
+            target_root_admin,
             target_project_id,
             false,
         )) = target_member
@@ -553,6 +554,7 @@ impl Store {
                 session_id: principal.session_id,
                 id: target_operator_id,
                 platform_admin: target_platform_admin && allow_platform_admin,
+                root_admin: target_root_admin && target_platform_admin && allow_platform_admin,
                 role: target_role,
                 scope: OperatorScope {
                     organization_id: target_org_id,
@@ -643,8 +645,8 @@ impl Store {
             return Err(StoreError::Unauthorized);
         };
 
-        let target_operator: Option<(String, bool, Uuid, Option<Uuid>)> = sqlx::query_as(
-            "SELECT role, platform_admin, organization_id, project_id \
+        let target_operator: Option<(String, bool, bool, Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT role, platform_admin, root_admin, organization_id, project_id \
                  FROM admin_operators \
                  WHERE id = $1 \
                    AND revoked_at IS NULL \
@@ -654,8 +656,13 @@ impl Store {
         .bind(target_operator_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((target_role_raw, target_platform_admin, target_org_id, target_project_id)) =
-            target_operator
+        let Some((
+            target_role_raw,
+            target_platform_admin,
+            target_root_admin,
+            target_org_id,
+            target_project_id,
+        )) = target_operator
         else {
             return Err(StoreError::Unauthorized);
         };
@@ -763,6 +770,7 @@ impl Store {
                 session_id: principal.session_id,
                 id: target_operator_id,
                 platform_admin: target_platform_admin && allow_platform_admin,
+                root_admin: target_root_admin && target_platform_admin && allow_platform_admin,
                 role: target_role,
                 scope: OperatorScope {
                     organization_id: target_org_id,

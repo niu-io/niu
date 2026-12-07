@@ -22,7 +22,8 @@ const names: Record<string, string> = {
     session_revoked: 'Session revoked', operator_created: 'Account created', operator_revoked: 'Account revoked',
     role_changed: 'Role changed', password_changed: 'Password changed', password_reset_issued: 'Password reset link issued', branding_updated: 'Branding updated',
     payment_gateway_updated: 'Payment gateway updated', platform_access_granted: 'Platform access granted',
-    platform_access_revoked: 'Platform access revoked', vendor_created: 'Provider connection created',
+    platform_access_revoked: 'Platform access revoked', root_admin_granted: 'Root administrator granted',
+    root_admin_revoked: 'Root administrator revoked', vendor_created: 'Provider connection created',
     vendor_retired: 'Provider connection retired', vendor_updated: 'Provider connection updated', vendor_seeded: 'Provider connection imported',
     vendor_model_created: 'Model route created', vendor_model_updated: 'Model route updated',
     vendor_model_seeded: 'Model route imported', provider_created: 'Provider created', supplier_associated: 'Provider associated', provider_associated: 'Provider associated',
@@ -33,9 +34,12 @@ function actionName(action: string) {
   const cleaned = action.replace(/_/g, ' ').trim();
   return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : translateUI('Other action');
 }
-function roleName(role:string) {const labels:Record<string,string>={owner:'Owner',admin:'Administrator',viewer:'Viewer'};return translateUI(labels[role]??'Unknown');}
+function roleName(role:string) {const labels:Record<string,string>={owner:'Owner',admin:'Administrator',viewer:'Viewer',root_admin:'Root administrator',platform_admin:'Platform administrator'};return translateUI(labels[role]??'Unknown');}
 function actorName(event: PlatformAuditEvent) {
-  return event.actor_kind === 'unknown' ? translateUI('Not recorded') : event.actor_kind === 'installation' ? translateUI('Installation administrator (recorded)') : event.actor_label;
+  if (event.actor_kind === 'unknown') return translateUI('Not recorded');
+  if (event.actor_kind === 'installation') return translateUI('Installation administrator (recorded)');
+  if (event.actor_kind === 'root_admin') return event.actor_label || translateUI('Root administrator');
+  return event.actor_label;
 }
 
 export default function AuditLogsPage() {

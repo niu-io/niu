@@ -890,6 +890,13 @@ impl AdminAuthorization {
         }
     }
 
+    pub fn can_manage_administrators(self) -> bool {
+        match self {
+            Self::Installation => true,
+            Self::Operator(member) => member.root_admin && member.platform_admin,
+        }
+    }
+
     pub fn permits_organization(self, organization_id: uuid::Uuid) -> bool {
         match self {
             Self::Installation => true,
@@ -1180,6 +1187,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             id: Uuid::new_v4(),
             platform_admin: false,
+            root_admin: false,
             role,
             scope: OperatorScope {
                 organization_id,

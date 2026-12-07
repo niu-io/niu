@@ -97,9 +97,22 @@ WITH search_filter AS (
  UNION ALL
  (SELECT * FROM (
  SELECT 'platform_access', e.id::text, 'access',
-   CASE WHEN e.granted THEN 'platform_access_granted' ELSE 'platform_access_revoked' END,
-   e.actor_kind, 'Database administrator', a.name, NULL::bigint, NULL::text, NULL::text, e.created_at
- FROM platform_admin_events e JOIN admin_operators a ON a.id=e.operator_id
+   CASE
+     WHEN e.granted AND e.role_level='root_admin' THEN 'root_admin_granted'
+     WHEN NOT e.granted AND e.role_level='root_admin' THEN 'root_admin_revoked'
+     WHEN e.granted THEN 'platform_access_granted'
+     ELSE 'platform_access_revoked'
+   END,
+   e.actor_kind,
+   CASE
+     WHEN e.actor_kind='installation' THEN 'Installation administrator'
+     WHEN e.actor_kind='root_admin' THEN COALESCE(actor.name,'Root administrator')
+     ELSE 'Database administrator'
+   END,
+   a.name, NULL::bigint, NULL::text, e.role_level, e.created_at
+ FROM platform_admin_events e
+ JOIN admin_operators a ON a.id=e.operator_id
+ LEFT JOIN admin_operators actor ON actor.id=e.actor_operator_id
  WHERE ($1::text IS NULL OR $1='access') AND ($2::text IS NULL OR e.created_at<=$2::text::timestamptz)
  ) projection(source,event_id,category,action,actor_kind,actor_label,target_label,revision,before_role,after_role,created_at) WHERE ($1::text IS NULL OR category=$1)
  AND ($2::text IS NULL OR (created_at,source,event_id)<($2::text::timestamptz,$3::text,$4::text))

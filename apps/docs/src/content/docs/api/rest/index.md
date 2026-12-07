@@ -255,6 +255,10 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 
 ## Workspace and company APIs
 
+- [`GET /api/v1/admin/administrators` — List platform and root administrators](/docs/api/rest/listplatformadministrators/)
+- [`POST /api/v1/admin/administrators` — Grant platform or root administrator authority](/docs/api/rest/grantplatformadministrator/)
+- [`DELETE /api/v1/admin/administrators/{operator}` — Revoke platform administrator access](/docs/api/rest/revokeplatformadministrator/)
+- [`PUT /api/v1/admin/administrators/{operator}` — Update or revoke a platform administrator's authority](/docs/api/rest/updateplatformadministrator/)
 - [`GET /api/v1/admin/audit` — List platform operation audit logs](/docs/api/rest/listplatformauditevents/)
 - [`GET /api/v1/admin/branding` — Read platform branding and theme configuration](/docs/api/rest/getbranding/)
 - [`PUT /api/v1/admin/branding` — Save platform branding and theme configuration](/docs/api/rest/savebranding/)

@@ -633,8 +633,15 @@ pub async fn callback(
         )
         .await
     {
-        Ok(OAuthSignInOutcome::SignedIn { issued, .. }) => {
-            let return_to = safe_return_to(Some(&login_state.return_to));
+        Ok(OAuthSignInOutcome::SignedIn {
+            issued, root_admin, ..
+        }) => {
+            let safe_target = safe_return_to(Some(&login_state.return_to));
+            let return_to = if root_admin && safe_target == "/workspaces/default/" {
+                "/admin".to_string()
+            } else {
+                safe_target
+            };
             let location =
                 HeaderValue::from_str(&return_to).map_err(|_| ApiError::storage_unavailable())?;
             let session_cookie = auth.cookie_header(&issued.token, OAUTH_SESSION_TTL_SECONDS)?;
