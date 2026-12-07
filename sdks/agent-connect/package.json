@@ -1,6 +1,6 @@
 {
   "name": "@niu-io/agent-connect",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "Workspace-scoped coding-agent connectors for Niu",
   "license": "MIT",
   "homepage": "https://niu.io",
