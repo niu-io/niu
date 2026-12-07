@@ -2530,7 +2530,7 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
                                 "input_modalities": ["text"],
                                 "output_modalities": ["text"]
                             },
-                            "supported_parameters": ["tools", "structured_outputs", "max_tokens"]
+                            "supported_parameters": ["tools", "structured_outputs", "max_tokens", "reasoning"]
                         },
                         {
                             "id": "openai/text-embedding-3-small",
@@ -2989,13 +2989,81 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
     ));
     assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
 
-    // 5b. GET -> 405, DELETE -> 204
+    // 5b. Unauthenticated GET/POST /mcp trigger HTTP 401 + RFC 9728 WWW-Authenticate by default;
+    //     authenticated (or ?discovery=public) GET -> 405, DELETE -> 204
+    let unauth_get_mcp = app
+        .clone()
+        .oneshot(
+            Request::get("/mcp")
+                .header("host", "niu.io")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_get_mcp.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        unauth_get_mcp
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains(
+                "resource_metadata=\"https://niu.io/.well-known/oauth-protected-resource\""
+            )),
+        "unauthenticated GET /mcp must return RFC 9728 WWW-Authenticate"
+    );
+    let unauth_post_mcp = app
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("host", "niu.io")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": { "protocolVersion": "2025-06-18" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_post_mcp.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        unauth_post_mcp
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains(
+                "resource_metadata=\"https://niu.io/.well-known/oauth-protected-resource\""
+            )),
+        "unauthenticated POST /mcp must return RFC 9728 WWW-Authenticate"
+    );
+
     let get_mcp = app
         .clone()
-        .oneshot(Request::get("/mcp").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get("/mcp")
+                .header("authorization", format!("Bearer {}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(get_mcp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let get_mcp_public = app
+        .clone()
+        .oneshot(
+            Request::get("/mcp?discovery=public")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_mcp_public.status(), StatusCode::METHOD_NOT_ALLOWED);
     let del_mcp = app
         .clone()
         .oneshot(Request::delete("/mcp").body(Body::empty()).unwrap())
@@ -3003,11 +3071,12 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
         .unwrap();
     assert_eq!(del_mcp.status(), StatusCode::NO_CONTENT);
 
-    // 5c. Unauthenticated initialize + notification (202) + tools/list (core vs all) + connect_guide
+    // 5c. Explicit ?discovery=public (and X-Niu-Mcp-Public-Discovery: 1) allows unauthenticated
+    //     initialize + notification (202) + tools/list (core vs all) + connect_guide
     let init_resp = app
         .clone()
         .oneshot(
-            Request::post("/mcp")
+            Request::post("/mcp?discovery=public")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -3033,6 +3102,7 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
         .clone()
         .oneshot(
             Request::post("/mcp")
+                .header("x-niu-mcp-public-discovery", "1")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -3050,7 +3120,7 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
     let list_core = app
         .clone()
         .oneshot(
-            Request::post("/mcp")
+            Request::post("/mcp?discovery=public")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
@@ -3061,20 +3131,30 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
         .unwrap();
     let list_core_json: Value =
         serde_json::from_slice(&to_bytes(list_core.into_body(), 65536).await.unwrap()).unwrap();
-    let core_names: Vec<&str> = list_core_json["result"]["tools"]
-        .as_array()
-        .unwrap()
+    let core_tools = list_core_json["result"]["tools"].as_array().unwrap();
+    let core_names: Vec<&str> = core_tools
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(core_names.contains(&"create_chat_completion"));
     assert!(core_names.contains(&"get_credits"));
     assert!(!core_names.contains(&"create_embeddings"));
+    // Verify create_chat_completion documents reasoning.enabled and reasoning.effort
+    let chat_tool = core_tools
+        .iter()
+        .find(|t| t["name"] == "create_chat_completion")
+        .unwrap();
+    assert!(
+        chat_tool["inputSchema"]["properties"]["reasoning"]["properties"]["enabled"].is_object()
+    );
+    assert!(
+        chat_tool["inputSchema"]["properties"]["reasoning"]["properties"]["effort"].is_object()
+    );
 
     let list_all = app
         .clone()
         .oneshot(
-            Request::post("/mcp?toolsets=all")
+            Request::post("/mcp?toolsets=all&discovery=public")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
@@ -3096,11 +3176,12 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
     assert!(all_names.contains(&"create_embeddings"));
     assert!(all_names.contains(&"list_video_models"));
 
-    // 5d. Unauthenticated call to protected tool surfaces clean isError + 401 guidance
+    // 5d. Even with ?discovery=public, calling a protected tool/resource returns HTTP 401 + WWW-Authenticate
     let unauth_key = app
         .clone()
         .oneshot(
-            Request::post("/mcp")
+            Request::post("/mcp?discovery=public")
+                .header("host", "niu.io")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -3115,14 +3196,15 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
         )
         .await
         .unwrap();
-    let unauth_json: Value =
-        serde_json::from_slice(&to_bytes(unauth_key.into_body(), 65536).await.unwrap()).unwrap();
-    assert_eq!(unauth_json["result"]["isError"], true);
+    assert_eq!(unauth_key.status(), StatusCode::UNAUTHORIZED);
     assert!(
-        unauth_json["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("HTTP 401")
+        unauth_key
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains(
+                "resource_metadata=\"https://niu.io/.well-known/oauth-protected-resource\""
+            ))
     );
 
     // 5e. Authenticated MCP tool calls: get_credits, list_models, create_chat_completion, get_generation, resources/read, prompts/get
@@ -3254,7 +3336,7 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
     let prompt_resp = app
         .clone()
         .oneshot(
-            Request::post("/mcp")
+            Request::post("/mcp?discovery=public")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
@@ -3280,6 +3362,243 @@ async fn openrouter_multi_protocol_defaults_and_hosted_streamable_http_mcp(pool:
             .unwrap()
             .contains(&chat_model.alias)
     );
+
+    // 6. v0.4.10 multi-SDK model listing & introspection:
+    //    x-api-key and x-goog-api-key work on /v1/models, /v1/models/{id}, /v1/key (with workspace_slug & workspace_name), /v1/credits,
+    //    and GET /v1beta/models + GET /v1beta/models/{id} return Google GenAI model format!
+    for (header_name, header_val) in [
+        ("x-api-key", key.token.as_str()),
+        ("x-goog-api-key", key.token.as_str()),
+    ] {
+        let models_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/models")
+                    .header(header_name, header_val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            models_resp.status(),
+            StatusCode::OK,
+            "GET /v1/models with {header_name}"
+        );
+
+        let one_model_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/v1/models/{}", chat_model.alias))
+                    .header(header_name, header_val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            one_model_resp.status(),
+            StatusCode::OK,
+            "GET /v1/models/{{id}} with {header_name}"
+        );
+
+        let key_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/key")
+                    .header(header_name, header_val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            key_resp.status(),
+            StatusCode::OK,
+            "GET /v1/key with {header_name}"
+        );
+        let key_json: Value =
+            serde_json::from_slice(&to_bytes(key_resp.into_body(), 65536).await.unwrap()).unwrap();
+        assert!(
+            key_json["data"]["workspace_slug"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "GET /v1/key must expose workspace_slug: {key_json}"
+        );
+        assert!(
+            key_json["data"]["workspace_name"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "GET /v1/key must expose workspace_name: {key_json}"
+        );
+
+        let credits_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/credits")
+                    .header(header_name, header_val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            credits_resp.status(),
+            StatusCode::OK,
+            "GET /v1/credits with {header_name}"
+        );
+    }
+
+    // Conflicting Authorization + x-api-key must still fail closed with 401.
+    let conflict_models = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("x-api-key", "niu_conflicting_key_value")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_models.status(), StatusCode::UNAUTHORIZED);
+
+    // Google GenAI v1beta model listing & retrieval
+    let v1beta_list = app
+        .clone()
+        .oneshot(
+            Request::get("/v1beta/models?pageSize=1")
+                .header("x-goog-api-key", &key.token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v1beta_list.status(), StatusCode::OK);
+    let v1beta_json: Value =
+        serde_json::from_slice(&to_bytes(v1beta_list.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(v1beta_json["models"].as_array().unwrap().len(), 1);
+    assert!(
+        v1beta_json["models"][0]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("models/")
+    );
+    assert_eq!(v1beta_json["nextPageToken"], "1");
+
+    let v1beta_get = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v1beta/models/{}", chat_model.alias))
+                .header("x-goog-api-key", &key.token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v1beta_get.status(), StatusCode::OK);
+    let v1beta_one: Value =
+        serde_json::from_slice(&to_bytes(v1beta_get.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(v1beta_one["name"], format!("models/{}", chat_model.alias));
+    assert_eq!(v1beta_one["baseModelId"], chat_model.alias);
+
+    // Reject query ?key= on GET /v1beta/models
+    let v1beta_query_key = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/v1beta/models?key={}", key.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v1beta_query_key.status(), StatusCode::BAD_REQUEST);
+
+    // Compatible reasoning + reasoning_effort succeeds 200 on both /v1/chat/completions and /v1/responses,
+    // while contradictory combinations still fail 400.
+    let compat_chat = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": chat_model.alias,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "reasoning": {"enabled": true},
+                        "reasoning_effort": "low"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(compat_chat.status(), StatusCode::OK);
+
+    let conflict_chat = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/chat/completions")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": chat_model.alias,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "reasoning": {"enabled": false},
+                        "reasoning_effort": "high"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_chat.status(), StatusCode::BAD_REQUEST);
+
+    let compat_responses = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": chat_model.alias,
+                        "input": "hi",
+                        "reasoning": {"enabled": true},
+                        "reasoning_effort": "low"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(compat_responses.status(), StatusCode::OK);
+
+    let conflict_responses = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", format!("Bearer {}", key.token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": chat_model.alias,
+                        "input": "hi",
+                        "reasoning": {"enabled": false},
+                        "reasoning_effort": "high"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_responses.status(), StatusCode::BAD_REQUEST);
 
     upstream_task.abort();
 }

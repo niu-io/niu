@@ -1265,8 +1265,9 @@ async fn mcp_oauth_discovery_dcr_pkce_approve_deny_and_mcp_challenge(pool: PgPoo
         assert!(body.get(expected_key).is_some(), "{path}: {body}");
     }
 
-    // 2. /mcp?auth=oauth without auth & /mcp with invalid Bearer token both emit 401 + RFC 9728 WWW-Authenticate
+    // 2. Plain /mcp, /mcp?auth=oauth without auth, and /mcp with invalid Bearer token ALL emit 401 + RFC 9728 WWW-Authenticate
     for (uri, auth_header, expected_err) in [
+        ("/mcp", None, None),
         ("/mcp?auth=oauth", None, None),
         (
             "/mcp",
@@ -1561,4 +1562,89 @@ async fn mcp_oauth_discovery_dcr_pkce_approve_deny_and_mcp_challenge(pool: PgPoo
         "{deny_redirect}"
     );
     assert!(deny_redirect.contains("state=deny99"), "{deny_redirect}");
+
+    // 12. RFC 8252 §7.3 loopback ephemeral port: registered http://127.0.0.1:43210/oauth/callback
+    //     accepts authorize with http://127.0.0.1:54321/oauth/callback, redirects to port 54321,
+    //     and requires exact port 54321 at /oauth/token!
+    let eph_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Foauth%2Fcallback&code_challenge={challenge}&code_challenge_method=S256&state=eph1"
+                ))
+                .header("host", "niu.io")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(eph_auth.status(), StatusCode::FOUND);
+    let eph_user_code = eph_auth
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("/connect?code=")
+        .unwrap()
+        .to_owned();
+    let (status, _, eph_decision) = request(
+        &app,
+        &format!("/api/v1/auth/agents/{eph_user_code}"),
+        Some(&owner.token),
+        Some("https://niu.example.test"),
+        json!({
+            "approve": true,
+            "organization_id": scope.organization_id,
+            "workspace_id": scope.project_id,
+            "allowed_models": ["*"],
+            "ttl_seconds": 3600,
+            "invocation_allowed": true,
+            "invocation_protocols": ["chat"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{eph_decision}");
+    let eph_cb = url::Url::parse(eph_decision["redirect_to"].as_str().unwrap()).unwrap();
+    assert_eq!(eph_cb.port(), Some(54321));
+    let eph_code = eph_cb
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+
+    // Token exchange with original registered port 43210 fails (RFC 6749 §4.1.3 exact match to authorize URI)
+    let wrong_port_token = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={eph_code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Foauth%2Fcallback&client_id={client_id}&code_verifier={verifier}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_port_token.status(), StatusCode::BAD_REQUEST);
+
+    // Token exchange with exact ephemeral port 54321 succeeds 200 OK
+    let ok_eph_token = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "grant_type=authorization_code&code={eph_code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Foauth%2Fcallback&client_id={client_id}&code_verifier={verifier}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_eph_token.status(), StatusCode::OK);
 }

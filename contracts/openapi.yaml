@@ -993,6 +993,8 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1v1~1embeddings'
   /v1/images/generations:
     $ref: './generated/handler-operations.json#/paths/~1v1~1images~1generations'
+  /v1beta/models:
+    $ref: './generated/handler-operations.json#/paths/~1v1beta~1models'
   /v1beta/models/{model_action}:
     $ref: './generated/handler-operations.json#/paths/~1v1beta~1models~1{model_action}'
   /v1/messages:

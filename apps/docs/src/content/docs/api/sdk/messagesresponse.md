@@ -25,6 +25,10 @@ export type MessagesResponse = {
         output_tokens: number | null;
         cache_creation_input_tokens: number | null;
         cache_read_input_tokens: number | null;
+        /** Present on USD deployments for OpenRouter ecosystem compatibility; omitted on non-USD deployments. */
+        cost?: number;
+        cost_currency?: string;
+        niu_cost?: NiuUsageCost;
     };
 };
 ```

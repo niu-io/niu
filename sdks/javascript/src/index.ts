@@ -152,14 +152,31 @@ export type MessagesStopReason =
   | 'model_context_window_exceeded'
   | (string & {});
 
+export type NiuUsageCost = {
+  /** Customer-billed amount in the stated currency as a JSON number. */
+  amount: number;
+  /** Exact integer customer-billed nanounits (1e-9 of currency unit) as a decimal string. */
+  amount_nanos: string;
+  /** ISO currency code of the customer charge (e.g. 'USD', 'CNY'). */
+  currency: string;
+};
+
 export type MessagesResponse = {
   id: string; type: 'message'; role: 'assistant'; model: string;
   content: Array<{ type: 'text'; text: string } | MessagesThinkingBlock | MessagesRedactedThinkingBlock | MessagesToolUse>;
   stop_reason: MessagesStopReason;
   stop_sequence: string | null;
   /** Null categories do not establish zero usage or settled customer charges. */
-  usage: { input_tokens: number | null; output_tokens: number | null;
-    cache_creation_input_tokens: number | null; cache_read_input_tokens: number | null };
+  usage: {
+    input_tokens: number | null;
+    output_tokens: number | null;
+    cache_creation_input_tokens: number | null;
+    cache_read_input_tokens: number | null;
+    /** Present on USD deployments for OpenRouter ecosystem compatibility; omitted on non-USD deployments. */
+    cost?: number;
+    cost_currency?: string;
+    niu_cost?: NiuUsageCost;
+  };
 };
 
 export type MessagesContentBlockDelta =
@@ -222,7 +239,12 @@ export type ChatCompletionUsage = {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens?: number;
+  /** Present on USD deployments for OpenRouter ecosystem compatibility; omitted on non-USD deployments. */
   cost?: number;
+  /** Explicit ISO currency code for the customer charge (always present when billed). */
+  cost_currency?: string;
+  /** Explicit currency-tagged customer charge breakdown ({ amount, amount_nanos, currency }). */
+  niu_cost?: NiuUsageCost;
   prompt_tokens_details?: Record<string, unknown>;
   completion_tokens_details?: Record<string, unknown>;
   [key: string]: unknown;
@@ -286,6 +308,10 @@ export type KeyIntrospection = {
   management_capabilities?: AgentManagementCapability[];
   object: 'api_key';
   label: string;
+  /** Public route slug of the workspace this API key belongs to. */
+  workspace_slug?: string | null;
+  /** Display name of the workspace this API key belongs to. */
+  workspace_name?: string | null;
   allowed_models: string[];
   /** Unix milliseconds; null means no automatic expiration. */
   expires_at_ms: number | null;
@@ -467,6 +493,9 @@ export type EmbeddingResponse = {
     prompt_tokens: number;
     total_tokens?: number;
     completion_tokens?: number;
+    cost?: number;
+    cost_currency?: string;
+    niu_cost?: NiuUsageCost;
   };
 };
 
@@ -498,6 +527,9 @@ export type ImageGenerationResponse = {
     input_tokens?: number;
     output_tokens?: number;
     total_tokens?: number;
+    cost?: number;
+    cost_currency?: string;
+    niu_cost?: NiuUsageCost;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -588,7 +620,15 @@ export type ResponsesResponse = {
   status: 'completed' | 'incomplete';
   model: string;
   output: Array<ResponsesMessage | ResponsesReasoning | ResponsesFunctionCall>;
-  usage?: { input_tokens: number; output_tokens: number; total_tokens?: number };
+  usage?: {
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens?: number;
+    cost?: number;
+    cost_currency?: string;
+    niu_cost?: NiuUsageCost;
+    [key: string]: unknown;
+  };
 };
 
 export type ResponsesStreamEvent =

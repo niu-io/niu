@@ -115,6 +115,52 @@ pub fn valid_mcp_redirect_uri(uri: &str) -> bool {
     }
 }
 
+/// Match an authorization request `redirect_uri` against a client's registered
+/// `redirect_uri` per OAuth 2.1 and RFC 8252 Section 7.3 (Loopback Interface
+/// Redirection):
+/// - Exact string equality always matches.
+/// - For `http://` loopback URIs (`127.0.0.1`, `[::1]`, or `localhost`), the
+///   port number may vary (ephemeral port chosen at runtime by native CLI/IDE
+///   clients) as long as scheme, loopback host, path, and query match exactly
+///   and the requested URI itself passes `valid_mcp_redirect_uri`.
+/// - Token exchange (`/oauth/token`) continues to require exact byte-for-byte
+///   matching against the authorization request's stored `redirect_uri` per
+///   RFC 6749 Section 4.1.3.
+pub fn mcp_redirect_uri_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    if !valid_mcp_redirect_uri(requested) {
+        return false;
+    }
+    let (Ok(reg), Ok(req)) = (Url::parse(registered), Url::parse(requested)) else {
+        return false;
+    };
+    if reg.scheme() != "http" || req.scheme() != "http" {
+        return false;
+    }
+    if reg.fragment().is_some()
+        || req.fragment().is_some()
+        || !reg.username().is_empty()
+        || reg.password().is_some()
+        || !req.username().is_empty()
+        || req.password().is_some()
+    {
+        return false;
+    }
+    let is_same_loopback_host = match (reg.host_str(), req.host_str()) {
+        (Some("127.0.0.1"), Some("127.0.0.1")) => true,
+        (Some("[::1]"), Some("[::1]")) => true,
+        (Some(a), Some(b))
+            if a.eq_ignore_ascii_case("localhost") && b.eq_ignore_ascii_case("localhost") =>
+        {
+            true
+        }
+        _ => false,
+    };
+    is_same_loopback_host && reg.path() == req.path() && reg.query() == req.query()
+}
+
 pub fn valid_pkce_code_challenge(value: &str) -> bool {
     (43..=128).contains(&value.len())
         && value
@@ -224,7 +270,11 @@ impl Store {
             .lookup_mcp_oauth_client(client_id)
             .await?
             .ok_or(StoreError::InvalidKey)?;
-        if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
+        if !client
+            .redirect_uris
+            .iter()
+            .any(|u| mcp_redirect_uri_matches(u, redirect_uri))
+        {
             return Err(StoreError::InvalidKey);
         }
         if !valid_pkce_code_challenge(code_challenge) || !valid_agent_capabilities(capabilities) {
@@ -520,6 +570,67 @@ mod tests {
             assert!(
                 !valid_mcp_redirect_uri(invalid),
                 "expected rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_uri_matching_supports_rfc8252_loopback_ephemeral_ports() {
+        for (registered, requested) in [
+            (
+                "https://claude.ai/api/mcp/auth_callback",
+                "https://claude.ai/api/mcp/auth_callback",
+            ),
+            (
+                "cursor://anysphere.cursor-mcp/oauth/callback",
+                "cursor://anysphere.cursor-mcp/oauth/callback",
+            ),
+            (
+                "http://127.0.0.1/callback",
+                "http://127.0.0.1:54321/callback",
+            ),
+            (
+                "http://127.0.0.1:43210/oauth/callback",
+                "http://127.0.0.1:59999/oauth/callback",
+            ),
+            (
+                "http://localhost/oauth/cb?mode=mcp",
+                "http://localhost:51234/oauth/cb?mode=mcp",
+            ),
+            ("http://[::1]:8080/cb", "http://[::1]:52345/cb"),
+        ] {
+            assert!(
+                mcp_redirect_uri_matches(registered, requested),
+                "expected match: registered={registered} requested={requested}"
+            );
+        }
+        for (registered, requested) in [
+            ("http://127.0.0.1/callback", "http://127.0.0.1:54321/other"),
+            (
+                "http://127.0.0.1/callback",
+                "http://127.0.0.1:54321/callback?extra=1",
+            ),
+            (
+                "http://127.0.0.1/callback",
+                "http://localhost:54321/callback",
+            ),
+            (
+                "http://127.0.0.1/callback",
+                "http://127.0.0.1:54321/callback#frag",
+            ),
+            ("https://example.com:8443/cb", "https://example.com:9443/cb"),
+            (
+                "http://127.0.0.1/callback",
+                "https://127.0.0.1:54321/callback",
+            ),
+            (
+                "cursor://anysphere.cursor-mcp/oauth/callback",
+                "cursor://anysphere.cursor-mcp/other",
+            ),
+        ] {
+            assert!(
+                !mcp_redirect_uri_matches(registered, requested),
+                "expected mismatch: registered={registered} requested={requested}"
             );
         }
     }

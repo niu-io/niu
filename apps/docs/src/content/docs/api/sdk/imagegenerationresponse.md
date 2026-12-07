@@ -21,6 +21,9 @@ export type ImageGenerationResponse = {
         input_tokens?: number;
         output_tokens?: number;
         total_tokens?: number;
+        cost?: number;
+        cost_currency?: string;
+        niu_cost?: NiuUsageCost;
         [key: string]: unknown;
     };
     [key: string]: unknown;

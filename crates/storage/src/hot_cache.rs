@@ -17,9 +17,9 @@ use std::{
 };
 use uuid::Uuid;
 
-const AUTH_TTL: Duration = Duration::from_secs(5);
-const GUARDRAIL_TTL: Duration = Duration::from_secs(5);
-const FUNDING_TTL: Duration = Duration::from_secs(5);
+const AUTH_TTL: Duration = Duration::from_secs(30);
+const GUARDRAIL_TTL: Duration = Duration::from_secs(30);
+const FUNDING_TTL: Duration = Duration::from_secs(30);
 const MAX_AUTH_ENTRIES: usize = 4_096;
 const MAX_GUARDRAIL_ENTRIES: usize = 4_096;
 const MAX_FUNDING_ENTRIES: usize = 4_096;
