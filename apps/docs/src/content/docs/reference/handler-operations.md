@@ -9,6 +9,409 @@ This is the annotated subset, not the complete API. See the [API overview](/docs
 
 [Download the annotated OpenAPI JSON](/docs/openapi/handler-operations.json) for API tooling. It contains only the operations documented on this page.
 
+## List platform and root administrators
+
+`GET /api/v1/admin/administrators`
+
+Platform administrators only. Returns active root and delegated platform administrators, recent grant/revoke audit events, and whether the current session may modify administrator assignments. Responses carry Cache-Control: no-store.
+
+Implementation: `implemented`. Operation: `listPlatformAdministrators`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Current administrators and recent access changes.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "can_manage",
+        "requires_password_confirmation",
+        "root_admin_count",
+        "administrators",
+        "events"
+      ],
+      "properties": {
+        "can_manage": {
+          "type": "boolean"
+        },
+        "requires_password_confirmation": {
+          "type": "boolean"
+        },
+        "root_admin_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "administrators": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "operator_id",
+              "name",
+              "level",
+              "root_admin",
+              "created_at"
+            ],
+            "properties": {
+              "operator_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "level": {
+                "type": "string",
+                "enum": [
+                  "platform_admin",
+                  "root_admin"
+                ]
+              },
+              "root_admin": {
+                "type": "boolean"
+              },
+              "organization_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "organization_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "type": "string"
+              },
+              "granted_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "granted_by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "granted_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "operator_id",
+              "operator_name",
+              "granted",
+              "role_level",
+              "actor_kind",
+              "actor_label",
+              "created_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operator_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operator_name": {
+                "type": "string"
+              },
+              "operator_email": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "granted": {
+                "type": "boolean"
+              },
+              "role_level": {
+                "type": "string",
+                "enum": [
+                  "platform_admin",
+                  "root_admin"
+                ]
+              },
+              "actor_kind": {
+                "type": "string"
+              },
+              "actor_operator_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "actor_label": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Missing or invalid bearer credential.
+
+HTTP 403: Caller does not have active platform administrator authority.
+
+## Grant platform or root administrator authority
+
+`POST /api/v1/admin/administrators`
+
+Root administrators and installation credentials only. Grants delegated platform administrator or root administrator access to an existing active user account identified by email or operator_id. Requires current_password confirmation when called by a password-authenticated root administrator. Enforces that at least one active root administrator always remains.
+
+Implementation: `implemented`. Operation: `grantPlatformAdministrator`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "email": {
+      "type": "string",
+      "format": "email"
+    },
+    "operator_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "platform_admin",
+        "root_admin"
+      ],
+      "default": "platform_admin"
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "current_password": {
+      "type": "string",
+      "maxLength": 1024
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Administrator role granted or updated.
+
+HTTP 400: Invalid email, operator ID, or reason.
+
+HTTP 401: Missing or invalid bearer credential.
+
+HTTP 403: Caller is not a root administrator or current password confirmation failed.
+
+HTTP 404: No active user account matches the provided email or operator ID.
+
+HTTP 409: Operation would leave no active root administrators.
+
+HTTP 429: Too many password confirmation attempts.
+
+## Update or revoke a platform administrator's authority
+
+`PUT /api/v1/admin/administrators/{operator}`
+
+Root administrators and installation credentials only. Promotes a delegated platform administrator to root_admin, demotes a root_admin to platform_admin, or revokes platform access completely with level=none. Rejects any transition that would leave zero active root administrators.
+
+Implementation: `implemented`. Operation: `updatePlatformAdministrator`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`operator` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "level"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "level": {
+      "type": "string",
+      "enum": [
+        "platform_admin",
+        "root_admin",
+        "none"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "current_password": {
+      "type": "string",
+      "maxLength": 1024
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Administrator privilege level updated or revoked.
+
+HTTP 400: Invalid request body or reason.
+
+HTTP 401: Missing or invalid bearer credential.
+
+HTTP 403: Caller is not a root administrator or current password confirmation failed.
+
+HTTP 404: Administrator account not found.
+
+HTTP 409: Operation would leave no active root administrators or account is not currently an administrator.
+
+HTTP 429: Too many password confirmation attempts.
+
+## Revoke platform administrator access
+
+`DELETE /api/v1/admin/administrators/{operator}`
+
+Root administrators and installation credentials only. Immediately revokes platform and root administration from the specified account and terminates any active browser admin mode on its sessions. Rejects revoking the last remaining active root administrator.
+
+Implementation: `implemented`. Operation: `revokePlatformAdministrator`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`operator` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Administrator access revoked.
+
+HTTP 401: Missing or invalid bearer credential.
+
+HTTP 403: Caller is not a root administrator or current password confirmation failed.
+
+HTTP 404: Administrator account not found.
+
+HTTP 409: Cannot revoke the last remaining active root administrator.
+
+HTTP 429: Too many password confirmation attempts.
+
 ## Start coding-agent browser authorization
 
 `POST /api/v1/auth/agents`

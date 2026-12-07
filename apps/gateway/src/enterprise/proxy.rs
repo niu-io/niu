@@ -459,6 +459,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             id: Uuid::new_v4(),
             platform_admin: false,
+            root_admin: false,
             role: niu_storage::OperatorRole::Admin,
             scope: niu_storage::OperatorScope {
                 organization_id: Uuid::new_v4(),
@@ -607,6 +608,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             id: Uuid::new_v4(),
             platform_admin: false,
+            root_admin: false,
             role: niu_storage::OperatorRole::Owner,
             scope: niu_storage::OperatorScope {
                 organization_id: Uuid::new_v4(),

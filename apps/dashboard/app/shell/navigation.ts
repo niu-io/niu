@@ -7,7 +7,7 @@ import { IconLayoutDashboard as LayoutDashboard } from "@tabler/icons-react";
 import { IconList as Logs } from "@tabler/icons-react";
 import { IconSparkles } from "@tabler/icons-react";
 import { IconShieldCheck as ShieldCheck } from "@tabler/icons-react";
-import { IconPlugConnected as ProviderConnection } from "@tabler/icons-react";
+import { IconServer2 as ProviderConnection } from "@tabler/icons-react";
 import type { TablerIcon } from "@tabler/icons-react";
 
 export type Destination = 'Global' | 'Workspace' | 'Models' | 'Administration' | 'Providers' | 'Settings';

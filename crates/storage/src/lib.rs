@@ -244,7 +244,8 @@ pub use observations::{
 pub use operator_audit::{OperatorAuditActor, OperatorAuditEvent, OperatorAuditPage};
 pub use operators::{
     AdminPermission, IssuedOperatorSession, OperatorPrincipal, OperatorRole, OperatorScope,
-    OperatorSessionView, OperatorView,
+    OperatorSessionView, OperatorView, PlatformAdminActor, PlatformAdminEventView,
+    PlatformAdminLevel, PlatformAdministratorView, PlatformAdministratorsSummary,
 };
 pub use vendors::{
     PooledRouteSelection, RouteRegistryInputs, RouteRegistryOffer, SharedVendorRoute,
@@ -581,6 +582,10 @@ pub enum StoreError {
     MigrationLockUnavailable,
     #[error("record not found in tenant scope or transition already applied")]
     Conflict,
+    #[error("at least one active root administrator must remain")]
+    LastRootAdministrator,
+    #[error("no active user account matches that administrator target")]
+    AdministratorAccountNotFound,
     #[error("token usage exceeds storage range")]
     InvalidUsage,
     #[error("invalid API key configuration")]

@@ -50,7 +50,7 @@ export type AdminSession = {
     organization_id: string;
     project_id: string | null;
   };
-  permissions: { read: boolean; write: boolean; manage_operators: boolean; platform_admin?: boolean };
+  permissions: { read: boolean; write: boolean; manage_operators: boolean; platform_admin?: boolean; root_admin?: boolean };
 };
 
 /**
@@ -60,6 +60,16 @@ export type AdminSession = {
 export function canManagePlatform(session: AdminSession | null | undefined): boolean {
   if (!session) return false;
   if (session.permissions?.platform_admin) return true;
+  return session.kind === 'installation' && session.permissions?.manage_operators !== false;
+}
+
+/**
+ * Administrator delegation (granting/revoking platform or root administrators) is
+ * exclusive to active root administrators and installation credentials.
+ */
+export function canManageAdministrators(session: AdminSession | null | undefined): boolean {
+  if (!session) return false;
+  if (session.permissions?.root_admin) return true;
   return session.kind === 'installation' && session.permissions?.manage_operators !== false;
 }
 

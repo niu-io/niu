@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Niu Platform & Provider Administration API",
-    "version": "0.4.10",
+    "version": "0.4.11",
     "description": "Model inference and management APIs for Niu. Browse the resource groups in the sidebar,\nsearch by operation or path, and expand the request and response schemas for exact fields.\n\n## Getting started\nUse the [HTTP quickstart](/docs/guides/api-quickstart/) for your first model request,\nor the [JavaScript SDK guide](/docs/guides/sdk-quickstart/) for typed clients.\n[Download the complete OpenAPI 3.1 document](/docs/openapi/public.json).\n\n## Authentication and scope\nInference uses a workspace API key. Management operations require the member session,\nplatform authority, explicit delegated workspace capability or Provider membership stated by that operation. These credentials\nare not interchangeable. See each operation's security scheme and access description.\nLegacy `project` path segments refer to workspaces; legacy `provider` paths refer to Providers.\n\n## Requests and responses\nSend the documented Content-Type and use the declared request schema. Response status codes,\nerror bodies and pagination fields are operation-specific. Follow the returned cursor rather\nthan assuming a list is complete. Streaming operations document their event format separately.\n\nMonetary amounts and large counters use the exact string representation in their schemas.\nPreserve currency and rate units; Provider purchase rates and customer charges are separate.\n\n## Writes and retries\nWhere an operation documents an idempotency key, retry an uncertain outcome with the same\nkey and identical input. Preserve expected revisions for configuration updates; reload after\na conflict. A timeout does not prove that a write or an upstream generation did not execute.\nRead the individual operation's retry and reconciliation behavior before resubmitting.\n"
   },
   "servers": [
@@ -37,7 +37,7 @@
     },
     {
       "name": "Users and sessions",
-      "description": "User identities, roles, sessions and authentication events."
+      "description": "User identities, roles, platform administrator delegation, sessions and authentication events."
     },
     {
       "name": "Companies and workspaces",
@@ -13210,6 +13210,443 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/administrators": {
+      "get": {
+        "operationId": "listPlatformAdministrators",
+        "summary": "List platform and root administrators",
+        "description": "Platform administrators only. Returns active root and delegated platform administrators, recent grant/revoke audit events, and whether the current session may modify administrator assignments. Responses carry Cache-Control: no-store.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current administrators and recent access changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "can_manage",
+                        "requires_password_confirmation",
+                        "root_admin_count",
+                        "administrators",
+                        "events"
+                      ],
+                      "properties": {
+                        "can_manage": {
+                          "type": "boolean"
+                        },
+                        "requires_password_confirmation": {
+                          "type": "boolean"
+                        },
+                        "root_admin_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "administrators": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "operator_id",
+                              "name",
+                              "level",
+                              "root_admin",
+                              "created_at"
+                            ],
+                            "properties": {
+                              "operator_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "email": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "level": {
+                                "type": "string",
+                                "enum": [
+                                  "platform_admin",
+                                  "root_admin"
+                                ]
+                              },
+                              "root_admin": {
+                                "type": "boolean"
+                              },
+                              "organization_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "uuid"
+                              },
+                              "organization_name": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "created_at": {
+                                "type": "string"
+                              },
+                              "granted_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "granted_by": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "granted_reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "events": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "operator_id",
+                              "operator_name",
+                              "granted",
+                              "role_level",
+                              "actor_kind",
+                              "actor_label",
+                              "created_at"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "operator_id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "operator_name": {
+                                "type": "string"
+                              },
+                              "operator_email": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "granted": {
+                                "type": "boolean"
+                              },
+                              "role_level": {
+                                "type": "string",
+                                "enum": [
+                                  "platform_admin",
+                                  "root_admin"
+                                ]
+                              },
+                              "actor_kind": {
+                                "type": "string"
+                              },
+                              "actor_operator_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "uuid"
+                              },
+                              "actor_label": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "created_at": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer credential."
+          },
+          "403": {
+            "description": "Caller does not have active platform administrator authority."
+          }
+        },
+        "tags": [
+          "Users and sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      },
+      "post": {
+        "operationId": "grantPlatformAdministrator",
+        "summary": "Grant platform or root administrator authority",
+        "description": "Root administrators and installation credentials only. Grants delegated platform administrator or root administrator access to an existing active user account identified by email or operator_id. Requires current_password confirmation when called by a password-authenticated root administrator. Enforces that at least one active root administrator always remains.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "operator_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "level": {
+                    "type": "string",
+                    "enum": [
+                      "platform_admin",
+                      "root_admin"
+                    ],
+                    "default": "platform_admin"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 240
+                  },
+                  "current_password": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Administrator role granted or updated."
+          },
+          "400": {
+            "description": "Invalid email, operator ID, or reason."
+          },
+          "401": {
+            "description": "Missing or invalid bearer credential."
+          },
+          "403": {
+            "description": "Caller is not a root administrator or current password confirmation failed."
+          },
+          "404": {
+            "description": "No active user account matches the provided email or operator ID."
+          },
+          "409": {
+            "description": "Operation would leave no active root administrators."
+          },
+          "429": {
+            "description": "Too many password confirmation attempts."
+          }
+        },
+        "tags": [
+          "Users and sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/administrators/{operator}": {
+      "put": {
+        "operationId": "updatePlatformAdministrator",
+        "summary": "Update or revoke a platform administrator's authority",
+        "description": "Root administrators and installation credentials only. Promotes a delegated platform administrator to root_admin, demotes a root_admin to platform_admin, or revokes platform access completely with level=none. Rejects any transition that would leave zero active root administrators.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "operator",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "level"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "level": {
+                    "type": "string",
+                    "enum": [
+                      "platform_admin",
+                      "root_admin",
+                      "none"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 240
+                  },
+                  "current_password": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Administrator privilege level updated or revoked."
+          },
+          "400": {
+            "description": "Invalid request body or reason."
+          },
+          "401": {
+            "description": "Missing or invalid bearer credential."
+          },
+          "403": {
+            "description": "Caller is not a root administrator or current password confirmation failed."
+          },
+          "404": {
+            "description": "Administrator account not found."
+          },
+          "409": {
+            "description": "Operation would leave no active root administrators or account is not currently an administrator."
+          },
+          "429": {
+            "description": "Too many password confirmation attempts."
+          }
+        },
+        "tags": [
+          "Users and sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      },
+      "delete": {
+        "operationId": "revokePlatformAdministrator",
+        "summary": "Revoke platform administrator access",
+        "description": "Root administrators and installation credentials only. Immediately revokes platform and root administration from the specified account and terminates any active browser admin mode on its sessions. Rejects revoking the last remaining active root administrator.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "name": "operator",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Administrator access revoked."
+          },
+          "401": {
+            "description": "Missing or invalid bearer credential."
+          },
+          "403": {
+            "description": "Caller is not a root administrator or current password confirmation failed."
+          },
+          "404": {
+            "description": "Administrator account not found."
+          },
+          "409": {
+            "description": "Cannot revoke the last remaining active root administrator."
+          },
+          "429": {
+            "description": "Too many password confirmation attempts."
+          }
+        },
+        "tags": [
+          "Users and sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
           "scope": "platform"
         }
       }

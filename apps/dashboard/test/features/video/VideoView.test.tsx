@@ -828,7 +828,7 @@ it('hides native material tools when unsupported and shows them only for support
   expect(screen.getByLabelText('宽高比')).toBeTruthy();
   expect(screen.getByLabelText('分辨率')).toBeTruthy();
   expect(await screen.findByRole('button',{name:'参考素材与真人核验'})).toBeTruthy();
-  expect(screen.queryByText('此模型没有原生 Provider 工具。')).toBeNull();
+  expect(screen.queryByText('此模型没有原生供应商工具。')).toBeNull();
  }finally{
   window.localStorage.removeItem('niu-dashboard-locale');
  }

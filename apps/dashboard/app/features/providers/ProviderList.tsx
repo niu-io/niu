@@ -18,7 +18,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
-import { IconDots as MoreHorizontal, IconPlus as Plus, IconChevronDown, IconPlugConnected } from '@tabler/icons-react';
+import { IconDots as MoreHorizontal, IconPlus as Plus, IconChevronDown, IconServer2 } from '@tabler/icons-react';
 import { providerLogoPresets, providerLogoIsMonochrome } from './provider-logos';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
@@ -131,7 +131,7 @@ export default function ProviderList() {
 
       <h2 className="text-[15px] font-semibold">{uiT("Configured Providers")}</h2>
       {error && !dialog && <p role="alert">{uiT(error)}<Button variant="ghost" onClick={() => setRevision(value => value + 1)}>{uiT("Retry")}</Button></p>}
-      {loading ? <TableSkeleton columns={3} rows={5} label={uiT("Loading Providers…")} /> : !visible.length ? !error && <Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconPlugConnected size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No Providers yet. Choose one below to connect.")}</EmptyDescription></EmptyHeader></Empty> : <ul className="space-y-2" aria-label={uiT("Configured Providers")}>
+      {loading ? <TableSkeleton columns={3} rows={5} label={uiT("Loading Providers…")} /> : !visible.length ? !error && <Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconServer2 size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No Providers yet. Choose one below to connect.")}</EmptyDescription></EmptyHeader></Empty> : <ul className="space-y-2" aria-label={uiT("Configured Providers")}>
         {visible.map(provider => { const availability = providerAvailability(provider); const warmProvider = () => { prefetchRouteIntent('providers'); if (token) prefetchGet(token, `/api/v1/admin/providers/${encodeURIComponent(provider.id)}`); }; const activeCount = provider.ready_offers ?? 0; return <li key={provider.id} className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5">
           <div className="flex min-w-48 flex-1 items-center gap-3"><ProviderMark url={provider.logo_url} preset={providerPresets.find(item => item.name.toLowerCase() === provider.name.toLowerCase() || item.id === identifyProvider(provider.name)?.id)} /><Link className="min-w-0 break-words font-medium hover:underline" to={'/admin/providers/' + encodeURIComponent(providerPathSegment(provider))} onMouseEnter={warmProvider} onFocus={warmProvider}>{provider.name}</Link></div>
           <div className="min-w-48 flex-[2]"><Badge className="whitespace-normal" variant={availability.usable ? "secondary" : "outline"}>{uiT(availability.label)}</Badge><p className="mt-1 text-xs text-muted-foreground">{availability.usable ? (activeCount === 1 ? uiT("1 model active", "1 个模型可用") : uiF("{0} models active", [activeCount])) : uiT(availability.detail)}</p></div>
@@ -158,7 +158,7 @@ export default function ProviderList() {
               <DropdownMenuTrigger asChild><Button type="button" variant="outline" aria-label={uiT("Choose Provider logo")} disabled={busy}>{providerLogoPresets.find(preset => preset.url === logo)?.name ?? (logo ? uiT("Custom logo") : uiT("Default logo"))}<IconChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="start">
                 <DropdownMenuRadioGroup value={logo} onValueChange={setLogo}>
-                  <DropdownMenuRadioItem value=""><IconPlugConnected aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
                   {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>

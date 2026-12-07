@@ -208,8 +208,12 @@ export function ShellAccount() {
   const docsLinkLabel = t('Docs (opens in a new tab)', '文档（在新标签页打开）');
   const returnWorkspaceName = value.context.workspace ? workspaceDisplayName(value.context.workspace.name) : '';
   const roleSwitch = value.context.roleSwitch;
+  const isRootAdmin = Boolean(session?.permissions?.root_admin || session?.kind === 'installation');
+  const workspaceSwitchLabel = isRootAdmin
+    ? t('Switch to workspace', '切换工作空间')
+    : t('Back to workspace', '返回工作空间');
   const footerLinks = adminScope
-    ? workspaceAreas ? [{ to: value.workspacePath, label: t('Back to workspace', '返回工作空间'), tooltip: returnWorkspaceName ? `${t('Back to workspace', '返回工作空间')} · ${returnWorkspaceName}` : t('Back to workspace', '返回工作空间'), subtitle: returnWorkspaceName, icon: IconArrowLeft, active: false, activateAdmin: false }] : []
+    ? workspaceAreas ? [{ to: value.workspacePath, label: workspaceSwitchLabel, tooltip: returnWorkspaceName ? `${workspaceSwitchLabel} · ${returnWorkspaceName}` : workspaceSwitchLabel, subtitle: '', icon: IconArrowLeft, active: false, activateAdmin: false }] : []
     : (hasActiveAdmin || canActivateAdmin)
       ? [{ to: '/admin', label: t('Admin', '管理后台'), tooltip: t('Admin', '管理后台'), subtitle: '', icon: IconShieldLock, active: pathname === '/admin' || pathname.startsWith('/admin/'), activateAdmin: !hasActiveAdmin && canActivateAdmin }]
       : [];

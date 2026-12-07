@@ -760,7 +760,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
 
   function failureNextStep(failure: { kind: string; upstream_http_status?: number | null }): string {
     if (failure.kind === 'upstream_http_error' && failure.upstream_http_status === 429) {
-      return uiT("The Provider returned HTTP 429. When multiple keys or fallback routes are configured, Niu fails over automatically; otherwise wait for the Provider rate limit to clear before retrying.", "Provider 返回 HTTP 429。配置了多密钥或备用路由时，Niu 会自动故障切换；否则请等待 Provider 限流解除后重试。");
+      return uiT("The Provider returned HTTP 429. When multiple keys or fallback routes are configured, Niu fails over automatically; otherwise wait for the Provider rate limit to clear before retrying.", "供应商返回 HTTP 429。配置了多密钥或备用路由时，Niu 会自动故障切换；否则请等待供应商限流解除后重试。");
     }
     if (failure.kind === 'upstream_account_restricted' || failure.kind === 'upstream_region_unavailable') {
       return uiT("The Provider account or region does not allow this service. Contact the Provider before retrying.");

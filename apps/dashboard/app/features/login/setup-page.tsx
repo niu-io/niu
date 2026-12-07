@@ -50,6 +50,12 @@ export default function SetupRoute() {
   const setupCompletedRef = useRef(false);
   const hasTokenRef = useRef(Boolean(context.token));
   hasTokenRef.current = Boolean(context.token);
+  const rootLandingRef = useRef(
+    Boolean(context.session?.permissions?.root_admin || context.session?.kind === 'installation'),
+  );
+  rootLandingRef.current = Boolean(
+    context.session?.permissions?.root_admin || context.session?.kind === 'installation',
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,7 +84,12 @@ export default function SetupRoute() {
             setMode('initial_setup');
           } else {
             setMode('redirecting');
-            navigate(hasTokenRef.current ? '/workspaces/default/' : '/login', { replace: true });
+            navigate(
+              hasTokenRef.current
+                ? (rootLandingRef.current ? '/admin' : '/workspaces/default/')
+                : '/login',
+              { replace: true },
+            );
           }
           return;
         }

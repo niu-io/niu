@@ -1,4 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import adminNavigation from '@/shell/admin-navigation.ts?raw';
+import appNavigation from '@/shell/navigation.ts?raw';
+import providerMark from '@/features/providers/components/ProviderMark.tsx?raw';
 import settingsNavigation from '@/features/account/settings-navigation.tsx?raw';
 import settingsShell from '@/features/account/settings-shell.tsx?raw';
 import accountProfile from '@/features/account/AccountProfile.tsx?raw';
@@ -107,5 +112,73 @@ describe('Concise Chinese product labels', () => {
     expect(modelTable).not.toContain('uiT("Open Generations")');
     expect(modelTable).not.toContain('uiT("Try in Chat")');
     expect(keysView).toContain('uiT("Open Generations", "试用")');
+  });
+
+  it('localizes all Chinese UI references to Provider as 供应商 with zero untranslated leaks', () => {
+    expect(localeMessages).toContain('"Add Provider": "添加供应商"');
+    expect(localeMessages).toContain('"Configured Providers": "已配置的供应商"');
+    expect(localeMessages).toContain('"Available Providers": "可接入的供应商"');
+    expect(localeMessages).toContain('"Delete Provider": "删除供应商"');
+
+    // Every Chinese translation value in locale-messages.ts must avoid untranslated "Provider".
+    const providerLeakInValue = /^\s*"(?:\\.|[^"\\])*"\s*:\s*"((?:\\.|[^"\\])*)"/gm;
+    const leakedLocaleValues: string[] = [];
+    for (const match of localeMessages.matchAll(providerLeakInValue)) {
+      const value = match[1];
+      if (/\bproviders?\b/i.test(value)) {
+        leakedLocaleValues.push(value);
+      }
+    }
+    expect(leakedLocaleValues).toEqual([]);
+
+    // Inline Chinese string literals across apps/dashboard/app/**/*.ts(x) must also avoid "Provider".
+    const appDir = path.resolve(process.cwd(), 'app');
+    const cjkPattern = /[\u4e00-\u9fff]/;
+    const providerWord = /\bproviders?\b/i;
+    const inlineLeaks: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath);
+          continue;
+        }
+        if (!/\.(ts|tsx)$/.test(entry.name) || entry.name === 'locale-messages.ts') continue;
+        const source = fs.readFileSync(fullPath, 'utf8');
+        for (const m of source.matchAll(/(['"`])((?:\\.|(?!\1).)*)\1/g)) {
+          const literal = m[2];
+          if (cjkPattern.test(literal) && providerWord.test(literal)) {
+            inlineLeaks.push(`${path.relative(appDir, fullPath)}: ${literal}`);
+          }
+        }
+      }
+    };
+    walk(appDir);
+    expect(inlineLeaks).toEqual([]);
+  });
+
+  it('uses infrastructure iconography (IconServer2) instead of plug/connector icons for Providers', () => {
+    expect(adminNavigation).toContain('IconServer2');
+    expect(appNavigation).toContain('IconServer2');
+    expect(providerMark).toContain('IconServer2');
+
+    const appDir = path.resolve(process.cwd(), 'app');
+    const plugMatches: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath);
+          continue;
+        }
+        if (!/\.(ts|tsx)$/.test(entry.name)) continue;
+        const source = fs.readFileSync(fullPath, 'utf8');
+        if (/\bIconPlug(?:Connected)?\b/.test(source)) {
+          plugMatches.push(path.relative(appDir, fullPath));
+        }
+      }
+    };
+    walk(appDir);
+    expect(plugMatches).toEqual([]);
   });
 });

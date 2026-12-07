@@ -80,6 +80,7 @@ pub async fn current_session(
             "write": role.is_none_or(|role| role.permits(AdminPermission::Write)),
             "manage_operators": role.is_none_or(|role| role.permits(AdminPermission::ManageOperators)),
             "platform_admin": authorization.can_manage_platform(),
+            "root_admin": authorization.can_manage_administrators(),
         },
     }})))
 }
@@ -199,7 +200,7 @@ pub async fn member_administration(
 ) -> Result<Json<Value>, ApiError> {
     if !super::authorize(&state, &headers, AdminPermission::Read)
         .await?
-        .is_installation()
+        .can_manage_administrators()
     {
         return Err(ApiError::forbidden());
     }
@@ -218,15 +219,19 @@ pub async fn set_member_administration(
     Path(member): Path<uuid::Uuid>,
     Json(input): Json<AdministrationInput>,
 ) -> Result<Json<Value>, ApiError> {
-    if !super::authorize(&state, &headers, AdminPermission::Read)
-        .await?
-        .is_installation()
-    {
+    let authorization = super::authorize(&state, &headers, AdminPermission::Read).await?;
+    if !authorization.can_manage_administrators() {
         return Err(ApiError::forbidden());
     }
+    let actor = match authorization {
+        AdminAuthorization::Installation => niu_storage::PlatformAdminActor::Installation,
+        AdminAuthorization::Operator(principal) => {
+            niu_storage::PlatformAdminActor::RootAdmin(principal.id)
+        }
+    };
     state
         .store
-        .set_member_platform_administration(member, input.enabled, input.expected_enabled)
+        .set_member_platform_administration_by(member, input.enabled, input.expected_enabled, actor)
         .await
         .map_err(ApiError::from_store)?;
     Ok(Json(json!({"data":{"enabled":input.enabled}})))
