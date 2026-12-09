@@ -116,7 +116,7 @@ async fn chat_drafts_are_durable_private_and_revision_checked(pool: PgPool) {
         )
         .await
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     let mut too_many = payload.clone();
     too_many["models"] = json!(["one", "two", "three", "four", "five"]);
@@ -172,17 +172,89 @@ async fn chat_drafts_are_durable_private_and_revision_checked(pool: PgPool) {
         .0,
         StatusCode::BAD_REQUEST
     );
+    let mut invalid_zero = payload.clone();
+    invalid_zero["settings"]["maxTokens"] = json!(0);
     assert_eq!(
         call_path(
             &app,
             Method::PUT,
             Some(&member.token),
-            json!({"payload":null,"expected_revision":1}),
+            json!({"payload":invalid_zero,"expected_revision":1}),
+            &path
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut model_default = payload.clone();
+    model_default["settings"]["maxTokens"] = Value::Null;
+    let (default_status, default_saved) = call_path(
+        &app,
+        Method::PUT,
+        Some(&member.token),
+        json!({"payload":model_default,"expected_revision":1}),
+        &path,
+    )
+    .await;
+    assert_eq!(default_status, StatusCode::OK);
+    assert_eq!(
+        default_saved,
+        json!({"data":{"payload":model_default,"revision":2}})
+    );
+    let session_id = Uuid::new_v4();
+    let session_path = format!(
+        "/api/v1/workspaces/{}/chats/{}",
+        workspace.project_id, session_id
+    );
+    let session_body = json!({
+        "id": session_id,
+        "prompt": "Build snake",
+        "results": [{"model": "fast", "content": "ok", "elapsedMs": 10, "phase": "complete"}],
+        "createdAt": 1,
+        "settings": {"systemPrompt": "", "maxTokens": null, "temperature": 0.7, "logPayloads": true}
+    });
+    assert_eq!(
+        call_path(
+            &app,
+            Method::PUT,
+            Some(&member.token),
+            session_body,
+            &session_path
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let bad_session = json!({
+        "id": session_id,
+        "prompt": "Build snake",
+        "results": [{"model": "fast", "content": "ok", "elapsedMs": 10, "phase": "complete"}],
+        "createdAt": 1,
+        "settings": {"systemPrompt": "", "maxTokens": 0, "temperature": 0.7, "logPayloads": true}
+    });
+    assert_eq!(
+        call_path(
+            &app,
+            Method::PUT,
+            Some(&member.token),
+            bad_session,
+            &session_path
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call_path(
+            &app,
+            Method::PUT,
+            Some(&member.token),
+            json!({"payload":null,"expected_revision":2}),
             &path
         )
         .await
         .1,
-        json!({"data":{"payload":null,"revision":2}})
+        json!({"data":{"payload":null,"revision":3}})
     );
     assert_eq!(
         call_path(
@@ -206,6 +278,96 @@ async fn chat_drafts_are_durable_private_and_revision_checked(pool: PgPool) {
             .0,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn migration_0471_upgrades_legacy_4096_chat_drafts_to_model_default_null(pool: PgPool) {
+    let state = test_state(None, pool.clone());
+    let workspace = state.store.default_workspace().await.unwrap();
+    let legacy_payload = json!({
+        "sessionId": null,
+        "prompt": "Snake",
+        "models": ["fast"],
+        "attachments": [],
+        "settings": {"systemPrompt": "", "maxTokens": 4096, "temperature": 0.7, "logPayloads": true}
+    });
+    let custom_payload = json!({
+        "sessionId": null,
+        "prompt": "Custom",
+        "models": ["fast"],
+        "attachments": [],
+        "settings": {"systemPrompt": "", "maxTokens": 8192, "temperature": 0.7, "logPayloads": true}
+    });
+    sqlx::query(
+        "INSERT INTO chat_drafts (organization_id, project_id, owner, payload, revision) VALUES ($1, $2, $3, $4, 1)",
+    )
+    .bind(workspace.organization_id)
+    .bind(workspace.project_id)
+    .bind("operator:legacy-4096")
+    .bind(&legacy_payload)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_drafts (organization_id, project_id, owner, payload, revision) VALUES ($1, $2, $3, $4, 1)",
+    )
+    .bind(workspace.organization_id)
+    .bind(workspace.project_id)
+    .bind("operator:custom-8192")
+    .bind(&custom_payload)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_drafts (organization_id, project_id, owner, payload, revision) VALUES ($1, $2, $3, NULL, 1)",
+    )
+    .bind(workspace.organization_id)
+    .bind(workspace.project_id)
+    .bind("operator:empty-null")
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::raw_sql(include_str!(
+        "../../../../../crates/storage/migrations/0471_playground_default_max_tokens_null.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let legacy_after: Value = sqlx::query_scalar(
+        "SELECT payload FROM chat_drafts WHERE organization_id = $1 AND project_id = $2 AND owner = $3",
+    )
+    .bind(workspace.organization_id)
+    .bind(workspace.project_id)
+    .bind("operator:legacy-4096")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(legacy_after["settings"]["maxTokens"].is_null());
+
+    let custom_after: Value = sqlx::query_scalar(
+        "SELECT payload FROM chat_drafts WHERE organization_id = $1 AND project_id = $2 AND owner = $3",
+    )
+    .bind(workspace.organization_id)
+    .bind(workspace.project_id)
+    .bind("operator:custom-8192")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(custom_after["settings"]["maxTokens"], 8192);
+
+    let null_after: Option<Value> = sqlx::query_scalar(
+        "SELECT payload FROM chat_drafts WHERE organization_id = $1 AND project_id = $2 AND owner = $3",
+    )
+    .bind(workspace.organization_id)
+    .bind(workspace.project_id)
+    .bind("operator:empty-null")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(null_after.is_none());
 }
 
 async fn call(

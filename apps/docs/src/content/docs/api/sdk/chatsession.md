@@ -17,7 +17,7 @@ export type ChatSession = ChatTurn & {
     attachments?: ChatAttachment[];
     settings?: {
         systemPrompt?: string;
-        maxTokens?: number;
+        maxTokens?: number | null;
         temperature?: number;
         logPayloads?: boolean;
     };
