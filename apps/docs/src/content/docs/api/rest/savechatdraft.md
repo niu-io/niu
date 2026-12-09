@@ -160,7 +160,10 @@ Location: **path**. **Required.**
                   "maxLength": 12000
                 },
                 "maxTokens": {
-                  "type": "integer",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
                   "minimum": 1,
                   "maximum": 9007199254740991
                 },
@@ -300,7 +303,10 @@ Content type: `application/json`.
                       "maxLength": 12000
                     },
                     "maxTokens": {
-                      "type": "integer",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
                       "minimum": 1,
                       "maximum": 9007199254740991
                     },

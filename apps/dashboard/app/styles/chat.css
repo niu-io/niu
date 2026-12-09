@@ -122,12 +122,21 @@
 .playground-response th, .playground-response td { padding: 8px 11px; border: 1px solid var(--border); white-space: nowrap; }
 .playground-response-pending { color: var(--muted-foreground); }
 .playground-response-error { margin: 0; padding: 18px 19px; border-radius: 0; }
-.playground-reasoning { margin: 8px 18px 0; border-radius: 10px; background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.playground-reasoning { margin: 8px 18px 10px; border-radius: 10px; background: color-mix(in srgb, var(--muted) 55%, transparent); }
 .playground-reasoning-trigger { width: 100%; justify-content: flex-start; gap: 6px; padding: 8px 12px; height: auto; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
 .playground-reasoning-trigger:hover { color: var(--foreground); background: transparent; }
 .playground-reasoning-trigger > svg:last-child { margin-left: auto; }
 .playground-reasoning-content { padding: 0 12px 12px; }
 .playground-reasoning-body { max-height: 280px; overflow-y: auto; padding-left: 10px; border-left: 2px solid var(--border); color: var(--muted-foreground); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.playground-artifact { display: grid; gap: 0; }
+.playground-artifact-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 18px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); background: color-mix(in srgb, var(--muted) 35%, transparent); }
+.playground-artifact-modes { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; border: 0; }
+.playground-artifact-tools { display: inline-flex; align-items: center; gap: 2px; }
+.playground-artifact-body { display: grid; gap: 8px; padding: 14px 18px 8px; }
+.playground-artifact-stage { width: 100%; height: 420px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
+.playground-artifact-dialog-stage { flex: 1 1 0; min-height: 0; width: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
+.playground-artifact-frame { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+.playground-artifact-caption { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }
 .playground-result-footer { display: flex; min-height: 50px; align-items: center; justify-content: space-between; gap: 14px; padding: 6px 12px 10px 18px; border-top: 0; }
 .playground-card-metrics { display: flex; min-width: 0; flex-wrap: wrap; gap: 18px; }
 .playground-card-metrics > div { display: inline-flex; min-width: 0; align-items: center; gap: 7px; }
@@ -162,6 +171,9 @@
   .playground-chat-main { min-height: 550px; }
   .playground-toolbar-actions { width: 100%; justify-content: flex-end; }
   .playground-key-trigger { max-width: min(260px, calc(100% - 46px)); }
+  .playground-artifact-bar { padding: 8px 14px; }
+  .playground-artifact-body { padding: 12px 14px 6px; }
+  .playground-artifact-stage { height: 360px; }
   .playground-result-footer { align-items: flex-start; flex-direction: column; gap: 8px; padding: 11px 14px; }
   .playground-result-actions { width: 100%; justify-content: flex-end; }}
 @media (max-width: 420px) {

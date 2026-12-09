@@ -741,7 +741,7 @@ describe('Global Chat', () => {
     expect(chatWrites[1].body.id).toBe(chatWrites[0].body.id);
     expect(chatWrites[1].body.results.every(result => result.phase === 'cancelled')).toBe(true);
     expect(dispatches).toHaveLength(0);
-    await act(async () => { releaseClearedDraft(jsonResponse({data:{revision:2,payload:{sessionId:chatWrites[0].body.id,prompt:'',models:['fast'],attachments:[],settings:{systemPrompt:'',maxTokens:4096,temperature:0.7,logPayloads:true}}}})); });
+    await act(async () => { releaseClearedDraft(jsonResponse({data:{revision:2,payload:{sessionId:chatWrites[0].body.id,prompt:'',models:['fast'],attachments:[],settings:{systemPrompt:'',maxTokens:null,temperature:0.7,logPayloads:true}}}})); });
   });
 
   it('aborts the live dispatch and persists exactly one cancelled session on stop', async () => {
@@ -1082,13 +1082,15 @@ describe('Global Chat', () => {
     await user.paste('Compare this request across providers.');
     await user.click(screen.getByRole('button', { name: 'Chat settings' }));
     expect(screen.getByRole('heading', { name: 'Chat settings' })).toBeTruthy();
+    expect((screen.getByLabelText('Max output tokens') as HTMLInputElement).value).toBe('');
     expect(screen.getByRole('checkbox', { name: 'Save payloads in Logs' }).getAttribute('aria-checked')).toBe('true');
     await user.click(screen.getByRole('checkbox', { name: 'Save payloads in Logs' }));
     await user.click(screen.getByLabelText('System instructions'));
     await user.paste('Reply with one concise line.');
-    await user.clear(screen.getByLabelText('Max output tokens'));
+    await user.type(screen.getByLabelText('Max output tokens'), '0');
     expect(screen.getByRole('button', { name: 'Send to 3 models' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('alert').textContent).toContain('positive whole number');
+    await user.clear(screen.getByLabelText('Max output tokens'));
     await user.type(screen.getByLabelText('Max output tokens'), '8192');
     await user.clear(screen.getByLabelText('Temperature'));
     await user.type(screen.getByLabelText('Temperature'), '0.4');
@@ -1727,11 +1729,12 @@ describe('Playground reasoning, stream_options, and default temperature ergonomi
     expect(await screen.findByText('Step 1: analyze input.')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Thinking…/ })).toBeTruthy();
 
-    // Verify request body omitted temperature and included stream_options.include_usage
+    // Verify request body omitted temperature and max_completion_tokens and included stream_options.include_usage
     expect(sentBodies).toHaveLength(1);
     expect(sentBodies[0].stream).toBe(true);
     expect(sentBodies[0].stream_options).toEqual({ include_usage: true });
     expect('temperature' in sentBodies[0]).toBe(false);
+    expect('max_completion_tokens' in sentBodies[0]).toBe(false);
 
     // Release final answer -> Thinking panel collapses automatically, answer renders, and panel can be re-expanded
     pushAnswer();
@@ -1776,5 +1779,57 @@ describe('Playground reasoning, stream_options, and default temperature ergonomi
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     await user.click(toggle);
     expect(screen.getByText('Checked edge cases.')).toBeTruthy();
+  });
+
+  it('omits max_completion_tokens by default, resets overrides via Use default, and renders sandboxed live preview for HTML responses', async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const snakeHtml = 'Here is a playable game:\n```html\n<!DOCTYPE html><html><head><title>Playable Snake</title></head><body><canvas id="snake"></canvas><script>window.__ok = true;</script></body></html>\n```';
+    stubFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/keys')) {
+        return jsonResponse({ data: [{ id: 'key-a', slug: 'default', name: 'Default', allowed_models: ['*'], revoked: false, expired: false }] });
+      }
+      if (url === '/v1/chat/completions') {
+        sentBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonResponse(
+          {
+            choices: [{ message: { content: snakeHtml }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 12, completion_tokens: 240, total_tokens: 252 },
+          },
+          { 'x-niu-attempt-id': 'att-html-1' },
+        );
+      }
+      if (url.includes('/requests/att-html-1')) {
+        return jsonResponse({ data: { attempt_id: 'att-html-1', customer_charge_status: 'owner_funded', customer_charge_nanos: null, customer_charge_currency: null } });
+      }
+      return jsonResponse({ data: [] });
+    }));
+
+    const user = userEvent.setup();
+    renderPlayground(['fast']);
+    await setWorkspaceKey(user);
+
+    // Override then reset Max output tokens back to Model default
+    await user.click(screen.getByRole('button', { name: 'Chat settings' }));
+    const maxTokensInput = screen.getByLabelText('Max output tokens') as HTMLInputElement;
+    expect(maxTokensInput.value).toBe('');
+    await user.type(maxTokensInput, '2048');
+    expect(maxTokensInput.value).toBe('2048');
+    await user.click(screen.getByRole('button', { name: 'Use default max output tokens' }));
+    expect(maxTokensInput.value).toBe('');
+    await user.click(screen.getByRole('button', { name: 'Close chat settings' }));
+
+    await user.click(screen.getByRole('button', { name: /Snake game/i }));
+    await user.click(screen.getByRole('button', { name: 'Send to 1 model' }));
+
+    const iframe = await screen.findByTitle('Live preview for fast');
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(iframe.getAttribute('srcdoc')).toContain('Playable Snake');
+    expect(sentBodies).toHaveLength(1);
+    expect('max_completion_tokens' in sentBodies[0]).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Response' }));
+    expect(screen.getByText(/Here is a playable game:/)).toBeTruthy();
   });
 });

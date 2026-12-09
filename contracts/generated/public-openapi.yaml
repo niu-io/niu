@@ -5406,7 +5406,9 @@ paths:
                     systemPrompt:
                       type: string
                     maxTokens:
-                      type: integer
+                      type:
+                        - integer
+                        - "null"
                       minimum: 1
                     temperature:
                       type: number
@@ -31288,7 +31290,9 @@ components:
           type: string
           maxLength: 12000
         maxTokens:
-          type: integer
+          type:
+            - integer
+            - "null"
           minimum: 1
           maximum: 9007199254740991
         temperature:

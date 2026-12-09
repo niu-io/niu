@@ -1770,7 +1770,10 @@ Content type: `application/json`.
           "type": "string"
         },
         "maxTokens": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1
         },
         "temperature": {
@@ -51364,7 +51367,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "maxLength": 12000
     },
     "maxTokens": {
-      "type": "integer",
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 1,
       "maximum": 9007199254740991
     },

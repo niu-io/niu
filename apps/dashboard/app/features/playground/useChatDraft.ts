@@ -8,11 +8,14 @@ export type ChatDraft = {
   prompt: string;
   models: string[];
   attachments: Array<{name:string;type:string;content:string}>;
-  settings: {systemPrompt:string;maxTokens:number;temperature:number;logPayloads:boolean};
+  settings: {systemPrompt:string;maxTokens:number | null;temperature:number;logPayloads:boolean};
 };
 export type ChatDraftSnapshot = {payload:ChatDraft|null;revision:number};
 type Snapshot = ChatDraftSnapshot;
 type DraftState = {ready:boolean;saving:boolean;error:string;conflict:boolean};
+function validDraftMaxTokens(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+}
 function snapshot(value:unknown):Snapshot {
   const data=(value as {data?:Snapshot})?.data;
   if (!data || !Number.isSafeInteger(data.revision) || data.revision<0) throw new Error('Invalid draft response');
@@ -20,7 +23,7 @@ function snapshot(value:unknown):Snapshot {
   if (p !== null && (!p || (p.keyId!=null && typeof p.keyId!=='string') || typeof p.prompt!=='string' || (p.sessionId!==null && typeof p.sessionId!=='string')
     || !Array.isArray(p.models) || p.models.length>4 || !p.models.every(m=>typeof m==='string')
     || !Array.isArray(p.attachments) || p.attachments.length>4 || !p.attachments.every(a=>a && typeof a.name==='string' && ['image','text'].includes(a.type) && typeof a.content==='string')
-    || !p.settings || typeof p.settings.systemPrompt!=='string' || !Number.isSafeInteger(p.settings.maxTokens) || p.settings.maxTokens<=0
+    || !p.settings || typeof p.settings.systemPrompt!=='string' || !validDraftMaxTokens(p.settings.maxTokens)
     || !Number.isFinite(p.settings.temperature) || p.settings.temperature<0 || p.settings.temperature>2 || typeof p.settings.logPayloads!=='boolean')) throw new Error('Invalid draft response');
   return {revision:data.revision,payload:p===null?null:{...(p.keyId ? {keyId:p.keyId}:{}),sessionId:p.sessionId,prompt:p.prompt,models:p.models,
     attachments:p.attachments.map(a=>({name:a.name,type:a.type,content:a.content})),
@@ -73,7 +76,7 @@ export function useChatDraft({token,endpoint,identity,enabled,value,restore,mode
         while(valid()) {
           const payload=current.current,body=JSON.stringify(payload);
           if (body===confirmed) return true;
-          if (!Number.isSafeInteger(payload.settings.maxTokens) || payload.settings.maxTokens<=0 || !Number.isFinite(payload.settings.temperature) || payload.settings.temperature<0 || payload.settings.temperature>2) return false;
+          if (!validDraftMaxTokens(payload.settings.maxTokens) || !Number.isFinite(payload.settings.temperature) || payload.settings.temperature<0 || payload.settings.temperature>2) return false;
           setState({ready:true,saving:true,error:'',conflict:false});
           try {
             const response=await fetch(endpoint,{method:'PUT',cache:'no-store',signal:controller.signal,

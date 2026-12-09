@@ -1202,7 +1202,7 @@ export type ChatDraftPayload = {
   prompt: string;
   models: string[];
   attachments: Array<{ name: string; type: 'image' | 'text'; content: string }>;
-  settings: { systemPrompt: string; maxTokens: number; temperature: number; logPayloads: boolean };
+  settings: { systemPrompt: string; maxTokens: number | null; temperature: number; logPayloads: boolean };
 };
 /** Mutable actor-private composition only. Partial controls are saved verbatim;
  * current model/key eligibility and media inspection remain explicit-submit work.
@@ -1247,7 +1247,7 @@ export type ChatSession = ChatTurn & {
   reference?: string;
   id?: string; title?: string; createdAt: number; turns?: ChatTurn[];
   attachments?: ChatAttachment[];
-  settings?: { systemPrompt?: string; maxTokens?: number; temperature?: number; logPayloads?: boolean };
+  settings?: { systemPrompt?: string; maxTokens?: number | null; temperature?: number; logPayloads?: boolean };
 };
 /** Portable conversation content; excludes internal IDs, errors and accounting. */
 export type ChatExport = {
