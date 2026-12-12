@@ -2149,7 +2149,7 @@ async fn enterprise_ready(
 ///   "operation": {
 ///     "operationId": "listModels",
 ///     "summary": "List key-accessible model aliases and workspace customer prices",
-///     "description": "Requires a current workspace API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key) and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Listing a model or tariff does not qualify generation or guarantee admission, balance or upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.",
+///     "description": "Requires a current workspace API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key) and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Static routes appear after a successful live request with the current route and credential. A later upstream availability failure hides the alias until a successful retry. Listing does not guarantee admission, balance or continued upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -2656,6 +2656,7 @@ async fn build_public_model_list(
                 paid_procurement_models: &paid_procurement_models,
                 cooling_down_models: &catalog.cooling_down_models,
                 unhealthy_models: &catalog.unhealthy_models,
+                static_route_issues: &catalog.static_route_issues,
                 own_api_key_models: &own_api_key_models,
             };
             let (callable, _) = commercial_model_readiness(
@@ -3171,6 +3172,7 @@ fn full_model_capabilities(
 }
 
 struct CommercialReadinessContext<'a> {
+    static_route_issues: &'a std::collections::BTreeMap<String, &'static str>,
     operating_mode: crate::state::OperatingMode,
     billing_mode: &'a str,
     text_prices: &'a std::collections::BTreeMap<String, Value>,
@@ -3244,6 +3246,9 @@ fn commercial_model_readiness(
     is_video: bool,
     pool: Option<&niu_storage::ModelRoutePool>,
 ) -> (bool, Vec<&'static str>) {
+    if let Some(&issue) = ctx.static_route_issues.get(name) {
+        return (false, vec![issue]);
+    }
     if ctx.cooling_down_models.contains(name) {
         return (false, vec!["credential_cooling_down"]);
     }
@@ -4456,6 +4461,7 @@ pub(in crate::web) async fn public_catalog_models_snapshot(
                 paid_procurement_models: &paid_procurement_models,
                 cooling_down_models: &catalog.cooling_down_models,
                 unhealthy_models: &catalog.unhealthy_models,
+                static_route_issues: &catalog.static_route_issues,
                 own_api_key_models: &empty_own_api_key,
             };
             let (callable, _) = commercial_model_readiness(
@@ -4781,6 +4787,7 @@ async fn admin_models(
                 paid_procurement_models: &paid_procurement_models,
                 cooling_down_models: &catalog.cooling_down_models,
                 unhealthy_models: &catalog.unhealthy_models,
+                static_route_issues: &catalog.static_route_issues,
                 own_api_key_models: &personal_models,
             };
             let (callable, readiness_issues) = commercial_model_readiness(

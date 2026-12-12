@@ -36904,13 +36904,13 @@ HTTP 503: Saved diagnostics unavailable
 
 `POST /v1/images/generations`
 
-Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
 
 Implementation: `implemented`. Operation: `createImageGeneration`.
 
 ### Supported scope
 
-Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.
+Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions and dedicated OpenAI-compatible /images/generations routes.
 
 ### Authentication
 
@@ -44387,7 +44387,7 @@ Content type: `application/yaml`.
 
 `GET /v1/models`
 
-Requires a current workspace API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key) and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Listing a model or tariff does not qualify generation or guarantee admission, balance or upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.
+Requires a current workspace API key (via Authorization: Bearer, X-Niu-API-Key, Anthropic x-api-key, or Google x-goog-api-key) and filters aliases by its model grants and organization access. Tool capability flags reflect the configured route, not a guarantee of admission or live upstream availability. customer_pricing is the current workspace selling tariff or null; personal credential routes omit customer prices. Token rates use currency nanounits per million tokens. request_fee_nanos and minimum_charge_nanos use currency nanounits per known completed request. Amounts are exact strings. Static routes appear after a successful live request with the current route and credential. A later upstream availability failure hides the alias until a successful retry. Listing does not guarantee admission, balance or continued upstream availability. No Provider procurement rates, internal revision identifiers, upstream credentials, endpoints or private model mappings are exposed. Enrolled text models resolve the own-customer promotion, then global promotion, then standard price at server time; this is advisory until admission pins a concrete revision. No other-customer rules are exposed.
 
 Implementation: `implemented`. Operation: `listModels`.
 

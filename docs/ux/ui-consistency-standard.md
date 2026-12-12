@@ -1,6 +1,8 @@
 # Niu UI & Interaction Consistency Standard
 
 
+Model cards and details identify pending live verification and upstream failures separately from missing prices. Show pricing actions only for explicit price issues.
+
 Directory search includes the status text displayed in the active language. Responsive tables that turn records into stacked lists keep separators between records and remove inherited cell borders within each record.
 
 A model-specific trial URL keeps its composer and matching unsent draft through a reload. Only an explicit saved-session destination can override that model intent with a conversation.

@@ -175,6 +175,9 @@ function readinessIssues(model: Model): string[] {
 
 function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => string): string {
   const issues = readinessIssues(model);
+  if (issues.includes('live_verification_required')) return uiT("Awaiting live verification", "等待实际调用验证");
+  if (issues.includes('upstream_unavailable')) return uiT("Upstream unavailable", "上游不可用");
+  if (issues.includes('pricing_currency_mismatch')) return uiT("Currency mismatch", "币种不一致");
   if (issues.includes('credential_cooling_down')) return uiT("Credential cooling down", "凭证冷却中");
   if (issues.includes('upstream_region_unavailable')) return uiT("Region unavailable (403)", "上游区域受限");
   if (issues.includes('upstream_model_not_found')) return uiT("Upstream not found (404)", "上游模型不存在");
@@ -190,6 +193,16 @@ function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => stri
 
 function readinessDetailText(model: Model, isPlatformAdmin: boolean, uiT: (en: string, zh?: string) => string): string {
   const issues = readinessIssues(model);
+  if (issues.includes('live_verification_required') || issues.includes('upstream_unavailable')) {
+    return isPlatformAdmin
+      ? uiT("Check the route and credential, then send a live request using this model ID. A successful response restores discovery.", "检查路由和凭证后，用此模型 ID 发起实际请求。调用成功后，模型将重新出现在可用列表中。")
+      : uiT("This route is awaiting a successful live request.", "此路由尚待实际调用成功。");
+  }
+  if (issues.includes('pricing_currency_mismatch')) {
+    return isPlatformAdmin
+      ? uiT("Match the route currency to the platform currency.", "请将路由币种与平台币种保持一致。")
+      : uiT("Pricing is under review.", "价格审核中。");
+  }
   if (issues.includes('credential_cooling_down')) {
     return isPlatformAdmin
       ? uiT("All upstream API keys for this model are currently in cooldown after repeated refusals. Inspect or clear cooldown in Providers.", "该模型的所有上游 API 密钥在连续拒答后正处于冷却期。请在供应商页面排查或手动解除冷却。")
@@ -197,7 +210,7 @@ function readinessDetailText(model: Model, isPlatformAdmin: boolean, uiT: (en: s
   }
   if (issues.includes('upstream_region_unavailable') || issues.includes('upstream_refused') || issues.includes('upstream_model_not_found')) {
     return isPlatformAdmin
-      ? uiT("The upstream provider recently rejected this model (HTTP 403/404), so it is excluded from customer discovery. Check or clear model health in Providers, or rotate the upstream API key.", "上游供应商近期拒绝了该模型（HTTP 403/404），系统已自动将其从客户可用目录中排除。请在供应商页“限流与健康”中探测或清除标记，或轮换上游密钥。")
+      ? uiT("Check the upstream model ID, region and credential, then verify the route with a live request.", "检查上游模型 ID、区域和凭证，再发起实际请求验证路由。")
       : uiT("This model is currently unavailable from its upstream provider.", "该模型当前上游不可用。");
   }
   if (issues.includes('zero_price_on_paid_route')) {
@@ -594,10 +607,10 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
 
                 <div className="models-card-meta">
                   {uncallable ? <>
-                    <span className="text-muted-foreground">{uiT("Not published")}</span>
+                    {(missingSelling || missingProcurement) && <span className="text-muted-foreground">{uiT("Not published")}</span>}
                     <div className="models-card-actions">
                       {isPlatformAdmin && missingProcurement && <Link className="text-foreground underline underline-offset-2" to="/admin/providers">{uiT("Complete Provider rate")}</Link>}
-                      {isPlatformAdmin && (missingSelling || !missingProcurement) && <Link className="text-foreground underline underline-offset-2" to={pricingSetupHref(model)}>{uiT("Publish selling price")}</Link>}
+                      {isPlatformAdmin && (missingSelling || issues.includes('zero_price_on_paid_route')) && <Link className="text-foreground underline underline-offset-2" to={pricingSetupHref(model)}>{uiT("Publish selling price")}</Link>}
                     </div>
                   </> : <>
                     {!hasGenerationOutput(model) && !canTryUnverifiedChat(model) ? (
@@ -680,8 +693,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           const zeroPrice = issues.includes('zero_price_on_paid_route');
           const needsSellingPrice =
             issues.includes('selling_price_missing') ||
-            zeroPrice ||
-            (!missingProcurement && !coolingDown);
+            zeroPrice;
           return <div className="model-route-cta">
             {coolingDown && <Button asChild variant={needsSellingPrice ? 'outline' : 'default'}><Link to="/admin/providers">{uiT("Inspect Provider cooldown", "查看供应商冷却状态")}</Link></Button>}
             {missingProcurement && !coolingDown && <Button asChild variant={needsSellingPrice ? 'outline' : 'default'}><Link to="/admin/providers">{uiT("Complete Provider rate")}</Link></Button>}

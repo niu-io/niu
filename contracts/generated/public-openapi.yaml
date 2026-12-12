@@ -20823,8 +20823,10 @@ paths:
         workspace selling tariff or null; personal credential routes omit
         customer prices. Token rates use currency nanounits per million tokens.
         request_fee_nanos and minimum_charge_nanos use currency nanounits per
-        known completed request. Amounts are exact strings. Listing a model or
-        tariff does not qualify generation or guarantee admission, balance or
+        known completed request. Amounts are exact strings. Static routes appear
+        after a successful live request with the current route and credential. A
+        later upstream availability failure hides the alias until a successful
+        retry. Listing does not guarantee admission, balance or continued
         upstream availability. No Provider procurement rates, internal revision
         identifiers, upstream credentials, endpoints or private model mappings
         are exposed. Enrolled text models resolve the own-customer promotion,
@@ -21837,8 +21839,8 @@ paths:
       summary: Generate images with an OpenAI-compatible or OpenRouter image model
       description: Authorized under the chat invocation protocol so existing workspace
         API keys can invoke both Chat Completions image output and
-        /v1/images/generations without key re-issuance. Routes declaring image
-        output on OpenRouter or multimodal chat-image backends are bridged
+        /v1/images/generations without key re-issuance. Image-only OpenRouter
+        routes use /images. Multimodal chat-image routes are bridged
         transparently onto /chat/completions with modalities:['image','text']
         and translated into the canonical OpenAI Images response shape;
         dedicated OpenAI-compatible image routes forward directly to upstream
@@ -21925,8 +21927,8 @@ paths:
           description: Provider request failed or returned an invalid image payload.
         "503":
           description: Durable storage or configured route unavailable.
-      x-niu-status: Supports OpenRouter-compatible chat-image routes via transparent
-        /chat/completions bridging and direct OpenAI-compatible
+      x-niu-status: Supports OpenRouter image-only routes via /images, chat-image
+        routes via /chat/completions and dedicated OpenAI-compatible
         /images/generations routes.
       x-niu-implementation: implemented
       tags:
