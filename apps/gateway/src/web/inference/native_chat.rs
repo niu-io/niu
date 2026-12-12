@@ -553,6 +553,7 @@ fn build_anthropic_request_body(
     upstream_model: &str,
     messages: &[Value],
     mut optional_params: Map<String, Value>,
+    model_max_output_tokens: u64,
 ) -> Result<Value, ApiError> {
     let mut system_blocks: Vec<Value> = Vec::new();
     let mut converted_messages: Vec<Value> = Vec::new();
@@ -660,7 +661,10 @@ fn build_anthropic_request_body(
         }));
     }
 
-    // Anthropic Messages API requires max_tokens.
+    // Anthropic Messages API requires max_tokens. When the caller omits an
+    // explicit output cap, use the model's effective output capacity (with
+    // thinking headroom if extended thinking is enabled) rather than a
+    // hardcoded 4096 cap.
     let explicit_max = optional_params.get("max_tokens").and_then(Value::as_u64);
     if explicit_max.is_none() {
         let thinking_budget = optional_params
@@ -668,7 +672,14 @@ fn build_anthropic_request_body(
             .and_then(|v| v.get("budget_tokens"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let default_max = thinking_budget.saturating_add(4_096).max(4_096);
+        let base_max = if model_max_output_tokens > 0 {
+            model_max_output_tokens
+        } else {
+            crate::config::DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS as u64
+        };
+        let default_max = base_max
+            .max(thinking_budget.saturating_add(4_096))
+            .min(1_000_000);
         optional_params.insert("max_tokens".to_owned(), json!(default_max));
     }
 
@@ -1104,8 +1115,15 @@ pub(super) async fn execute_native_chat(
         .ok_or_else(|| ApiError::invalid_request("messages must be an array"))?;
     let endpoint = native_endpoint_url(model)?;
     let is_anthropic = model.provider == "anthropic";
+    let model_max_output = u64::try_from(model.effective_max_output_tokens().max(1))
+        .unwrap_or(crate::config::DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS as u64);
     let payload = if is_anthropic {
-        build_anthropic_request_body(&model.upstream_model, messages_slice, optional_params)?
+        build_anthropic_request_body(
+            &model.upstream_model,
+            messages_slice,
+            optional_params,
+            model_max_output,
+        )?
     } else {
         build_bedrock_request_body(messages_slice, optional_params)?
     };
@@ -1166,4 +1184,42 @@ pub(super) async fn execute_native_chat(
         usage,
         provider_model,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_default_max_tokens_uses_model_effective_capacity_instead_of_4096() {
+        let messages = [json!({"role": "user", "content": "Build a snake game"})];
+        let body = build_anthropic_request_body("claude-sonnet-4-5", &messages, Map::new(), 64_000)
+            .unwrap();
+        assert_eq!(body["max_tokens"], 64_000);
+
+        // Explicit caller max_tokens is always honored.
+        let mut explicit = Map::new();
+        explicit.insert("max_tokens".to_owned(), json!(1024));
+        let explicit_body =
+            build_anthropic_request_body("claude-sonnet-4-5", &messages, explicit, 64_000).unwrap();
+        assert_eq!(explicit_body["max_tokens"], 1024);
+
+        // Extended thinking headroom is respected when it exceeds the model base default.
+        let mut thinking = Map::new();
+        thinking.insert(
+            "thinking".to_owned(),
+            json!({"type": "enabled", "budget_tokens": 16_000}),
+        );
+        let thinking_body =
+            build_anthropic_request_body("claude-sonnet-4-5", &messages, thinking, 8_192).unwrap();
+        assert_eq!(thinking_body["max_tokens"], 20_096);
+
+        // Zero fallback uses DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS (16_384).
+        let fallback_body =
+            build_anthropic_request_body("claude-sonnet-4-5", &messages, Map::new(), 0).unwrap();
+        assert_eq!(
+            fallback_body["max_tokens"],
+            crate::config::DEFAULT_FALLBACK_MAX_OUTPUT_TOKENS
+        );
+    }
 }

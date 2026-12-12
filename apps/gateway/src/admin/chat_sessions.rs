@@ -138,7 +138,8 @@ pub(super) async fn owner(
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DraftSettings {
     system_prompt: String,
-    max_tokens: u64,
+    #[serde(default)]
+    max_tokens: Option<u64>,
     temperature: f64,
     log_payloads: bool,
 }
@@ -237,7 +238,10 @@ pub struct DraftInput {
 ///           "maxLength": 12000
 ///         },
 ///         "maxTokens": {
-///           "type": "integer",
+///           "type": [
+///             "integer",
+///             "null"
+///           ],
 ///           "minimum": 1,
 ///           "maximum": 9007199254740991
 ///         },
@@ -515,8 +519,9 @@ pub async fn save_draft(
         let mut models = std::collections::HashSet::new();
         if payload.prompt.chars().count() > 12000
             || settings.system_prompt.chars().count() > 12000
-            || settings.max_tokens == 0
-            || settings.max_tokens > 9_007_199_254_740_991
+            || settings
+                .max_tokens
+                .is_some_and(|n| n == 0 || n > 9_007_199_254_740_991)
             || !settings.temperature.is_finite()
             || !(0.0..=2.0).contains(&settings.temperature)
             || payload.models.len() > 4
@@ -1412,7 +1417,10 @@ pub async fn export(
 ///                     "type": "string"
 ///                   },
 ///                   "maxTokens": {
-///                     "type": "integer",
+///                     "type": [
+///                       "integer",
+///                       "null"
+///                     ],
 ///                     "minimum": 1
 ///                   },
 ///                   "temperature": {
@@ -1630,8 +1638,10 @@ pub async fn save(
             .get("systemPrompt")
             .is_some_and(|v| !v.as_str().is_some_and(|s| s.chars().count() <= 12000))
             || settings.get("maxTokens").is_some_and(|v| {
-                !v.as_u64()
-                    .is_some_and(|n| (1..=9_007_199_254_740_991).contains(&n))
+                !v.is_null()
+                    && !v
+                        .as_u64()
+                        .is_some_and(|n| (1..=9_007_199_254_740_991).contains(&n))
             })
             || settings.get("temperature").is_some_and(|v| {
                 !v.as_f64()
@@ -1730,5 +1740,35 @@ mod tests {
         assert!(!valid_results(&json!({
             "results": [{"model": long_model, "content": "ok", "elapsedMs": 1, "phase": "complete"}]
         })));
+    }
+
+    #[test]
+    fn draft_settings_round_trip_null_and_explicit_max_tokens() {
+        let default_json = json!({
+            "systemPrompt": "",
+            "maxTokens": null,
+            "temperature": 0.7,
+            "logPayloads": true
+        });
+        let parsed: DraftSettings = serde_json::from_value(default_json.clone()).unwrap();
+        assert_eq!(parsed.max_tokens, None);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), default_json);
+
+        let omitted: DraftSettings = serde_json::from_value(json!({
+            "systemPrompt": "",
+            "temperature": 0.7,
+            "logPayloads": true
+        }))
+        .unwrap();
+        assert_eq!(omitted.max_tokens, None);
+
+        let explicit: DraftSettings = serde_json::from_value(json!({
+            "systemPrompt": "Be concise",
+            "maxTokens": 8192,
+            "temperature": 0.4,
+            "logPayloads": false
+        }))
+        .unwrap();
+        assert_eq!(explicit.max_tokens, Some(8192));
     }
 }

@@ -447,6 +447,45 @@ impl Store {
         })
     }
 
+    /// Probe only the latest meaningful dispatch for each static alias and revision.
+    /// Caller validation failures and throttling do not revoke a previous success.
+    pub async fn static_route_evidence(
+        &self,
+        revisions: &std::collections::BTreeMap<String, String>,
+    ) -> Result<std::collections::BTreeMap<String, String>, StoreError> {
+        if revisions.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT route.alias, evidence.outcome
+               FROM unnest($1::text[], $2::text[]) AS route(alias, revision)
+               CROSS JOIN LATERAL (
+                   SELECT CASE
+                       WHEN f.upstream_http_status = 404 THEN 'upstream_model_not_found'
+                       WHEN f.kind = 'upstream_region_unavailable' THEN 'upstream_region_unavailable'
+                       WHEN f.kind IS NOT NULL THEN 'upstream_unavailable'
+                       ELSE 'verified'
+                   END AS outcome
+                   FROM attempts a
+                   LEFT JOIN request_failures f ON f.attempt_id = a.id
+                   WHERE a.resource_id = route.alias AND a.offer_revision = route.revision
+                     AND a.dispatched_at IS NOT NULL
+                     AND ((a.execution = 'confirmed_completed' AND f.attempt_id IS NULL)
+                          OR f.kind IN ('upstream_region_unavailable','upstream_account_restricted',
+                                        'upstream_timeout','upstream_connection_error',
+                                        'upstream_transport_error','upstream_invalid_response')
+                          OR f.upstream_http_status IN (401,403,404)
+                          OR f.upstream_http_status >= 500)
+                   ORDER BY a.dispatched_at DESC, a.id DESC LIMIT 1
+               ) evidence"#,
+        )
+        .bind(revisions.keys().collect::<Vec<_>>())
+        .bind(revisions.values().collect::<Vec<_>>())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
     pub async fn route_registry_generation(&self) -> Result<Option<i64>, StoreError> {
         Ok(
             sqlx::query_scalar("SELECT generation FROM routing_registry_active")

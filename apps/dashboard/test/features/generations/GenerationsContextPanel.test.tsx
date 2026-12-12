@@ -27,7 +27,7 @@ function TestSurface({ initialRunId }: { initialRunId?: string }) {
         results: [
           {
             model: 'openai/gpt-4.1',
-            content: 'Here is the implementation:\n```ts\nexport function fib(n: number): number {\n  return n <= 1 ? n : fib(n - 1) + fib(n - 2);\n}\n```',
+            content: 'Here is the implementation:\n```ts\nexport function fib(n: number): number {\n  return n <= 1 ? n : fib(n - 1) + fib(n - 2);\n}\n```\n```html\n<!DOCTYPE html><html><head><title>Fib Demo</title></head><body><h1>Fib</h1></body></html>\n```',
             elapsedMs: 840,
             promptTokens: 28,
             completionTokens: 52,
@@ -60,7 +60,7 @@ function TestSurface({ initialRunId }: { initialRunId?: string }) {
       { id: 'anthropic/claude-sonnet-4', display_name: 'Claude Sonnet 4' },
     ],
     '/workspaces/default',
-    { systemPrompt: 'Be concise.', maxTokens: 4096, temperature: 0.7, logPayloads: true },
+    { systemPrompt: 'Be concise.', maxTokens: null, temperature: null, logPayloads: true },
   );
 
   return (
@@ -128,6 +128,7 @@ describe('GenerationsContextPanel', () => {
     expect(screen.getByText('840 ms')).toBeTruthy();
     expect(screen.getByText('$0.0012')).toBeTruthy();
     expect(screen.getByText('Configured')).toBeTruthy();
+    expect(screen.getAllByText('Model default')).toHaveLength(2);
     expect(screen.getByRole('link', { name: 'Open in Logs' }).getAttribute('href')).toBe(
       '/workspaces/default/executions?modelAlias=openai%2Fgpt-4.1#gateway-attempt-req-101',
     );
@@ -135,6 +136,11 @@ describe('GenerationsContextPanel', () => {
     await user.click(screen.getByRole('tab', { name: /Deliverables/ }));
     expect(await screen.findByText('export function fib(n: number): number {')).toBeTruthy();
     expect(screen.getByText('ts')).toBeTruthy();
+    const previewButton = screen.getByRole('button', { name: 'Preview' });
+    await user.click(previewButton);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Fib Demo');
+    expect(dialog.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-scripts');
   });
 
   it('automatically opens and selects the requested run when initialRunId is present', async () => {

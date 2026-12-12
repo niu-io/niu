@@ -5282,5 +5282,9 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Root administrator revoked": "撤销根管理员权限",
   "Database administrator": "数据库管理员",
   "Switch to workspace": "切换工作空间",
+  "Playable single-file HTML game with arrow keys.": "可直接试玩的单文件网页贪吃蛇游戏。",
+  "Interactive single-file HTML and CSS tree.": "可交互的单文件 HTML/CSS 文件树。",
+  "The answer may be incomplete. Leave max output tokens at the model default, increase it in chat settings, or ask the model to continue.": "回答可能未完成。可在对话设置中将最大输出 Token 恢复为模型默认或调高上限，或让模型继续输出。",
+  "Live preview for {0}": "{0} 实时预览",
   "Could not load platform administrators.": "无法加载平台管理员列表。",
 };

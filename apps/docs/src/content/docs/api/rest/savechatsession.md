@@ -207,7 +207,10 @@ Location: **path**. **Required.**
           "type": "string"
         },
         "maxTokens": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1
         },
         "temperature": {

@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useChatDraft, type ChatDraft } from '../../../app/features/playground/useChatDraft';
 
-const empty:ChatDraft={sessionId:null,prompt:'',models:['fast'],attachments:[],settings:{systemPrompt:'',maxTokens:512,temperature:0.7,logPayloads:true}};
+const empty:ChatDraft={sessionId:null,prompt:'',models:['fast'],attachments:[],settings:{systemPrompt:'',maxTokens:null,temperature:0.7,logPayloads:true}};
 const args={token:'member',endpoint:'/draft',identity:'first',enabled:true};
 describe('durable composer drafts',()=>{
   it('saves unsent text, models, attachments and settings and restores on a fresh mount',async()=>{
@@ -68,5 +68,22 @@ describe('durable composer drafts',()=>{
     expect(view.result.current.conflict).toBe(false);
     expect(view.result.current.saving).toBe(false);
     expect(restore).not.toHaveBeenCalled();
+  });
+  it('supports null (model default) and explicit positive maxTokens while refusing zero',async()=>{
+    let payload:ChatDraft|null=null,revision=0;
+    const requests=vi.fn(async(_input:RequestInfo|URL,init?:RequestInit)=>{
+      if(init?.method==='PUT') {const body=JSON.parse(String(init.body));payload=body.payload;revision++;}
+      return Response.json({data:{payload,revision}});
+    });vi.stubGlobal('fetch',requests);
+    const restore=vi.fn();
+    const view=renderHook(({value})=>useChatDraft({...args,value,restore}),{initialProps:{value:empty}});
+    await waitFor(()=>expect(view.result.current.ready).toBe(true));
+    view.rerender({value:{...empty,prompt:'Zero limit',settings:{...empty.settings,maxTokens:0}}});
+    await act(async()=>{expect(await view.result.current.flush()).toBe(false);});
+    expect(requests.mock.calls.filter(([,init])=>init?.method==='PUT')).toHaveLength(0);
+    const edited={...empty,prompt:'Default limit',settings:{...empty.settings,maxTokens:null}};
+    view.rerender({value:edited});
+    await act(async()=>{expect(await view.result.current.flush()).toBe(true);});
+    expect(payload?.settings.maxTokens).toBeNull();
   });
 });

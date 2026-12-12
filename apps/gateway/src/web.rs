@@ -4,6 +4,7 @@ mod image_readiness;
 mod image_source_uploads;
 mod image_sources;
 mod inference;
+pub(crate) use inference::static_route_revision;
 mod invitations;
 mod management;
 mod mcp;

@@ -26,6 +26,8 @@ import { useDraftNavigation } from '../useDraftNavigation';
 import { useChatDraft, prefetchChatDraft, clearPrefetchedChatDraft, type ChatDraft, type ChatDraftSnapshot } from '../useChatDraft';
 import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconPlus as Plus, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
 import PlaygroundModelPickerDialog from './PlaygroundModelPickerDialog';
+import PlaygroundArtifactResponse from './WebArtifactPreview';
+import { extractPreviewableWebArtifact } from '../web-preview';
 import GenerationKeyPicker from '@/features/generations/GenerationKeyPicker';
 import { QuickKeyDialog, useQuickKeyProvisioner } from '@/features/generations/QuickKeyDialog';
 import ChatTurnAttachments, { type ChatAttachment } from './ChatTurnAttachments';
@@ -82,7 +84,7 @@ type ComparisonResult = {
   customerChargeCurrency: string | null;
 };
 type SavedTurn = { prompt: string; results: ComparisonResult[]; attachments?: ChatAttachment[] };
-type SavedComparison = SavedTurn & { title?: string; id: string; reference?: string; createdAt: number; turns?: SavedTurn[]; settings?: { systemPrompt: string; maxTokens: number; temperature: number; logPayloads?: boolean } };
+type SavedComparison = SavedTurn & { title?: string; id: string; reference?: string; createdAt: number; turns?: SavedTurn[]; settings?: { systemPrompt: string; maxTokens?: number | null; temperature: number; logPayloads?: boolean } };
 type ComparisonMetric = 'requests' | 'elapsed' | 'prompt' | 'completion' | 'total' | 'cash';
 const maxComparisonModels = 4;
 const minComparisonModels = 1;
@@ -160,6 +162,10 @@ async function responseData<T>(response: Response): Promise<T> {
 
 const defaultTemperature = 0.7;
 
+function validMaxTokens(value: number | null): boolean {
+  return value === null || (Number.isSafeInteger(value) && value > 0);
+}
+
 function ReasoningPanel({ reasoning, thinking }: { reasoning: string; thinking: boolean }) {
   const { t: uiT } = useUILocale();
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
@@ -209,7 +215,7 @@ async function runModel(
   model: string,
   apiKey: string,
   messages: ConversationMessage[],
-  maxTokens: number,
+  maxTokens: number | null,
   temperature: number | undefined,
   signal: AbortSignal,
   onUpdate: (result: ComparisonResult) => void,
@@ -252,10 +258,12 @@ async function runModel(
     const requestBody: Record<string, unknown> = {
       model,
       messages,
-      max_completion_tokens: maxTokens,
       stream: true,
       stream_options: { include_usage: true },
     };
+    if (maxTokens !== null) {
+      requestBody.max_completion_tokens = maxTokens;
+    }
     if (temperature !== undefined) {
       requestBody.temperature = temperature;
     }
@@ -397,7 +405,7 @@ function comparisonDraft(item: SavedComparison, keyId?: string): ChatDraft {
     attachments: [],
     settings: {
       systemPrompt: item.settings?.systemPrompt ?? '',
-      maxTokens: item.settings?.maxTokens ?? 4096,
+      maxTokens: item.settings?.maxTokens ?? null,
       temperature: item.settings?.temperature ?? 0.7,
       logPayloads: item.settings?.logPayloads ?? true,
     },
@@ -509,7 +517,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     }
     if (attachmentInput.current) attachmentInput.current.value = '';
   }
-  const [maxTokens, setMaxTokens] = useState(() => initialDraftPayload?.settings.maxTokens ?? initialSelection?.settings?.maxTokens ?? 4096);
+  const [maxTokens, setMaxTokens] = useState<number | null>(() => initialDraftPayload?.settings.maxTokens ?? initialSelection?.settings?.maxTokens ?? null);
   const [temperature, setTemperature] = useState(() => initialDraftPayload?.settings.temperature ?? initialSelection?.settings?.temperature ?? defaultTemperature);
   const [temperatureEnabled, setTemperatureEnabled] = useState(() => {
     const initial = initialDraftPayload?.settings.temperature ?? initialSelection?.settings?.temperature;
@@ -786,7 +794,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   async function closeChatSettings() {
     if (settingsSaving) return;
     if (draft.error) {setChatSettingsOpen(false);return;}
-    if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return;
+    if (!validMaxTokens(maxTokens) || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return;
     if (!await draft.flush()) return;
     const existing = history.find(item => item.id === activeComparisonId);
     const settings = {systemPrompt, maxTokens, temperature, logPayloads};
@@ -946,6 +954,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setPrompt('');
     setAttachments([]);
     setSystemPrompt('');
+    setMaxTokens(null);
     setTemperature(defaultTemperature);
     setTemperatureEnabled(false);
     setPromptCategory('all');
@@ -974,7 +983,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setPrompt('');
     setAttachments([]);
     setSystemPrompt(item.settings?.systemPrompt ?? '');
-    setMaxTokens(item.settings?.maxTokens ?? 4096);
+    setMaxTokens(item.settings?.maxTokens ?? null);
     const restoredTemp = item.settings?.temperature ?? defaultTemperature;
     setTemperature(restoredTemp);
     setTemperatureEnabled(item.settings?.temperature !== undefined && restoredTemp !== defaultTemperature);
@@ -1037,7 +1046,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       || modelsLoading || modelsError
       || !hasUsableKey || !apiKey
       || !selectedModels.every(model => usableModels.includes(model))) return;
-    if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) { setChatSettingsOpen(true); return; }
+    if (!validMaxTokens(maxTokens)) { setChatSettingsOpen(true); return; }
     const submittedPrompt = prompt;
     setNotice('');
     setError('');
@@ -1207,7 +1216,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     }
   }
 
-  const canSubmit = Boolean(hasUsableKey && organization && workspaceId && prompt.trim() && selectedModels.length >= minComparisonModels && selectedModels.length <= maxComparisonModels && temperature >= 0 && temperature <= 2 && Number.isSafeInteger(maxTokens) && maxTokens > 0 && !running && !settingsSaving && !historyLoading && !modelsLoading && !modelsError && selectedModels.every(model => usableModels.includes(model)));
+  const canSubmit = Boolean(hasUsableKey && organization && workspaceId && prompt.trim() && selectedModels.length >= minComparisonModels && selectedModels.length <= maxComparisonModels && temperature >= 0 && temperature <= 2 && validMaxTokens(maxTokens) && !running && !settingsSaving && !historyLoading && !modelsLoading && !modelsError && selectedModels.every(model => usableModels.includes(model)));
   const activeComparison = history.find(item => item.id === activeComparisonId);
   const keysLoading = workspaceKeysLoading || (!workspaceKeysReady && !keyLoadError) || availableKeys.loading;
   const selectedKeyLabel = managedKey?.name ?? selectedKey?.name ?? (keysLoading ? uiT("Loading keys…") : uiT("Choose API key"));
@@ -1270,8 +1279,44 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                   {settingsSaveError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{uiT(settingsSaveError)}</p><Button type="button" variant="secondary" disabled={settingsSaving} onClick={() => void closeChatSettings()}>{uiT("Retry saving settings")}</Button></div>}
                   <div className="flex items-center justify-between gap-3"><h2 id="chat-settings-title" className="text-sm font-semibold">{uiT("Chat settings")}</h2><Button type="button" variant="ghost" size="icon" aria-label={uiT("Close chat settings")} disabled={settingsSaving} onClick={() => void closeChatSettings()}><X size={16} /></Button></div>
         <div className="flex items-start gap-3"><Checkbox id="chat-log-payloads" checked={logPayloads} disabled={!draft.ready || running || settingsSaving} onCheckedChange={value => setLogPayloads(value === true)} /><div className="space-y-1"><Label htmlFor="chat-log-payloads">{uiT("Save payloads in Logs")}</Label><p className="text-sm text-muted-foreground">{uiT("Keep request and response content in this workspace for 24 hours. Applies to new requests only.")}</p></div></div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="space-y-2"><Label htmlFor="playground-max-tokens">{uiT("Max output tokens")}</Label><Input id="playground-max-tokens" type="number" min="1" step="1" disabled={!draft.ready || running || settingsSaving} value={Number.isNaN(maxTokens) ? '' : maxTokens} aria-invalid={!Number.isSafeInteger(maxTokens) || maxTokens <= 0} onChange={event => setMaxTokens(event.target.value === '' ? NaN : Number(event.target.value))} />{(!Number.isSafeInteger(maxTokens) || maxTokens <= 0) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a positive whole number.")}</p>}</div>
+      <div className="grid grid-cols-1 gap-4">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="playground-max-tokens">{uiT("Max output tokens")}</Label>
+            {maxTokens !== null ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-auto shrink-0 whitespace-nowrap px-1.5 py-0 text-xs text-muted-foreground"
+                aria-label={uiT("Use default max output tokens", "恢复默认最大输出 Token")}
+                disabled={!draft.ready || running || settingsSaving}
+                onClick={() => setMaxTokens(null)}
+              >
+                {uiT("Use default", "恢复默认")}
+              </Button>
+            ) : (
+              <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">{uiT("Model default", "模型默认")}</span>
+            )}
+          </div>
+          <Input
+            id="playground-max-tokens"
+            aria-describedby="playground-max-tokens-help"
+            type="number"
+            min="1"
+            step="1"
+            placeholder={uiT("Model default", "模型默认")}
+            disabled={!draft.ready || running || settingsSaving}
+            value={maxTokens === null || Number.isNaN(maxTokens) ? '' : maxTokens}
+            aria-invalid={!validMaxTokens(maxTokens)}
+            onChange={event => {
+              const raw = event.target.value.trim();
+              setMaxTokens(raw === '' ? null : Number(raw));
+            }}
+          />
+          <p id="playground-max-tokens-help" className="text-sm text-muted-foreground">{uiT("Leave blank to use the model’s own output limit (recommended for reasoning and code).", "留空将沿用模型自身输出上限（推理与代码生成推荐）。")}</p>
+          {!validMaxTokens(maxTokens) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a positive whole number.")}</p>}
+        </div>
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="playground-temperature">{uiT("Temperature")}</Label>
@@ -1280,14 +1325,15 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-auto px-1.5 py-0 text-xs text-muted-foreground"
+                className="h-auto shrink-0 whitespace-nowrap px-1.5 py-0 text-xs text-muted-foreground"
+                aria-label={uiT("Use default temperature", "恢复默认温度")}
                 disabled={!draft.ready || running || settingsSaving}
                 onClick={() => { setTemperature(defaultTemperature); setTemperatureEnabled(false); }}
               >
                 {uiT("Use default", "恢复默认")}
               </Button>
             ) : (
-              <span className="text-xs text-muted-foreground">{uiT("Model default", "模型默认")}</span>
+              <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">{uiT("Model default", "模型默认")}</span>
             )}
           </div>
           <Input
@@ -1308,7 +1354,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           <p id="playground-temperature-help" className="text-sm text-muted-foreground">{uiT("Leave untouched to use the model default (recommended for reasoning models). Editing sends this value.", "保持默认将不发送 temperature（推理模型推荐）；修改后将随请求发送。")}</p>
           {(!Number.isFinite(temperature) || temperature < 0 || temperature > 2) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a temperature from 0 to 2.")}</p>}
         </div>
-        <div className="space-y-2 sm:col-span-2"><Label htmlFor="playground-system-prompt">{uiT("System instructions")}</Label><Textarea id="playground-system-prompt" rows={4} maxLength={12000} disabled={!draft.ready || running || settingsSaving} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} placeholder={uiT("Optional")} /></div>
+        <div className="space-y-2"><Label htmlFor="playground-system-prompt">{uiT("System instructions")}</Label><Textarea id="playground-system-prompt" rows={3} maxLength={12000} disabled={!draft.ready || running || settingsSaving} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} placeholder={uiT("Optional")} /></div>
 
       </div>
                 </PopoverContent>
@@ -1388,12 +1434,18 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                   {error && <p role="alert" className="playground-chat-error">{uiT(error)}</p>}
                   <section className="playground-results" aria-labelledby={`playground-results-title-${turnIndex}`}>
                     <div className={turn.results.length === 1 ? "sr-only" : "playground-results-heading"}><h2 id={`playground-results-title-${turnIndex}`}>{uiT("Responses")}</h2><span>{turn.results.length} {turn.results.length === 1 ? uiT("model") : uiT("models")}</span></div>
-                    <div className="playground-result-grid" data-model-count={turn.results.length}>{turn.results.map((result, index) => <article className="panel playground-result-card" key={result.model + '-' + index}>
-                      <div className="playground-result-card-heading"><div><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model })} size="small" /><h3>{disambiguatedCatalogTitle(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model }, dashboard.models ?? [])}{disambiguatedCatalogTitle(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model }, dashboard.models ?? []) !== result.model && <span className="sr-only"> {result.model}</span>}</h3></div><Button type="button" variant="ghost" className="playground-status-trigger h-auto p-0" title={result.phase === 'connecting' || result.phase === 'streaming' ? uiT("View progress") : uiT("Generation details")} onClick={() => openGenerationsContextRun(`turn-${turnIndex + 1}:${result.model}:${index}`)}><Badge variant={result.phase === 'failed' ? 'destructive' : 'secondary'}>{result.phase === 'failed' ? uiT("Failed") : result.phase === 'cancelled' ? uiT("Cancelled") : result.phase === 'connecting' ? uiT("Connecting") : result.phase === 'streaming' ? uiT("Generating") : uiT(generationOutcome(result.finishReason).label)}</Badge></Button></div>
+                    <div className="playground-result-grid" data-model-count={turn.results.length}>{turn.results.map((result, index) => {
+                      const modelTitle = disambiguatedCatalogTitle(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model }, dashboard.models ?? []);
+                      const webArtifact = result.phase === 'complete' && result.content
+                        ? extractPreviewableWebArtifact(result.content, turn.prompt.split('\n')[0]?.trim().slice(0, 60))
+                        : null;
+                      const responseMarkdown = <div className="playground-response"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}>{mathDelimiters(result.content)}</ReactMarkdown></div>;
+                      return <article className="panel playground-result-card" key={result.model + '-' + index}>
+                      <div className="playground-result-card-heading"><div><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === result.model) ?? { id: result.model })} size="small" /><h3>{modelTitle}{modelTitle !== result.model && <span className="sr-only"> {result.model}</span>}</h3></div><Button type="button" variant="ghost" className="playground-status-trigger h-auto p-0" title={result.phase === 'connecting' || result.phase === 'streaming' ? uiT("View progress") : uiT("Generation details")} onClick={() => openGenerationsContextRun(`turn-${turnIndex + 1}:${result.model}:${index}`)}><Badge variant={result.phase === 'failed' ? 'destructive' : 'secondary'}>{result.phase === 'failed' ? uiT("Failed") : result.phase === 'cancelled' ? uiT("Cancelled") : result.phase === 'connecting' ? uiT("Connecting") : result.phase === 'streaming' ? uiT("Generating") : uiT(generationOutcome(result.finishReason).label)}</Badge></Button></div>
                       {result.phase === 'complete' && generationOutcome(result.finishReason).detail && <p className="px-5 pt-3 text-sm text-muted-foreground">{uiT(generationOutcome(result.finishReason).detail)}</p>}
                       {result.phase === 'failed' && <p className="playground-response-error">{result.httpStatus && <span>HTTP {result.httpStatus} · </span>}{result.error && uiT(result.error)}</p>}
                       {result.reasoning && <ReasoningPanel reasoning={result.reasoning} thinking={(result.phase === 'connecting' || result.phase === 'streaming') && !result.content} />}
-                      {result.content ? <div className="playground-response"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}>{mathDelimiters(result.content)}</ReactMarkdown></div> : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? (result.reasoning ? null : <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p>) : result.reasoning ? null : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
+                      {result.content ? (webArtifact ? <PlaygroundArtifactResponse artifact={webArtifact} modelLabel={modelTitle}>{responseMarkdown}</PlaygroundArtifactResponse> : responseMarkdown) : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? (result.reasoning ? null : <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p>) : result.reasoning ? null : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
                       <div className="playground-result-footer">
                         <div className="playground-card-metrics">
                           <div><Clock3 size={15} /><span>{uiT("Time")}</span><strong>{result.elapsedMs.toLocaleString(readUILocale())}{" "}{uiT("ms")}</strong></div>
@@ -1406,7 +1458,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                           {result.attemptId && <Link className="playground-attempt-link" to={workspaceRoot + '/executions?modelAlias=' + encodeURIComponent(result.model) + '#gateway-attempt-' + encodeURIComponent(result.attemptReference??result.attemptId)}>{uiT("Inspect request")}</Link>}
                         </div>
                       </div>
-                    </article>)}</div>
+                    </article>;
+                    })}</div>
                     {turn.results.length > 1 && <details className="playground-measurement-details">
                       <summary><Timer size={16} />{uiT("Compare measured usage")}</summary>
                       <div className="playground-measurements">

@@ -1,9 +1,10 @@
 //! OpenAI-compatible image generation endpoint (`POST /v1/images/generations`).
 //!
-//! Supports both:
-//! - Chat-image models (such as OpenRouter Gemini Image, GPT-5 Image, Flux, Seedream)
+//! Supported upstream transports:
+//! - Chat-image models declaring both text and image outputs
 //!   by bridging onto upstream `/chat/completions` with `modalities: ["image", "text"]`
 //!   and translating returned `choices[0].message.images` into canonical OpenAI Images output.
+//! - Image-only OpenRouter models via its native `/images` endpoint.
 //! - Dedicated OpenAI-compatible `/images/generations` routes on non-OpenRouter Providers.
 use std::{
     sync::atomic::Ordering,
@@ -32,7 +33,7 @@ use super::{
 ///   "operation": {
 ///     "operationId": "createImageGeneration",
 ///     "summary": "Generate images with an OpenAI-compatible or OpenRouter image model",
-///     "description": "Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.",
+///     "description": "Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -125,7 +126,7 @@ use super::{
 ///         "description": "Admission conflict before dispatch."
 ///       },
 ///       "413": {
-///         "description": "Request body exceeds 1 MiB."
+///         "description": "Request body exceeds 32 MiB."
 ///       },
 ///       "422": {
 ///         "description": "Invalid JSON or unsupported token admission/pricing requirements."
@@ -143,7 +144,7 @@ use super::{
 ///         "description": "Durable storage or configured route unavailable."
 ///       }
 ///     },
-///     "x-niu-status": "Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.",
+///     "x-niu-status": "Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions and dedicated OpenAI-compatible /images/generations routes.",
 ///     "x-niu-implementation": "implemented"
 ///   },
 ///   "schemas": {
@@ -413,6 +414,8 @@ pub(in crate::web) async fn images(
         let base = model.endpoint_base().ok_or_else(ApiError::unavailable)?;
         let endpoint = if use_chat_bridge {
             format!("{}/chat/completions", base.trim_end_matches('/'))
+        } else if model.provider.eq_ignore_ascii_case("openrouter") {
+            format!("{}/images", base.trim_end_matches('/'))
         } else {
             format!("{}/images/generations", base.trim_end_matches('/'))
         };
@@ -509,9 +512,6 @@ pub(in crate::web) async fn images(
 }
 
 fn uses_chat_image_bridge(model: &crate::config::ModelConfig) -> bool {
-    if model.provider.eq_ignore_ascii_case("openrouter") {
-        return true;
-    }
     let has_text = model
         .catalog
         .output_modalities
@@ -522,7 +522,8 @@ fn uses_chat_image_bridge(model: &crate::config::ModelConfig) -> bool {
         .output_modalities
         .iter()
         .any(|m| m.eq_ignore_ascii_case("image"));
-    has_text && has_image
+    // Preserve the legacy OpenRouter bridge when no output metadata is published.
+    (has_text && has_image) || (model.provider.eq_ignore_ascii_case("openrouter") && !has_image)
 }
 
 pub(in crate::web) struct ValidatedImageRequest {
@@ -956,6 +957,9 @@ async fn execute_direct_images(
         public_model,
         model,
         api_key,
+        scope,
+        attempt,
+        managed,
         mut body,
         endpoint,
         timeout,
@@ -980,6 +984,7 @@ async fn execute_direct_images(
             state.failures.fetch_add(1, Ordering::Relaxed);
             ApiError::upstream_transport(&error)
         })?;
+    retain_openrouter_reference(state, scope, attempt, model, managed, upstream.headers()).await;
     if !upstream.status().is_success() {
         state.failures.fetch_add(1, Ordering::Relaxed);
         return Err(provider_rejection_for_base(upstream, model.endpoint_base()).await);
@@ -1043,6 +1048,19 @@ async fn execute_direct_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openrouter_image_only_models_use_the_dedicated_transport() {
+        let mut model: crate::config::ModelConfig = serde_json::from_value(json!({
+            "provider":"openrouter", "api_key_env":"IMAGE_KEY", "upstream_model":"image"
+        }))
+        .unwrap();
+        assert!(uses_chat_image_bridge(&model));
+        model.catalog.output_modalities = vec!["image".into()];
+        assert!(!uses_chat_image_bridge(&model));
+        model.catalog.output_modalities.push("text".into());
+        assert!(uses_chat_image_bridge(&model));
+    }
 
     #[test]
     fn validates_image_generation_request_and_strips_nulls() {

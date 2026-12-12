@@ -1,6 +1,7 @@
 mod chat;
 mod codex;
 mod common;
+pub(crate) use common::static_route_revision;
 mod embeddings;
 mod generate_content;
 mod images;

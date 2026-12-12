@@ -774,3 +774,22 @@ it('keeps forms and text inputs out of Alert banners across the dashboard', () =
   }
   expect(offenders).toEqual([]);
 });
+
+it('defaults Playground maxTokens to Model default (null) and enforces strict non-same-origin sandboxed HTML preview', () => {
+  const playground = readFileSync(resolve('app/features/playground/components/PlaygroundView.tsx'), 'utf8');
+  expect(playground).not.toContain('?? 4096');
+  expect(playground).toContain('if (maxTokens !== null)');
+  expect(playground).toContain('setMaxTokens(null)');
+
+  const previewLogic = readFileSync(resolve('app/features/playground/web-preview.ts'), 'utf8');
+  expect(previewLogic).toContain("export const SANDBOX_IFRAME_PERMISSIONS = 'allow-scripts';");
+  expect(previewLogic).not.toContain('allow-same-origin');
+  expect(previewLogic).toContain("default-src 'none'");
+
+  const previewUi = readFileSync(resolve('app/features/playground/components/WebArtifactPreview.tsx'), 'utf8');
+  expect(previewUi).toContain('sandbox={SANDBOX_IFRAME_PERMISSIONS}');
+  expect(previewUi).toContain('referrerPolicy="no-referrer"');
+  expect(previewUi).not.toContain('allow-same-origin');
+  expect(previewUi).toContain("aria-pressed={mode === 'preview'}");
+  expect(previewUi).toContain("aria-pressed={mode === 'response'}");
+});

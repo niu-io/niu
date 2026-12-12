@@ -725,10 +725,57 @@ async fn catalog_models(
     )
 }
 
+async fn static_route_issues(
+    state: &AppState,
+    models: &BTreeMap<String, ModelConfig>,
+) -> Result<BTreeMap<String, &'static str>, ApiError> {
+    if models.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let currency = state
+        .store
+        .platform_currency()
+        .await
+        .map_err(ApiError::from_store)?;
+    let revisions = models
+        .iter()
+        .filter_map(|(alias, model)| {
+            crate::web::static_route_revision(state, model)
+                .map(|revision| (alias.clone(), revision))
+        })
+        .collect();
+    let evidence = state
+        .store
+        .static_route_evidence(&revisions)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(models
+        .iter()
+        .filter_map(|(alias, model)| {
+            if model
+                .pricing
+                .as_ref()
+                .is_some_and(|p| Some(&p.currency) != currency.as_ref())
+            {
+                return Some((alias.clone(), "pricing_currency_mismatch"));
+            }
+            let issue = match evidence.get(alias).map(String::as_str) {
+                Some("verified") => return None,
+                Some("upstream_region_unavailable") => "upstream_region_unavailable",
+                Some("upstream_model_not_found") => "upstream_model_not_found",
+                Some(_) => "upstream_unavailable",
+                None => "live_verification_required",
+            };
+            Some((alias.clone(), issue))
+        })
+        .collect())
+}
+
 /// Pair the visible catalog, managed routing metadata, and active pools from one
 /// registry read. Pool aliases shadow managed definitions, so a pool cannot
 /// inherit a hidden video's capability merely because its alias matches that definition.
 pub(crate) struct GenerationCatalog {
+    pub static_route_issues: BTreeMap<String, &'static str>,
     pub models: BTreeMap<String, ModelConfig>,
     pub routes: BTreeMap<String, niu_storage::VendorCatalogRoute>,
     pub pools: BTreeMap<String, niu_storage::ModelRoutePool>,
@@ -797,6 +844,8 @@ pub(crate) async fn generation_catalog_with_pools(
             .map(|(alias, pool)| (alias.clone(), pool.clone()))
             .collect();
         return Ok(GenerationCatalog {
+            static_route_issues: static_route_issues(state, &published.registry.static_models)
+                .await?,
             models,
             routes,
             pools,
@@ -851,6 +900,11 @@ pub(crate) async fn generation_catalog_with_pools(
         })
         .collect();
     Ok(GenerationCatalog {
+        static_route_issues: static_route_issues(state, &static_models)
+            .await?
+            .into_iter()
+            .filter(|(alias, _)| !routes.contains_key(alias) && !pools.contains_key(alias))
+            .collect(),
         models,
         routes,
         pools,

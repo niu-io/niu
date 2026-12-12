@@ -7,7 +7,7 @@ description: "POST /v1/images/generations"
 
 `POST /v1/images/generations`
 
-Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
 
 Operation: `createImageGeneration`.
 
@@ -315,7 +315,7 @@ Admission conflict before dispatch.
 
 ### HTTP 413
 
-Request body exceeds 1 MiB.
+Request body exceeds 32 MiB.
 
 ### HTTP 422
 
@@ -339,8 +339,8 @@ Durable storage or configured route unavailable.
 
 ## Behavior and supported scope
 
-Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Routes declaring image output on OpenRouter or multimodal chat-image backends are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
+Authorized under the chat invocation protocol so existing workspace API keys can invoke both Chat Completions image output and /v1/images/generations without key re-issuance. Image-only OpenRouter routes use /images. Multimodal chat-image routes are bridged transparently onto /chat/completions with modalities:['image','text'] and translated into the canonical OpenAI Images response shape; dedicated OpenAI-compatible image routes forward directly to upstream /images/generations. Workspace model grants, IP policy, Guardrails input inspection, rate/concurrency/token limits, commercial response sanitization, and configured billing apply before dispatch.
 
 **Supported scope:** implemented
 
-**Supported scope:** Supports OpenRouter-compatible chat-image routes via transparent /chat/completions bridging and direct OpenAI-compatible /images/generations routes.
+**Supported scope:** Supports OpenRouter image-only routes via /images, chat-image routes via /chat/completions and dedicated OpenAI-compatible /images/generations routes.

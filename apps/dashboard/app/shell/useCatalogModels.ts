@@ -6,6 +6,7 @@ import type { Model } from './dashboard-context';
 const EMPTY_MODELS: Model[] = [];
 
 export type CatalogModelsParams = {
+  includeUncallable?: boolean;
   token: string;
   authorityKey: string;
   modelOrganizationId: string | undefined;
@@ -16,6 +17,7 @@ export type CatalogModelsParams = {
 };
 
 export function useCatalogModels({
+  includeUncallable = false,
   token,
   authorityKey,
   modelOrganizationId,
@@ -30,16 +32,20 @@ export function useCatalogModels({
   const [modelsError, setModelsError] = useState('');
   const modelController = useRef<AbortController | null>(null);
 
-  const models = Boolean(authorityKey && modelsLoadedFor === authorityKey) ? rawModels : EMPTY_MODELS;
 
   const modelsQueryPath = useMemo(() => {
     if (!modelOrganizationId) return '';
     return (
       '/api/v1/models?organization_id=' +
       encodeURIComponent(modelOrganizationId) +
-      (modelWorkspaceId ? '&project_id=' + encodeURIComponent(modelWorkspaceId) : '')
+      (modelWorkspaceId ? '&project_id=' + encodeURIComponent(modelWorkspaceId) : '') +
+      (includeUncallable ? '&include_uncallable=true' : '')
     );
-  }, [modelOrganizationId, modelWorkspaceId]);
+  }, [modelOrganizationId, modelWorkspaceId, includeUncallable]);
+
+  // Never carry the admin diagnostic list into a workspace model picker.
+  const catalogScope = JSON.stringify([authorityKey, modelsQueryPath]);
+  const models = authorityKey && modelsLoadedFor === catalogScope ? rawModels : EMPTY_MODELS;
 
   const abortModels = useCallback(() => {
     modelController.current?.abort();
@@ -65,7 +71,7 @@ export function useCatalogModels({
       const cached = peekQuery<{ data: Model[] }>(token, modelsQueryPath, { persist: true })?.data;
       if (Array.isArray(cached)) {
         setModels(cached);
-        setModelsLoadedFor(targetAuthority);
+        setModelsLoadedFor(catalogScope);
         setModelsLoading(false);
       } else {
         setModelsLoading(true);
@@ -101,7 +107,7 @@ export function useCatalogModels({
           latestAuthorityRef.current.authorityKey === targetAuthority
         ) {
           setModels(value.data);
-          setModelsLoadedFor(targetAuthority);
+          setModelsLoadedFor(catalogScope);
         }
       } catch (reason) {
         if (
@@ -124,7 +130,7 @@ export function useCatalogModels({
         }
       }
     },
-    [token, authorityKey, modelsQueryPath, connectionController, connectionRevision, latestAuthorityRef],
+    [token, authorityKey, catalogScope, modelsQueryPath, connectionController, connectionRevision, latestAuthorityRef],
   );
 
   useEffect(() => {
@@ -138,7 +144,7 @@ export function useCatalogModels({
     const cached = peekQuery<{ data: Model[] }>(token, modelsQueryPath, { persist: true })?.data;
     if (Array.isArray(cached)) {
       setModels(cached);
-      setModelsLoadedFor(authorityKey);
+      setModelsLoadedFor(catalogScope);
       setModelsLoading(false);
     } else {
       // Customer selling prices are workspace-specific; clear when switching to an uncached workspace scope.
@@ -148,7 +154,7 @@ export function useCatalogModels({
     }
     void refreshModels(false);
     return () => modelController.current?.abort();
-  }, [token, authorityKey, modelsQueryPath, refreshModels]);
+  }, [token, authorityKey, catalogScope, modelsQueryPath, refreshModels]);
 
   return {
     models,

@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-12
+
+### Added
+
+- Playground now uses the model's default output limit and supports sandboxed HTML previews.
+
+### Fixed
+
+- Allow concurrent requests to wait up to two seconds per lock during atomic priced admission, reducing temporary 503 responses during bursts.
+- Static routes require successful inference with the current configuration before appearing as callable. After upgrading, make a direct request to verify each static route.
+- Image-only OpenRouter models use the native image endpoint.
+- Inference endpoints consistently enforce a 32 MiB request limit and Responses accepts function namespaces.
+
 ## [0.4.11] - 2026-12-07
 
 ### Added

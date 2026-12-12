@@ -25,6 +25,12 @@ import ProviderLogo from '@/components/ProviderLogo';
 import { catalogTitle, disambiguatedCatalogTitle, modelIdentity } from '@/lib/providers';
 import { readLocale as readUILocale, translateUI, useLocale as useUILocale } from '@/shell/ui-locale';
 import { generationOutcome } from '../playground/generation-outcome';
+import { WebArtifactPreviewDialog } from '../playground/components/WebArtifactPreview';
+import {
+  buildPreviewFromCodeBlock,
+  extractPreviewableWebArtifact,
+  type PreviewableWebArtifact,
+} from '../playground/web-preview';
 
 export type GenerationContextRunState =
   | 'connecting'
@@ -77,6 +83,7 @@ export type GenerationContextDeliverable = {
   filename?: string;
   href?: string;
   statusLabel?: string;
+  previewArtifact?: PreviewableWebArtifact;
 };
 
 export type GenerationsContextPanelData = {
@@ -164,7 +171,7 @@ export function buildChatContextPanelData<
   formatCharge: (result: T) => string,
   catalogModels: Array<{ id: string; display_name?: string | null }> = [],
   workspaceRoot = '/workspaces/default',
-  settings?: { systemPrompt: string; maxTokens: number; temperature: number | null; logPayloads?: boolean },
+  settings?: { systemPrompt: string; maxTokens: number | null; temperature: number | null; logPayloads?: boolean },
 ): GenerationsContextPanelData {
   const runs: GenerationContextRun[] = [];
   const deliverables: GenerationContextDeliverable[] = [];
@@ -188,7 +195,7 @@ export function buildChatContextPanelData<
       const settingsSummary: Array<{ label: string; value: string }> = [];
       if (settings) {
         settingsSummary.push(
-          { label: translateUI('Max output tokens'), value: settings.maxTokens.toLocaleString(locale) },
+          { label: translateUI('Max output tokens'), value: settings.maxTokens == null ? translateUI('Model default') : settings.maxTokens.toLocaleString(locale) },
           { label: translateUI('Temperature'), value: settings.temperature == null ? translateUI('Model default') : String(settings.temperature) },
           { label: translateUI('System instructions'), value: settings.systemPrompt.trim() ? translateUI('Configured') : translateUI('None') },
         );
@@ -219,6 +226,9 @@ export function buildChatContextPanelData<
       });
 
       if (result.content.trim()) {
+        const responseArtifact = result.phase === 'complete'
+          ? extractPreviewableWebArtifact(result.content, turn.prompt.split('\n')[0]?.trim().slice(0, 60))
+          : null;
         const codeBlockRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
         let blockCount = 0;
         for (const match of result.content.matchAll(codeBlockRegex)) {
@@ -227,6 +237,11 @@ export function buildChatContextPanelData<
           if (!code) continue;
           blockCount += 1;
           const firstLine = code.split('\n').find(line => line.trim())?.trim().slice(0, 64) || `${lang.toUpperCase()} snippet`;
+          const normalizedLang = lang.toLowerCase();
+          const previewArtifact =
+            ['html', 'htm', 'xhtml'].includes(normalizedLang) && responseArtifact?.kind === 'html'
+              ? responseArtifact
+              : buildPreviewFromCodeBlock(lang, code, firstLine) ?? undefined;
           deliverables.push({
             id: `${runId}:code:${blockCount}`,
             turnIndex,
@@ -240,6 +255,7 @@ export function buildChatContextPanelData<
             content: code,
             filename: `turn-${turnIndex}-${blockCount}.${extensionForLanguage(lang)}`,
             statusLabel,
+            previewArtifact,
           });
         }
         if (blockCount === 0 && result.phase === 'complete') {
@@ -328,6 +344,10 @@ export default function GenerationsContextPanel({
   const { t: uiT, format: uiF } = useUILocale();
   const locale = readUILocale();
   const [copiedId, setCopiedId] = useState('');
+  const [previewDeliverable, setPreviewDeliverable] = useState<{
+    artifact: PreviewableWebArtifact;
+    subtitle: string;
+  } | null>(null);
   const [, setVideoTurnRevision] = useState(0);
 
   useEffect(() => {
@@ -692,6 +712,20 @@ export default function GenerationsContextPanel({
                     </pre>
                   )}
                   <div className="generations-deliverable-actions">
+                    {item.previewArtifact && (() => {
+                      const previewArtifact = item.previewArtifact;
+                      return (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setPreviewDeliverable({ artifact: previewArtifact, subtitle: item.subtitle })}
+                        >
+                          <IconPlayerPlay size={14} aria-hidden="true" />
+                          <span>{uiT('Preview', '预览')}</span>
+                        </Button>
+                      );
+                    })()}
                     {item.content && (
                       <Button
                         type="button"
@@ -744,6 +778,12 @@ export default function GenerationsContextPanel({
           )}
         </TabsContent>
       </Tabs>
+      <WebArtifactPreviewDialog
+        artifact={previewDeliverable?.artifact ?? null}
+        subtitle={previewDeliverable?.subtitle}
+        open={Boolean(previewDeliverable)}
+        onOpenChange={nextOpen => { if (!nextOpen) setPreviewDeliverable(null); }}
+      />
     </aside>
   );
 }

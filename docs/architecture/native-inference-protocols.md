@@ -81,9 +81,11 @@ The supported document contains `model`, a positive integer `max_tokens`, user
 and assistant `messages`, optional `system`, `temperature`, `top_p`, up to four
 `stop_sequences`, and a boolean `stream` (default false). Streaming additionally
 requires `supports_messages_streaming: true`. Text may be a string or text
-blocks. The JSON body is limited to 64 KiB; configured conservative priced input
-and output bounds also apply. Version `2023-06-01` is fixed, and beta headers,
-unknown fields, tools, media and undeclared streaming fail before dispatch. Workspace key
+blocks. The 32 MiB JSON limit includes image and document blocks. Configured
+input and output bounds also apply on priced routes. Version `2023-06-01` is fixed.
+Niu strips `claude-code-20250219`, rejects `computer-use-*` with HTTP 501 and
+forwards other valid `anthropic-beta` tokens once each. Client tools,
+`cache_control` and extended thinking are supported. Workspace key
 model grants and the existing admission, billing and inspection mechanisms apply.
 
 The SDK exposes `client.messages.create(request)`. The handler annotation is the

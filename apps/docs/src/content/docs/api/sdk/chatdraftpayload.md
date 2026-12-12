@@ -22,7 +22,7 @@ export type ChatDraftPayload = {
     }>;
     settings: {
         systemPrompt: string;
-        maxTokens: number;
+        maxTokens: number | null;
         temperature: number;
         logPayloads: boolean;
     };
