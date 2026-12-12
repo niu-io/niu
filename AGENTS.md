@@ -33,7 +33,9 @@ Niu is **The Model Platform for Agents**. Coding agents own task completion and 
 - **Beads (`bd`)**: Primary work tracker (`docs/development/beads.md`). Run `bd prime` at start/compaction; use `bd ready`, `bd show <id>`, `bd update <id> --claim`, and a distinct public-safe `BEADS_ACTOR`. Search before creating review beads; never maintain a second live backlog in Markdown. Close beads only with acceptance evidence; keep Dolt + issue snapshots synchronized.
 - **Branch model (`docs/development/branching.md`)**: Branch product work from `release/0.4` (`release/<minor>`), merge verified work back into `release/<minor>`, and push to `origin`. `main` is production and receives only staging-accepted `release/<minor>`. Never commit product changes directly to `main` or force-push `main`/`release/*`.
 - **API routes**: Single word per route segment unless a compound is strictly needed for meaning or external compatibility. Keep handlers, OpenAPI, SDKs, tests, and docs synchronized.
-- **Remote ops & staging hygiene**: Use SSH for remote inspection/config (no Supen coordination unless explicitly asked); keep credentials outside git. After staging tests, clean up all synthetic orgs/workspaces/users/keys/records and disable temporary qualification connections while preserving baseline providers, offers, prices, and prior ledgers.
+- **Staging acceptance**: Verify deployed behavior through public or authenticated APIs, the dashboard, and real clients. Start without SSH. If host access is unavailable, continue all independent checks and mark only the checks that require host access as unverified. The four-client release gate still applies.
+- **Host operations**: Use SSH for authorized host-level inspection and configuration. Keep credentials outside git. Coordinate through Supen only when explicitly requested.
+- **Staging cleanup**: After staging tests, clean up all synthetic orgs/workspaces/users/keys/records and disable temporary qualification connections while preserving baseline providers, offers, prices, and prior ledgers.
 
 ## UI & Product Engineering Hard Rules
 
