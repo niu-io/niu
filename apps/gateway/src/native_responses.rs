@@ -241,85 +241,7 @@ pub(crate) fn validate_with_catalog(
             .ok_or_else(|| {
                 ApiError::invalid_request("tools must be an array of at most 512 function tools")
             })?;
-        for tool in tools {
-            let tool_obj = tool
-                .as_object()
-                .ok_or_else(|| ApiError::invalid_request("Each tool must be a JSON object"))?;
-            let kind = tool_obj.get("type").and_then(Value::as_str).unwrap_or("");
-            if kind != "function" {
-                let msg = match kind {
-                    "web_search" => {
-                        "Field 'tools' contains unsupported hosted tool type 'web_search'; only client function tools are supported"
-                    }
-                    "web_search_preview" => {
-                        "Field 'tools' contains unsupported hosted tool type 'web_search_preview'; only client function tools are supported"
-                    }
-                    "web_search_preview_2025_03_11" => {
-                        "Field 'tools' contains unsupported hosted tool type 'web_search_preview_2025_03_11'; only client function tools are supported"
-                    }
-                    "file_search" => {
-                        "Field 'tools' contains unsupported hosted tool type 'file_search'; only client function tools are supported"
-                    }
-                    "code_interpreter" => {
-                        "Field 'tools' contains unsupported hosted tool type 'code_interpreter'; only client function tools are supported"
-                    }
-                    "computer_use_preview" => {
-                        "Field 'tools' contains unsupported hosted tool type 'computer_use_preview'; only client function tools are supported"
-                    }
-                    "image_generation" => {
-                        "Field 'tools' contains unsupported hosted tool type 'image_generation'; only client function tools are supported"
-                    }
-                    "mcp" => {
-                        "Field 'tools' contains unsupported hosted tool type 'mcp'; only client function tools are supported"
-                    }
-                    _ => {
-                        "Field 'tools' only supports client function tools (type: \"function\") in Responses"
-                    }
-                };
-                return Err(ApiError::invalid_request(msg));
-            }
-            let name = tool_obj
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|name| validate_identifier(name))
-                .ok_or_else(|| {
-                    ApiError::invalid_request(
-                        "Tool name must be 1 to 128 ASCII alphanumeric, '_', '-', or '.' characters",
-                    )
-                })?;
-            if !declared_tools.insert(name.to_owned()) {
-                return Err(ApiError::invalid_request(
-                    "Duplicate tool names are not supported in Responses",
-                ));
-            }
-            if tool_obj
-                .get("description")
-                .filter(|v| !v.is_null())
-                .is_some_and(|desc| !desc.is_string())
-            {
-                return Err(ApiError::invalid_request(
-                    "Tool description must be a string",
-                ));
-            }
-            if tool_obj
-                .get("strict")
-                .filter(|v| !v.is_null())
-                .is_some_and(|v| !v.is_boolean())
-            {
-                return Err(ApiError::invalid_request(
-                    "Tool strict flag must be a boolean",
-                ));
-            }
-            if tool_obj
-                .get("parameters")
-                .filter(|v| !v.is_null())
-                .is_some_and(|schema| !schema.is_object())
-            {
-                return Err(ApiError::invalid_request(
-                    "Tool parameters must be a JSON Schema object",
-                ));
-            }
-        }
+        declared_tools = validate_tool_scope(tools, true)?;
         !tools.is_empty()
     } else {
         false
@@ -905,6 +827,103 @@ fn validate_message_part(
     Ok(())
 }
 
+// Names are unique within each scope. Keep the original declarations intact for dispatch.
+fn validate_tool_scope(
+    tools: &[Value],
+    allow_namespace: bool,
+) -> Result<HashSet<String>, ApiError> {
+    let mut declared_tools = HashSet::new();
+    for tool in tools {
+        let tool_obj = tool
+            .as_object()
+            .ok_or_else(|| ApiError::invalid_request("Each tool must be a JSON object"))?;
+        let kind = tool_obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if allow_namespace && kind == "namespace" {
+            let members = tool_obj
+                .get("tools")
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty() && items.len() <= MAX_TOOL_COUNT)
+                .ok_or_else(|| {
+                    ApiError::invalid_request("A namespace requires 1 to 512 function tools")
+                })?;
+            validate_tool_scope(members, false)?;
+        } else if kind != "function" {
+            let msg = match kind {
+                "web_search" => {
+                    "Field 'tools' contains unsupported hosted tool type 'web_search'; only client function tools are supported"
+                }
+                "web_search_preview" => {
+                    "Field 'tools' contains unsupported hosted tool type 'web_search_preview'; only client function tools are supported"
+                }
+                "web_search_preview_2025_03_11" => {
+                    "Field 'tools' contains unsupported hosted tool type 'web_search_preview_2025_03_11'; only client function tools are supported"
+                }
+                "file_search" => {
+                    "Field 'tools' contains unsupported hosted tool type 'file_search'; only client function tools are supported"
+                }
+                "code_interpreter" => {
+                    "Field 'tools' contains unsupported hosted tool type 'code_interpreter'; only client function tools are supported"
+                }
+                "computer_use_preview" => {
+                    "Field 'tools' contains unsupported hosted tool type 'computer_use_preview'; only client function tools are supported"
+                }
+                "image_generation" => {
+                    "Field 'tools' contains unsupported hosted tool type 'image_generation'; only client function tools are supported"
+                }
+                "mcp" => {
+                    "Field 'tools' contains unsupported hosted tool type 'mcp'; only client function tools are supported"
+                }
+                _ => {
+                    "Field 'tools' requires client functions or top-level function namespaces in Responses"
+                }
+            };
+            return Err(ApiError::invalid_request(msg));
+        }
+        let name = tool_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| validate_identifier(name))
+            .ok_or_else(|| {
+                ApiError::invalid_request(
+                    "Tool name must be 1 to 128 ASCII alphanumeric, '_', '-', or '.' characters",
+                )
+            })?;
+        if !declared_tools.insert(name.to_owned()) {
+            return Err(ApiError::invalid_request(
+                "Duplicate tool names are not supported in Responses",
+            ));
+        }
+        if tool_obj
+            .get("description")
+            .filter(|v| !v.is_null())
+            .is_some_and(|desc| !desc.is_string())
+        {
+            return Err(ApiError::invalid_request(
+                "Tool description must be a string",
+            ));
+        }
+        if tool_obj
+            .get("strict")
+            .filter(|v| !v.is_null())
+            .is_some_and(|v| !v.is_boolean())
+        {
+            return Err(ApiError::invalid_request(
+                "Tool strict flag must be a boolean",
+            ));
+        }
+        if tool_obj
+            .get("parameters")
+            .filter(|v| !v.is_null())
+            .is_some_and(|schema| !schema.is_object())
+        {
+            return Err(ApiError::invalid_request(
+                "Tool parameters must be a JSON Schema object",
+            ));
+        }
+    }
+    Ok(declared_tools)
+}
+
 fn validate_identifier(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -961,6 +980,25 @@ fn valid_file_data(raw: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn responses_preserves_scoped_client_functions() {
+        let function = json!({"type":"function","name":"read"});
+        let namespace = json!({"type":"namespace","name":"workspace","tools":[function]});
+        let mut request = json!({"model":"fast","input":"hello","tools":[function,namespace]});
+        let tools = request["tools"].clone();
+        assert!(validate(&mut request, None).is_ok());
+        assert_eq!(request["tools"], tools);
+        for members in [
+            json!([]),
+            json!([function, function]),
+            json!([namespace]),
+            json!([{"type":"web_search"}]),
+        ] {
+            request["tools"][1]["tools"] = members;
+            assert!(validate(&mut request, None).is_err());
+        }
+    }
 
     #[test]
     fn validates_tools_structured_output_reasoning_passthrough_and_compacted_history() {

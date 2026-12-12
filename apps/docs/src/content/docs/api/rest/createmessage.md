@@ -11,7 +11,7 @@ description: "POST /v1/messages"
 
 Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
 
-**Accepted anthropic-beta tokens**
+**Example anthropic-beta tokens**
 
 - `prompt-caching-2024-07-31`
 - `token-efficient-tools-2025-02-19`
@@ -21,18 +21,18 @@ Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Autho
 - `pdfs-2024-09-25`
 - `extended-cache-ttl-2025-04-11`
 
-The gateway strips the host marker `claude-code-20250219`. Unknown or hosted-tool betas return HTTP 501.
+The gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.
 
 **Request content**
 
 - Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.
 - Sampling and metadata support `top_k` and `metadata.user_id`.
 - Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.
-- Unpriced routes accept user image and document blocks with an 8 MiB body limit. Priced routes reject these blocks with HTTP 400 and retain a 1 MiB limit.
+- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.
 
 **Streaming**
 
-Each event is limited to 256 KiB. The gateway validates cumulative usage before completion.
+Each event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.
 
 Operation: `createMessage`.
 
@@ -90,7 +90,7 @@ Location: **header**. Optional.
 
 ### anthropic-beta
 
-Location: **header**. Optional. Optional comma-separated safe Anthropic beta flags. Unknown or hosted-tool betas are rejected with 501.
+Location: **header**. Optional. Comma-separated Anthropic beta flags. The Claude Code host marker is stripped and computer-use-* flags return 501.
 
 ```json
 {
@@ -262,16 +262,12 @@ Location: **header**. Optional. Optional bounded JSON task context for an explic
     },
     "output_config": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "effort": {
           "type": "string",
-          "enum": [
-            "low",
-            "medium",
-            "high",
-            "max"
-          ]
+          "minLength": 1,
+          "pattern": "\\S"
         }
       }
     },
@@ -1034,7 +1030,7 @@ Response headers:
 
 Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
 
-**Accepted anthropic-beta tokens**
+**Example anthropic-beta tokens**
 
 - `prompt-caching-2024-07-31`
 - `token-efficient-tools-2025-02-19`
@@ -1044,19 +1040,19 @@ Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Autho
 - `pdfs-2024-09-25`
 - `extended-cache-ttl-2025-04-11`
 
-The gateway strips the host marker `claude-code-20250219`. Unknown or hosted-tool betas return HTTP 501.
+The gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.
 
 **Request content**
 
 - Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.
 - Sampling and metadata support `top_k` and `metadata.user_id`.
 - Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.
-- Unpriced routes accept user image and document blocks with an 8 MiB body limit. Priced routes reject these blocks with HTTP 400 and retain a 1 MiB limit.
+- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.
 
 **Streaming**
 
-Each event is limited to 256 KiB. The gateway validates cumulative usage before completion.
+Each event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.
 
 **Supported scope:** implemented
 
-**Supported scope:** Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, unpriced image/PDF blocks, and safe anthropic-beta forwarding. output_config.format remains unsupported.
+**Supported scope:** Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, image/PDF blocks, and anthropic-beta forwarding.

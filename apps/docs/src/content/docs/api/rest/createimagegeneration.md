@@ -315,7 +315,7 @@ Admission conflict before dispatch.
 
 ### HTTP 413
 
-Request body exceeds 1 MiB.
+Request body exceeds 32 MiB.
 
 ### HTTP 422
 

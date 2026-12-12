@@ -355,7 +355,7 @@ struct CompatibleExecution<'a> {
 ///         }
 ///       },
 ///       "413": {
-///         "description": "Request body exceeds 1 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.",
+///         "description": "Request body exceeds 32 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.",
 ///         "headers": {
 ///           "x-niu-attempt-id": {
 ///             "description": "Niu attempt UUID, available once an attempt has been dispatched. Use this reference with GET /v1/generations/{id}; it is distinct from an upstream response ID. May be absent on early rejection.",

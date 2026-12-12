@@ -262,7 +262,7 @@ Admission conflict before dispatch. Type route_configuration_changed identifies 
 
 ### HTTP 413
 
-Request body exceeds 1 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
+Request body exceeds 32 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
 
 ### HTTP 422
 

@@ -33254,7 +33254,7 @@ Niu operation UUID grouping the request execution. Distinct from the attempt UUI
 }
 ```
 
-HTTP 413: Request body exceeds 1 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
+HTTP 413: Request body exceeds 32 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
 
 Response header: `x-niu-attempt-id`.
 
@@ -33491,7 +33491,7 @@ Content type: `application/json`.
 
 HTTP 400: Invalid body, unsupported field, or invalid input shape.
 
-HTTP 413: Request body exceeds 1 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
+HTTP 413: Request body exceeds 32 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
 
 HTTP 401: Missing or invalid gateway credentials.
 
@@ -33517,13 +33517,13 @@ HTTP 503: Durable storage or configured route unavailable.
 
 `POST /v1beta/models/{model_action}`
 
-Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.
+Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and user inlineData (image/* or application/pdf) within the 32 MiB request limit. Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.
 
 Implementation: `implemented`. Operation: `generateContent`.
 
 ### Supported scope
 
-Static or managed gemini routes supporting buffered :generateContent and streaming :streamGenerateContent (?alt=sse SSE or JSON array stream), client functionDeclarations/toolConfig, thinkingConfig, responseMimeType/responseSchema, and unpriced inlineData.
+Static or managed gemini routes supporting buffered :generateContent and streaming :streamGenerateContent (?alt=sse SSE or JSON array stream), client functionDeclarations/toolConfig, thinkingConfig, responseMimeType/responseSchema, and inlineData.
 
 ### Authentication
 
@@ -34054,7 +34054,7 @@ Content type: `application/json`.
 }
 ```
 
-HTTP 413: Body exceeds 1 MiB
+HTTP 413: Body exceeds 32 MiB
 
 Content type: `application/json`.
 
@@ -37020,7 +37020,7 @@ HTTP 404: Model alias does not exist or is unavailable to this key.
 
 HTTP 409: Admission conflict before dispatch.
 
-HTTP 413: Request body exceeds 1 MiB.
+HTTP 413: Request body exceeds 32 MiB.
 
 HTTP 422: Invalid JSON or unsupported token admission/pricing requirements.
 
@@ -37040,7 +37040,7 @@ HTTP 503: Durable storage or configured route unavailable.
 
 Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.
 
-**Accepted anthropic-beta tokens**
+**Example anthropic-beta tokens**
 
 - `prompt-caching-2024-07-31`
 - `token-efficient-tools-2025-02-19`
@@ -37050,24 +37050,24 @@ Requires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Autho
 - `pdfs-2024-09-25`
 - `extended-cache-ttl-2025-04-11`
 
-The gateway strips the host marker `claude-code-20250219`. Unknown or hosted-tool betas return HTTP 501.
+The gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.
 
 **Request content**
 
 - Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.
 - Sampling and metadata support `top_k` and `metadata.user_id`.
 - Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.
-- Unpriced routes accept user image and document blocks with an 8 MiB body limit. Priced routes reject these blocks with HTTP 400 and retain a 1 MiB limit.
+- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.
 
 **Streaming**
 
-Each event is limited to 256 KiB. The gateway validates cumulative usage before completion.
+Each event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.
 
 Implementation: `implemented`. Operation: `createMessage`.
 
 ### Supported scope
 
-Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, unpriced image/PDF blocks, and safe anthropic-beta forwarding. output_config.format remains unsupported.
+Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, image/PDF blocks, and anthropic-beta forwarding.
 
 ### Authentication
 
@@ -37099,7 +37099,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 `anthropic-beta` (header, optional)
 
-Optional comma-separated safe Anthropic beta flags. Unknown or hosted-tool betas are rejected with 501.
+Comma-separated Anthropic beta flags. The Claude Code host marker is stripped and computer-use-* flags return 501.
 
 ```json
 {
@@ -37269,16 +37269,12 @@ Content type: `application/json`.
     },
     "output_config": {
       "type": "object",
-      "additionalProperties": false,
+      "additionalProperties": true,
       "properties": {
         "effort": {
           "type": "string",
-          "enum": [
-            "low",
-            "medium",
-            "high",
-            "max"
-          ]
+          "minLength": 1,
+          "pattern": "\\S"
         }
       }
     },
@@ -38147,13 +38143,13 @@ HTTP 403: Key is not allowed to invoke this protocol or model.
 
 `POST /v1/responses`
 
-Requires an OpenAI-compatible route with supports_responses enabled. Supports single-turn string input and stateless multi-turn input arrays containing user/system/developer/assistant messages, function_call and matched function_call_output history items, reasoning items, and unpriced input_image parts (max 8 MiB request body; priced routes reject vision inputs and remain bounded to 1 MiB text/tool requests). Client function tools require supports_tool_calls (plus supports_streaming_tool_calls when streaming); structured output (text.format json_object or json_schema) requires supports_structured_output; reasoning effort/summary checks catalog capability when declared. Niu validates declared schemas offline and never executes tools or stores prior responses on the server: store must be absent or false, and previous_response_id, conversation, background, and hosted server tools are rejected explicitly. Streaming emits Responses SSE events and validates terminal output before settlement; disconnects retain holds and uncertainty.
+Requires an OpenAI-compatible route with supports_responses enabled. Supports single-turn string input and stateless multi-turn input arrays containing user/system/developer/assistant messages, function_call and matched function_call_output history items, reasoning items, and input_image parts (32 MiB request limit). Client function tools, including functions grouped under a namespace, require supports_tool_calls (plus supports_streaming_tool_calls when streaming); structured output (text.format json_object or json_schema) requires supports_structured_output; reasoning effort/summary checks catalog capability when declared. Niu validates declared schemas offline and never executes tools or stores prior responses on the server: store must be absent or false, and previous_response_id, conversation, background, and hosted server tools are rejected explicitly. Streaming emits Responses SSE events and validates terminal output before settlement; disconnects retain holds and uncertainty.
 
 Implementation: `implemented`. Operation: `createResponse`.
 
 ### Supported scope
 
-Stateless OpenAI Responses API supporting multi-turn item arrays, client function tools and tool loops, structured JSON Schema output, reasoning effort/summary, truncation, and unpriced input_image inputs (8 MiB body limit; priced routes remain text/tool-only within 1 MiB). Hosted server tools and server-stored state (previous_response_id, store: true) remain unsupported.
+Stateless OpenAI Responses API supporting multi-turn item arrays, client function tools and tool loops, structured JSON Schema output, reasoning effort/summary, truncation, and input_image parts (32 MiB request limit). Hosted server tools and server-stored state (previous_response_id, store: true) remain unsupported.
 
 ### Authentication
 
@@ -38290,35 +38286,91 @@ Content type: `application/json`.
     },
     "tools": {
       "type": "array",
-      "minItems": 1,
-      "maxItems": 128,
+      "minItems": 0,
+      "maxItems": 512,
       "items": {
-        "type": "object",
-        "required": [
-          "type",
-          "name"
-        ],
-        "properties": {
-          "type": {
-            "type": "string",
-            "const": "function"
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "name"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "function"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "description": {
+                "type": "string"
+              },
+              "parameters": {
+                "type": "object"
+              },
+              "strict": {
+                "type": "boolean"
+              }
+            }
           },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "description": {
-            "type": "string",
-            "maxLength": 4096
-          },
-          "parameters": {
-            "type": "object"
-          },
-          "strict": {
-            "type": "boolean"
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "name",
+              "tools"
+            ],
+            "properties": {
+              "type": {
+                "const": "namespace"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "description": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 512,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "name"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "function"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "parameters": {
+                      "type": "object"
+                    },
+                    "strict": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
+        ]
       }
     },
     "tool_choice": {
@@ -38852,7 +38904,7 @@ Niu operation UUID grouping the request execution. Distinct from the attempt UUI
 }
 ```
 
-HTTP 413: Request body exceeds 1 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
+HTTP 413: Request body exceeds 32 MiB; rejected before inference whether payload capture is enabled or disabled. Framework responses may use a plain-text body.
 
 Response header: `x-niu-attempt-id`.
 
