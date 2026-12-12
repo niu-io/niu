@@ -1046,7 +1046,11 @@ pub(super) async fn begin_retry_attempt(
                 .map(std::sync::Arc::new)
         })
         .flatten();
-    let revision = route_revision(model);
+    let revision = if managed_route.is_none() && personal_route.is_none() && !is_private_codex {
+        static_route_revision(state, model).ok_or_else(ApiError::unavailable)?
+    } else {
+        route_revision(model)
+    };
     let (operation, attempt) = if let Some(route) = personal_route {
         if model.pricing.is_some() {
             return Err(ApiError::invalid_request(
@@ -1390,6 +1394,37 @@ pub(super) fn request_task_id(headers: &HeaderMap) -> Result<Option<String>, Api
         ));
     }
     Ok(Some(value.to_owned()))
+}
+
+/// A rotated static credential must earn new evidence even if its environment
+/// variable name stays the same. Persist only an opaque, route-specific revision.
+pub(crate) fn static_route_revision(
+    state: &AppState,
+    model: &crate::config::ModelConfig,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"niu/static-route/v1");
+    digest.update(route_revision(model));
+    // Output modalities determine which provider endpoint receives an image request.
+    digest.update([
+        u8::from(
+            model
+                .catalog
+                .output_modalities
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case("image")),
+        ),
+        u8::from(
+            model
+                .catalog
+                .output_modalities
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case("text")),
+        ),
+    ]);
+    digest.update(state.provider_key(&model.api_key_env)?.as_bytes());
+    Some(format!("{:x}", digest.finalize()))
 }
 
 pub(super) fn route_revision(model: &crate::config::ModelConfig) -> String {

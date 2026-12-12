@@ -198,6 +198,8 @@ export default function AppLayout() {
   } = workspaceCtrl;
 
   const catalogModels = useCatalogModels({
+    includeUncallable: matches.some(match => match.id === 'workspace-models') &&
+      Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)),
     token,
     authorityKey,
     modelOrganizationId,

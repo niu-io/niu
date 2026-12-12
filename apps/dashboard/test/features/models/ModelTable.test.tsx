@@ -562,3 +562,13 @@ it('renders valid POST /v1/video/jobs JSON content array and tabbed SDK snippets
     headerHost.remove();
   }
 });
+
+it('keeps pricing actions off routes waiting for live evidence', () => {
+  mockedContext.session = { kind: 'installation', permissions: { read: true, write: true, manage_operators: true, platform_admin: true } };
+  const pending = { ...models[0], callable: false, readiness_issues: ['live_verification_required'] };
+  render(<MemoryRouter initialEntries={['/models']}><Routes>
+    <Route path="/models/*" element={<SidebarProvider><ModelTable models={[pending]} /></SidebarProvider>} />
+  </Routes></MemoryRouter>);
+  expect(screen.getByText('Awaiting live verification')).toBeTruthy();
+  expect(screen.queryByText('Publish selling price')).toBeNull();
+});
