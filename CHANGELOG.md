@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Allow concurrent requests to wait up to two seconds per lock during atomic priced admission, reducing temporary 503 responses during bursts.
 - Static routes require successful inference with the current configuration before appearing as callable. After upgrading, make a direct request to verify each static route.
 - Image-only OpenRouter models use the native image endpoint.
 - Inference endpoints consistently enforce a 32 MiB request limit and Responses accepts function namespaces.

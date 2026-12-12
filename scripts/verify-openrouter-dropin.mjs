@@ -327,6 +327,7 @@ async function runDropInJourneys(opts, modelId, recorder) {
   }
 
   // 5. Structured JSON Output (json_object & json_schema)
+  // Reasoning tokens share the output budget with the required JSON.
   {
     const jsonObj = await apiRequest(opts, '/chat/completions', {
       method: 'POST',
@@ -334,7 +335,7 @@ async function runDropInJourneys(opts, modelId, recorder) {
         model: modelId,
         messages: [{ role: 'user', content: 'Return a JSON object with {"ok": true}.' }],
         response_format: { type: 'json_object' },
-        max_tokens: 64,
+        max_tokens: 512,
       },
     });
     let okObj = false;
@@ -370,7 +371,7 @@ async function runDropInJourneys(opts, modelId, recorder) {
             },
           },
         },
-        max_tokens: 64,
+        max_tokens: 512,
       },
     });
     let okSchema = false;
