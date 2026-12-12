@@ -535,13 +535,22 @@ export type ImageGenerationResponse = {
   [key: string]: unknown;
 };
 
-export type ResponsesTool = {
+export type ResponsesFunctionTool = {
   type: 'function';
   name: string;
   description?: string;
   parameters?: Record<string, unknown>;
   strict?: boolean;
 };
+
+export type ResponsesTool =
+  | ResponsesFunctionTool
+  | {
+      type: 'namespace';
+      name: string;
+      description?: string;
+      tools: ResponsesFunctionTool[];
+    };
 
 export type ResponsesToolChoice =
   | 'none'

@@ -24,6 +24,8 @@ use super::inference::{
     chat, embeddings, generate_content, images, messages, messages_count_tokens, responses,
 };
 
+const INFERENCE_BODY_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Clone, Copy, Default)]
 struct CompressNonStreaming;
 
@@ -1327,29 +1329,32 @@ fn media_and_inference_routes(app: Router<AppState>) -> Router<AppState> {
         "/v1beta/models/{*model_action}",
         get(gemini_model_by_id)
             .post(generate_content)
-            .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+            .layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
     .route(
         "/v1/messages",
-        post(messages).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        post(messages).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
     .route(
         "/v1/messages/count_tokens",
-        post(messages_count_tokens).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        post(messages_count_tokens).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
     .route(
         "/v1/chat/completions",
-        axum::routing::post(chat).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        axum::routing::post(chat).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
     .route(
         "/v1/responses",
-        axum::routing::post(responses).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        axum::routing::post(responses).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
     .route(
         "/v1/embeddings",
-        axum::routing::post(embeddings).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        axum::routing::post(embeddings).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
     )
-    .route("/v1/images/generations", axum::routing::post(images))
+    .route(
+        "/v1/images/generations",
+        post(images).layer(DefaultBodyLimit::max(INFERENCE_BODY_BYTES)),
+    )
     .route(
         "/v1/decisions",
         post(super::decisions::create).layer(DefaultBodyLimit::max(64 * 1024)),

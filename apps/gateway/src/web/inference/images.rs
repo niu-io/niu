@@ -125,7 +125,7 @@ use super::{
 ///         "description": "Admission conflict before dispatch."
 ///       },
 ///       "413": {
-///         "description": "Request body exceeds 1 MiB."
+///         "description": "Request body exceeds 32 MiB."
 ///       },
 ///       "422": {
 ///         "description": "Invalid JSON or unsupported token admission/pricing requirements."

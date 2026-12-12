@@ -18,8 +18,8 @@ use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 ///     "operationId": "generateContent",
 ///     "summary": "Generate native Gemini content or streamGenerateContent",
 ///     "x-niu-implementation": "implemented",
-///     "x-niu-status": "Static or managed gemini routes supporting buffered :generateContent and streaming :streamGenerateContent (?alt=sse SSE or JSON array stream), client functionDeclarations/toolConfig, thinkingConfig, responseMimeType/responseSchema, and unpriced inlineData.",
-///     "description": "Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and unpriced user inlineData (image/* or application/pdf within 8 MiB; rejected with 400 on priced routes). Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.",
+///     "x-niu-status": "Static or managed gemini routes supporting buffered :generateContent and streaming :streamGenerateContent (?alt=sse SSE or JSON array stream), client functionDeclarations/toolConfig, thinkingConfig, responseMimeType/responseSchema, and inlineData.",
+///     "description": "Requires provider gemini with supports_generate_content enabled; streaming additionally requires supports_generate_content_streaming. model_action accepts {model}:generateContent or {model}:streamGenerateContent (both unencoded slash aliases such as google/gemini-2.5-pro:generateContent and URL-encoded slashes are supported). Streaming returns JSON array chunks by default or SSE when ?alt=sse is supplied; query ?key= is rejected (use Authorization: Bearer, x-niu-api-key, or x-goog-api-key). Supports client functionDeclarations (normalized offline schema checks) and toolConfig.functionCallingConfig (AUTO/ANY/NONE), thought and thoughtSignature pass-through, generationConfig.thinkingConfig, responseMimeType (application/json) with responseSchema/responseJsonSchema, and user inlineData (image/* or application/pdf) within the 32 MiB request limit. Total input accounting combines promptTokenCount and toolUsePromptTokenCount; total output equals totalTokenCount minus total input. Missing terminal evidence or mid-stream interruptions retain holds and uncertainty.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -534,7 +534,7 @@ use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 ///         }
 ///       },
 ///       "413": {
-///         "description": "Body exceeds 1 MiB",
+///         "description": "Body exceeds 32 MiB",
 ///         "content": {
 ///           "application/json": {
 ///             "schema": {

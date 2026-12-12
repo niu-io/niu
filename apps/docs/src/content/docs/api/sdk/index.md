@@ -370,6 +370,7 @@ The reference is emitted from the TypeScript SDK source, including inferred retu
 - [RequestUsageReconciliation](/docs/api/sdk/requestusagereconciliation/)
 - [ResponseMetadata](/docs/api/sdk/responsemetadata/)
 - [ResponsesFunctionCall](/docs/api/sdk/responsesfunctioncall/)
+- [ResponsesFunctionTool](/docs/api/sdk/responsesfunctiontool/)
 - [ResponsesInputItem](/docs/api/sdk/responsesinputitem/)
 - [ResponsesMessage](/docs/api/sdk/responsesmessage/)
 - [ResponsesOutputText](/docs/api/sdk/responsesoutputtext/)

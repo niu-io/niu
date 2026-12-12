@@ -18,9 +18,9 @@ use std::{sync::atomic::Ordering, time::Duration};
 ///   "operation": {
 ///     "operationId": "createMessage",
 ///     "x-niu-implementation": "implemented",
-///     "x-niu-status": "Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, unpriced image/PDF blocks, and safe anthropic-beta forwarding. output_config.format remains unsupported.",
+///     "x-niu-status": "Native Anthropic Messages with streaming, client tools, Extended Thinking, cache_control, image/PDF blocks, and anthropic-beta forwarding.",
 ///     "summary": "Create a native Message, optionally streamed",
-///     "description": "**Route and version**\n\nRequires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.\n\n**Accepted anthropic-beta tokens**\n\n- `prompt-caching-2024-07-31`\n- `token-efficient-tools-2025-02-19`\n- `interleaved-thinking-2025-05-14`\n- `fine-grained-tool-streaming-2025-05-14`\n- `output-128k-2025-02-19`\n- `pdfs-2024-09-25`\n- `extended-cache-ttl-2025-04-11`\n\nThe gateway strips the host marker `claude-code-20250219`. Unknown or hosted-tool betas return HTTP 501.\n\n**Request content**\n\n- Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.\n- Sampling and metadata support `top_k` and `metadata.user_id`.\n- Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.\n- Unpriced routes accept user image and document blocks with an 8 MiB body limit. Priced routes reject these blocks with HTTP 400 and retain a 1 MiB limit.\n\n**Streaming**\n\nEach event is limited to 256 KiB. The gateway validates cumulative usage before completion.",
+///     "description": "**Route and version**\n\nRequires `supports_messages` on an OpenRouter or Anthropic route. Accepts `Authorization: Bearer`, `x-niu-api-key`, or Anthropic's native `x-api-key` header (for drop-in Anthropic SDK and Claude Code `ANTHROPIC_API_KEY` compatibility). The supported version is `2023-06-01`, which is also the default when the version is omitted.\n\n**Example anthropic-beta tokens**\n\n- `prompt-caching-2024-07-31`\n- `token-efficient-tools-2025-02-19`\n- `interleaved-thinking-2025-05-14`\n- `fine-grained-tool-streaming-2025-05-14`\n- `output-128k-2025-02-19`\n- `pdfs-2024-09-25`\n- `extended-cache-ttl-2025-04-11`\n\nThe gateway strips the host marker `claude-code-20250219`. It rejects computer-use-* tokens with HTTP 501 and forwards other valid tokens once each.\n\n**Request content**\n\n- Extended Thinking accepts enabled, disabled and adaptive thinking, plus `output_config.effort`. History can include thinking and redacted_thinking blocks.\n- Sampling and metadata support `top_k` and `metadata.user_id`.\n- Client function tools support auto, any, none and tool choices. `tool_result.content` accepts a string or bounded array. Tools and tool blocks accept `cache_control`.\n- The request body limit is 32 MiB including image and document blocks. Images require a route declaring image input.\n\n**Streaming**\n\nEach event is limited to 16 MiB and the buffered stream to 32 MiB. The gateway validates cumulative usage before completion.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -44,7 +44,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 ///         "name": "anthropic-beta",
 ///         "in": "header",
 ///         "required": false,
-///         "description": "Optional comma-separated safe Anthropic beta flags. Unknown or hosted-tool betas are rejected with 501.",
+///         "description": "Comma-separated Anthropic beta flags. The Claude Code host marker is stripped and computer-use-* flags return 501.",
 ///         "schema": {
 ///           "type": "string"
 ///         }
@@ -207,16 +207,12 @@ use std::{sync::atomic::Ordering, time::Duration};
 ///               },
 ///               "output_config": {
 ///                 "type": "object",
-///                 "additionalProperties": false,
+///                 "additionalProperties": true,
 ///                 "properties": {
 ///                   "effort": {
 ///                     "type": "string",
-///                     "enum": [
-///                       "low",
-///                       "medium",
-///                       "high",
-///                       "max"
-///                     ]
+///                     "minLength": 1,
+///                     "pattern": "\\S"
 ///                   }
 ///                 }
 ///               },
