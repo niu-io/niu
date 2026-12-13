@@ -9,6 +9,7 @@ description: "Generated TypeScript declaration for ModelRoutePool"
 
 ```typescript
 export type ModelRoutePool = {
+    provider_managed?: boolean;
     alias: string;
     display_name?: string | null;
     description?: string | null;

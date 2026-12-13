@@ -319,9 +319,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
     <section className="space-y-6" aria-label={uiT("Branded Credits and billing mode")}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">{uiT("Branded Credits & billing mode")}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {uiT("Configure branded consumption units, payment conversion rules, and guarded installation billing-mode transitions.")}</p>
+          <h2 className="text-base font-semibold">{uiT("Billing mode", "计费模式")}</h2>
         </div>
         <div className="flex items-center gap-2">
           {config && (
@@ -351,7 +349,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
           <div className="space-y-3 rounded-[var(--radius-panel)] bg-card p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-semibold">{uiT("1. Branded unit definition")}</h3>
+                <h3 className="text-sm font-semibold">{uiT("Credit unit", "额度单位")}</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {uiT("Active unit:")}{" "}
                   {config.definition
@@ -380,7 +378,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
           <div className="space-y-3 rounded-[var(--radius-panel)] bg-card p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-semibold">{uiT("2. Purchase conversion rule")}</h3>
+                <h3 className="text-sm font-semibold">{uiT("Purchase conversion", "购买兑换率")}</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {uiF("Defines how top-up payments in settlement currency convert into issued {0} at checkout.", [defName])}
                 </p>
@@ -420,9 +418,9 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
 
       {config && (
         <div className="space-y-4 rounded-[var(--radius-panel)] bg-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-semibold">{uiT("3. Guarded billing-mode transition")}</h3>
+              <h3 className="text-sm font-semibold">{uiT("Switch billing mode", "切换计费模式")}</h3>
               <p className="mt-1 text-xs text-muted-foreground">
                 {uiT("Resolve the listed obligations before switching. Review expires after 15 minutes or when configuration changes.")}
               </p>
@@ -438,7 +436,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
                 setConfirmMode(true);
               }}
             >
-              {uiT("Switch billing mode")}
+              {uiT("Review switch", "核对切换条件")}
             </Button>
           </div>
 
@@ -461,7 +459,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
 
               {preview.blockers.length > 0 && (
                 <Table aria-label={uiT("Billing-mode compatibility blockers")}>
-                  <TableHeader>
+                  <TableHeader className="max-sm:hidden">
                     <TableRow>
                       <TableHead>{uiT("Incompatibility category")}</TableHead>
                       <TableHead className="text-right">{uiT("Records")}</TableHead>
@@ -471,13 +469,13 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
                   </TableHeader>
                   <TableBody>
                     {preview.blockers.map(blocker => (
-                      <TableRow key={blocker.category}>
-                        <TableCell className="font-medium">
+                      <TableRow key={blocker.category} className="max-sm:grid max-sm:grid-cols-2 max-sm:py-2">
+                        <TableCell className="col-span-2 whitespace-normal font-medium">
                           {translateUI(BLOCKER_LABELS[blocker.category] ?? 'Compatibility check unavailable')}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">{blocker.record_count}</TableCell>
-                        <TableCell className="text-right tabular-nums">{blocker.organization_count}</TableCell>
-                        <TableCell className="whitespace-normal text-xs text-muted-foreground">
+                        <TableCell className="sm:text-right tabular-nums">{blocker.record_count} <span className="sm:hidden">{uiT("Records")}</span></TableCell>
+                        <TableCell className="sm:text-right tabular-nums">{blocker.organization_count} <span className="sm:hidden">{uiT("Companies")}</span></TableCell>
+                        <TableCell className="col-span-2 whitespace-normal text-xs text-muted-foreground">
                           {blocker.accounts.length
                             ? blocker.accounts.map(a => `${a.name} (${a.record_count})`).join(', ')
                             : uiT("Platform-wide configuration requirement")}
@@ -510,7 +508,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
           }}
         >
           <DialogHeader>
-            <DialogTitle>{uiT("1. Branded unit definition")}</DialogTitle>
+            <DialogTitle>{uiT("Credit unit", "额度单位")}</DialogTitle>
             <DialogDescription>
               {uiT("Configure the display name and decimal precision used for Branded Credits.", "配置品牌积分的显示名称与小数位数。")}
             </DialogDescription>
@@ -590,7 +588,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
           }}
         >
           <DialogHeader>
-            <DialogTitle>{uiT("2. Purchase conversion rule")}</DialogTitle>
+            <DialogTitle>{uiT("Purchase conversion", "购买兑换率")}</DialogTitle>
             <DialogDescription>
               {uiF("Defines how top-up payments in settlement currency convert into issued {0} at checkout.", [defName])}
             </DialogDescription>

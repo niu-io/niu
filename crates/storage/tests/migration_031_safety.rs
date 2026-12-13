@@ -148,6 +148,7 @@ async fn migration_0435_atomically_publishes_new_generation_without_emptying_act
 
     store
         .set_model_route_pool(&niu_storage::ModelRoutePool {
+            provider_managed: false,
             alias: "pool/shared".into(),
             organization_id: None,
             project_id: None,

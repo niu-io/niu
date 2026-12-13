@@ -411,100 +411,6 @@ export function Customers({
           action={
             activeTab === 'customers' ? (
               <>
-                {(hasUnfilteredCustomers || companies.length > 0 || query.trim().length > 0 || kindFilter !== 'all' || readinessFilter !== 'all') && (
-                  <>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-label={uiT("Filter readiness status", "筛选账号可用状态")}
-                          className={readinessFilter === 'blocked' ? 'border-destructive/50 text-destructive' : undefined}
-                        >
-                          <span>
-                            {readinessFilter === 'blocked'
-                              ? uiT("Blocked", "无法调用")
-                              : readinessFilter === 'ready'
-                                ? uiT("Ready", "可调用")
-                                : uiT("All status", "全部状态")}
-                          </span>
-                          <IconChevronDown size={15} className="text-muted-foreground" aria-hidden="true" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuRadioGroup
-                          value={readinessFilter}
-                          onValueChange={value => updateFilters(query, kindFilter, value as 'all' | 'blocked' | 'ready')}
-                        >
-                          <DropdownMenuRadioItem value="all">{uiT("All status", "全部状态")}</DropdownMenuRadioItem>
-                          <DropdownMenuRadioItem value="blocked">{uiT("Blocked · Needs funding", "无法调用 · 待入账/授信")}</DropdownMenuRadioItem>
-                          <DropdownMenuRadioItem value="ready">{uiT("Ready", "可正常调用")}</DropdownMenuRadioItem>
-                        </DropdownMenuRadioGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-label={uiT("Filter customer type", "筛选客户类型")}
-                        >
-                          <span>
-                            {kindFilter === 'personal'
-                              ? uiT("Personal", "个人")
-                              : kindFilter === 'organization'
-                                ? uiT("Organization", "组织")
-                                : uiT("All", "全部")}
-                          </span>
-                          <IconChevronDown size={15} className="text-muted-foreground" aria-hidden="true" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuRadioGroup
-                          value={kindFilter}
-                          onValueChange={value => updateFilters(query, value, readinessFilter)}
-                        >
-                          <DropdownMenuRadioItem value="all">{uiT("All", "全部")}</DropdownMenuRadioItem>
-                          <DropdownMenuRadioItem value="personal">{uiT("Personal", "个人")}</DropdownMenuRadioItem>
-                          <DropdownMenuRadioItem value="organization">{uiT("Organization", "组织")}</DropdownMenuRadioItem>
-                        </DropdownMenuRadioGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <Button
-                          ref={searchTriggerRef}
-                          type="button"
-                          variant="ghost"
-                          size={query.trim() ? "sm" : "icon"}
-                          aria-label={[uiT("Search customers", "搜索客户"), query.trim()].filter(Boolean).join(" · ")}
-                          title={query.trim() || uiT("Search customers", "搜索客户")}
-                          className={query ? "text-primary bg-accent" : undefined}
-                        >
-                          <IconSearch size={17} />
-                          {query.trim() && <span className="max-w-20 truncate sm:max-w-36">{query.trim()}</span>}
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] space-y-2">
-                        <Input
-                          autoFocus
-                          type="search"
-                          aria-label={uiT("Search customers", "搜索客户")}
-                          placeholder={uiT("Search by company, owner, or email…", "按名称、负责人或邮箱搜索…")}
-                          value={query}
-                          onChange={event => updateFilters(event.target.value, kindFilter)}
-                        />
-                        {query && (
-                          <Button type="button" variant="ghost" size="sm" onClick={() => updateFilters('', kindFilter)}>
-                            {uiT("Reset search")}
-                          </Button>
-                        )}
-                      </PopoverContent>
-                    </Popover>
-                  </>
-                )}
                 <Button variant="ghost" size="icon-sm" disabled={loading} aria-label={uiT("Refresh customers")} title={uiT("Refresh customers")} onClick={refresh}>
                   <IconRefresh size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
                 </Button>
@@ -524,6 +430,100 @@ export function Customers({
         />
 
         <TabsContent value="customers" className="space-y-4">
+          {(hasUnfilteredCustomers || companies.length > 0 || query.trim().length > 0 || kindFilter !== 'all' || readinessFilter !== 'all') && (
+            <div className="flex flex-wrap items-center gap-2">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={uiT("Filter readiness status", "筛选账号可用状态")}
+                    className={readinessFilter === 'blocked' ? 'border-destructive/50 text-destructive' : undefined}
+                  >
+                    <span>
+                      {readinessFilter === 'blocked'
+                        ? uiT("Funding needed", "待配置")
+                        : readinessFilter === 'ready'
+                          ? uiT("Funded", "资金就绪")
+                          : uiT("All status", "全部状态")}
+                    </span>
+                    <IconChevronDown size={15} className="text-muted-foreground" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={readinessFilter}
+                    onValueChange={value => updateFilters(query, kindFilter, value as 'all' | 'blocked' | 'ready')}
+                  >
+                    <DropdownMenuRadioItem value="all">{uiT("All status", "全部状态")}</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="blocked">{uiT("Blocked · Needs funding", "无法调用 · 待入账/授信")}</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="ready">{uiT("Ready", "可正常调用")}</DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={uiT("Filter customer type", "筛选客户类型")}
+                  >
+                    <span>
+                      {kindFilter === 'personal'
+                        ? uiT("Personal", "个人")
+                        : kindFilter === 'organization'
+                          ? uiT("Organization", "组织")
+                          : uiT("All", "全部")}
+                    </span>
+                    <IconChevronDown size={15} className="text-muted-foreground" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={kindFilter}
+                    onValueChange={value => updateFilters(query, value, readinessFilter)}
+                  >
+                    <DropdownMenuRadioItem value="all">{uiT("All", "全部")}</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="personal">{uiT("Personal", "个人")}</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="organization">{uiT("Organization", "组织")}</DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    ref={searchTriggerRef}
+                    type="button"
+                    variant="ghost"
+                    size={query.trim() ? "sm" : "icon"}
+                    aria-label={[uiT("Search customers", "搜索客户"), query.trim()].filter(Boolean).join(" · ")}
+                    title={query.trim() || uiT("Search customers", "搜索客户")}
+                    className={query ? "text-primary bg-accent" : undefined}
+                  >
+                    <IconSearch size={17} />
+                    {query.trim() && <span className="max-w-20 truncate sm:max-w-36">{query.trim()}</span>}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] space-y-2">
+                  <Input
+                    autoFocus
+                    type="search"
+                    aria-label={uiT("Search customers", "搜索客户")}
+                    placeholder={uiT("Search by company, owner, or email…", "按名称、负责人或邮箱搜索…")}
+                    value={query}
+                    onChange={event => updateFilters(event.target.value, kindFilter)}
+                  />
+                  {query && (
+                    <Button type="button" variant="ghost" size="sm" onClick={() => updateFilters('', kindFilter)}>
+                      {uiT("Reset search")}
+                    </Button>
+                  )}
+                </PopoverContent>
+              </Popover>
+            </div>
+          )}
           {readinessSummary && readinessSummary.blocked_customer_count > 0 && (
             <Alert variant="destructive" data-testid="customers-blocked-banner">
               <IconAlertTriangle size={16} aria-hidden="true" />

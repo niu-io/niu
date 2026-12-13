@@ -1,6 +1,6 @@
 {
   "name": "@niu-io/workspace",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "scripts": {

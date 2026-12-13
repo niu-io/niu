@@ -9,6 +9,7 @@ description: "Generated TypeScript declaration for ProviderModelAvailability"
 
 ```typescript
 export type ProviderModelAvailability = ProviderModel & {
+    public_model_id?: string | null;
     available: boolean;
     owner_funded: boolean;
     has_text_offer?: boolean;

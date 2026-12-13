@@ -90,7 +90,7 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
   const scope = token || 'public';
   const initialPage = token ? peekQuery<PoolsIndexPage>(scope, POOLS_INDEX_PATH) : undefined;
   const initialValid = initialPage && Array.isArray(initialPage.data) ? initialPage : undefined;
-  const [pools, setPools] = useState<ModelRoutePool[]>(() => initialValid?.data ?? []);
+  const [pools, setPools] = useState<ModelRoutePool[]>(() => initialValid?.data.filter(pool => !pool.provider_managed) ?? []);
   const [cursor, setCursor] = useState<string | null>(() => initialValid?.has_more ? initialValid.next_after : null);
   const [loading, setLoading] = useState(() => Boolean(token && !initialValid));
   const [error, setError] = useState('');
@@ -135,7 +135,8 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
       if (!Array.isArray(result.data) || (after && result.next_after === after)) {
         throw new Error(t('Custom model page did not advance. Refresh the list.', '自定义模型分页未推进，请刷新列表。'));
       }
-      setPools(current => (after ? [...current, ...result.data.filter(row => !current.some(item => item.alias === row.alias))] : result.data));
+      const custom = result.data.filter(pool => !pool.provider_managed);
+      setPools(current => (after ? [...current, ...custom.filter(row => !current.some(item => item.alias === row.alias))] : custom));
       setCursor(result.has_more ? result.next_after : null);
     } catch (reason) {
       if (!after) invalidateQueries(path);
@@ -154,8 +155,8 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
   }, [token]);
 
   useEffect(() => {
-    if (cursor && !loading && !error && (filter.trim() || scopeFilter !== 'all')) void loadPools(cursor);
-  }, [cursor, loading, error, filter, scopeFilter]);
+    if (cursor && !loading && !error && (!pools.length || filter.trim() || scopeFilter !== 'all')) void loadPools(cursor);
+  }, [cursor, loading, error, filter, scopeFilter, pools.length]);
 
   const visiblePools = useMemo(() => {
     const query = filter.trim().toLowerCase();

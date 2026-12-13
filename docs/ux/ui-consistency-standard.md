@@ -290,3 +290,10 @@ Standalone authentication, setup, invitation, and agent-authorization pages (`/l
 - **Two-tier platform administration & root admin-first landing**: Root administrators (`permissions.root_admin`) exclusively manage platform administrator delegation under `Admin → Settings → Administrators` (`管理员`) with `aria-pressed` role toggles (`Platform administrator` / `Root administrator`), current-password confirmation for password accounts, and strict protection against removing the last active root administrator. Root administrators default to landing on `/admin` after sign-in when no explicit `returnTo` is supplied, and keep the sidebar **`Switch to workspace` (`切换工作空间`)** control to test provider/model/key setups anytime.
 
 Never nest `<form>`, `<Input>`, or `<Textarea>` controls inside an `<Alert>` banner; keep alerts strictly for status/error messaging and compact recovery buttons, placing forms on the surrounding neutral surface.
+
+### Provider setup and shared models
+
+- Google AI Studio setup and key rotation show one secret field. Derive the label, Gemini protocol and official endpoint. Preserve custom connections on edit.
+- Show credentials and model inventory before policy and integration settings. Distinguish imported, enabled, priced and live verified states. Report partial writes and retain retry actions.
+- Use the public model identity for discovery and standard pricing. Keep concrete route keys for dispatch and accounting. A second Provider must preserve the existing selling price. Check cost before enabling supply.
+- Keep management actions reachable on narrow screens even when section tabs move into the page header. Check desktop light and dark themes and 390 × 844 in a browser.

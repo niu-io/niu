@@ -138,6 +138,8 @@ impl RoutePoolBillingMode {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ModelRoutePool {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_managed: bool,
     pub alias: String,
     #[serde(default)]
     pub organization_id: Option<Uuid>,
@@ -395,6 +397,16 @@ impl Store {
         .bind(&input.alias)
         .fetch_optional(&mut *tx)
         .await?;
+        if prior.is_some()
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT provider_managed FROM model_route_pools WHERE alias=$1",
+            )
+            .bind(&input.alias)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Err(StoreError::Conflict);
+        }
         if prior.as_ref().map_or(0, |v| v.0) != input.revision
             || prior
                 .as_ref()

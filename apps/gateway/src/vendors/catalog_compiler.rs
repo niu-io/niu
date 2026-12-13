@@ -154,6 +154,13 @@ pub(super) fn compile_catalog(
         }
     }
     for pool in &inputs.pools {
+        // These aliases remain resolvable for pinned requests and old grants.
+        // New discovery exposes only the shared model, even during outages.
+        if pool.provider_managed {
+            for candidate in &pool.candidates {
+                models.remove(&candidate.alias);
+            }
+        }
         models.remove(&pool.alias);
         if !pool.enabled
             || pool
@@ -172,6 +179,7 @@ pub(super) fn compile_catalog(
                 let route = *routes.get(candidate.alias.as_str())?;
                 (candidate.enabled
                     && route.model.enabled
+                    && (!pool.provider_managed || route.model.public_catalog)
                     && route_has_healthy_vendor(
                         route,
                         &inputs.pooled_vendors,
@@ -256,6 +264,13 @@ pub(super) fn compile_published_catalog(
         }
     }
     for pool in registry.pools.values() {
+        // These aliases remain resolvable for pinned requests and old grants.
+        // New discovery exposes only the shared model, even during outages.
+        if pool.provider_managed {
+            for candidate in &pool.candidates {
+                models.remove(&candidate.alias);
+            }
+        }
         models.remove(&pool.alias);
         if !pool.enabled
             || pool
@@ -275,6 +290,7 @@ pub(super) fn compile_published_catalog(
                     let route = &compiled.metadata;
                     (candidate.enabled
                         && route.model.enabled
+                        && (!pool.provider_managed || route.model.public_catalog)
                         && route_has_healthy_vendor(
                             route,
                             &registry.pooled_vendors,

@@ -286,8 +286,8 @@ export function ProviderPolicyDialogs({
             </DialogTitle>
             <DialogDescription>
               {accessMode === 'blocklist'
-                ? uiT('Selected models will be disabled on this Provider.', '选中的模型将在此供应商上停用，其余模型保持可用。')
-                : uiT('Selected models will be enabled on this Provider.', '选中的模型将加入白名单并在此供应商上启用。')}
+                ? uiT('Selected models will be disabled on this Provider.', '在该供应商上停用选中的模型。')
+                : uiT('Allow these models and try to enable eligible routes.', '加入白名单后，系统会尝试启用符合条件的模型。')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
@@ -325,7 +325,7 @@ export function ProviderPolicyDialogs({
                           });
                         }}
                       />
-                      <span className="min-w-0 flex-1 break-all font-medium">{candidate.alias}</span>
+                      <span className="min-w-0 flex-1 break-all font-medium">{candidate.primary?.model.upstream_model ?? candidate.alias}</span>
                     </label>
                   );
                 })
@@ -382,6 +382,7 @@ export function ProviderPolicyDialogs({
           initialStandardCacheWriteNanos={singleDiscountRow.stdCacheWriteNanos}
           initialStandardReasoningNanos={singleDiscountRow.stdReasoningOutputNanos}
           initialDiscountPercent={singleDiscountRow.discountPercent ?? defaultDiscountPercent}
+          sharedPrice={Boolean(singleDiscountRow.primary?.model.public_model_id)}
           hasExistingCustomerPrice={Boolean(singleDiscountRow.retail)}
           existingRetail={singleDiscountRow.retail}
           enabling={!singleDiscountRow.isActive}

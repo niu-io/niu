@@ -470,7 +470,7 @@ export type ProviderModel = {
   pricing: Record<string, unknown> | null; revision: number;
 };
 export type SupplierModel = ProviderModel;
-export type ProviderModelAvailability = ProviderModel & { available: boolean; owner_funded: boolean; has_text_offer?: boolean };
+export type ProviderModelAvailability = ProviderModel & { public_model_id?: string | null; available: boolean; owner_funded: boolean; has_text_offer?: boolean };
 export type SupplierModelAvailability = ProviderModelAvailability;
 /** Catalog reachability only; this does not prove inference or billing readiness. */
 export type ProviderModelCheck = {
@@ -618,6 +618,7 @@ export type ModelRoutePoolRule = {
 export type ModelRoutePoolDefaultAction = 'candidates' | 'reject';
 export type ModelRoutePoolBillingMode = 'pool_tariff' | 'candidate_tariff';
 export type ModelRoutePool = {
+  provider_managed?: boolean;
   alias: string;
   display_name?: string | null;
   description?: string | null;

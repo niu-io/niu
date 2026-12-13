@@ -793,3 +793,20 @@ it('defaults Playground maxTokens to Model default (null) and enforces strict no
   expect(previewUi).toContain("aria-pressed={mode === 'preview'}");
   expect(previewUi).toContain("aria-pressed={mode === 'response'}");
 });
+
+describe('Provider setup and shared pricing', () => {
+  it('keeps the official Gemini key flow scoped to its preset', () => {
+    const editor = readFileSync(resolve(process.cwd(), 'app/features/providers/components/ProviderEditor.tsx'), 'utf8');
+    expect(editor).toContain("rawSlug === 'google-ai-studio' ? 'google'");
+    expect(editor).toContain("google && adapter === 'gemini' && normalizeApiBase(apiBase) === normalizeApiBase(defaultApiBase('gemini'))");
+    expect(editor).toContain('autoFocus={simpleKey}');
+    expect(editor).toContain('activeConnection && !simpleKey &&');
+  });
+
+  it('preserves the public tariff when adding another route', () => {
+    const actions = readFileSync(resolve(process.cwd(), 'app/features/provider-business/provider-model-actions.ts'), 'utf8');
+    expect(actions).toContain('const retail = retailPrices.get(publicId)');
+    expect(actions).toContain('!existingRetail || (!targetRoute.model.public_model_id && pricing.updateCustomerPrice)');
+    expect(actions).toContain('model_alias: publicId');
+  });
+});

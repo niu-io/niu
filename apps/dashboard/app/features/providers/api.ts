@@ -67,6 +67,7 @@ export type ModelCapabilities = {
 };
 
 export type ProviderModel = {
+  public_model_id?: string | null;
   alias: string;
   vendor_id: string;
   upstream_model: string;
@@ -126,7 +127,7 @@ export type ProviderConnectionWrite = {
 };
 export type VendorWrite = ProviderConnectionWrite;
 
-export type ModelWrite = Omit<ProviderModel, 'vendor_id' | 'revision' | 'pricing' | 'available' | 'owner_funded'> & {
+export type ModelWrite = Omit<ProviderModel, 'public_model_id' | 'vendor_id' | 'revision' | 'pricing' | 'available' | 'owner_funded'> & {
   pricing?: Record<string, unknown> | null;
   expected_revision: number | null;
 };

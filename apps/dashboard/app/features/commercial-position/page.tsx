@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge'; import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
+import PageHeader from '@/components/PageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -622,6 +623,7 @@ function CommercialStatement({ token }: { token: string }) {
     setSearch(params => {
       const next = new URLSearchParams(params);
       next.set('tab', value);
+      if (value !== 'unit-economics') next.delete('model');
       return next;
     });
   }
@@ -901,15 +903,15 @@ function CommercialStatement({ token }: { token: string }) {
       {position && (
         <>
           <Tabs value={selectedSection} onValueChange={showSection} className="min-w-0 space-y-4">
-            <div className="max-w-full overflow-x-auto overflow-y-hidden commercial-print-hide">
+            <PageHeader title={uiT("Financial statements")} tabs={
               <TabsList variant="line" aria-label={uiT("Financial statement sections")}>
                 <TabsTrigger value="operations">{uiT("Statement of operations")}</TabsTrigger>
                 <TabsTrigger value="cash">{uiT("Cash & wallet position")}</TabsTrigger>
                 <TabsTrigger value="unit-economics">{uiT("Unit economics")}</TabsTrigger>
               </TabsList>
-            </div>
+            } />
           {/* Layer 1: Executive Financial KPI Cards with Period-over-Period Comparison */}
-          {!inspectedModel && <div className="commercial-kpi-grid grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {!inspectedModel && selectedSection === 'operations' && <div className="commercial-kpi-grid grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <article className="min-w-0 rounded-xl bg-card p-5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{uiT("Net recognized revenue")}</span>
@@ -967,13 +969,8 @@ function CommercialStatement({ token }: { token: string }) {
               </div>
               <p className="text-xs text-muted-foreground pt-1 tabular-nums">
                 {currentCohort.unresolvedAttempts > 0n && <><Button variant="link" size="sm" className="h-auto p-0 text-xs underline" onClick={() => {
-                  if (selectedSection === 'unit-economics') {
-                    economicsHeading.current?.focus();
-                    economicsHeading.current?.scrollIntoView({ block: 'start' });
-                  } else {
-                    focusEconomics.current = true;
-                    showSection('unit-economics');
-                  }
+                  focusEconomics.current = true;
+                  showSection('unit-economics');
                 }}>{uiF("{0} unresolved", [currentCohort.unresolvedAttempts.toString()])}</Button> · </>}{uiF("Matched charges and payables ({0})", [currentCohort.matchedAttempts.toString()])} ·{' '}
                 {uiF('Active models: {0}', [currentCohort.activeModelCount])}
               </p>

@@ -1194,6 +1194,8 @@ impl Store {
         Ok(sqlx::query_scalar::<_, Value>(concat!(
             "SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
+                'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
+                    AND NOT (m.capabilities ? 'video_schema') THEN niu_public_model_id(v.api_base,m.upstream_model) END,
                 'public_catalog',m.public_catalog,'enabled',m.enabled,
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",

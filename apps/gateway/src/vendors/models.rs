@@ -360,7 +360,8 @@ async fn resolve_pool(
         .await
         .map_err(ApiError::from_store)?
     {
-        if excluded_vendors.contains(&route.vendor.id)
+        if (pool.provider_managed && !route.model.public_catalog)
+            || excluded_vendors.contains(&route.vendor.id)
             || eligibility
                 .unhealthy_models
                 .contains_key(&(route.vendor.id, route.model.alias.clone()))
@@ -1080,6 +1081,7 @@ async fn resolve_published(
                 let metadata = &route.metadata;
                 (candidate.enabled
                     && metadata.model.enabled
+                    && (!pool.provider_managed || metadata.model.public_catalog)
                     && super::catalog_compiler::route_has_healthy_vendor(
                         metadata,
                         &registry.pooled_vendors,
