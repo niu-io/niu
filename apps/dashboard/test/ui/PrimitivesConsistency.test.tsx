@@ -810,3 +810,12 @@ describe('Provider setup and shared pricing', () => {
     expect(actions).toContain('model_alias: publicId');
   });
 });
+
+it('keeps wide tables inside the dialog grid on mobile', () => {
+  const dialog = readFileSync(resolve(process.cwd(), 'app/components/ui/dialog.tsx'), 'utf8');
+  expect(dialog).toContain('grid grid-cols-1');
+  for (const file of ['branding/page.tsx', 'account/AccountProfile.tsx']) {
+    const page = readFileSync(resolve(process.cwd(), 'app/features', file), 'utf8');
+    expect(page).not.toMatch(/type="file"[^>]*className="sr-only"/);
+  }
+});
