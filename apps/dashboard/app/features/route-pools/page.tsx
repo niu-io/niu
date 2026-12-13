@@ -14,7 +14,7 @@ import {
   IconSparkles,
   IconTrash,
 } from '@tabler/icons-react';
-import { Link, type LoaderFunctionArgs } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { canManagePlatform, useDashboardContext, type Organization } from '@/shell/dashboard-context';
 import PageHeader from '@/components/PageHeader';
@@ -181,23 +181,18 @@ function RoutePoolsView({ token, organizations }: { token: string; organizations
       <PageHeader
         title={t('Custom models', '自定义模型')}
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button asChild variant="outline">
-              <Link to="/admin/providers">{t('Providers', '模型供应商')}</Link>
-            </Button>
-            <Button
-              disabled={loading}
-              aria-label={uiT("Create custom model", "创建自定义模型")}
-              onClick={event => {
-                dialogTriggerRef.current = event.currentTarget;
-                setNotice('');
-                setEditing('new');
-              }}
-            >
-              <IconPlus className="size-4" />
-              {t('Create custom model', '创建自定义模型')}
-            </Button>
-          </div>
+          <Button
+            disabled={loading}
+            aria-label={uiT("Create custom model", "创建自定义模型")}
+            onClick={event => {
+              dialogTriggerRef.current = event.currentTarget;
+              setNotice('');
+              setEditing('new');
+            }}
+          >
+            <IconPlus className="size-4" />
+            {t('Create custom model', '创建自定义模型')}
+          </Button>
         }
       />
       {(pools.length > 0 || Boolean(filter.trim()) || scopeFilter !== 'all') && <div className="flex flex-wrap items-center gap-3">

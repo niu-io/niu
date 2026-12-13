@@ -336,6 +336,7 @@
 .dashboard-page-header .breadcrumbs [aria-label="Switch workspace page"] { min-width: 0; max-width: 100%; padding: 4px; }
 @media (max-width: 768px) {
   .dashboard-page-header { flex-wrap: wrap; flex-basis: auto; flex-shrink: 0; height: auto; padding-block: 6px; }
+  .dashboard-page-header .breadcrumbs { min-width: min(7rem, 40%); }
   .dashboard-page-header .breadcrumbs [data-slot="breadcrumb-item"]:first-child:not(:last-child) { flex: 0 1 auto; }
   .dashboard-page-header .breadcrumbs [data-slot="breadcrumb-item"]:last-child { flex: 1 0 auto; max-width: 65%; }
   .dashboard-page-header .breadcrumbs [data-slot="breadcrumb-item"]:only-child { max-width: 100%; }
