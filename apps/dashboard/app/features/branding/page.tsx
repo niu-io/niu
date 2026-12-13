@@ -364,7 +364,7 @@ export default function BrandingPage() {
                           id={field}
                           type="file"
                           accept="image/png"
-                          className="sr-only"
+                          className="hidden"
                           aria-describedby={field + '-help'}
                           disabled={busy}
                           onChange={event => { void image(field, event.target.files?.[0]); event.target.value = ''; }}

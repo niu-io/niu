@@ -55901,6 +55901,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "candidates"
   ],
   "properties": {
+    "provider_managed": {
+      "type": "boolean",
+      "description": "Managed by Provider offer publication. Edit supply on the Provider, not through custom routing."
+    },
     "alias": {
       "type": "string"
     },
@@ -58125,6 +58129,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
   "properties": {
     "alias": {
       "type": "string"
+    },
+    "public_model_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Shared retail and inference identity for this mapping on publication. The alias remains the Provider route key."
     },
     "vendor_id": {
       "type": "string",

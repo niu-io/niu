@@ -309,8 +309,8 @@ export function CustomerDetail({
                     '请先在平台设置中配置平台计费币种，再为客户入账或开启模型调用。',
                   )
                 : uiT(
-                    'Online checkout is not enabled and this customer has no balance, noncash grant, or credit limit yet. They can create API keys, but every model call will return 503 until you record a top-up, issue a grant, or set a credit limit.',
-                    '当前未启用在线充值，且该客户尚未入账、未发放赠金也未设置信用额度。客户虽然可以创建 API 密钥，但在您为其充值、发放赠金或设置信用额度前，所有模型调用都会返回 503。',
+                    'Record a top-up, issue a grant or set a credit limit to fund this account.',
+                    '请为该客户充值、发放赠金或设置信用额度。',
                   )}
             </p>
             <div className="flex flex-wrap gap-2">
@@ -437,7 +437,7 @@ export function CustomerDetail({
                 className="h-auto p-0 text-xs"
                 onClick={() => selectTab('pricing')}
               >
-                {uiT('Manage pricing', '管理专属价格')} →
+                {uiT('Manage pricing', '管理专属价格')}
               </Button>
             </div>
           </div>

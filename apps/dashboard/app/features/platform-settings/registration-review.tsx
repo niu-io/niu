@@ -151,12 +151,6 @@ export function RegistrationPolicySection({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t('Registration access', '注册准入策略')}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t(
-              'Choose whether visitors can create accounts immediately on /register, submit Limited Preview requests for administrator approval, or restrict onboarding to invitations and manual setup.',
-              '控制访客可通过 /register 立即自助注册、提交有限预览申请等待管理员审批，或仅限邀请与管理员手工创建。',
-            )}
-          </p>
         </div>
         {policy && (
           <Button

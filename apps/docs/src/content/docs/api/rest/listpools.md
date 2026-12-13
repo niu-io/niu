@@ -109,6 +109,10 @@ Content type: `application/json`.
               "candidates"
             ],
             "properties": {
+              "provider_managed": {
+                "type": "boolean",
+                "description": "Managed by Provider offer publication. Edit supply on the Provider, not through custom routing."
+              },
               "alias": {
                 "type": "string"
               },
@@ -238,6 +242,10 @@ Content type: `application/json`.
             "candidates"
           ],
           "properties": {
+            "provider_managed": {
+              "type": "boolean",
+              "description": "Managed by Provider offer publication. Edit supply on the Provider, not through custom routing."
+            },
             "alias": {
               "type": "string"
             },

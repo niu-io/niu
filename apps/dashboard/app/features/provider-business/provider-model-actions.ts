@@ -317,7 +317,8 @@ export function buildResolvedModelRow({
   const routes = entriesByAlias.get(alias) ?? [];
   const primary = routes[0];
   const offer = offerByAlias.get(alias) ?? null;
-  const retail = retailPrices.get(alias) ?? null;
+  const publicId = primary?.model.public_model_id ?? alias;
+  const retail = retailPrices.get(publicId) ?? null;
   const upstream = lookupUpstreamPrice(upstreamPrices, alias, primary?.model.upstream_model);
 
   let stdInputNanos: string | null = null;
@@ -332,7 +333,7 @@ export function buildResolvedModelRow({
     stdCachedNanos = upstream.cachedInputPer1MNanos;
     stdCacheWriteNanos = upstream.cacheWriteInputPer1MNanos ?? null;
     stdReasoningOutputNanos = upstream.reasoningOutputPer1MNanos ?? null;
-  } else if (retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
+  } else if (!primary?.model.public_model_id && retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
     stdInputNanos = retail.schedule.prompt_rate;
     stdOutputNanos = retail.schedule.completion_rate;
     stdCachedNanos = retail.schedule.cached_prompt_rate ?? null;
@@ -431,28 +432,39 @@ export async function activateProviderModel({
     throw new Error('Enable the Provider API key first.');
   }
 
-  if (!targetRoute.model.enabled || !targetRoute.model.public_catalog) {
-    await request(
-      token,
-      `/api/v1/admin/providers/connections/${encodeURIComponent(targetRoute.connection.id)}/models`,
-      'POST',
-      {
-        alias: targetRoute.model.alias,
-        upstream_model: targetRoute.model.upstream_model,
-        public_catalog: !targetRoute.connection.owner_funded,
-        enabled: true,
-        capabilities: targetRoute.model.capabilities,
-        expected_revision: targetRoute.model.revision,
-      },
-    );
-  }
+  const enableRoute = async () => {
+    if (!targetRoute.model.enabled || !targetRoute.model.public_catalog) {
+      await request(
+        token,
+        `/api/v1/admin/providers/connections/${encodeURIComponent(targetRoute.connection.id)}/models`,
+        'POST',
+        {
+          alias: targetRoute.model.alias,
+          upstream_model: targetRoute.model.upstream_model,
+          public_catalog: !targetRoute.connection.owner_funded,
+          enabled: true,
+          capabilities: targetRoute.model.capabilities,
+          expected_revision: targetRoute.model.revision,
+        },
+      );
+    }
+  };
 
-  if (!commercialEnabled) return {};
+  if (!commercialEnabled) {
+    await enableRoute();
+    return {};
+  }
   if (!platformCurrency) throw new Error('Configure the platform currency in Settings first.');
 
+  const publicId = targetRoute.model.public_model_id ?? info.alias;
   const currentOffer = info.offer;
   const { standard, purchase } = buildStandardAndPurchaseSchedules(info, pricing);
 
+  // A new supply route must not silently reprice a model sold through other Providers.
+  if (targetRoute.model.public_model_id && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
+    throw new Error('Purchase cost exceeds the shared selling price. Review Standard pricing first.');
+  }
+  await enableRoute();
   await request(token, `/api/v1/admin/providers/${encodeURIComponent(providerId)}/offers`, 'POST', {
     model_alias: info.alias,
     currency: platformCurrency,
@@ -467,9 +479,9 @@ export async function activateProviderModel({
   });
 
   const existingRetail = info.retail;
-  if (!existingRetail || pricing.updateCustomerPrice) {
+  if (!existingRetail || (!targetRoute.model.public_model_id && pricing.updateCustomerPrice)) {
     await request(token, '/api/v1/admin/pricing/standard-prices', 'POST', {
-      model_alias: info.alias,
+      model_alias: publicId,
       currency: platformCurrency,
       schedule: {
         kind: 'text',
@@ -492,13 +504,13 @@ export async function activateProviderModel({
     });
   }
 
-  if (unitTariff) {
+  if (unitTariff && (!existingRetail || !targetRoute.model.public_model_id)) {
     const published = await request<{ data?: { revision?: string } }>(
       token,
       '/api/v1/admin/units/tariffs',
       'POST',
       {
-        model_alias: info.alias,
+        model_alias: publicId,
         definition_revision: unitTariff.definitionRevision,
         expected_revision: unitTariff.expectedRevision,
         idempotency_key: crypto.randomUUID(),

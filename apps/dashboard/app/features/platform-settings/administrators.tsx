@@ -294,17 +294,9 @@ export function PlatformAdministratorsSection({ token }: { token: string }) {
                 <Badge variant="outline">{t('Read only', '只读')}</Badge>
               )}
             </div>
-            <p className="text-sm text-muted-foreground">
-              {canManage
-                ? t(
-                    'Root administrators delegate day-to-day platform administration to individual accounts so root credentials stay protected.',
-                    '根管理员可将日常管理权限授予其他个人账号，避免多人共用或泄露根管理员凭据。',
-                  )
-                : t(
-                    'Only root administrators can grant, promote, or revoke platform administrator access.',
-                    '仅根管理员可以授予、变更或撤销平台管理员权限。',
-                  )}
-            </p>
+            {!canManage && <p className="text-sm text-muted-foreground">
+              {t('Only root administrators can change access.', '仅根管理员可更改权限。')}
+            </p>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Button

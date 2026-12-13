@@ -94,6 +94,7 @@ export function ProviderModelsInlineView({
           initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
           initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
+          sharedPrice={Boolean(discountTarget.primary?.model.public_model_id)}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           existingRetail={discountTarget.retail}
           enabling={discountDialog.enabling}

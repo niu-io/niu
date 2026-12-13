@@ -84,6 +84,13 @@ impl RouteRegistryCompiler for Compiler {
         }
         let mut pools = BTreeMap::new();
         for pool in inputs.pools {
+            if pool.provider_managed
+                && (static_models.contains_key(&pool.alias)
+                    || (routes.contains_key(&pool.alias)
+                        && !pool.candidates.iter().any(|c| c.alias == pool.alias)))
+            {
+                return Err(StoreError::Conflict);
+            }
             static_models.remove(&pool.alias);
             niu_storage::validate_pool_candidates_and_rules(&pool.candidates, &pool.rules)?;
             for candidate in &pool.candidates {

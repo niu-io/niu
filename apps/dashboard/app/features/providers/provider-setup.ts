@@ -18,18 +18,13 @@ export type SupplierSetup = ProviderSetup;
  */
 export function providerAvailability(provider: ProviderSetup, _operatingMode?: string) {
   const configuredKeys = provider.configured_api_keys ?? provider.api_keys ?? 0;
-  if (configuredKeys > 0 && provider.internal_api_keys && provider.internal_api_keys === provider.api_keys) return {
-    label: provider.internal_model_routes ? 'Models configured' : 'API key saved',
-    detail: 'Internal use. Upstream fees are paid directly.',
-    usable: false, action: 'Configure', section: 'config',
-  };
   if (!configuredKeys) return { label: 'Pending setup', detail: 'API key not configured.', usable: false, action: 'Configure API key', section: 'config' };
   if (provider.ready_offers == null) return { label: 'Status unavailable', detail: 'Readiness data is missing. Refresh the list to try again.', usable: false, action: 'Refresh status', section: 'refresh' };
   if (provider.ready_offers > 0) return {
-    label: 'Ready', detail: `${provider.ready_offers} models active`,
+    label: 'Supply qualified', detail: `${provider.ready_offers} qualified offers`,
     usable: true, action: 'Configure', section: 'config',
   };
-  if (!provider.enabled_api_keys) return { label: 'API keys disabled', detail: 'All configured API keys are disabled.', usable: false, action: 'Enable API key', section: 'config' };
+  if (!provider.enabled_api_keys) return { label: 'API keys disabled', detail: 'All configured API keys are disabled.', usable: false, action: 'Configure', section: 'config' };
   if (!provider.models) return { label: 'Pending setup', detail: 'No models imported yet.', usable: false, action: 'Configure', section: 'config' };
   if (provider.offers !== undefined && provider.offers === 0) return { label: 'Pending setup', detail: 'Model pricing not configured.', usable: false, action: 'Configure', section: 'config' };
   return { label: 'No models active', detail: 'Enable priced models or configure model access.', usable: false, action: 'Configure', section: 'config' };

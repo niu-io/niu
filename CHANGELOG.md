@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-13
+
+### Changed
+
+- Connect Google AI Studio with one API key. Provider pages separate inventory, activation and pricing.
+- Share a public model ID and selling price across matching commercial text routes while retaining per-route purchase costs.
+- Simplify administration, customer management, reports and settings, including narrow-screen navigation.
+
 ## [0.4.12] - 2026-12-12
 
 ### Added
