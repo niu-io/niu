@@ -60,7 +60,7 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
     return () => { controller.abort(); pending.current?.abort(); pending.current = null; };
   }, [token, path, reload]);
 
-  const normalizedSlug = providerSlug?.trim().toLowerCase() ?? '';
+  const normalizedSlug = providerSlug === 'google-ai-studio' ? 'google' : providerSlug?.trim().toLowerCase() ?? '';
   const lockedBrand = !connection
     ? isBuiltinBrandIntegration(normalizedSlug)
       ? normalizedSlug

@@ -980,6 +980,13 @@ Content type: `application/json`.
         "alias": {
           "type": "string"
         },
+        "public_model_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shared retail and inference identity for this mapping on publication. The alias remains the Provider route key."
+        },
         "vendor_id": {
           "type": "string",
           "format": "uuid"

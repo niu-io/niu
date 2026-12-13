@@ -45,7 +45,7 @@ export default function ProviderConfigurationPage({
 
   return (
     <div className="space-y-6 pb-6">
-      <ProviderSettings key={`profile:${canonicalId}`} />
+      <PageHeader title={resolvedProvider?.name || uiT("Providers")} />
 
       <ConnectGate>
         {({ token, session, refreshWorkspace }) =>
@@ -74,6 +74,10 @@ export default function ProviderConfigurationPage({
         providerId={canonicalId}
         providerSlug={activeSlug || canonicalId}
       />
+      <details className="space-y-3">
+        <summary className="cursor-pointer text-sm font-medium">{uiT('Profile and integration', '供应商资料与集成设置')}</summary>
+        <ProviderSettings key={`profile:${canonicalId}`} />
+      </details>
     </div>
   );
 }

@@ -51,6 +51,7 @@ export function ModelDiscountDialog({
   initialStandardCacheWriteNanos,
   initialStandardReasoningNanos,
   initialDiscountPercent,
+  sharedPrice = false,
   hasExistingCustomerPrice,
   existingRetail,
   enabling,
@@ -72,6 +73,7 @@ export function ModelDiscountDialog({
   initialStandardCacheWriteNanos?: string | null;
   initialStandardReasoningNanos?: string | null;
   initialDiscountPercent?: number | null;
+  sharedPrice?: boolean;
   hasExistingCustomerPrice: boolean;
   existingRetail?: RetailPriceRecord | null;
   enabling: boolean;
@@ -163,10 +165,10 @@ export function ModelDiscountDialog({
     }).length > 0;
 
   useEffect(() => {
-    if (existingBelowNewPurchase && !userToggledUpdateCustomer) {
+    if (!sharedPrice && existingBelowNewPurchase && !userToggledUpdateCustomer) {
       setUpdateCustomerPrice(true);
     }
-  }, [existingBelowNewPurchase, userToggledUpdateCustomer]);
+  }, [sharedPrice, existingBelowNewPurchase, userToggledUpdateCustomer]);
 
   function applyOfficialReference() {
     if (!officialReference) return;
@@ -227,12 +229,7 @@ export function ModelDiscountDialog({
   const titleText = enabling
     ? uiT('Enable model & set discount', '启用模型并设置折扣')
     : uiT('Set discount & pricing', '设置模型折扣与价格');
-  const subtitleNode = (
-    <>
-      <span className="font-mono text-foreground">{alias}</span>
-      {upstreamModel && upstreamModel !== alias ? ` (${upstreamModel})` : ''}
-    </>
-  );
+  const subtitleNode = <span className="font-mono text-foreground">{upstreamModel ?? alias}</span>;
 
   const formContent = (
     <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
@@ -410,7 +407,7 @@ export function ModelDiscountDialog({
             </div>
           )}
 
-          {hasExistingCustomerPrice && (
+          {hasExistingCustomerPrice && !sharedPrice && (
             <Label htmlFor="update-customer-selling-price" className="flex items-start gap-2 text-xs text-muted-foreground">
               <Checkbox
                 id="update-customer-selling-price"
@@ -434,7 +431,7 @@ export function ModelDiscountDialog({
             <Alert variant="destructive">
               <IconAlertTriangle size={16} aria-hidden="true" />
               <AlertDescription className="text-xs">
-                {uiT(
+                {sharedPrice ? uiT('Review the shared selling price in Standard pricing before saving.', '请先在标准售价中核对该模型的统一售价。') : uiT(
                   'The existing customer selling price is lower than this new purchase quote. Keep the checkbox above enabled to avoid selling below cost.',
                   '现有客户标准售价低于新的采购报价。建议勾选上方选项同步更新客户售价，避免低于采购成本销售。',
                 )}
@@ -452,7 +449,7 @@ export function ModelDiscountDialog({
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
               {uiT('Cancel')}
             </Button>
-            <Button type="submit" disabled={busy || !currency}>
+            <Button type="submit" disabled={busy || !currency || (sharedPrice && existingBelowNewPurchase)}>
               {busy
                 ? uiT('Saving…')
                 : enabling

@@ -254,6 +254,7 @@ pub async fn put(
     let revision = state
         .store
         .set_model_route_pool(&niu_storage::ModelRoutePool {
+            provider_managed: false,
             alias: input.alias,
             organization_id: input.organization_id,
             project_id: input.project_id,
@@ -633,6 +634,10 @@ pub struct CollectionQuery {
 ///         "candidates"
 ///       ],
 ///       "properties": {
+///         "provider_managed": {
+///           "type": "boolean",
+///           "description": "Managed by Provider offer publication. Edit supply on the Provider, not through custom routing."
+///         },
 ///         "alias": {
 ///           "type": "string"
 ///         },

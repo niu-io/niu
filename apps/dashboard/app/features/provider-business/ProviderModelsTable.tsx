@@ -137,16 +137,13 @@ export function ProviderModelsTable({
                     />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium break-all">{alias}</span>
+                        <span className="font-medium break-all">{primary?.model.upstream_model ?? alias}</span>
                         {capabilities.slice(0, 2).map(label => (
                           <Badge key={label} variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
                             {label}
                           </Badge>
                         ))}
                       </div>
-                      {primary && primary.model.upstream_model !== alias && (
-                        <p className="font-mono text-xs text-muted-foreground break-all">{primary.model.upstream_model}</p>
-                      )}
                       {currentCheck?.error ? (
                         <p className="text-xs text-destructive" role="alert">{uiT(currentCheck.error)}</p>
                       ) : currentCheck?.result && primary ? (
@@ -187,7 +184,7 @@ export function ProviderModelsTable({
                         </p>
                       </div>
                     ) : (
-                      <span className="text-xs text-muted-foreground">{uiT('No discount (default)', '默认无折扣')}</span>
+                      <span className="text-xs text-muted-foreground">{uiT('No purchase price', '暂无采购价')}</span>
                     )}
                   </TableCell>
                 )}
@@ -196,7 +193,7 @@ export function ProviderModelsTable({
                   {info.isActive ? (
                     <Badge variant="secondary" className="gap-1 font-normal">
                       <IconCheck size={12} aria-hidden="true" />
-                      <span>{uiT('Active', '可用')}</span>
+                      <span>{uiT('Enabled', '已启用')}</span>
                     </Badge>
                   ) : info.offerActiveButMissingRetail ? (
                     <Badge variant="outline" className="font-normal">{uiT('Needs selling price', '待补全售价')}</Badge>

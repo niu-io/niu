@@ -263,7 +263,7 @@ export function BatchOfficialPricingDialog({
         const draft = selectedPublishable[idx];
         const row = rowByAlias.get(draft.alias);
         if (!row) continue;
-        setProgressText(uiF('Publishing {0}/{1}: {2}…', [idx + 1, selectedPublishable.length, draft.alias]));
+        setProgressText(uiF('Publishing {0}/{1}: {2}…', [idx + 1, selectedPublishable.length, draft.upstreamModel]));
 
         const baseInputNanos = parsePer1MAmountToNanos(draft.input);
         const baseOutputNanos = parsePer1MAmountToNanos(draft.output);
@@ -285,7 +285,7 @@ export function BatchOfficialPricingDialog({
         const purchaseReasoningNanos = baseReasoningNanos ? applyDiscountNanos(baseReasoningNanos, discountPercent) : null;
 
         let unitTariff: Parameters<typeof activateProviderModel>[0]['unitTariff'] = null;
-        if (creditsModeActive && unitDef && currentUnitRevision) {
+        if (creditsModeActive && unitDef && currentUnitRevision && !(row.retail && row.primary?.model.public_model_id)) {
           const promptAtoms = convertCurrencyNanosToCreditAtoms(sellInputNanos, creditsPerCurrency, unitDef.atomsPerUnit);
           const completionAtoms = convertCurrencyNanosToCreditAtoms(sellOutputNanos, creditsPerCurrency, unitDef.atomsPerUnit);
           if (promptAtoms && completionAtoms) {
@@ -371,8 +371,8 @@ export function BatchOfficialPricingDialog({
           <AlertDescription className="space-y-1 text-xs">
             <p>
               {uiT(
-                'Official Providers publish prices on human-readable pages, so Niu never auto-activates them. Review and adjust these reference rates against the official pricing page before publishing.',
-                '官方供应商仅在网页公布价格，牛元不会自动推算或静默启用。请在发布前对照官方定价页核对并按需调整。',
+                'Check the reference prices against the official pricing page before publishing.',
+                '发布前请对照官方定价页核对参考价。',
               )}
             </p>
             <p>
@@ -417,7 +417,7 @@ export function BatchOfficialPricingDialog({
         </div>
         <div className="grid gap-2">
           <Label htmlFor="batch-official-markup">
-            {uiT('Customer selling markup', '客户售价加价策略')}
+            {uiT('Selling price multiplier on upstream list price', '客户售价倍数（相对上游标准价）')}
           </Label>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -532,13 +532,15 @@ export function BatchOfficialPricingDialog({
             {visibleDrafts.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="py-8 text-center text-sm text-muted-foreground">
-                  {uiT('All imported models on this Provider are already active.', '此供应商导入的模型均已配置并启用。')}
+                  {uiT('No models match this filter.', '没有符合筛选条件的模型。')}
                 </TableCell>
               </TableRow>
             ) : (
               visibleDrafts.map(draft => {
                 const inputNanos = parsePer1MAmountToNanos(draft.input);
                 const outputNanos = parsePer1MAmountToNanos(draft.output);
+                const row = rowByAlias.get(draft.alias);
+                const keepPrice = row?.retail && row.primary?.model.public_model_id;
                 const sellIn = inputNanos ? applyDiscountNanos(inputNanos, markupPercent) : null;
                 const sellOut = outputNanos ? applyDiscountNanos(outputNanos, markupPercent) : null;
                 const creditIn =
@@ -554,14 +556,14 @@ export function BatchOfficialPricingDialog({
                   <TableRow key={draft.alias}>
                     <TableCell>
                       <Checkbox
-                        aria-label={uiF('Select {0}', [draft.alias])}
+                        aria-label={uiF('Select {0}', [draft.upstreamModel])}
                         checked={draft.selected}
                         disabled={publishing}
                         onCheckedChange={checked => updateDraft(draft.alias, { selected: checked === true })}
                       />
                     </TableCell>
                     <TableCell className="min-w-44 whitespace-normal">
-                      <div className="font-medium break-all">{draft.alias}</div>
+                      <div className="font-medium break-all">{draft.upstreamModel}</div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         {draft.reference && !draft.currencyMismatch && (
                           <Badge variant="secondary" className="h-4 px-1.5 text-[10px] font-normal">
@@ -584,7 +586,7 @@ export function BatchOfficialPricingDialog({
                     </TableCell>
                     <TableCell>
                       <Input
-                        aria-label={uiF('Input price for {0}', [draft.alias])}
+                        aria-label={uiF('Input price for {0}', [draft.upstreamModel])}
                         inputMode="decimal"
                         disabled={publishing}
                         placeholder="0.00"
@@ -599,7 +601,7 @@ export function BatchOfficialPricingDialog({
                     </TableCell>
                     <TableCell>
                       <Input
-                        aria-label={uiF('Output price for {0}', [draft.alias])}
+                        aria-label={uiF('Output price for {0}', [draft.upstreamModel])}
                         inputMode="decimal"
                         disabled={publishing}
                         placeholder="0.00"
@@ -614,7 +616,7 @@ export function BatchOfficialPricingDialog({
                     </TableCell>
                     <TableCell>
                       <Input
-                        aria-label={uiF('Cached input price for {0}', [draft.alias])}
+                        aria-label={uiF('Cached input price for {0}', [draft.upstreamModel])}
                         inputMode="decimal"
                         disabled={publishing}
                         placeholder="—"
@@ -623,7 +625,7 @@ export function BatchOfficialPricingDialog({
                       />
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">
-                      {creditsModeActive && unitInfo?.definition ? (
+                      {keepPrice ? uiT('Keep shared price', '保留统一售价') : creditsModeActive && unitInfo?.definition ? (
                         creditIn && creditOut ? (
                           <span>
                             {formatExactUnitAtoms(creditIn, unitInfo.definition.name, unitInfo.definition.displayPrecision)} /{' '}
@@ -688,8 +690,8 @@ export function BatchOfficialPricingDialog({
           <h3 className="text-base font-semibold">{uiT('Review & batch publish model prices', '核对并批量发布模型价格')}</h3>
           <p className="text-sm text-muted-foreground">
             {uiT(
-              'Confirm purchase costs and customer prices to activate selected models in one step.',
-              '核对采购价与客户售价，一次性启用所选模型。',
+              'Review costs and prices. Existing shared selling prices are preserved.',
+              '核对采购价与客户售价。已有统一售价的模型会保留原售价。',
             )}
           </p>
         </div>
@@ -715,8 +717,8 @@ export function BatchOfficialPricingDialog({
           <DialogTitle>{uiT('Review & batch publish model prices', '核对并批量发布模型价格')}</DialogTitle>
           <DialogDescription>
             {uiT(
-              'Confirm purchase costs and customer prices to activate selected models in one step.',
-              '核对采购价与客户售价，一次性启用所选模型。',
+              'Review costs and prices. Existing shared selling prices are preserved.',
+              '核对采购价与客户售价。已有统一售价的模型会保留原售价。',
             )}
           </DialogDescription>
         </DialogHeader>

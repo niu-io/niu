@@ -81,6 +81,7 @@ export function useProviderModelPolicy(providerId: string) {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -113,7 +114,7 @@ export function useProviderModelPolicy(providerId: string) {
     const controller = new AbortController();
     const force = lastRevision.current !== revision;
     lastRevision.current = revision;
-    setError('');
+    setLoadError('');
 
     void (async () => {
       const [profileRes, connectionsRes, adminRes] = await Promise.all([
@@ -188,7 +189,7 @@ export function useProviderModelPolicy(providerId: string) {
     })()
       .catch(reason => {
         if (!controller.signal.aborted) {
-          setError(reason instanceof Error ? reason.message : 'Could not load Provider model settings.');
+          setLoadError(reason instanceof Error ? reason.message : 'Could not load Provider model settings.');
         }
       })
       .finally(() => {
@@ -561,11 +562,8 @@ export function useProviderModelPolicy(providerId: string) {
         updateExistingDiscounts: false,
       });
 
-      setNotice(
-        syncRes.activated > 0
-          ? uiF('Synced {0} discovered models ({1} newly added, {2} activated).', [totalDiscovered, totalImported, syncRes.activated])
-          : uiF('Imported {0} of {1} discovered models.', [totalImported, totalDiscovered]),
-      );
+      setNotice(uiF('Discovered {0} models · added {1}', [totalDiscovered, totalImported]));
+      if (syncRes.failures.length) setError(syncRes.failures[0]);
       refreshAll();
     } catch (reason) {
       if (writeMayHaveCommitted(reason)) {
@@ -598,7 +596,7 @@ export function useProviderModelPolicy(providerId: string) {
       } else if (accessMode === 'allowlist') {
         const nextList = [...new Set([...allowlistedModels, ...additions])].sort();
         await persistPolicyUpdate({ allowlisted_models: nextList });
-        await syncProviderPolicyModels({
+        const syncResult = await syncProviderPolicyModels({
           token,
           providerId,
           mode: 'allowlist',
@@ -611,12 +609,14 @@ export function useProviderModelPolicy(providerId: string) {
           rows: resolvedRows.filter(r => additions.includes(r.alias)),
           updateExistingDiscounts: false,
         });
+        if (syncResult.failures.length) setError(syncResult.failures[0]);
         setNotice(uiF('Added {0} models to allowlist.', [additions.length]));
       }
       setActiveModal(null);
       setPickerSelected(new Set());
       refreshAll();
     } catch (reason) {
+      refreshAll();
       setError(reason instanceof Error ? reason.message : 'Could not update model list.');
     } finally {
       setBusy(false);
@@ -638,7 +638,7 @@ export function useProviderModelPolicy(providerId: string) {
             const target = row.routes.find(r => hasEnabledPoolKey(r.connection, connections)) ?? row.primary;
             if (target) await enableInternalProviderModel(token, target);
           } else if (row.stdInputNanos && row.stdOutputNanos && platformCurrency) {
-            await syncProviderPolicyModels({
+            const syncResult = await syncProviderPolicyModels({
               token,
               providerId,
               mode: 'blocklist',
@@ -651,6 +651,7 @@ export function useProviderModelPolicy(providerId: string) {
               rows: [row],
               updateExistingDiscounts: false,
             });
+            if (syncResult.failures.length) setError(syncResult.failures[0]);
           }
         }
         setNotice(uiF('Removed {0} from blocklist.', [alias]));
@@ -662,6 +663,7 @@ export function useProviderModelPolicy(providerId: string) {
       }
       refreshAll();
     } catch (reason) {
+      refreshAll();
       setError(reason instanceof Error ? reason.message : 'Could not update model list.');
     } finally {
       setBusy(false);
@@ -717,7 +719,8 @@ export function useProviderModelPolicy(providerId: string) {
     allowlistedModels,
     blocklistedModels,
     loading,
-    error,
+    error: error || loadError,
+    setError,
     notice,
     busy,
     importing,

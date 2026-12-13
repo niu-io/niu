@@ -62,6 +62,7 @@ export default function ProviderModelPolicySection({
     blocklistedModels,
     loading,
     error,
+    setError,
     notice,
     busy,
     importing,
@@ -102,7 +103,7 @@ export default function ProviderModelPolicySection({
   const modeLabel = {
     all: uiT('All models (default)', '全部模型（默认）'),
     blocklist: uiT('Blocklist (exclude selected)', '黑名单（排除指定模型）'),
-    allowlist: uiT('Allowlist (only selected)', '白名单（仅启用指定模型）'),
+    allowlist: uiT('Allowlist (only selected)', '白名单（仅允许指定模型）'),
   }[accessMode];
 
   const scopedListAliases =
@@ -120,19 +121,21 @@ export default function ProviderModelPolicySection({
 
   const singleDiscountRow = singleDiscountAlias ? rowByAlias.get(singleDiscountAlias) ?? null : null;
 
+  if (!error && !connections.length && !counts.total && !notice) return null;
+
   const hasModelsToActivate = commercialEnabled && counts.unactivatedPricedCount > 0;
   const hasUnpricedModels = commercialEnabled && hasEnabledKey && counts.unpricedCount > 0;
   return (
     <section
       className="space-y-4"
-      aria-label={commercialEnabled ? uiT('Models & discounts', '模型与折扣') : uiT('Model access', '模型可用范围')}
+      aria-label={commercialEnabled ? uiT('Models', '模型') : uiT('Model access', '模型可用范围')}
     >
       <div className="rounded-[var(--radius-panel)] bg-card p-5 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-[15px] font-semibold">
-                {commercialEnabled ? uiT('Models & discounts', '模型与折扣') : uiT('Model access', '模型可用范围')}
+                {commercialEnabled ? uiT('Models', '模型') : uiT('Model access', '模型可用范围')}
               </h2>
               {!loading && counts.total > 0 && (
                 <Badge variant={counts.active > 0 ? 'secondary' : 'outline'} className="font-normal tabular-nums">
@@ -140,17 +143,7 @@ export default function ProviderModelPolicySection({
                 </Badge>
               )}
             </div>
-            <p className="text-sm text-muted-foreground">
-              {commercialEnabled
-                ? uiT(
-                    'All available models are enabled by default with no discount unless you configure a default discount, allowlist, or blocklist.',
-                    '默认无折扣启用全部可用模型；仅在需要限制模型范围或设置采购折扣时按需调整。',
-                  )
-                : uiT(
-                    'All imported models are enabled by default unless restricted by an allowlist or blocklist.',
-                    '默认启用全部已同步模型；仅在需要限制模型范围时配置白名单或黑名单。',
-                  )}
-            </p>
+
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -163,7 +156,7 @@ export default function ProviderModelPolicySection({
                 onClick={() => void handleImportAndSync(importConnections[0])}
               >
                 <IconDownload size={15} aria-hidden="true" />
-                <span>{importing ? uiT('Importing…') : uiT('Import models')}</span>
+                <span>{importing ? uiT('Importing…') : uiT('Import and apply rules', '导入并应用规则')}</span>
               </Button>
             )}
             {importConnections.length > 1 && (
@@ -171,7 +164,7 @@ export default function ProviderModelPolicySection({
                 <DropdownMenuTrigger asChild>
                   <Button type="button" size="sm" variant="outline" disabled={!canManage || loading || busy || importing}>
                     <IconDownload size={15} aria-hidden="true" />
-                    <span>{importing ? uiT('Importing…') : uiT('Import models')}</span>
+                    <span>{importing ? uiT('Importing…') : uiT('Import and apply rules', '导入并应用规则')}</span>
                     <IconChevronDown size={15} />
                   </Button>
                 </DropdownMenuTrigger>
@@ -208,7 +201,7 @@ export default function ProviderModelPolicySection({
               aria-label={uiT('Refresh models', '刷新模型')}
               title={uiT('Refresh models', '刷新模型')}
               disabled={loading || busy}
-              onClick={() => setRevision(v => v + 1)}
+              onClick={() => { setError(''); setRevision(v => v + 1); }}
             >
               <IconRefresh size={15} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
             </Button>
@@ -220,8 +213,8 @@ export default function ProviderModelPolicySection({
           <Alert variant="destructive">
             <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
               <span>{uiT(error)}</span>
-              <Button type="button" variant="outline" size="sm" onClick={() => setRevision(v => v + 1)}>
-                {uiT('Retry')}
+              <Button type="button" variant="outline" size="sm" onClick={() => { setError(''); setRevision(v => v + 1); }}>
+                {uiT('Refresh models', '刷新模型')}
               </Button>
             </AlertDescription>
           </Alert>
@@ -231,6 +224,8 @@ export default function ProviderModelPolicySection({
           <FormSectionSkeleton fields={2} label={uiT('Loading models…')} />
         ) : (
           <>
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-sm font-medium">{commercialEnabled ? uiT('Access rules and purchase discount', '访问规则与采购折扣') : uiT('Model access', '模型可用范围')}</summary>
             <div className={`grid gap-4 ${commercialEnabled ? 'sm:grid-cols-2' : 'sm:max-w-sm'}`}>
               <div className="grid gap-2">
                 <Label htmlFor="provider-model-access-mode">{uiT('Model access', '模型可用范围')}</Label>
@@ -251,7 +246,7 @@ export default function ProviderModelPolicySection({
                     <DropdownMenuRadioGroup value={accessMode} onValueChange={val => void handleModeChange(val)}>
                       <DropdownMenuRadioItem value="all">{uiT('All models (default)', '全部模型（默认）')}</DropdownMenuRadioItem>
                       <DropdownMenuRadioItem value="blocklist">{uiT('Blocklist (exclude selected)', '黑名单（排除指定模型）')}</DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="allowlist">{uiT('Allowlist (only selected)', '白名单（仅启用指定模型）')}</DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="allowlist">{uiT('Allowlist (only selected)', '白名单（仅允许指定模型）')}</DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -292,6 +287,8 @@ export default function ProviderModelPolicySection({
                 </div>
               )}
             </div>
+
+            </details>
 
             {accessMode === 'all' && (!hasEnabledKey || counts.total === 0 || hasModelsToActivate || hasUnpricedModels) && (
               <div className="border-t border-border/60 pt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
@@ -351,8 +348,8 @@ export default function ProviderModelPolicySection({
                     </h3>
                     <p className="text-xs text-muted-foreground">
                       {accessMode === 'blocklist'
-                        ? uiT('All other models from this Provider remain enabled.', '除下列被排除的模型外，该供应商其余可用模型均保持启用。')
-                        : uiT('Only the models listed below are enabled on this Provider.', '仅下列白名单中的模型会在此供应商上启用。')}
+                        ? uiT('Models on this list are excluded from sync.', '同步时排除下列模型。')
+                        : uiT('Only listed models are eligible for sync.', '同步时只允许下列模型。')}
                     </p>
                   </div>
                   <Button
@@ -380,8 +377,8 @@ export default function ProviderModelPolicySection({
                       </EmptyMedia>
                       <EmptyDescription>
                         {accessMode === 'blocklist'
-                          ? uiT('No blocked models. All available models are currently enabled.', '暂无排除模型，当前全部可用模型均已开启。')
-                          : uiT('Allowlist is empty. Add models to enable them on this Provider.', '白名单为空，请添加需要启用的模型。')}
+                          ? uiT('No models excluded.', '尚未排除任何模型。')
+                          : uiT('Add models to include them in sync.', '白名单为空，请添加允许同步的模型。')}
                       </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
@@ -404,12 +401,7 @@ export default function ProviderModelPolicySection({
                           return (
                             <TableRow key={alias}>
                               <TableCell className="font-medium break-all">
-                                {alias}
-                                {row?.primary && row.primary.model.upstream_model !== alias && (
-                                  <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">
-                                    ({row.primary.model.upstream_model})
-                                  </span>
-                                )}
+                                {row?.primary?.model.upstream_model ?? alias}
                               </TableCell>
                               {accessMode === 'allowlist' && commercialEnabled && (
                                 <TableCell className="whitespace-nowrap text-sm">
@@ -430,9 +422,9 @@ export default function ProviderModelPolicySection({
                                 {accessMode === 'blocklist' ? (
                                   <Badge variant="outline" className="font-normal">{uiT('Blocked', '已排除')}</Badge>
                                 ) : row?.isActive ? (
-                                  <Badge variant="secondary" className="font-normal">{uiT('Active', '可用')}</Badge>
+                                  <Badge variant="secondary" className="font-normal">{uiT('Enabled', '已启用')}</Badge>
                                 ) : (
-                                  <Badge variant="outline" className="font-normal">{uiT('Needs pricing', '待补全价格')}</Badge>
+                                  <Badge variant="outline" className="font-normal">{uiT('Inactive', '未启用')}</Badge>
                                 )}
                               </TableCell>
                               <TableCell className="text-right whitespace-nowrap">

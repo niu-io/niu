@@ -63,13 +63,15 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         return !ownerId || ownerId === providerId || ownerId === targetSupplierId;
       })
     : [];
-  const resolvedSlug = (
+  const rawSlug = (
     providerSlug ||
     selectedProvider?.slug ||
     (isBuiltinBrandIntegration(defaultProviderId) ? defaultProviderId : '')
   )
     .trim()
     .toLowerCase();
+  const resolvedSlug = rawSlug === 'google-ai-studio' ? 'google' : rawSlug;
+  const google = isScopedToProvider && resolvedSlug === 'google';
   const compatibleConnections = scopedConnections.filter(candidate =>
     !isBuiltinBrandIntegration(resolvedSlug) || resolvedSlug === 'openrouter' || candidate.adapter !== 'openrouter');
   const inheritedConnection = compatibleConnections.find(candidate => candidate.enabled && candidate.has_credential)
@@ -82,11 +84,11 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
     ? cachedPresets?.find(item => item.id.toLowerCase() === resolvedSlug) ?? null
     : null;
   const defaultScopedAdapter: ProviderAdapter =
-    inheritedConnection?.adapter ??
+    google ? 'gemini' : inheritedConnection?.adapter ??
     initialPreset?.protocol ??
     (resolvedSlug === 'openrouter' ? 'openrouter' : 'openai');
   const defaultScopedApiBase =
-    inheritedConnection?.api_base ??
+    google ? defaultApiBase('gemini') : inheritedConnection?.api_base ??
     initialPreset?.api_base ??
     (isScopedToProvider
       ? resolvedSlug === 'openrouter'
@@ -118,13 +120,13 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
   const hasInitialPreset = Boolean(initialPreset);
 
   useEffect(() => {
-    if (activeConnection || userEditedEndpointRef.current || !inheritedAdapter || inheritedApiBase === undefined) return;
+    if (google || activeConnection || userEditedEndpointRef.current || !inheritedAdapter || inheritedApiBase === undefined) return;
     setAdapter(inheritedAdapter);
     setApiBase(inheritedApiBase);
-  }, [activeConnection, inheritedAdapter, inheritedApiBase]);
+  }, [google, activeConnection, inheritedAdapter, inheritedApiBase]);
 
   useEffect(() => {
-    if (activeConnection || !isScopedToProvider || hasInheritedConnection || !resolvedSlug || hasInitialPreset || !token) return;
+    if (google || activeConnection || !isScopedToProvider || hasInheritedConnection || !resolvedSlug || hasInitialPreset || !token) return;
     const controller = new AbortController();
     void cachedGet<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', { signal: controller.signal })
       .then(result => {
@@ -139,7 +141,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         // Preset lookup is an ergonomic prefill only; custom entry remains editable.
       });
     return () => controller.abort();
-  }, [activeConnection, isScopedToProvider, hasInheritedConnection, resolvedSlug, hasInitialPreset, token]);
+  }, [google, activeConnection, isScopedToProvider, hasInheritedConnection, resolvedSlug, hasInitialPreset, token]);
 
   function changeAdapter(next: ProviderAdapter) {
     userEditedEndpointRef.current = true;
@@ -152,12 +154,15 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
     setAdapter(next);
   }
 
+  const simpleKey = google && adapter === 'gemini' && normalizeApiBase(apiBase) === normalizeApiBase(defaultApiBase('gemini'));
+  const keyName = name.trim() || (simpleKey && !activeConnection ? `Google AI Studio ${scopedConnections.length + 1}` : '');
+
   async function save(nextEnabled = enabled) {
-    if (disabled || ownershipUnavailable || !name.trim() || !apiBase.trim()) return;
+    if (disabled || ownershipUnavailable || !keyName || !apiBase.trim()) return;
     if (!activeConnection) {
-      if (!apiKey) return;
+      if (!apiKey.trim()) return;
       await onCreate({
-        name: name.trim(),
+        name: keyName,
         adapter,
         api_base: apiBase.trim(),
         api_key: apiKey,
@@ -170,7 +175,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
       return;
     }
     await onSave({
-      name: name.trim(),
+      name: keyName,
       api_base: apiBase.trim(),
       enabled: nextEnabled,
       ...(apiKey ? { api_key: apiKey } : {}),
@@ -212,8 +217,8 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
     : 0;
 
   const title = activeConnection ? activeConnection.name : uiT("Configure API access");
-  return <section className={'panel vendor-editor' + (activeConnection && activeConnection.enabled ? ' is-enabled' : '')} aria-labelledby="vendor-editor-title">
-    <div className="vendor-editor-heading">
+  return <section className={'panel vendor-editor' + (activeConnection && activeConnection.enabled ? ' is-enabled' : '')} aria-labelledby={simpleKey ? undefined : "vendor-editor-title"}>
+    {!simpleKey && <div className="vendor-editor-heading">
       <span className="vendor-editor-mark"><Router size={18} /></span>
       <div className="vendor-editor-title-copy">
         <p className="eyebrow">{activeConnection ? uiT("API KEY") : uiT("NEW API KEY")}</p>
@@ -221,10 +226,10 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         <p>{activeConnection ? activeConnection.has_credential ? uiT("Credential stored") : uiT("No credential stored") : uiT("Save the upstream key, then choose the models it supplies.")}</p>
       </div>
       {activeConnection && <span className={'vendor-status-badge' + (activeConnection.enabled ? ' is-enabled' : '')}>{activeConnection.enabled ? uiT("Enabled") : uiT("Disabled")}</span>}
-    </div>
+    </div>}
 
     <form className="vendor-editor-form" onSubmit={submit}>
-      <div className="vendor-editor-fields">
+      <div className={simpleKey ? "space-y-3" : "vendor-editor-fields"}>
         {!activeConnection && !isScopedToProvider && <div className="space-y-2">
           <Label htmlFor="vendor-provider">{uiT("Provider")}</Label>
           <DropdownMenu>
@@ -236,6 +241,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
           </DropdownMenu>
           {providerError && <div role="alert">{uiT(providerError)}<Button type="button" variant="ghost" size="sm" onClick={() => setProviderRetry(value => value + 1)}>{uiT("Retry")}</Button></div>}
         </div>}
+        {!simpleKey && <>
         <div className="space-y-2">
           <Label htmlFor="vendor-name">{providerId || activeConnection ? uiT("API key name") : uiT("Provider name")}</Label>
           <Input id="vendor-name" value={name} onChange={event => setName(event.target.value)} maxLength={100} autoComplete="off" placeholder={uiT("e.g. Primary inference")} required disabled={disabled} />
@@ -257,15 +263,16 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
           <Label htmlFor="vendor-api-base">{uiT("API base URL")}</Label>
           <Input id="vendor-api-base" type="url" inputMode="url" value={apiBase} onChange={event => { userEditedEndpointRef.current = true; setApiBase(event.target.value); }} maxLength={2048} autoComplete="url" placeholder={adapter === 'ark' ? 'https://fastrouter.wecitytech.com/doubao/api/v3' : defaultApiBase(adapter)} required disabled={disabled} />
         </div>
+        </>}
         <div className="space-y-2">
-          <Label htmlFor="vendor-api-key">{activeConnection ? uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
-          <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
+          <Label htmlFor="vendor-api-key">{activeConnection ? simpleKey ? uiT("New API key", "新密钥") : uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
+          <Input id="vendor-api-key" autoFocus={simpleKey} type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection && !simpleKey ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection || simpleKey} disabled={disabled} />
           {activeConnection && apiKey.trim().length > 0 && (
             <p className="text-xs text-muted-foreground">
-              {normalizeApiBase(apiBase) === normalizeApiBase(activeConnection.api_base) && enabled
+              {normalizeApiBase(apiBase) === normalizeApiBase(activeConnection.api_base)
                 ? uiT(
-                    "Rotating the API key on the same endpoint keeps active commercial offers online atomically and clears stale per-model health flags.",
-                    "在接口地址不变的情况下轮换 API 密钥，会自动保持生效中的商业报价持续在线，并清空旧的单模型健康拦截标记。",
+                    "Saving replaces the stored key for this connection.",
+                    "保存后将替换此连接的原密钥。",
                   )
                 : uiT(
                     "Changing the API base URL invalidates active commercial offers and requires re-authorization.",
@@ -280,7 +287,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         {uiF("Joins this endpoint’s key pool ({0} active).", [matchingActivePoolCount])}
       </p>}
 
-      {activeConnection && <label className="vendor-enabled-toggle">
+      {activeConnection && !simpleKey && <label className="vendor-enabled-toggle">
         <Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => { setEnabled(value === true); setConfirmDisable(false); }} />
         <span><strong>{uiT("Enabled for inference")}</strong><small>{uiT("Disabled keys stay available for audit and can be enabled again.")}</small></span>
       </label>}
@@ -300,9 +307,9 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         </div>
       </div>}
 
-      <DialogFooter>
+      <DialogFooter className="mt-4">
         <DialogClose asChild><Button type="button" variant="outline" disabled={disabled}>{uiT("Cancel")}</Button></DialogClose>
-        <Button type="submit" disabled={disabled || ownershipUnavailable || !name.trim() || !apiBase.trim() || (!activeConnection && !apiKey)}>
+        <Button type="submit" disabled={disabled || ownershipUnavailable || !keyName || !apiBase.trim() || ((!activeConnection || simpleKey) && !apiKey.trim())}>
           {!activeConnection ? <Plus /> : null}{disabled ? uiT("Saving…") : !activeConnection ? providerId ? uiT("Add API key") : uiT("Create provider") : !activeConnection.enabled && enabled ? uiT("Enable API key") : activeConnection.enabled && !enabled ? uiT("Review disable") : uiT("Save changes")}
         </Button>
       </DialogFooter>

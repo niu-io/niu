@@ -62,6 +62,10 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   const personal = accessScope === 'personal'
     || (accessScope === undefined && (ownerFunded || model?.owner_funded === true));
   const internalShared = accessScope === 'internal';
+  const [customAlias, setCustomAlias] = useState(Boolean(initialAlias));
+  function suggestAlias(id: string) {
+    if (!model && !customAlias) setAlias(id.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 200));
+  }
   const [alias, setAlias] = useState(model?.alias ?? initialAlias);
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
@@ -108,7 +112,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
         ? { ...current, catalog: item.catalog }
         : { ...defaultCapabilitiesForAdapter(adapter, item.id, item.catalog), catalog: item.catalog },
     );
-    if (!model && !alias.trim()) setAlias(item.id.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, ''));
+    suggestAlias(item.id);
     setCatalogQuery(item.name);
     setCatalogOpen(false);
   }
@@ -225,6 +229,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => {
                 setUpstreamModel(catalogQuery.trim());
+                suggestAlias(catalogQuery.trim());
                 setCapabilities(current => ({ ...current, catalog: undefined }));
                 setCatalogOpen(false);
               }}><span className="min-w-0 truncate">{uiT("Use model ID “")}{catalogQuery.trim()}”</span></DropdownMenuItem>
@@ -235,13 +240,13 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
         {catalogError && <div className="grid justify-items-start gap-2 text-sm text-muted-foreground" role="status">{uiT("The Provider catalog could not be loaded:")}{" "}{uiT(catalogError)}{" "}{uiT("You can still enter an upstream model ID.")}{onRetryCatalog && <Button type="button" variant="outline" size="sm" disabled={disabled || catalogLoading} onClick={onRetryCatalog}>{uiT("Retry model catalog")}</Button>}</div>}
       </div>
       {!model && <div className="min-w-0 space-y-2">
-        <Label htmlFor="model-alias">{uiT("Niu model alias")}</Label>
-        <Input id="model-alias" value={alias} onChange={event => setAlias(event.target.value)} maxLength={200} placeholder={uiT("e.g. fast or team/model")} required disabled={disabled} />
+        <Label htmlFor="model-alias">{uiT("Route ID", "路由标识")}</Label>
+        <Input id="model-alias" value={alias} onChange={event => { setCustomAlias(Boolean(event.target.value.trim())); setAlias(event.target.value); }} maxLength={200} placeholder={uiT("e.g. fast or team/model")} required disabled={disabled} />
       </div>}
 
     </div>
     <div className="model-route-switches">
-      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => setEnabled(value === true)} /><span><strong>{uiT("Enabled for inference")}</strong><small>{uiT("Disabled mappings remain in the directory.")}</small></span></Label>
+      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => setEnabled(value === true)} /><span><strong>{uiT("Enable route", "启用路由")}</strong><small>{uiT("Disabled mappings remain in the directory.")}</small></span></Label>
       {personal ? <p className="text-sm text-muted-foreground">{uiT("Private model. Available only to the account that owns this API key.")}</p> : <Label className="model-switch"><Checkbox checked={publicCatalog} disabled={disabled} onCheckedChange={value => setPublicCatalog(value === true)} /><span><strong>{uiT("Show in public catalog")}</strong><small>{internalShared ? uiT("Shared with internal workspaces; also publish this alias in the unauthenticated model list.") : uiT("Publish this alias in the unauthenticated model list once pricing is ready.")}</small></span></Label>}
     </div>
     <details className="space-y-3"><summary className="cursor-pointer text-sm font-medium">{uiT("Advanced settings", "高级设置")}</summary>

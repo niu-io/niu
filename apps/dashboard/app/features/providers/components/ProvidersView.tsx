@@ -1,8 +1,9 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
 import { Link, useSearchParams } from 'react-router';
-import { IconGauge, IconKey, IconPencil as Pencil, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert, IconX as X } from '@tabler/icons-react';
+import { IconDots, IconKey, IconPencil as Pencil, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert, IconX as X } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
@@ -195,13 +196,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       if (signal.aborted || generation !== authGeneration.current) return;
       if (embedded) {
         try {
-          await request(token, `/api/v1/admin/providers/connections/${encodeURIComponent(result.data.id)}/import`, 'POST', {}, signal);
+          const imported = await request<{ data: { imported: number; discovered: number } }>(token, `/api/v1/admin/providers/connections/${encodeURIComponent(result.data.id)}/import`, 'POST', {}, signal);
+          if (signal.aborted || generation !== authGeneration.current) return;
           window.dispatchEvent(new Event('niu:provider-connections-updated'));
+          setNotice(`${uiT('API key saved.', '密钥已保存。')} ${uiF('Discovered {0} models · added {1}', [imported.data.discovered, imported.data.imported])}`);
         } catch {
-          // Catalog discovery is best-effort after saving the key; the models section exposes explicit retry.
+          if (signal.aborted || generation !== authGeneration.current) return;
+          setError(uiT('Key saved. Model import was not confirmed. Retry from Models.', '密钥已保存，无法确认导入结果。请在模型区重新导入。'));
         }
       }
-      setNotice('API key saved and enabled.');
+      if (!embedded) setNotice('API key saved and enabled.');
       void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
     });
   }
@@ -341,14 +345,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-[15px] font-semibold">{uiT("API keys", "API 密钥")}</h2>
-          <p className="text-sm text-muted-foreground">
-            {uiT(
-              "Multiple enabled keys with the same API format and base URL automatically share models, load-balance traffic, and fail over on cooldown or rate limits.",
-              "相同 API 格式与接口地址的多个已启用密钥会自动共享模型、轮询负载均衡，并在冷却或限流时自动故障切换。",
-            )}
-          </p>
+
         </div>
-        {!fixedConnectionId && canManage && (
+        {!fixedConnectionId && canManage && connections.length > 0 && (
           <div className="flex items-center gap-2">
             <Button type="button" size="icon-sm" variant="ghost" aria-label={uiT("Refresh API keys", "刷新 API 密钥")} title={uiT("Refresh API keys", "刷新 API 密钥")} disabled={busy || loadingConnections} onClick={() => void refreshConnections()}>
               <IconRefresh size={15} className={loadingConnections ? 'animate-spin' : undefined} aria-hidden="true" />
@@ -391,7 +390,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
           <span>{uiT(error)}</span>
-          <Button type="button" size="sm" variant="outline" disabled={busy || loadingConnections} onClick={() => void refreshConnections()}>{uiT("Retry")}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={busy || loadingConnections} onClick={() => void refreshConnections()}>{uiT("Refresh API keys", "刷新密钥")}</Button>
         </AlertDescription>
       </Alert>
     )}
@@ -406,7 +405,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <EmptyHeader>
             <EmptyMedia variant="icon"><Router size={18} aria-hidden="true" /></EmptyMedia>
             <EmptyTitle>{uiT("API key not configured", "API 密钥未配置")}</EmptyTitle>
-            <EmptyDescription>{uiT("Configure an API key to connect this Provider and import models.", "配置 API 密钥以接入此供应商并自动导入模型。")}</EmptyDescription>
+            <EmptyDescription>{uiT("Saving the key starts model discovery.", "保存密钥后会尝试获取模型列表。")}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button type="button" onClick={event => { credentialTrigger.current = event.currentTarget; setAddingConnection(true); }}>{uiT("Configure API key", "配置 API 密钥")}</Button>
@@ -417,7 +416,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       <ul className="space-y-3" aria-label={uiT("Provider API keys", "供应商 API 密钥")}>
         {connections.map(connection => {
           const needsKey = !connection.has_credential;
-          const legacyAdapter = Boolean(needsKey && providerSlug && isBuiltinBrandIntegration(providerSlug) && providerSlug !== 'openrouter' && connection.adapter === 'openrouter');
+          const legacyAdapter = Boolean(needsKey && providerSlug && (isBuiltinBrandIntegration(providerSlug) || providerSlug === 'google-ai-studio') && providerSlug !== 'openrouter' && connection.adapter === 'openrouter');
+          const googleKey = connection.adapter === 'gemini' && connection.api_base.replace(/\/+$/, '') === 'https://generativelanguage.googleapis.com/v1beta';
           const isReady = connection.enabled && connection.has_credential;
           const activePoolCount = pooledConnectionsFor(connection, connections).filter(
             candidate => candidate.enabled && candidate.has_credential,
@@ -446,9 +446,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
+                    {!googleKey && <p className="mt-0.5 text-xs text-muted-foreground">
                       {uiT(providerAdapterApiLabels[connection.adapter])} · <span className="font-mono break-all">{connection.api_base}</span>
-                    </p>
+                    </p>}
                   </div>
                 </div>
 
@@ -479,38 +479,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <IconPower size={15} aria-hidden="true" />
                       <span>{uiT("Enable API key")}</span>
                     </Button>
-                  ) : (
-                    <>
-                      {!embedded && modelsHref && (
+                  ) : !embedded && modelsHref ? (
                         <Button asChild size="sm">
                           <Link to={modelsHref}>{uiT("Select models", "选择可用模型")}</Link>
                         </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => { setError(''); setDisableTarget(connection); }}
-                      >
-                        {uiT("Disable", "停用")}
-                      </Button>
-                    </>
-                  )}
-                  {!needsKey && <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={event => {
-                      rateLimitTriggerRef.current = event.currentTarget;
-                      setRateLimitTarget(connection);
-                    }}
-                  >
-                    <IconGauge size={14} aria-hidden="true" />
-                    <span>{uiT("Limits & health", "限流与健康")}</span>
-                  </Button>}
-                  {!legacyAdapter && <Button
+                  ) : null}
+                  {!legacyAdapter && !(googleKey && needsKey) && <Button
                     type="button"
                     size="sm"
                     variant="outline"
@@ -523,19 +497,29 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     }}
                   >
                     <Pencil size={14} aria-hidden="true" />
-                    <span>{needsKey ? uiT("Edit endpoint", "修改接口地址") : uiT("Edit key")}</span>
+                    <span>{needsKey ? uiT("Edit endpoint", "修改接口地址") : googleKey ? uiT("Replace key", "更换密钥") : uiT("Edit key")}</span>
                   </Button>}
-                  {connection.enabled && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="text-destructive"
-                      disabled={busy}
-                      onClick={() => { setError(''); setDisconnectTarget(connection); }}
-                    >
-                      {uiT("Disconnect")}
-                    </Button>
+                  {(!needsKey || connection.enabled) && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button type="button" variant="ghost" size="icon-sm" disabled={busy}
+                          aria-label={uiF("Actions for {0}", [connection.name])}
+                          onFocus={event => { rateLimitTriggerRef.current = event.currentTarget; }}>
+                          <IconDots aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {!needsKey && <DropdownMenuItem onSelect={() => setRateLimitTarget(connection)}>
+                          {uiT("Limits & health", "限流与健康")}
+                        </DropdownMenuItem>}
+                        {isReady && <DropdownMenuItem onSelect={() => { setError(''); setDisableTarget(connection); }}>
+                          {uiT("Disable", "停用")}
+                        </DropdownMenuItem>}
+                        {connection.enabled && <DropdownMenuItem variant="destructive" onSelect={() => { setError(''); setDisconnectTarget(connection); }}>
+                          {uiT("Disconnect")}
+                        </DropdownMenuItem>}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   )}
                 </div>
               </div>
@@ -633,7 +617,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         <DialogHeader className="niu-modal-heading flex-row text-left">
           <div>
             <DialogTitle>{addingConnection ? uiT("Add Provider API key") : uiF("Edit {0}", [activeConnection?.name ?? uiT("API key")])}</DialogTitle>
-            <DialogDescription>{addingConnection ? uiT("Save the upstream API key for this Provider.") : uiT("Update the provider endpoint or replace its stored credential.")}</DialogDescription>
+            <DialogDescription>{addingConnection ? uiT("Saving starts model discovery.", "保存后会尝试获取模型列表。") : uiT("Saving replaces the stored values for this connection.", "保存后将更新此连接。")}</DialogDescription>
           </div>
           <DialogClose className="niu-modal-close" aria-label={uiT("Close dialog")}><X size={18} /></DialogClose>
         </DialogHeader>

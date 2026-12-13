@@ -24,10 +24,10 @@ export default function ProviderConnectDialog({ preset, onClose, onCloseAutoFocu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState(false);
-  const [imported, setImported] = useState<number | null>(null);
+  const [imported, setImported] = useState<{ imported: number; discovered: number } | null>(null);
   async function connect(event: FormEvent) {
     event.preventDefault();
-    if (busy || !organization || uncertain) return;
+    if (busy || imported || !organization || uncertain) return;
     setBusy(true); setError('');
     let saved = connection;
     try {
@@ -54,36 +54,39 @@ export default function ProviderConnectDialog({ preset, onClose, onCloseAutoFocu
         await request(token, path, 'PUT', { integration_type: preset.integration, expected_revision: current.data.revision });
       }
       const result = await request<{ data: { imported: number; discovered: number } }>(token, `/api/v1/admin/providers/connections/${encodeURIComponent(saved.id)}/import`, 'POST', {});
-      setImported(result.data.discovered); onSaved();
+      setImported(result.data); onSaved();
       await refreshWorkspace();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t('Could not connect Provider.'));
     } finally { setBusy(false); }
   }
   const nextHref = providerPath
-    ? `/admin/providers/${encodeURIComponent(providerPath)}${isOfficialManual ? '?openPricing=1' : '?autosync=1'}`
+    ? `/admin/providers/${encodeURIComponent(providerPath)}${!imported?.discovered ? '' : isOfficialManual ? '?openPricing=1' : '?autosync=1'}`
     : '/admin/providers';
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent onCloseAutoFocus={onCloseAutoFocus} onInteractOutside={event => { if (busy) event.preventDefault(); }} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
-    <DialogHeader><DialogTitle className="flex items-center gap-3"><ProviderMark preset={preset} />{format('Connect {0}', [preset.name])}</DialogTitle><DialogDescription>{isOfficialManual
-      ? t('Enter your API key to discover models. Official Providers do not publish machine-readable prices, so you will review and confirm model prices in the next step.', '输入 API 密钥并发现模型。官方供应商不提供机读价格接口，导入后可在下一步快速核对并批量发布价格。')
-      : t('Enter your API key to import models. Available models are enabled by default with no discount.', '输入 API 密钥并导入模型。可用模型将默认按无折扣启用。')}</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle className="flex items-center gap-3"><ProviderMark preset={preset} />{format('Connect {0}', [preset.name])}</DialogTitle><DialogDescription>{imported
+      ? format('Discovered {0} models · added {1}', [imported.discovered, imported.imported])
+      : connection ? t('API key saved.', '密钥已保存。')
+      : t('Save the key and import the model list.', '保存密钥并导入模型列表。')}</DialogDescription></DialogHeader>
     <form onSubmit={event => void connect(event)} className="space-y-4">
       {imported === null ? <>
         {!connection && !uncertain && <>
           <div className="space-y-2"><Label htmlFor="preset-key">{t('Provider API key')}</Label><Input id="preset-key" type="password" autoComplete="new-password" required value={key} maxLength={8192} onChange={event => setKey(event.target.value)} disabled={busy}/></div>
           <a href={preset.website} target="_blank" rel="noreferrer" className="text-sm underline">{t('Provider website')}</a>
-          <details><summary className="cursor-pointer text-sm">{t('Connection settings')}</summary><div className="mt-3 space-y-3">
+          {preset.id !== 'google' && <details><summary className="cursor-pointer text-sm">{t('Connection settings')}</summary><div className="mt-3 space-y-3">
             <div className="space-y-2"><Label htmlFor="preset-name">{t('Connection name')}</Label><Input id="preset-name" required maxLength={100} value={name} onChange={event => setName(event.target.value)} disabled={busy}/></div>
             <div className="space-y-2"><Label htmlFor="preset-base">{t('API base URL')}</Label><Input id="preset-base" type="url" required maxLength={2048} value={base} onChange={event => setBase(event.target.value)} disabled={busy}/></div>
-          </div></details>
+          </div></details>}
         </>}
-        {connection && <p role="status" className="text-sm">{t('API key saved. Retry model import without entering or saving the key again.')}</p>}
-      </> : <p role="status">{isOfficialManual
-        ? format('{0} models discovered. Review and publish model prices on the next screen to make them callable.', [imported])
-        : format('{0} models discovered. Available models are enabled by default with no discount.', [imported])}</p>}
+        {connection && !busy && <p role="status">{t('Retry without entering the key again.', '可直接重试，无需再次填写密钥。')}</p>}
+      </> : <p role="status">{!imported.discovered
+        ? t('No models returned. Check the key permissions.', '上游未返回模型，请检查密钥权限。')
+        : isOfficialManual
+          ? t('Review purchase costs and customer prices before publishing.', '发布前请核对采购价和客户售价。')
+          : t('Sync applies access rules and can enable eligible models.', '同步会应用访问规则，并尝试启用符合条件的模型。')}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
-      <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>{imported === null ? t('Cancel') : t('Done')}</Button>
-        {imported === null ? <Button type="submit" disabled={busy || uncertain || !organization || (!connection && (!key.trim() || !name.trim() || !base.trim()))}>{busy ? t('Connecting…') : connection ? t('Retry model import') : t('Connect and import models')}</Button> : <Button asChild><Link to={nextHref} onClick={onClose}>{isOfficialManual ? t('Review & publish prices', '核对并发布价格') : t('Configure Provider', '配置供应商')}</Link></Button>}
+      <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={onClose}>{connection || uncertain ? t('Close') : t('Cancel')}</Button>
+        {imported === null ? <Button type="submit" disabled={busy || uncertain || !organization || (!connection && (!key.trim() || !name.trim() || !base.trim()))}>{busy ? t('Connecting…') : connection ? t('Retry model import') : t('Connect and import models')}</Button> : <Button asChild><Link to={nextHref} onClick={onClose}>{!imported.discovered ? t('Configure Provider', '配置供应商') : isOfficialManual ? t('Review prices', '核对价格') : t('Sync models', '同步模型')}</Link></Button>}
       </DialogFooter>
     </form>
   </DialogContent></Dialog>;

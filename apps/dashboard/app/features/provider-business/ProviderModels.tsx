@@ -346,7 +346,7 @@ function ScopedModels({
       setRowBusy(alias);
       try {
         await enableInternalProviderModel(token, targetRoute);
-        setNotice(uiF('{0} enabled.', [alias]));
+        setNotice(uiF('{0} enabled.', [info.primary?.model.upstream_model ?? alias]));
         refreshAll();
       } catch (reason) {
         setActionError(reason instanceof Error ? reason.message : 'Could not enable model.');
@@ -382,7 +382,7 @@ function ScopedModels({
         ...pricingBase,
         updateCustomerPrice: shouldAutoSyncCustomerPrice(info, pricingBase, platformCurrency),
       });
-      setNotice(uiF('{0} is now active.', [alias]));
+      setNotice(uiF('{0} enabled.', [info.primary?.model.upstream_model ?? alias]));
       refreshAll();
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : 'Could not enable model.');
@@ -398,7 +398,7 @@ function ScopedModels({
     setRowBusy(alias);
     try {
       await disableProviderModel({ token, providerId, info: resolveModelRow(alias) });
-      setNotice(uiF('{0} disabled.', [alias]));
+      setNotice(uiF('{0} disabled.', [resolveModelRow(alias).primary?.model.upstream_model ?? alias]));
       refreshAll();
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : 'Could not disable model.');
@@ -413,7 +413,7 @@ function ScopedModels({
     setDialogError('');
     try {
       await activateModelWithPricing(discountDialog.alias, payload);
-      const savedAlias = discountDialog.alias;
+      const savedAlias = resolveModelRow(discountDialog.alias).primary?.model.upstream_model ?? discountDialog.alias;
       setDiscountDialog(null);
       setNotice(uiF('{0} saved and active ({1}).', [savedAlias, formatDiscountBadge(payload.discountPercent, isZh)]));
       refreshAll();
@@ -558,7 +558,7 @@ function ScopedModels({
         controller.signal,
       );
       if (!active.current || controller.signal.aborted) return;
-      setNotice(uiF('Imported {0} of {1} discovered models.', [result.data.imported, result.data.discovered]));
+      setNotice(uiF('Discovered {0} models · added {1}', [result.data.discovered, result.data.imported]));
       refreshAll();
     } catch (reason) {
       if (!active.current || controller.signal.aborted) return;
@@ -826,6 +826,7 @@ function ScopedModels({
           initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
           initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
+          sharedPrice={Boolean(discountTarget.primary?.model.public_model_id)}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           existingRetail={discountTarget.retail}
           enabling={discountDialog.enabling}

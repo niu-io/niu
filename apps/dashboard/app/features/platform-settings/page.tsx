@@ -57,11 +57,11 @@ export default function PlatformSettingsRoute() {
           action={currentTab === 'registration' ? <RegistrationReviewLink /> : undefined}
           tabs={
             <TabsList variant="line" aria-label={uiT('Platform settings')}>
-              <TabsTrigger value="general">{uiT('General & currency', '基础与币种')}</TabsTrigger>
+              <TabsTrigger value="general">{uiT('General', '基础设置')}</TabsTrigger>
               <TabsTrigger value="administrators">{uiT('Administrators', '管理员')}</TabsTrigger>
               <TabsTrigger value="registration">{uiT('Registration policy', '注册策略')}</TabsTrigger>
-              <TabsTrigger value="branding">{uiT('Branding', '品牌定制')}</TabsTrigger>
-              <TabsTrigger value="payments">{uiT('Payments', '收款配置')}</TabsTrigger>
+              <TabsTrigger value="branding">{uiT('Branding', '品牌')}</TabsTrigger>
+              <TabsTrigger value="payments">{uiT('Payments', '收款')}</TabsTrigger>
               <TabsTrigger value="units">{uiT('Billing mode', '计费模式')}</TabsTrigger>
             </TabsList>
           }
@@ -80,12 +80,6 @@ export default function PlatformSettingsRoute() {
                     : uiT('Currency', '货币计费')}
                 </Badge>
               </div>
-              <p className="text-sm text-muted-foreground">
-                {uiT(
-                  'Configure Branded Credits definitions, purchase rates, and platform billing mode.',
-                  '配置自定义积分定义、购买兑换率与平台计费模式。',
-                )}
-              </p>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={() => selectTab('units')}>
               {uiT('Manage billing mode', '管理计费模式')}

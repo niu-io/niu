@@ -110,7 +110,7 @@ export default function AdminOverviewPage() {
       customersRes,
     ] = await Promise.allSettled([
       request<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers', 'GET', undefined, signal),
-      request<{ data: unknown[]; has_more?: boolean }>(token, '/api/v1/admin/routing/index?limit=50', 'GET', undefined, signal),
+      request<{ data: { provider_managed?: boolean }[]; has_more?: boolean }>(token, '/api/v1/admin/routing/index?limit=50', 'GET', undefined, signal),
       isInternal
         ? Promise.resolve(null)
         : request<{ data: unknown[]; next_after: string | null }>(token, '/api/v1/admin/pricing/standard-prices?limit=50', 'GET', undefined, signal),
@@ -180,7 +180,7 @@ export default function AdminOverviewPage() {
       paymentsError: !isInternal && paymentCfgRes.status === 'rejected' && bankRes.status === 'rejected',
       pendingRegistrations: registrations ? registrations.counts.pending : null,
       registrationsError: !isInternal && registrationsRes.status === 'rejected',
-      routePoolsCount: pools ? pools.data.length : null,
+      routePoolsCount: pools ? pools.data.filter(pool => !pool.provider_managed).length : null,
       routePoolsMore: Boolean(pools?.has_more),
       routePoolsError: poolsRes.status === 'rejected',
       customersCount: customers ? customers.data.length : null,
@@ -208,15 +208,14 @@ export default function AdminOverviewPage() {
   const savedRoutes = providers.reduce((sum, item) => sum + (item.models ?? 0), 0);
   const readyOffers = providers.reduce((sum, item) => sum + (item.ready_offers ?? 0), 0);
   const totalOffers = providers.reduce((sum, item) => sum + (item.offers ?? 0), 0);
-  const firstOfferAttentionProvider = providers.find(item => (item.ready_offers ?? 0) === 0 && (item.enabled_model_routes ?? 0) > 0)
-    ?? providers[0];
+  const firstOfferAttentionProvider = providers.find(item => (item.ready_offers ?? 0) === 0 && (item.enabled_model_routes ?? 0) > 0);
 
   const steps: ChecklistStep[] = [];
 
   if (isInternal) {
     steps.push({
       id: 'providers',
-      step: t('1. Connect Providers & import models', '1. 接入模型供应商并导入模型'),
+      step: t('Providers', '模型供应商'),
       summary: snapshot?.providersError
         ? t('Provider status could not be loaded.', '无法读取供应商状态。')
         : providers.length === 0
@@ -241,7 +240,7 @@ export default function AdminOverviewPage() {
 
     steps.push({
       id: 'custom-models',
-      step: t('2. Custom models & routing (optional)', '2. 自定义模型与多路路由（可选）'),
+      step: t('Custom models', '自定义模型'),
       summary: snapshot?.routePoolsError
         ? t('Custom model status could not be loaded.', '无法读取自定义模型状态。')
         : snapshot?.routePoolsCount
@@ -262,7 +261,7 @@ export default function AdminOverviewPage() {
 
     steps.push({
       id: 'workspace',
-      step: t('3. Create API keys & call models in your workspace', '3. 返回工作空间创建密钥并调用模型'),
+      step: t('Workspace API keys', '工作空间密钥'),
       summary: t('Issue workspace API keys, connect your coding agent, or test directly in Generations.', '在工作空间内创建 API 密钥、连接编码 Agent，或直接在多模态生成页测试调用。'),
       status: enabledRoutes > 0 ? 'ready' : 'optional',
       statusLabel: enabledRoutes > 0 ? t('Ready to try', '可开始使用') : t('Waiting on models', '等待模型接入'),
@@ -276,11 +275,11 @@ export default function AdminOverviewPage() {
 
     steps.push({
       id: 'currency',
-      step: t('1. Configure platform currency & billing mode', '1. 配置平台币种与计费模式'),
+      step: t('Billing', '计费'),
       summary: currencyFailed && !currency
         ? t('Platform currency could not be loaded.', '无法读取平台币种。')
         : currency
-          ? format('Currency: {0} · Active billing mode: {1}. Required before pricing, customers, and payment verification.', [currency, modeLabel])
+          ? [currency, modeLabel].join(' · ')
           : t('Set the platform currency once before publishing prices, onboarding customers, or verifying payments.', '在发布价格、创建客户或验证支付网关前，需先完成一次性的平台币种设置。'),
       status: currencyFailed && !currency
         ? 'unavailable'
@@ -298,7 +297,7 @@ export default function AdminOverviewPage() {
 
     steps.push({
       id: 'supply',
-      step: t('2. Connect Providers & enable model routes', '2. 接入供应商连接并启用模型路由'),
+      step: t('Providers', '模型供应商'),
       summary: snapshot?.providersError
         ? t('Provider status could not be loaded.', '无法读取供应商状态。')
         : providers.length === 0
@@ -326,12 +325,12 @@ export default function AdminOverviewPage() {
 
     steps.push({
       id: 'offers',
-      step: t('3. Approve commercial purchase offers', '3. 配置并启用采购报价'),
+      step: t('Purchase offers', '采购报价'),
       summary: snapshot?.providersError
         ? t('Offer readiness could not be loaded.', '无法读取采购报价就绪状态。')
         : readyOffers > 0
           ? format('{0} of {1} commercial offers are ready to supply. Customer selling prices remain separate.', [readyOffers, totalOffers])
-          : t('In Resale mode, an enabled model route still requires an approved, active purchase offer before it can be sold.', '转售模式下，仅启用模型路由尚不能售卖，必须为对应模型配置并启用采购报价授权。'),
+          : t('Review purchase prices on the Provider page.', '请在供应商页面核对采购价。'),
       status: snapshot?.providersError
         ? 'unavailable'
         : readyOffers > 0
@@ -342,7 +341,7 @@ export default function AdminOverviewPage() {
         : readyOffers > 0
           ? t('Ready to supply', '供给就绪')
           : t('Action needed', '待授权'),
-      actionLabel: firstOfferAttentionProvider ? t('Review offers', '配置采购报价') : t('Open Providers', '前往供应商'),
+      actionLabel: firstOfferAttentionProvider ? t('Review Provider', '查看供应商') : t('Open Providers', '前往供应商'),
       to: firstOfferAttentionProvider
         ? `/admin/providers/${encodeURIComponent(providerPathSegment(firstOfferAttentionProvider))}`
         : '/admin/providers',
@@ -353,7 +352,7 @@ export default function AdminOverviewPage() {
     const priceError = isCreditsMode ? snapshot?.unitTariffsError : snapshot?.standardPricesError;
     steps.push({
       id: 'pricing',
-      step: t('4. Publish customer selling prices', '4. 发布对外客户售价'),
+      step: t('Standard prices', '标准售价'),
       summary: priceError
         ? t('Customer pricing status could not be loaded.', '无法读取客户定价状态。')
         : priceCount && priceCount > 0
@@ -386,7 +385,7 @@ export default function AdminOverviewPage() {
     }) ?? [];
     steps.push({
       id: 'payments',
-      step: t('5. Configure & verify payment collection', '5. 配置并验证收款渠道'),
+      step: t('Payments', '收款'),
       summary: snapshot?.paymentsError
         ? t('Payment configuration status could not be loaded.', '无法读取收款配置状态。')
         : hasVerifiedPayment
@@ -413,7 +412,7 @@ export default function AdminOverviewPage() {
 
     steps.push({
       id: 'customers',
-      step: t('6. Onboard customers & review registrations', '6. 客户开户与注册审批'),
+      step: t('Customers', '客户'),
       summary: snapshot?.customersError
         ? t('Customer directory status could not be loaded.', '无法读取客户目录状态。')
         : format('{0}{1} customer companies · {2} pending registration requests.', [
@@ -463,23 +462,6 @@ export default function AdminOverviewPage() {
         }
       />
 
-      <div className="flex flex-col gap-3 rounded-[var(--radius-panel)] bg-card px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold">
-              {t('Platform setup', '平台上线引导')}
-            </h2>
-            <Badge variant="secondary">{t('Unified workflow', '统一计费与路由')}</Badge>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              'Connect Providers, keep default standard prices aligned with Provider rates (or customize discounts), and manage credit per customer. Your initial organization defaults to unlimited credit for immediate self-use; external customers default to prepaid ($0 credit limit) until topped up or granted credit.',
-              '接入模型供应商并同步标准售价（默认与供应商售价一致，也可按需设置折扣）。初始化管理员组织默认开启「无限授信」可直接自用并记账；外部客户默认预付费（$0 授信），可按需充值或调整授信额度。',
-            )}
-          </p>
-        </div>
-      </div>
-
       {!isInternal && (snapshot?.pendingRegistrations ?? 0) > 0 && (
         <Alert>
           <IconUserCheck className="size-4" aria-hidden="true" />
@@ -497,10 +479,10 @@ export default function AdminOverviewPage() {
       <section aria-labelledby="admin-setup-checklist-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="admin-setup-checklist-heading" className="text-[15px] font-semibold">
-            {t('Setup checklist', '上线配置清单')}
+            {t('Platform status', '平台状态')}
           </h2>
           <p className="text-xs text-muted-foreground">
-            {t('Saved configuration never implies verified upstream access or live model execution.', '已保存配置仅反映当前平台状态，不代表已验证上游连通性或真实推理权限。')}
+            {t('Based on saved settings. No inference requests are sent.', '仅显示配置状态，未发起推理请求。')}
           </p>
         </div>
 
@@ -508,12 +490,12 @@ export default function AdminOverviewPage() {
           <TableSkeleton columns={3} rows={isInternal ? 3 : 6} label={t('Loading setup status…', '正在加载配置进度…')} />
         ) : (
           <div className="rounded-[var(--radius-panel)] bg-card">
-            <Table className="block sm:table" aria-label={t('Setup checklist', '上线配置清单')}>
+            <Table className="block sm:table" aria-label={t('Platform status', '平台状态')}>
               <TableHeader className="hidden sm:table-header-group">
                 <TableRow>
-                  <TableHead className="w-[52%]">{t('Step', '步骤')}</TableHead>
+                  <TableHead className="w-[52%]">{t('Area', '项目')}</TableHead>
                   <TableHead>{t('Status', '当前状态')}</TableHead>
-                  <TableHead className="text-right">{t('Next action', '下一步')}</TableHead>
+                  <TableHead className="text-right">{t('Actions', '操作')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody className="block divide-y divide-border/50 sm:table-row-group sm:divide-y-0">
