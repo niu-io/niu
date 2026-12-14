@@ -15,6 +15,10 @@ import {
 } from './provider-presets';
 import PresetKeyDialog from './components/PresetKeyDialog';
 import PauseKeyDialog from './components/PauseKeyDialog';
+import ProviderDiscoveryDialog, {
+  resolveProviderDiscoveryPresentation,
+  type ProviderDiscoverySummary,
+} from './components/ProviderDiscoveryDialog';
 import ProviderKeyRow from './components/ProviderKeyRow';
 import {
   formatKeyIdentity,
@@ -84,6 +88,7 @@ type ProviderSummary = ProviderSetup & {
   integration_type?: string;
   ready_models?: number;
   recovering_models?: number;
+  discovery?: ProviderDiscoverySummary | null;
   known_model_names?: string[];
   keys?: ProviderConnection[];
   api_keys?: number;
@@ -161,6 +166,10 @@ export default function ProviderList() {
     fallbackOrdinal: number;
   } | null>(null);
   const [resumingId, setResumingId] = useState<string | null>(null);
+  const [discoveryTarget, setDiscoveryTarget] = useState<{
+    provider: ProviderSummary;
+    slugOrId: string;
+  } | null>(null);
 
   // Secondary custom provider dialog + delete dialog
   const [dialog, setDialog] = useState<'add' | 'delete' | ''>('');
@@ -518,47 +527,25 @@ export default function ProviderList() {
     });
   }, [providerPresets, allConfigured, uncreatedPendingConnects, normalizedQuery, query]);
 
-  function providerSubtitle(
-    provider: ProviderSummary,
-    keys: ProviderConnection[],
-    providerPendingJobs: ProviderCredentialJobSummary[],
-  ): { text: string; verifying: boolean } {
-    const verifying =
-      providerPendingJobs.length > 0 || keys.some(k => isKeyVerifying(k));
-    const readyCount = provider.ready_models ?? provider.ready_offers ?? 0;
-    const recoveringCount = provider.recovering_models ?? 0;
-    if (verifying && readyCount === 0) {
-      return { text: uiT('Checking models'), verifying: true };
-    }
-    const parts: string[] = [];
-    if (readyCount > 0) {
-      parts.push(
-        readyCount === 1
-          ? uiT('1 model ready')
-          : uiF('{0} models ready', [readyCount]),
-      );
-    }
-    if (recoveringCount > 0) {
-      parts.push(uiF('{0} recovering', [recoveringCount]));
-    }
-    if (parts.length > 0) {
-      return { text: parts.join(' · '), verifying };
-    }
-    if (keys.length > 0 && keys.every(k => !k.enabled && k.has_credential)) {
-      return { text: uiT('Paused · not receiving new requests'), verifying: false };
-    }
-    const keyCount = keys.length || provider.configured_api_keys || 0;
-    if (keyCount > 0) {
-      return {
-        text: keyCount === 1 ? uiF('{0} key', [keyCount]) : uiF('{0} keys', [keyCount]),
-        verifying,
-      };
-    }
-    return { text: uiT('API key not configured'), verifying: false };
-  }
-
   return (
     <>
+      {discoveryTarget && (
+        <ProviderDiscoveryDialog
+          open
+          providerName={discoveryTarget.provider.name}
+          providerSlugOrId={discoveryTarget.slugOrId}
+          discovery={discoveryTarget.provider.discovery}
+          onClose={() => {
+            setDiscoveryTarget(null);
+            scheduleFocusReturn(null);
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            scheduleFocusReturn();
+          }}
+        />
+      )}
+
       {connectTarget && (
         <PresetKeyDialog
           key={`connect:${connectTarget.preset.id}:${connectTarget.providerId ?? 'new'}`}
@@ -743,9 +730,20 @@ export default function ProviderList() {
                       j.provider_id === provider.id ||
                       (matchedPreset && j.preset_id === matchedPreset.id),
                   );
-                  const subtitle = providerSubtitle(provider, providerKeys, providerPendingJobs);
+                  const providerSegment = providerPathSegment(provider);
+                  const presentation = resolveProviderDiscoveryPresentation({
+                    providerSlugOrId: providerSegment,
+                    discovery: provider.discovery,
+                    readyModelsFallback: provider.ready_models ?? provider.ready_offers,
+                    recoveringModelsFallback: provider.recovering_models,
+                    configuredKeysFallback: provider.configured_api_keys,
+                    keys: providerKeys,
+                    pendingJobs: providerPendingJobs,
+                    t: uiT,
+                    format: uiF,
+                  });
                   const detailHref =
-                    '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
+                    '/admin/providers/' + encodeURIComponent(providerSegment);
                   const warmProvider = () => {
                     prefetchRouteIntent('providers');
                     if (token) {
@@ -771,21 +769,31 @@ export default function ProviderList() {
                               {provider.name}
                             </Link>
                             <p className="mt-0.5 text-xs text-muted-foreground break-words">
-                              {subtitle.text}
+                              {presentation.subtitle}
                             </p>
                           </div>
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <Button asChild variant="outline" size="sm">
-                            <Link
-                              to={detailHref}
-                              onMouseEnter={warmProvider}
-                              onFocus={warmProvider}
+                          {presentation.actionKind === 'models' ? (
+                            <Button asChild variant="outline" size="sm">
+                              <Link to={presentation.modelsHref}>
+                                {presentation.actionLabel}
+                              </Link>
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={event => {
+                                dialogTrigger.current = event.currentTarget;
+                                setDiscoveryTarget({ provider, slugOrId: providerSegment });
+                              }}
                             >
-                              {subtitle.verifying ? uiT('View progress') : uiT('View models')}
-                            </Link>
-                          </Button>
+                              {presentation.actionLabel}
+                            </Button>
+                          )}
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button
@@ -852,6 +860,14 @@ export default function ProviderList() {
                               fallbackOrdinal={idx + 1}
                               highlighted={highlightedConnectionId === conn.id}
                               busy={resumingId === conn.id}
+                              discoveryReceipt={
+                                provider.discovery?.receipts?.find(r => r.vendor_id === conn.id) ??
+                                null
+                              }
+                              onOpenDiscoveryResult={trigger => {
+                                dialogTrigger.current = trigger;
+                                setDiscoveryTarget({ provider, slugOrId: providerSegment });
+                              }}
                               rowRef={node => {
                                 if (node) rowRefs.current.set(conn.id, node);
                                 else rowRefs.current.delete(conn.id);
@@ -987,7 +1003,7 @@ export default function ProviderList() {
                           dialogTrigger.current = event.currentTarget;
                           setConnectTarget({ preset: item });
                         }}
-                        aria-label={uiF('Connect {0}', [item.name])}
+                        aria-label={uiF('Set up {0}', [item.name])}
                       >
                         {uiT('Set up')}
                       </Button>

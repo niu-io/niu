@@ -257,7 +257,7 @@ function catalogTier(model: Model): number {
 
 function ModelTableContent({ models, header, publicMode = false }: { models: Model[]; header?: ReactNode; publicMode?: boolean }) {
   const { t: uiT, format: uiF, isZh } = useUILocale();
-  const { token, workspace, workspaces, session, rememberChatKey, reloadWorkspaces } = useDashboardContext();
+  const { token, workspace, workspaces, session, modelsCatalogState, rememberChatKey, reloadWorkspaces } = useDashboardContext();
   const isPlatformAdmin = Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false));
   const canWrite = session?.permissions?.write !== false;
   const needsApiKey = !publicMode && workspace?.active_key_count === 0;
@@ -485,7 +485,68 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
         </>
       );
     }
-    return <>{header}<Empty className="models-empty"><EmptyHeader><EmptyMedia variant="icon"><Boxes size={20} /></EmptyMedia><EmptyTitle>{uiT("No model routes yet")}</EmptyTitle><EmptyDescription>{Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)) ? uiT("Connect a Provider with your API key to import its models.") : workspace ? uiT("No models are enabled for this workspace yet. Ask an administrator to connect a Provider or grant model access to this workspace.") : uiT("Ask a platform administrator to connect a Provider and import its models.")}</EmptyDescription></EmptyHeader>{Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false)) && <EmptyContent><Button asChild><Link to="/admin/providers">{uiT("Connect a provider")}</Link></Button></EmptyContent>}</Empty></>;
+    const canSetupSource = isPlatformAdmin && modelsCatalogState === 'no_configured_sources';
+    const isDiscoveryPending = modelsCatalogState === 'discovery_pending';
+    const isNoGrant = modelsCatalogState === 'no_grant';
+    const emptyTitle = isDiscoveryPending
+      ? uiT('Models are being prepared', '模型正在自动准备中')
+      : isNoGrant
+        ? uiT('No models granted to this workspace', '当前工作空间尚未获授权使用模型')
+        : canSetupSource
+          ? uiT('No models available yet', '暂无可用模型')
+          : uiT('No visible models yet', '当前工作空间暂无可用模型');
+    const emptyDescription = isDiscoveryPending
+      ? isPlatformAdmin
+        ? uiT(
+            'Niu is discovering and verifying models from your saved provider keys automatically.',
+            '系统正在后台自动发现并核验已保存供应商密钥下的模型。',
+          )
+        : uiT(
+            'Models are being prepared automatically and will appear here as soon as they are ready.',
+            '模型正在自动准备中，就绪后将直接显示在此处。',
+          )
+      : isNoGrant
+        ? uiT(
+            'No models are enabled for this workspace yet. Ask an administrator to grant model access to this workspace.',
+            '当前工作空间尚未开通模型使用授权，请联系管理员分配模型访问权限。',
+          )
+        : canSetupSource
+          ? uiT(
+              'Connect a provider key so Niu can discover and verify available models automatically.',
+              '接入供应商密钥后，系统将自动发现并验证可用模型。',
+            )
+          : uiT(
+              'No models are currently visible in this workspace. Available models will appear here once published.',
+              '当前工作空间暂无可见模型，模型发布就绪后将显示在此处。',
+            );
+    return (
+      <>
+        {header}
+        <Empty className="models-empty">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Boxes size={20} />
+            </EmptyMedia>
+            <EmptyTitle>{emptyTitle}</EmptyTitle>
+            <EmptyDescription>{emptyDescription}</EmptyDescription>
+          </EmptyHeader>
+          {canSetupSource && (
+            <EmptyContent>
+              <Button asChild>
+                <Link to="/admin/providers">{uiT('Connect a provider', '连接供应商')}</Link>
+              </Button>
+            </EmptyContent>
+          )}
+          {!canSetupSource && isDiscoveryPending && isPlatformAdmin && (
+            <EmptyContent>
+              <Button asChild variant="outline">
+                <Link to="/admin/models">{uiT('View models', '查看模型')}</Link>
+              </Button>
+            </EmptyContent>
+          )}
+        </Empty>
+      </>
+    );
   }
 
   return <div className="models-catalog w-full">

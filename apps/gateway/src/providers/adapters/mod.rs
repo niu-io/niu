@@ -13,7 +13,7 @@ pub(crate) use qiniu::model_square_metadata as qiniu_model_square_metadata;
 use serde_json::Value;
 #[cfg(test)]
 use types::ApiKeyHelpKind;
-pub(crate) use types::{Descriptor, Pricing, now_ms};
+pub(crate) use types::{Descriptor, PriceSupport, Pricing, now_ms};
 
 /// True when `model_name` belongs to one of `families` (matching path prefixes
 /// or word/delimiter boundaries such as `google/gemini-3.8-flash`,

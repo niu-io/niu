@@ -742,6 +742,10 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
         post(crate::vendors::connect_preset_key).layer(DefaultBodyLimit::max(16 * 1024)),
     )
     .route(
+        "/api/v1/admin/models",
+        get(crate::vendors::list_admin_models),
+    )
+    .route(
         "/api/v1/admin/providers/jobs",
         get(crate::vendors::lookup_credential_job),
     )
@@ -4896,7 +4900,23 @@ async fn admin_models(
             }
         })
         .collect();
-    Ok(Json(json!({"data": data, "billing_mode": billing_mode})))
+    let catalog_state = if data.is_empty() {
+        state
+            .store
+            .workspace_catalog_empty_state(
+                scope.project_id.is_some(),
+                authorization.can_manage_platform(),
+            )
+            .await
+            .map_err(ApiError::from_store)?
+    } else {
+        niu_storage::WorkspaceCatalogState::Ready
+    };
+    Ok(Json(json!({
+        "data": data,
+        "billing_mode": billing_mode,
+        "catalog_state": catalog_state.as_str()
+    })))
 }
 
 fn process_metrics_identity() -> &'static (String, u64) {

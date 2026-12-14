@@ -27,6 +27,9 @@ export function useCatalogModels({
   latestAuthorityRef,
 }: CatalogModelsParams) {
   const [rawModels, setModels] = useState<Model[]>([]);
+  const [modelsCatalogState, setModelsCatalogState] = useState<
+    'ready' | 'no_configured_sources' | 'discovery_pending' | 'no_grant' | 'no_visible_models' | undefined
+  >(undefined);
   const [modelsLoadedFor, setModelsLoadedFor] = useState('');
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState('');
@@ -54,6 +57,7 @@ export function useCatalogModels({
   const resetModels = useCallback((loading: boolean) => {
     modelController.current?.abort();
     setModels([]);
+    setModelsCatalogState(undefined);
     setModelsLoadedFor('');
     setModelsError('');
     setModelsLoading(loading);
@@ -68,9 +72,14 @@ export function useCatalogModels({
       const controller = new AbortController();
       modelController.current = controller;
       const targetAuthority = authorityKey;
-      const cached = peekQuery<{ data: Model[] }>(token, modelsQueryPath, { persist: true })?.data;
+      const cachedPayload = peekQuery<{
+        data: Model[];
+        catalog_state?: 'ready' | 'no_configured_sources' | 'discovery_pending' | 'no_grant' | 'no_visible_models';
+      }>(token, modelsQueryPath, { persist: true });
+      const cached = cachedPayload?.data;
       if (Array.isArray(cached)) {
         setModels(cached);
+        setModelsCatalogState(cachedPayload?.catalog_state);
         setModelsLoadedFor(catalogScope);
         setModelsLoading(false);
       } else {
@@ -79,7 +88,10 @@ export function useCatalogModels({
       setModelsError('');
       const revision = connectionRevision.current;
       try {
-        const value = await fetchQuery<{ data: Model[] }>(
+        const value = await fetchQuery<{
+          data: Model[];
+          catalog_state?: 'ready' | 'no_configured_sources' | 'discovery_pending' | 'no_grant' | 'no_visible_models';
+        }>(
           token,
           modelsQueryPath,
           async signal => {
@@ -88,7 +100,10 @@ export function useCatalogModels({
               signal,
             });
             if (!response.ok) throw new Error('Could not load the model catalog.');
-            const parsed = (await response.json()) as { data: Model[] };
+            const parsed = (await response.json()) as {
+              data: Model[];
+              catalog_state?: 'ready' | 'no_configured_sources' | 'discovery_pending' | 'no_grant' | 'no_visible_models';
+            };
             if (!Array.isArray(parsed.data)) throw new Error('Invalid model catalog response.');
             return parsed;
           },
@@ -107,6 +122,7 @@ export function useCatalogModels({
           latestAuthorityRef.current.authorityKey === targetAuthority
         ) {
           setModels(value.data);
+          setModelsCatalogState(value.catalog_state);
           setModelsLoadedFor(catalogScope);
         }
       } catch (reason) {
@@ -158,6 +174,7 @@ export function useCatalogModels({
 
   return {
     models,
+    modelsCatalogState: authorityKey && modelsLoadedFor === catalogScope ? modelsCatalogState : undefined,
     modelsLoading,
     modelsError,
     refreshModels,

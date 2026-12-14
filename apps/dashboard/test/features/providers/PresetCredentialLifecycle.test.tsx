@@ -653,7 +653,7 @@ describe('ProviderList directory search and shared Button compliance', () => {
     await user.type(search, 'google/gemini-3.8-flash');
     const available = await screen.findByRole('list', { name: 'Available Providers' });
     expect(within(available).getByText('Google AI Studio')).toBeTruthy();
-    expect(within(available).getByRole('button', { name: 'Connect Google AI Studio' })).toBeTruthy();
+    expect(within(available).getByRole('button', { name: 'Set up Google AI Studio' })).toBeTruthy();
   });
 
   it('restores focus strictly back to the row More actions button after pressing Escape in PauseKeyDialog (.47)', async () => {

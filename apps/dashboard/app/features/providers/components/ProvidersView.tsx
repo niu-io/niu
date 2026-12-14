@@ -60,6 +60,7 @@ import CredentialCooldown from './CredentialCooldown';
 import ConnectionModelHealth from './ConnectionModelHealth';
 import PresetKeyDialog from './PresetKeyDialog';
 import PauseKeyDialog from './PauseKeyDialog';
+import type { ProviderDiscoveryReceipt } from './ProviderDiscoveryDialog';
 import ProviderKeyRow from './ProviderKeyRow';
 import {
   formatKeyIdentity,
@@ -81,12 +82,16 @@ export default function ProvidersView({
   providerLogoUrl,
   fixedConnectionId,
   organizationId,
+  discoveryReceipts,
+  onOpenDiscoveryResult,
   embedded = false,
 }: {
   catalogPath?: string;
   embedded?: boolean;
   fixedConnectionId?: string;
   organizationId?: string;
+  discoveryReceipts?: ReadonlyArray<ProviderDiscoveryReceipt>;
+  onOpenDiscoveryResult?: (trigger: HTMLButtonElement | null) => void;
   providerId?: string;
   providerSlug?: string;
   providerName?: string;
@@ -755,6 +760,10 @@ export default function ProvidersView({
                   fallbackOrdinal={idx + 1}
                   highlighted={highlightedConnectionId === connection.id}
                   busy={busy || resumingId === connection.id}
+                  discoveryReceipt={
+                    discoveryReceipts?.find(r => r.vendor_id === connection.id) ?? null
+                  }
+                  onOpenDiscoveryResult={onOpenDiscoveryResult}
                   rowRef={node => {
                     if (node) rowRefs.current.set(connection.id, node);
                     else rowRefs.current.delete(connection.id);

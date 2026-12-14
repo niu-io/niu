@@ -113,6 +113,12 @@ export type DashboardContext = {
   draftToken: string;
   setDraftToken: (value: string) => void;
   models: Model[];
+  modelsCatalogState?:
+    | 'ready'
+    | 'no_configured_sources'
+    | 'discovery_pending'
+    | 'no_grant'
+    | 'no_visible_models';
   modelsLoading?: boolean;
   modelsError?: string;
   health: Health | null;

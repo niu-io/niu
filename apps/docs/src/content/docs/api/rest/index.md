@@ -282,6 +282,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`GET /api/v1/admin/members/{operator}/role` — Read an explicit platform administrator grant](/docs/api/rest/getmemberplatformadministration/)
 - [`PUT /api/v1/admin/members/{operator}/role` — Explicitly grant or revoke platform administrator eligibility](/docs/api/rest/setmemberplatformadministration/)
 - [`GET /api/v1/admin/metrics` — Read in-process request and token counters](/docs/api/rest/admingetmetrics/)
+- [`GET /api/v1/admin/models` — List distinct canonical platform models with per-provider readiness and source progress](/docs/api/rest/listadminmodels/)
 - [`GET /api/v1/admin/payments/epay` — Read EPay configuration with platform administrator read access](/docs/api/rest/getplatformepayconfiguration/)
 - [`PUT /api/v1/admin/payments/epay` — Save encrypted EPay configuration with platform administrator write access](/docs/api/rest/saveplatformepayconfiguration/)
 - [`GET /api/v1/admin/payments/integrations` — List supported payment integrations](/docs/api/rest/listpaymentintegrations/)

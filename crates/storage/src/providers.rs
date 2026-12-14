@@ -370,7 +370,39 @@ impl Store {
              ) FROM provider_businesses p LEFT JOIN provider_integration_settings pis ON pis.provider_id=p.id WHERE p.deleted_at IS NULL ORDER BY p.name,p.id",
             crate::vendor_credentials::VENDOR_DETAIL_JSON_SQL
         );
-        Ok(sqlx::query_scalar(&query).fetch_all(&self.pool).await?)
+        let mut rows: Vec<Value> = sqlx::query_scalar(&query).fetch_all(&self.pool).await?;
+        let discovery_map = self.provider_discovery_summaries().await?;
+        for row in &mut rows {
+            let pid = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok());
+            let discovery = pid
+                .and_then(|id| discovery_map.get(&id).cloned())
+                .unwrap_or_else(|| {
+                    json!({
+                        "status": "unknown",
+                        "ready_models": 0,
+                        "preparing_models": 0,
+                        "checking_pricing_models": 0,
+                        "verifying_models": 0,
+                        "unavailable_models": 0,
+                        "discovered_models": null,
+                        "has_confirmed_receipt": false,
+                        "credential_status": "none",
+                        "last_attempt_at": null,
+                        "last_completed_at": null,
+                        "next_check_at": null,
+                        "error_code": null,
+                        "http_status": null,
+                        "receipts": [],
+                    })
+                });
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("discovery".to_owned(), discovery);
+            }
+        }
+        Ok(rows)
     }
 
     /// Distinct model IDs, canonical catalog IDs, route aliases, and display names

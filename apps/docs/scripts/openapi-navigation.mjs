@@ -18,6 +18,7 @@ const groups = [
   ['Providers and routing', [
     ['Connection incidents', 'Qualified upstream access failures and verified operational recovery.', '^/api/v1/admin/incidents(?:/|$)'],
     ['Provider API connections', 'Upstream endpoints, stored credentials, model mappings, discovery and connection diagnostics.', '^/api/v1/admin/providers/connections(?!/[^/]+/asset-management)(?:/|$)'],
+    ['Platform models', 'Distinct canonical platform models, per-provider readiness, and source progress.', '^/api/v1/admin/models(?:/|$)'],
     ['Providers', 'Provider identities, model purchase offers, usage and settlements. Each operation documents its actual authority and current constraints.', '^/api/v1/admin/providers(?!/connections(?:/|$))'],
     ['Model routing', 'Published routing snapshots and candidate pools.', '^/api/v1/admin/routing(?:/|$)'],
   ]],

@@ -754,6 +754,7 @@ pub async fn create(
         )
         .await
         .map_err(ApiError::from_store)?;
+    super::discovery::trigger_vendor_discovery(&state, id).await;
     let mut vendor = serde_json::to_value(vendor).map_err(|_| ApiError::unavailable())?;
     vendor["owner_funded"] = json!(personal_owner.is_some());
     vendor["access_scope"] = json!(access_scope.as_str());
@@ -792,6 +793,7 @@ pub async fn retire(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+    let _ = state.store.pause_vendor_discovery(id).await;
     Ok(Json(json!({"data":vendor})))
 }
 
@@ -969,6 +971,10 @@ pub async fn update(
     } else {
         (None, None, None)
     };
+    let credential_rotated = ciphertext.is_some();
+    let reenabled = !current.enabled && input.enabled;
+    let endpoint_changed = super::crypto::CredentialCipher::canonical_endpoint(&input.api_base)
+        != super::crypto::CredentialCipher::canonical_endpoint(&current.api_base);
     let (vendor, reauthorized_offers) = state
         .store
         .update_vendor_with_identity(
@@ -987,6 +993,11 @@ pub async fn update(
         )
         .await
         .map_err(ApiError::from_store)?;
+    if !vendor.enabled {
+        let _ = state.store.pause_vendor_discovery(id).await;
+    } else if credential_rotated || reenabled || endpoint_changed {
+        super::discovery::trigger_vendor_discovery(&state, id).await;
+    }
     let owner_funded = state
         .store
         .personal_vendor_organization(id)

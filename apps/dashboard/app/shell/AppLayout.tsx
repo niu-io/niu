@@ -208,7 +208,7 @@ export default function AppLayout() {
     latestAuthorityRef: latestIdentityRef,
   });
 
-  const { models, modelsLoading, modelsError, refreshModels, resetModels, abortModels } = catalogModels;
+  const { models, modelsCatalogState, modelsLoading, modelsError, refreshModels, resetModels, abortModels } = catalogModels;
   modelResetBridgeRef.current = { resetModels, abortModels };
 
   bindCallbacks({
@@ -375,6 +375,7 @@ export default function AppLayout() {
       draftToken,
       setDraftToken,
       models,
+      modelsCatalogState,
       health,
       gatewayStatus,
       error,
@@ -422,6 +423,7 @@ export default function AppLayout() {
       draftToken,
       setDraftToken,
       models,
+      modelsCatalogState,
       health,
       gatewayStatus,
       error,

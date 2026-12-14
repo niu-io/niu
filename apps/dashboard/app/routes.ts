@@ -73,6 +73,7 @@ export default [
         redirectRoute('legacy-admin-authentication', 'authentication'),
         redirectRoute('legacy-admin-oauth', 'oauth'),
         route('providers', 'features/providers/page.tsx', { id: 'admin-providers' }),
+        route('models', 'features/admin-models/page.tsx', { id: 'admin-models' }),
         redirectRoute('legacy-admin-model-pools', 'model-pools'),
         redirectRoute('legacy-admin-pools', 'pools'),
         route('routing', 'features/route-pools/page.tsx', { id: 'admin-routing' }),

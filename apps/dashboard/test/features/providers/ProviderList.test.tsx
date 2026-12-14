@@ -116,7 +116,7 @@ it('connects a built-in preset with a single key field and highlights duplicate 
       <ProviderList />
     </MemoryRouter>,
   );
-  await user.click(await screen.findByRole('button', { name: 'Connect BabelArk' }));
+  await user.click(await screen.findByRole('button', { name: 'Set up BabelArk' }));
   const dialog = screen.getByRole('dialog');
   expect(within(dialog).queryByRole('link')).toBeNull();
   await user.type(within(dialog).getByLabelText('API key'), 'sk-babelark-duplicate-4567');
@@ -468,9 +468,9 @@ it('uses backend presets dynamically without exposing endpoint URLs or connectio
     </MemoryRouter>,
   );
   const user = userEvent.setup();
-  const connect = await screen.findByRole('button', { name: 'Connect DeepSeek' });
+  const connect = await screen.findByRole('button', { name: 'Set up DeepSeek' });
   expect(screen.queryByText('https://api.deepseek.com')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Connect OpenRouter' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Set up OpenRouter' })).toBeNull();
   connect.focus();
   await user.keyboard('{Enter}');
   const dialog = await screen.findByRole('dialog');
@@ -560,8 +560,8 @@ it('shows configured Providers once with View models and excludes them from avai
   const openLink = screen.getByRole('link', { name: 'OpenRouter', exact: true });
   expect(openLink.getAttribute('href')).toBe('/admin/providers/openrouter');
   expect(screen.getByRole('link', { name: 'View models' })).toBeTruthy();
-  expect(within(availableList).queryByRole('button', { name: 'Connect OpenRouter' })).toBeNull();
-  expect(within(availableList).getByRole('button', { name: 'Connect DeepSeek' })).toBeTruthy();
+  expect(within(availableList).queryByRole('button', { name: 'Set up OpenRouter' })).toBeNull();
+  expect(within(availableList).getByRole('button', { name: 'Set up DeepSeek' })).toBeTruthy();
 });
 
 it('shows API key not configured when no API key is configured and distinguishes paused keys from unconfigured rows', async () => {

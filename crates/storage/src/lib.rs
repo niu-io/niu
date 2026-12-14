@@ -229,6 +229,11 @@ pub use asset_group_intents::{
 };
 pub use asset_management::AssetManagementCredentialRevision;
 mod vendor_credentials;
+mod vendor_discovery;
+pub use vendor_discovery::{
+    AdminModelsResponse, DiscoveredCatalogModel, DiscoveryReceiptStatus, ModelReadinessStage,
+    VendorDiscoveryClaim, WorkspaceCatalogState,
+};
 pub use vendor_credentials::{
     ActiveModelVerificationTarget, BUDGET_EXCEEDED_ERROR_CODE, BUDGET_EXCEEDED_REPLACE_MESSAGE,
     BUDGET_EXCEEDED_RESUME_MESSAGE, ClaimedCredentialJob, ConnectBeginInput, ConnectBeginOutcome,

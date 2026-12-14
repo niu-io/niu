@@ -2651,16 +2651,19 @@ pub async fn connect_preset_key(
                             vendor,
                             job_id,
                             provider_id,
-                        } => Ok((
-                            StatusCode::CREATED,
-                            Json(json!({
-                                "outcome": "created",
-                                "data": vendor,
-                                "job_id": job_id,
-                                "provider_id": provider_id
-                            })),
-                        )
-                            .into_response()),
+                        } => {
+                            super::discovery::trigger_vendor_discovery(&state, vendor_id).await;
+                            Ok((
+                                StatusCode::CREATED,
+                                Json(json!({
+                                    "outcome": "created",
+                                    "data": vendor,
+                                    "job_id": job_id,
+                                    "provider_id": provider_id
+                                })),
+                            )
+                                .into_response())
+                        }
                         niu_storage::PresetConnectCommit::Duplicate { vendor } => Ok((
                             StatusCode::OK,
                             Json(json!({
@@ -2722,16 +2725,19 @@ pub async fn connect_preset_key(
                             vendor,
                             job_id,
                             provider_id,
-                        } => Ok((
-                            StatusCode::ACCEPTED,
-                            Json(json!({
-                                "outcome": "pending_verification",
-                                "data": vendor,
-                                "job_id": job_id,
-                                "provider_id": provider_id
-                            })),
-                        )
-                            .into_response()),
+                        } => {
+                            super::discovery::trigger_vendor_discovery(&state, vendor_id).await;
+                            Ok((
+                                StatusCode::ACCEPTED,
+                                Json(json!({
+                                    "outcome": "pending_verification",
+                                    "data": vendor,
+                                    "job_id": job_id,
+                                    "provider_id": provider_id
+                                })),
+                            )
+                                .into_response())
+                        }
                         niu_storage::PresetConnectCommit::Duplicate { vendor } => Ok((
                             StatusCode::OK,
                             Json(json!({
@@ -3070,15 +3076,18 @@ pub async fn replace_vendor_key(
                         niu_storage::ReplaceSwapOutcome::Replaced {
                             vendor,
                             reauthorized_offers,
-                        } => Ok((
-                            StatusCode::OK,
-                            Json(json!({
-                                "outcome": "replaced",
-                                "data": vendor,
-                                "reauthorized_offers": reauthorized_offers
-                            })),
-                        )
-                            .into_response()),
+                        } => {
+                            super::discovery::trigger_vendor_discovery(&state, id).await;
+                            Ok((
+                                StatusCode::OK,
+                                Json(json!({
+                                    "outcome": "replaced",
+                                    "data": vendor,
+                                    "reauthorized_offers": reauthorized_offers
+                                })),
+                            )
+                                .into_response())
+                        }
                         niu_storage::ReplaceSwapOutcome::Duplicate { vendor } => Ok((
                             StatusCode::OK,
                             Json(json!({
@@ -3366,6 +3375,7 @@ pub async fn pause_vendor_key(
         .map_err(ApiError::from_store)?
     {
         niu_storage::PauseVendorOutcome::Paused { vendor } => {
+            let _ = state.store.pause_vendor_discovery(id).await;
             Ok((StatusCode::OK, Json(json!({ "data": vendor }))).into_response())
         }
         niu_storage::PauseVendorOutcome::ImpactChanged { impact } => Ok((
@@ -3606,6 +3616,7 @@ pub async fn resume_vendor_key(
                             vendor,
                             reauthorized_offers,
                         } => {
+                            super::discovery::trigger_vendor_discovery(&state, id).await;
                             let recovered_models = state
                                 .store
                                 .vendor_served_model_ids(id)
@@ -4014,7 +4025,7 @@ async fn process_uncreated_connect_job(
             let Ok(vendor_ciphertext) = cipher.seal(vendor_id, &secret) else {
                 return;
             };
-            let _ = state
+            if let Ok(niu_storage::PresetConnectCommit::Created { .. }) = state
                 .store
                 .commit_preset_connect_atomic(niu_storage::PresetConnectCommitInput {
                     job_id: job.id,
@@ -4036,7 +4047,10 @@ async fn process_uncreated_connect_job(
                     transient_error_message: None,
                     retry_after_seconds: None,
                 })
-                .await;
+                .await
+            {
+                super::discovery::trigger_vendor_discovery(state, vendor_id).await;
+            }
         }
         VerifyOutcome::TransientError {
             code,
@@ -4172,7 +4186,7 @@ async fn process_replace_job(
             let Ok(new_ciphertext) = cipher.seal(vendor_id, &secret) else {
                 return;
             };
-            if let Ok(niu_storage::ReplaceSwapOutcome::VerificationIncomplete) = state
+            match state
                 .store
                 .complete_replace_job_swap(
                     job.id,
@@ -4186,17 +4200,23 @@ async fn process_replace_job(
                 )
                 .await
             {
-                let _ = state
-                    .store
-                    .hold_replace_job_uncertain(
-                        job.id,
-                        job.lease_generation,
-                        vendor_id,
-                        expected_rev,
-                        niu_storage::UNCERTAIN_PROBE_ERROR_CODE,
-                        niu_storage::UNCERTAIN_PROBE_REPLACE_MESSAGE,
-                    )
-                    .await;
+                Ok(niu_storage::ReplaceSwapOutcome::Replaced { .. }) => {
+                    super::discovery::trigger_vendor_discovery(state, vendor_id).await;
+                }
+                Ok(niu_storage::ReplaceSwapOutcome::VerificationIncomplete) => {
+                    let _ = state
+                        .store
+                        .hold_replace_job_uncertain(
+                            job.id,
+                            job.lease_generation,
+                            vendor_id,
+                            expected_rev,
+                            niu_storage::UNCERTAIN_PROBE_ERROR_CODE,
+                            niu_storage::UNCERTAIN_PROBE_REPLACE_MESSAGE,
+                        )
+                        .await;
+                }
+                _ => {}
             }
         }
         VerifyOutcome::DefinitiveRejection { code, message } => {

@@ -31256,6 +31256,86 @@
         "x-niu-implementation": "implemented"
       }
     },
+    "/api/v1/admin/models": {
+      "get": {
+        "operationId": "listAdminModels",
+        "tags": [
+          "Providers"
+        ],
+        "summary": "List distinct canonical platform models with per-provider readiness and source progress",
+        "description": "Platform administrators only. Returns distinct canonical public models deduplicated across keys and providers, optionally filtered by durable readable provider slug or ID (?provider=) and search query (?q=). Pure read with zero upstream side effects on open. Counts verified ready supply strictly within the requested scope while distinguishing global availability (served_elsewhere). Excludes provider credentials and raw upstream errors.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Optional durable provider slug or UUID to scope the model index."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Optional case-insensitive filter across canonical model ID, display name, upstream model ID, and provider name."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Canonical model index with readiness summary and admin-only source progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "summary",
+                    "data"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "summary": {
+                      "type": "object"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired administrative credential."
+          },
+          "403": {
+            "description": "Platform administration permission required."
+          },
+          "404": {
+            "description": "Requested provider filter does not exist."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
     "/api/v1/admin/routing/registry": {
       "get": {
         "operationId": "getRoutingRegistryStatus",

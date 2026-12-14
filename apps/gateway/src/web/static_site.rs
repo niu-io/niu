@@ -180,6 +180,8 @@ fn from_directories_with_public_overrides<S: Clone + Send + Sync + 'static>(
         "/admin/audit-logs",
         "/admin/branding",
         "/admin/payments",
+        "/admin/authentication",
+        "/admin/oauth",
         "/chat",
     ] {
         let slash_path = format!("{path}/");
@@ -188,6 +190,7 @@ fn from_directories_with_public_overrides<S: Clone + Send + Sync + 'static>(
             .route_service(&slash_path, ServeFile::new(dashboard_index.clone()));
     }
     for prefix in [
+        "/admin/models",
         "/admin/customers",
         "/admin/registrations",
         "/admin/settings",

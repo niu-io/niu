@@ -172,6 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog_sync = vendors::catalog_sync::spawn(&state, bg_shutdown_rx.clone());
     let credential_jobs =
         vendors::credential_lifecycle::spawn_worker(&state, bg_shutdown_rx.clone());
+    let model_discovery = vendors::discovery::spawn_worker(&state, bg_shutdown_rx.clone());
     // OAuth callbacks contain authorization codes: trace paths, never queries.
     let app = web::router(state)
         .layer(
@@ -245,6 +246,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(credential_jobs) = credential_jobs {
         bg_tasks.push(credential_jobs);
+    }
+    if let Some(model_discovery) = model_discovery {
+        bg_tasks.push(model_discovery);
     }
     let abort_handles: Vec<_> = bg_tasks.iter().map(|t| t.abort_handle()).collect();
     if tokio::time::timeout(

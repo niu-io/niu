@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconShieldCheck as ShieldCheck } from '@tabler/icons-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import PageHeader, { PageHeaderTabsTargetContext } from '@/components/PageHeader';
@@ -9,8 +9,11 @@ import ConnectGate from '@/shell/ConnectGate';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { providerPathSegment, resolveProvider, useProviderParams } from '@/shell/provider-route';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { workspaceModelsHref } from '@/shell/workspace-route';
-import { cachedGet, peekCachedGet } from '@/features/providers/api';
+import { cachedGet, peekCachedGet, type ProviderConnection } from '@/features/providers/api';
+import ProviderDiscoveryDialog, {
+  resolveProviderDiscoveryPresentation,
+  type ProviderDiscoverySummary,
+} from '@/features/providers/components/ProviderDiscoveryDialog';
 import ProvidersView from '@/features/providers/components/ProvidersView';
 import ProviderSettings from './ProviderSettings';
 
@@ -20,8 +23,11 @@ type DirectoryProviderSummary = {
   name: string;
   ready_models?: number;
   ready_offers?: number;
+  recovering_models?: number;
   configured_api_keys?: number;
   api_keys?: number;
+  keys?: ProviderConnection[];
+  discovery?: ProviderDiscoverySummary | null;
 };
 
 export default function ProviderConfigurationPage({
@@ -44,6 +50,9 @@ export default function ProviderConfigurationPage({
     resolvedProvider?.slug ||
     (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawSegment) ? rawSegment : '');
   const navSegment = resolvedProvider ? providerPathSegment(resolvedProvider) : activeSlug || canonicalId;
+
+  const [discoveryDialogOpen, setDiscoveryDialogOpen] = useState(false);
+  const discoveryTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const [summary, setSummary] = useState<DirectoryProviderSummary | null>(() => {
     const cached = context.token
@@ -93,19 +102,33 @@ export default function ProviderConfigurationPage({
   }
 
   const displayName = summary?.name || resolvedProvider?.name || uiT('Providers');
-  const readyCount = summary?.ready_models ?? summary?.ready_offers ?? 0;
-  const keyCount = summary?.configured_api_keys ?? summary?.api_keys ?? 0;
-  const subtitleParts: string[] = [];
-  if (readyCount > 0) {
-    subtitleParts.push(readyCount === 1 ? uiT('1 model ready') : uiF('{0} models ready', [readyCount]));
-  }
-  if (keyCount > 0) {
-    subtitleParts.push(keyCount === 1 ? uiF('{0} key', [keyCount]) : uiF('{0} keys', [keyCount]));
-  }
-  const modelsCatalogHref = workspaceModelsHref(context.workspace, context.workspaces);
+  const presentation = resolveProviderDiscoveryPresentation({
+    providerSlugOrId: navSegment || canonicalId,
+    discovery: summary?.discovery,
+    readyModelsFallback: summary?.ready_models ?? summary?.ready_offers,
+    recoveringModelsFallback: summary?.recovering_models,
+    configuredKeysFallback: summary?.configured_api_keys ?? summary?.api_keys,
+    keys: summary?.keys ?? [],
+    t: uiT,
+    format: uiF,
+  });
+  const modelsCatalogHref = presentation.modelsHref;
 
   return (
     <div className="space-y-6 pb-6">
+      <ProviderDiscoveryDialog
+        open={discoveryDialogOpen}
+        providerName={displayName}
+        providerSlugOrId={navSegment || canonicalId}
+        discovery={summary?.discovery}
+        onClose={() => setDiscoveryDialogOpen(false)}
+        onCloseAutoFocus={event => {
+          if (!discoveryTriggerRef.current?.isConnected) return;
+          event.preventDefault();
+          discoveryTriggerRef.current.focus();
+        }}
+      />
+
       <Tabs
         value="keys"
         onValueChange={next => {
@@ -131,13 +154,23 @@ export default function ProviderConfigurationPage({
           <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
             {displayName}
           </h1>
-          {subtitleParts.length > 0 && (
-            <p className="text-xs text-muted-foreground">{subtitleParts.join(' · ')}</p>
-          )}
+          <p className="text-xs text-muted-foreground">{presentation.subtitle}</p>
         </div>
-        <Button asChild variant="outline" size="sm">
-          <Link to={modelsCatalogHref}>{uiT('View models')}</Link>
-        </Button>
+        {presentation.actionKind === 'models' ? (
+          <Button asChild variant="outline" size="sm">
+            <Link to={modelsCatalogHref}>{presentation.actionLabel}</Link>
+          </Button>
+        ) : (
+          <Button
+            ref={discoveryTriggerRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDiscoveryDialogOpen(true)}
+          >
+            {presentation.actionLabel}
+          </Button>
+        )}
       </div>
 
       <PageHeaderTabsTargetContext.Provider value="">
@@ -155,6 +188,11 @@ export default function ProviderConfigurationPage({
                 providerSlug={activeSlug || canonicalId}
                 providerName={displayName}
                 organizationId={context.organization?.id}
+                discoveryReceipts={summary?.discovery?.receipts}
+                onOpenDiscoveryResult={trigger => {
+                  discoveryTriggerRef.current = trigger;
+                  setDiscoveryDialogOpen(true);
+                }}
               />
             ) : (
               <section className="rounded-[var(--radius-panel)] bg-card p-5">

@@ -32395,6 +32395,89 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: No matching job recorded in this scope.
 
+## List distinct canonical platform models with per-provider readiness and source progress
+
+`GET /api/v1/admin/models`
+
+Platform administrators only. Returns distinct canonical public models deduplicated across keys and providers, optionally filtered by durable readable provider slug or ID (?provider=) and search query (?q=). Pure read with zero upstream side effects on open. Counts verified ready supply strictly within the requested scope while distinguishing global availability (served_elsewhere). Excludes provider credentials and raw upstream errors.
+
+Implementation: `implemented`. Operation: `listAdminModels`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`provider` (query, optional)
+
+Optional durable provider slug or UUID to scope the model index.
+
+```json
+{
+  "type": "string",
+  "maxLength": 200
+}
+```
+
+`q` (query, optional)
+
+Optional case-insensitive filter across canonical model ID, display name, upstream model ID, and provider name.
+
+```json
+{
+  "type": "string",
+  "maxLength": 200
+}
+```
+
+### Responses
+
+HTTP 200: Canonical model index with readiness summary and admin-only source progress.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "summary",
+    "data"
+  ],
+  "properties": {
+    "provider": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "summary": {
+      "type": "object"
+    },
+    "data": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Requested provider filter does not exist.
+
 ## Read the active routing generation
 
 `GET /api/v1/admin/routing/registry`

@@ -1,5 +1,6 @@
 import {
   IconChartLine,
+  IconCube,
   IconHistory,
   IconLayoutDashboard,
   IconServer2,
@@ -32,6 +33,7 @@ const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     id: 'core',
     items: [
       { to: '/admin', labelEn: 'Overview', labelZh: '总览', icon: IconLayoutDashboard, end: true },
+      { to: '/admin/models', labelEn: 'Models', labelZh: '模型', icon: IconCube },
       { to: '/admin/providers', labelEn: 'Providers', labelZh: '模型供应商', icon: IconServer2 },
       { to: '/admin/pricing', labelEn: 'Standard pricing', labelZh: '标准售价', icon: IconTag, resaleOnly: true },
       {

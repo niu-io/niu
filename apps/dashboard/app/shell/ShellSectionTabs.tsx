@@ -56,13 +56,16 @@ export default function ShellSectionTabs({ context }: {
     ];
     if (location.pathname === '/settings/about' || (personal && location.pathname === '/settings/appearance')) selected = accountPath;
   } else if (/^\/workspaces\/[^/]+\/(models|routing|evaluations)\/?$/.test(location.pathname) && routeWorkspaceBase) {
+    const onEvaluations = /\/evaluations\/?$/.test(location.pathname);
     label = t('Model catalog and policy sections', '模型与策略页面');
     entries = [
       { path: `${routeWorkspaceBase}/models`, label: t('Models', '模型') },
       { path: `${routeWorkspaceBase}/routing`, label: t('Routing', '模型路由') },
-      { path: `${routeWorkspaceBase}/evaluations`, label: t('Evaluations', '评估') },
+      ...(onEvaluations
+        ? [{ path: `${routeWorkspaceBase}/evaluations`, label: t('Evaluations', '评估') }]
+        : []),
     ];
-    selected = /\/evaluations\/?$/.test(location.pathname)
+    selected = onEvaluations
       ? `${routeWorkspaceBase}/evaluations`
       : /\/routing\/?$/.test(location.pathname)
         ? `${routeWorkspaceBase}/routing`

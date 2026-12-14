@@ -500,6 +500,13 @@ async fn admin_detail_and_registrations_routes_survive_direct_reload() {
             "/admin/customers/personal-workspace",
             "/admin/registrations",
             "/admin/settings/registration",
+            "/admin/models",
+            "/admin/models/",
+            "/admin/models?provider=niu-gateway",
+            "/admin/authentication",
+            "/admin/authentication/",
+            "/admin/oauth",
+            "/admin/oauth/",
         ] {
             assert_eq!(
                 body(&app, path, StatusCode::OK).await,
