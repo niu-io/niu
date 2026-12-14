@@ -9,6 +9,7 @@ import anthropic from '@/assets/providers/anthropic.svg';
 import qwen from '@/assets/providers/qwen-color.svg';
 import zai from '@/assets/providers/zai.svg';
 import volcengine from '@/assets/providers/volcengine-color.svg';
+import typesafe from '@/assets/providers/typesafe.png';
 import minimax from '@/assets/providers/minimax-color.svg';
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import type { ProviderAdapter, ProviderIntegrationType } from './api';
@@ -18,7 +19,7 @@ const brands: Record<string, {logo: string; monochrome?: boolean}> = {
   openrouter: {logo: openrouter, monochrome: true}, fastrouter: {logo: fastrouter},
   babelark: {logo: babelark}, qiniu: {logo: qiniu}, deepseek: {logo: deepseek}, google: {logo: gemini}, openai: {logo: openai, monochrome: true}, anthropic: {logo: anthropic, monochrome: true},
   qwen: {logo: qwen}, glm: {logo: zai, monochrome: true}, volcengine: {logo: volcengine},
-  minimax: {logo: minimax}, 'minimax-cn': {logo: minimax},
+  typesafe: {logo: typesafe}, minimax: {logo: minimax}, 'minimax-cn': {logo: minimax},
 };
 export type ProviderPreset = { id: string; name: string; adapter: ProviderAdapter; apiBase: string; website: string; logo?: string; monochrome?: boolean; integration: ProviderIntegrationType };
 export function providerPreset(descriptor: ProviderServiceDescriptor): ProviderPreset {

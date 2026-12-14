@@ -7,7 +7,7 @@ import { DialogClose, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { cachedGet, defaultApiBase, peekCachedGet, providerAdapterApiLabels, request, resolveBuiltinBrandSlug, type ProviderAdapter, type ProviderConnection, type ProviderConnectionWrite } from '../api';
+import { cachedGet, defaultApiBase, peekCachedGet, connectionProtocolLabel, providerAdapterApiLabels, request, resolveBuiltinBrandSlug, type ProviderAdapter, type ProviderConnection, type ProviderConnectionWrite } from '../api';
 import { normalizeApiBase } from '@/features/provider-business/provider-model-actions';
 
 export type ProviderConnectionCreate = { name: string; adapter: ProviderAdapter; api_base: string; api_key: string; enabled: true; create_supplier?: true; supplier_id?: string; access_scope?: 'internal' | 'personal'; personal_organization_id?: string };
@@ -93,10 +93,13 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         : ''
       : defaultApiBase(defaultScopedAdapter));
 
+  const defaultKeyName = resolvedBrand === 'typesafe' && isScopedToProvider
+    ? `TypeSafe ${scopedConnections.length + 1}` : '';
   const userEditedEndpointRef = useRef(false);
-  const [name, setName] = useState(activeConnection?.name ?? '');
+  const [name, setName] = useState(activeConnection?.name ?? defaultKeyName);
   const [adapter, setAdapter] = useState<ProviderAdapter>(activeConnection?.adapter ?? defaultScopedAdapter);
   const [apiBase, setApiBase] = useState(activeConnection?.api_base ?? defaultScopedApiBase);
+  const keyOnly = isScopedToProvider && resolvedBrand === 'typesafe' && connectionProtocolLabel(apiBase, adapter) === 'System One';
   const [apiKey, setApiKey] = useState('');
   const [collapseEndpoint] = useState(() =>
     !activeConnection &&
@@ -107,7 +110,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
 
   useEffect(() => {
     userEditedEndpointRef.current = false;
-    setName(activeConnection?.name ?? '');
+    setName(activeConnection?.name ?? defaultKeyName);
     setAdapter(activeConnection?.adapter ?? defaultScopedAdapter);
     setApiBase(activeConnection?.api_base ?? defaultScopedApiBase);
     setApiKey('');
@@ -239,11 +242,11 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
           </DropdownMenu>
           {providerError && <div role="alert">{uiT(providerError)}<Button type="button" variant="ghost" size="sm" onClick={() => setProviderRetry(value => value + 1)}>{uiT("Retry")}</Button></div>}
         </div>}
-        <div className="space-y-2">
+        {!keyOnly && <div className="space-y-2">
           <Label htmlFor="vendor-name">{providerId || activeConnection ? uiT("API key name") : uiT("Provider name")}</Label>
           <Input id="vendor-name" autoFocus value={name} onChange={event => setName(event.target.value)} maxLength={100} autoComplete="off" placeholder={uiT("e.g. Primary inference")} required disabled={disabled} />
-        </div>
-        {!compactLayout && endpointFields}
+        </div>}
+        {!keyOnly && !compactLayout && endpointFields}
         <div className="space-y-2">
           <Label htmlFor="vendor-api-key">{activeConnection ? uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
           <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
@@ -258,10 +261,10 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         </div>
       </div>
 
-      {!activeConnection && collapseEndpoint && (
+      {!keyOnly && !activeConnection && collapseEndpoint && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {uiT(providerAdapterApiLabels[adapter])} · <span className="font-mono break-all">{apiBase}</span>
+            {uiT(connectionProtocolLabel(apiBase, adapter))} · <span className="font-mono break-all">{apiBase}</span>
           </p>
           <details className="space-y-3">
             <summary className="cursor-pointer text-sm text-muted-foreground">

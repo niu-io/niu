@@ -9,6 +9,7 @@ const official = [
   ['qwen', 'Qwen (Alibaba Cloud Model Studio)', 'openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
   ['glm', 'GLM (Zhipu AI)', 'openai', 'https://open.bigmodel.cn/api/paas/v4'],
   ['volcengine', 'Volcengine Ark', 'ark', 'https://ark.cn-beijing.volces.com/api/v3'],
+  ['typesafe', 'TypeSafe', 'openai', 'https://api.typesafe.ai/v1'],
   ['minimax', 'MiniMax (minimax.io)', 'openai', 'https://api.minimax.io/v1'],
   ['minimax-cn', 'MiniMax (minimax.cn)', 'openai', 'https://api.minimax.cn/v1'],
 ] as const;
@@ -48,6 +49,7 @@ it('recognizes every official endpoint host with its brand mark', async () => {
     ['https://generativelanguage.googleapis.com/v1beta', 'google'], ['https://api.openai.com/v1', 'openai'],
     ['https://api.anthropic.com/v1', 'anthropic'], ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen'],
     ['https://open.bigmodel.cn/api/paas/v4', 'zai'], ['https://ark.cn-beijing.volces.com/api/v3', 'volcengine'],
+    ['https://api.typesafe.ai/v1', 'typesafe'],
     ['https://api.minimax.io/v1', 'minimax'], ['https://api.minimax.cn/v1', 'minimax'],
   ];
   for (const [api_base, id] of hosts) {

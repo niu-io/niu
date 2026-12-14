@@ -36,6 +36,7 @@ mod streaming;
 mod structured_stream;
 mod supplier_configuration_usage;
 mod token_pricing;
+mod typesafe;
 mod upstream;
 mod usage;
 mod vendors;
