@@ -25,6 +25,10 @@ pub struct SetCustomerPricingRequest {
 pub struct ResetCustomerPricingQuery {
     #[serde(default)]
     expected_version: Option<i64>,
+    #[serde(default)]
+    promotion_id: Option<Uuid>,
+    #[serde(default)]
+    require_scheduled: bool,
 }
 
 async fn actor(state: &AppState, headers: &HeaderMap) -> Result<OperatorAuditActor, ApiError> {
@@ -862,7 +866,14 @@ pub async fn reset_customer_model_pricing(
     let actor = actor(&state, &headers).await?;
     let data = state
         .store
-        .reset_platform_customer_model_pricing(customer, price, query.expected_version, actor)
+        .reset_platform_customer_model_pricing(
+            customer,
+            price,
+            query.expected_version,
+            query.promotion_id,
+            query.require_scheduled,
+            actor,
+        )
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;

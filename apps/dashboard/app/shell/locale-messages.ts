@@ -5616,4 +5616,13 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "{0} did not accept the new key. Original key is unchanged.": "{0}未接受新密钥，原密钥未更改。",
   "The new key could not be verified. Original key is unchanged.": "新密钥未通过验证，原密钥未更改。",
   "Starts {0}": "{0}生效",
+  "Standard pricing continues for that period: {0} input, {1} output per 1M tokens.": "该时段继续按标准价计费。每百万 Token 输入 {0}，输出 {1}。",
+  "Standard pricing continues for that period: {0} per unit.": "该时段继续按标准价计费。单价 {0}。",
+  "Cancelled upcoming promotion for {0}.": "已取消 {0} 的排期优惠。",
+  "Could not cancel upcoming promotion.": "未能取消该排期优惠。",
+  "Upcoming {0}": "即将生效 · {0}",
+  "Applies at {0} from the next request until {1}. {2} stays at the agreed {3}.": "下一次调用起按{0}计费，至 {1}。{2}仍按约定的{3}计费。",
+  "{0}, unchanged": "{0}，不变",
+  "Standard pricing applies from {0}: {1} input, {2} output per 1M tokens.": "{0}起按标准价计费。每百万 Token 输入 {1}，输出 {2}。",
+  "Standard pricing applies from {0}: {1} per unit.": "{0}起按标准价计费。单价 {1}。",
 };

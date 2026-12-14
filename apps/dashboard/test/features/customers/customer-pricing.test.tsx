@@ -163,6 +163,28 @@ describe('parseCustomerPriceAgreement (AU1 .123/.124)', () => {
       expect(nextMonth.summaryHeadlineZh).toBe('1 月 1 日至 31 日八折 · 本月价格不变');
       expect(nextMonth.confirmLabelZh).toBe('确认下月生效');
     }
+
+    // BA1 369 (.132/.134): Suffix cancellations and past-ended agreements NEVER create active discounts!
+    for (const endedPhrase of [
+      '长期八折已经取消',
+      '八折，已于本月初结束',
+      '八折，已经取消',
+      '20% off is cancelled',
+      '20% off ended earlier this month',
+    ]) {
+      const res = parseCustomerPriceAgreement(endedPhrase, {
+        standardSchedule: qwenSchedule,
+        existingPromotion: null,
+        now: fixedNow,
+      });
+      expect(res.status, `Expected no_op for "${endedPhrase}"`).toBe('no_op');
+      // Identical treatment in batch mode too!
+      const batchRes = parseCustomerPriceAgreement(endedPhrase, {
+        isBatch: true,
+        now: fixedNow,
+      });
+      expect(batchRes.status, `Expected batch no_op for "${endedPhrase}"`).toBe('no_op');
+    }
   });
 
   it('parses natural-language discount and UTC month boundary accurately', () => {
@@ -407,6 +429,90 @@ describe('CustomerPricingPanel', () => {
     await waitFor(() => expect(screen.getByText(/Restored .* to standard pricing\./)).toBeTruthy());
     expect(calls.some(c => c.method === 'DELETE' && c.path.includes('/pricing/price-gpt?expected_version=3'))).toBe(true);
   });
+
+  it('BA1 .136 (366–368): separates upcoming scheduled promotions from current standard pricing and cancels by exact promotion_id with require_scheduled=true', async () => {
+    saveLocale('en');
+    const orgId = '00000000-0000-4000-8000-000000000188';
+    const promoRev = '44444444-4444-4444-8444-444444444444';
+    let upcoming: CustomerActivePromotion | null = {
+      revision: promoRev,
+      version: '4',
+      created_at: '2026-12-15T06:00:00Z',
+      reason: 'Next month 20% off',
+      baseline_revision: 'rev-qwen-1',
+      schedule: discountRetailSchedule(GPT_SCHEDULE, 80),
+      effective_from: String(Math.floor(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000)),
+      effective_until: String(Math.floor(Date.UTC(2027, 0, 31, 23, 59, 59) / 1000)),
+      eligibility_until: String(Math.floor(Date.UTC(2027, 0, 31, 23, 59, 59) / 1000)),
+      state: 'scheduled',
+    };
+    const deleteUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (method === 'GET' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
+          return Response.json({
+            data: {
+              organization_id: orgId,
+              organization_name: 'Personal workspace',
+              as_of: '1797300000',
+              items: [
+                {
+                  price_id: 'price-qwen',
+                  model_alias: 'qwen2.5-0.5b-instruct',
+                  currency: 'USD',
+                  version: '4',
+                  revision: 'rev-qwen-1',
+                  published_at: '2026-12-15T00:00:00Z',
+                  standard_schedule: GPT_SCHEDULE,
+                  active_promotion: upcoming,
+                  upcoming_promotion: upcoming,
+                },
+              ],
+            },
+          });
+        }
+        if (method === 'DELETE' && url.includes('/pricing/price-qwen')) {
+          deleteUrls.push(url);
+          upcoming = null;
+          return Response.json({ data: { organization_id: orgId, updated: [] } });
+        }
+        return Response.json({ error: { message: 'Unexpected' } }, { status: 404 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CustomerPricingPanel token="admin-token" organizationId={orgId} customerName="Demo" />
+      </MemoryRouter>,
+    );
+
+    // 366: Current standard price leads on line 1; upcoming discount sits on its own row with Cancel upcoming promotion
+    expect(await screen.findByText(/Current standard price/)).toBeTruthy();
+    expect(screen.getByText('Next month 20% off')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Restore standard price' })).toBeNull();
+
+    // 367: Confirmation dialog uses parent display name ("Demo", NEVER "Personal workspace") and never claims a price increase
+    await user.click(
+      screen.getByRole('button', { name: /Cancel (?:next month|scheduled) promotion/i }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Demo')).toBeTruthy();
+    expect(within(dialog).queryByText('Personal workspace')).toBeNull();
+    expect(within(dialog).getByText('Standard price, unchanged')).toBeTruthy();
+    expect(within(dialog).queryByText(/→/)).toBeNull();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm cancellation' }));
+    await waitFor(() => expect(screen.queryByText('Next month 20% off')).toBeNull());
+    expect(deleteUrls).toHaveLength(1);
+    expect(deleteUrls[0]).toContain(`expected_version=4`);
+    expect(deleteUrls[0]).toContain(`promotion_id=${promoRev}`);
+    expect(deleteUrls[0]).toContain(`require_scheduled=true`);
+  });
 });
 
 describe('CustomerDetail', () => {
@@ -542,5 +648,144 @@ describe('CustomerDetail', () => {
     expect(screen.getAllByText('alice@orbit.ai').some(node => !node.closest('[hidden]'))).toBe(true);
     expect(screen.getByText('bob@orbit.ai')).toBeTruthy();
     expect(screen.getByText('All workspaces')).toBeTruthy();
+  });
+
+  it('names the model once above adjacent period rows, previews untouched next month when editing this month, and cancels next month independently (BB1 .137 / 370–373)', async () => {
+    saveLocale('zh-CN');
+    const orgId = '00000000-0000-4000-8000-000000000137';
+    const now = new Date();
+    const thisMonthEnd = Math.floor(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0, 23, 59, 59) / 1000,
+    );
+    const nextYear = now.getUTCFullYear() + Math.floor((now.getUTCMonth() + 1) / 12);
+    const nextMonth = (now.getUTCMonth() + 1) % 12;
+    const nextMonthStart = Math.floor(Date.UTC(nextYear, nextMonth, 1, 0, 0, 0) / 1000);
+    const nextMonthEnd = Math.floor(Date.UTC(nextYear, nextMonth + 1, 0, 23, 59, 59) / 1000);
+    const qwenStd: RetailSchedule = {
+      kind: 'text',
+      prompt_rate: '1000000000',
+      completion_rate: '2000000000',
+      cached_prompt_rate: null,
+      cache_write_prompt_rate: null,
+      reasoning_completion_rate: null,
+      minimum_charge_nanos: '0',
+      request_fee_nanos: '0',
+      context_tiers: [],
+    };
+    let currentPromo: CustomerActivePromotion = {
+      revision: 'promo-dec-90',
+      version: '2',
+      created_at: '2026-12-14T00:00:00Z',
+      reason: '本月九折',
+      baseline_revision: 'rev-qwen-1',
+      schedule: discountRetailSchedule(qwenStd, 90),
+      effective_from: String(Math.floor(now.getTime() / 1000) - 3600),
+      effective_until: String(thisMonthEnd),
+      eligibility_until: String(thisMonthEnd),
+      state: 'within_period',
+    };
+    let nextPromo: CustomerActivePromotion | null = {
+      revision: 'promo-jan-80',
+      version: '3',
+      created_at: '2026-12-14T00:05:00Z',
+      reason: '下月八折',
+      baseline_revision: 'rev-qwen-1',
+      schedule: discountRetailSchedule(qwenStd, 80),
+      effective_from: String(nextMonthStart),
+      effective_until: String(nextMonthEnd),
+      eligibility_until: String(nextMonthEnd),
+      state: 'scheduled',
+    };
+    const deleteUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (method === 'GET' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
+          return Response.json({
+            data: {
+              organization_id: orgId,
+              organization_name: 'Demo',
+              as_of: String(Math.floor(now.getTime() / 1000)),
+              items: [
+                {
+                  price_id: 'price-qwen',
+                  model_alias: 'qwen2.5-0.5b-instruct',
+                  currency: 'USD',
+                  version: '3',
+                  revision: 'rev-qwen-1',
+                  published_at: '2026-12-01T00:00:00Z',
+                  standard_schedule: qwenStd,
+                  active_promotion: currentPromo,
+                  upcoming_promotion: nextPromo,
+                  scheduled_promotions: nextPromo ? [nextPromo] : [],
+                },
+              ],
+            },
+          });
+        }
+        if (method === 'PUT' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
+          const parsedBody = JSON.parse(String(init?.body ?? '{}')) as {
+            items: Array<{ schedule: RetailSchedule; reason?: string }>;
+          };
+          currentPromo = {
+            ...currentPromo,
+            revision: 'promo-dec-70',
+            version: '4',
+            reason: parsedBody.items[0]?.reason ?? '本月七折',
+            schedule: parsedBody.items[0].schedule,
+          };
+          return Response.json({ data: { organization_id: orgId, updated: [] } });
+        }
+        if (method === 'DELETE') {
+          deleteUrls.push(url);
+          nextPromo = null;
+          return Response.json({ data: { organization_id: orgId, updated: [] } });
+        }
+        return Response.json({ error: { message: `Unexpected ${method} ${url}` } }, { status: 404 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CustomerPricingPanel token="admin-token" organizationId={orgId} customerName="Demo" />
+      </MemoryRouter>,
+    );
+
+    // 370: Both this month (90%) and next month (80%) are visible under ONE model heading
+    expect(await screen.findByText('本月九折')).toBeTruthy();
+    expect(screen.getByText('下月八折')).toBeTruthy();
+    expect(screen.getAllByText(/Qwen2\.5 0\.5B Instruct/i)).toHaveLength(1);
+
+    // 371: Click Edit on this month -> dialog titles "修改本月价格" and confirms next month stays at 80%
+    await user.click(screen.getByRole('button', { name: '修改' }));
+    const editDialog = await screen.findByRole('dialog');
+    expect(within(editDialog).getByText('修改本月价格')).toBeTruthy();
+    expect(within(editDialog).getByText('Demo')).toBeTruthy();
+    const textarea = within(editDialog).getByLabelText('约定价格与期限');
+    await user.clear(textarea);
+    await user.type(textarea, '本月七折');
+    expect(within(editDialog).getByText(/仍按约定的八折计费/)).toBeTruthy();
+    await user.click(within(editDialog).getByRole('button', { name: '确认修改本月价格' }));
+
+    // 372: After save, this month is 70% AND next month 80% is still intact
+    expect(await screen.findByText('本月七折')).toBeTruthy();
+    expect(screen.getByText('下月八折')).toBeTruthy();
+
+    // 373: Click Cancel next month -> confirms exact current month rate ("七折，不变") and exact future standard price
+    await user.click(screen.getByRole('button', { name: '取消下月优惠' }));
+    const cancelDialog = await screen.findByRole('dialog');
+    expect(within(cancelDialog).getByText('本月价格')).toBeTruthy();
+    expect(within(cancelDialog).getByText('七折，不变')).toBeTruthy();
+    expect(within(cancelDialog).getByText(/起按标准价计费。每百万 Token 输入 \$1\.00，输出 \$2\.00。/)).toBeTruthy();
+    await user.click(within(cancelDialog).getByRole('button', { name: '确认取消优惠' }));
+
+    await waitFor(() => expect(screen.queryByText('下月八折')).toBeNull());
+    expect(screen.getByText('七折')).toBeTruthy();
+    expect(deleteUrls[0]).toContain('promotion_id=promo-jan-80');
+    expect(deleteUrls[0]).toContain('require_scheduled=true');
   });
 });

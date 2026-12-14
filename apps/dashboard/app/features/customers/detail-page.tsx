@@ -636,7 +636,7 @@ export function CustomerDetail({
           <CustomerPricingPanel
             token={token}
             organizationId={currentCompany.organization_id}
-            customerName={currentCompany.organization_name}
+            customerName={companyName}
             showRefresh={false}
             onChanged={() => void load()}
           />

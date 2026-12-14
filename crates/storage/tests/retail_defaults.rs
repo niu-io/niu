@@ -438,6 +438,8 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                     effective_from: None,
                     effective_until: None,
                     expected_version: None,
+                    cancel_promotion_id: None,
+                    require_scheduled: false,
                     reason: Some("Missing duration".into()),
                 }],
                 OperatorAuditActor::Installation,
@@ -457,6 +459,8 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 effective_from: None,
                 effective_until: None,
                 expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
                 reason: Some("VIP 85%".into()),
             }],
             OperatorAuditActor::Installation,
@@ -472,6 +476,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
     let first_promo = &after_first["items"][0]["active_promotion"];
     assert_eq!(first_promo["schedule"]["prompt_rate"], "1700000000");
     assert_eq!(first_promo["state"], "within_period");
+    let first_promo_id: Uuid = first_promo["revision"].as_str().unwrap().parse().unwrap();
     let first_version: i64 = after_first["items"][0]["version"]
         .as_str()
         .unwrap()
@@ -485,6 +490,23 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 org_id,
                 price_id,
                 Some(first_version - 1),
+                None,
+                false,
+                OperatorAuditActor::Installation,
+            )
+            .await,
+        Err(StoreError::Conflict)
+    ));
+
+    // BA1 .136: Reject cancelling an ALREADY-ACTIVE promotion when `require_scheduled = true`!
+    assert!(matches!(
+        store
+            .reset_platform_customer_model_pricing(
+                org_id,
+                price_id,
+                Some(first_version),
+                Some(first_promo_id),
+                true,
                 OperatorAuditActor::Installation,
             )
             .await,
@@ -510,6 +532,8 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 effective_from: None,
                 effective_until: Some(exact_until),
                 expected_version: Some(first_version),
+                cancel_promotion_id: None,
+                require_scheduled: false,
                 reason: None,
             }],
             OperatorAuditActor::Installation,
@@ -548,6 +572,8 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                     effective_from: None,
                     effective_until: None,
                     expected_version: None,
+                    cancel_promotion_id: None,
+                    require_scheduled: false,
                     reason: None,
                 }],
                 OperatorAuditActor::Installation,
@@ -562,6 +588,8 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
             org_id,
             price_id,
             Some(second_version),
+            None,
+            false,
             OperatorAuditActor::Installation,
         )
         .await
@@ -579,8 +607,9 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         .parse()
         .unwrap();
 
-    // AY1 .134 (363): Future-scheduled customer pricing (`effective_from` in future) preserves
-    // current standard pricing until the start boundary and surfaces `state = "scheduled"`.
+    // AY1 .134 (363) & BA1 .136 (366–368): Future-scheduled customer pricing (`effective_from` in future)
+    // preserves current standard pricing until the start boundary, surfaces `upcoming_promotion`, and
+    // cancels cleanly by exact `promotion_id` with `require_scheduled = true`.
     let future_start = 4_000_000_000i64;
     let future_end = 4_002_678_399i64;
     store
@@ -593,6 +622,8 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 effective_from: Some(future_start),
                 effective_until: Some(future_end),
                 expected_version: Some(third_version),
+                cancel_promotion_id: None,
+                require_scheduled: false,
                 reason: Some("下月八折".into()),
             }],
             OperatorAuditActor::Installation,
@@ -606,22 +637,298 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         .unwrap()
         .unwrap();
     assert_eq!(
-        after_future["items"][0]["active_promotion"]["state"],
+        after_future["items"][0]["upcoming_promotion"]["state"],
         "scheduled"
     );
-    assert_eq!(
-        after_future["items"][0]["active_promotion"]["effective_from"],
-        future_start.to_string()
-    );
+    let future_promo_id: Uuid = after_future["items"][0]["upcoming_promotion"]["revision"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let fourth_version: i64 = after_future["items"][0]["version"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let current_prices_before_start = store.customer_model_prices(scope).await.unwrap();
     assert_eq!(
         current_prices_before_start["default-price"]["prompt_rate"],
         "2000000000",
         "AY1 363: current billing must stay at standard price until future start boundary"
     );
+
+    // Cancel ONLY that exact future scheduled promotion revision (BA1 367–368).
+    store
+        .reset_platform_customer_model_pricing(
+            org_id,
+            price_id,
+            Some(fourth_version),
+            Some(future_promo_id),
+            true,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_cancel_future = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after_cancel_future["items"][0]["upcoming_promotion"].is_null());
+    assert!(after_cancel_future["items"][0]["active_promotion"].is_null());
     let customer_prices_after = store.customer_model_prices(scope).await.unwrap();
     assert_eq!(
         customer_prices_after["default-price"]["prompt_rate"],
         "2000000000"
+    );
+
+    // BB1 .137 (370–373): Full interval-intersection semantics — editing this month MUST NOT
+    // cancel or shorten an adjacent future month, cancelling next month MUST NOT touch this month,
+    // and editing a bounded sub-window inside a longer term MUST preserve unmodified prefix & tail!
+    let now_epoch: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let this_month_end = now_epoch + 15 * 86_400;
+    let next_month_start = this_month_end + 1;
+    let next_month_end = next_month_start + 30 * 86_400;
+
+    // 1. Set current month 90% (1800000000) and adjacent next month 80% (1600000000).
+    store
+        .set_platform_customer_pricing(
+            org_id,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1800000000")),
+                valid_seconds: None,
+                effective_from: None,
+                effective_until: Some(this_month_end),
+                expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
+                reason: Some("本月九折".into()),
+            }],
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .set_platform_customer_pricing(
+            org_id,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1600000000")),
+                valid_seconds: None,
+                effective_from: Some(next_month_start),
+                effective_until: Some(next_month_end),
+                expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
+                reason: Some("下月八折".into()),
+            }],
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let both_periods = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        both_periods["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
+        "1800000000"
+    );
+    assert_eq!(
+        both_periods["items"][0]["upcoming_promotion"]["schedule"]["prompt_rate"],
+        "1600000000"
+    );
+    let jan_promo_id: Uuid = both_periods["items"][0]["upcoming_promotion"]["revision"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 2. Edit ONLY current month to 70% (1400000000) -> next month's 80% MUST remain untouched!
+    store
+        .set_platform_customer_pricing(
+            org_id,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1400000000")),
+                valid_seconds: None,
+                effective_from: None,
+                effective_until: Some(this_month_end),
+                expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
+                reason: Some("本月七折".into()),
+            }],
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    let after_edit_current = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_edit_current["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
+        "1400000000"
+    );
+    assert_eq!(
+        after_edit_current["items"][0]["upcoming_promotion"]["revision"],
+        jan_promo_id.to_string(),
+        "BB1 .137: editing this month must leave next month's promotion revision completely untouched"
+    );
+    assert_eq!(
+        after_edit_current["items"][0]["upcoming_promotion"]["schedule"]["prompt_rate"],
+        "1600000000"
+    );
+    let jan_retired_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM platform_retail_promotion_retirements WHERE promotion_id = $1",
+    )
+    .bind(jan_promo_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        jan_retired_count, 0,
+        "BB1 .137: next month's promotion must have zero retirement rows when only this month was edited"
+    );
+    let live_prices_dec = store.customer_model_prices(scope).await.unwrap();
+    assert_eq!(live_prices_dec["default-price"]["prompt_rate"], "1400000000");
+
+    // 3. Cancel ONLY next month -> current month 70% stays intact!
+    store
+        .reset_platform_customer_model_pricing(
+            org_id,
+            price_id,
+            None,
+            Some(jan_promo_id),
+            true,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_cancel_next = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_cancel_next["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
+        "1400000000"
+    );
+    assert!(after_cancel_next["items"][0]["upcoming_promotion"].is_null());
+    assert_eq!(
+        after_cancel_next["items"][0]["scheduled_promotions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 4. Bounded edit INSIDE a longer existing promotion preserves BOTH prefix and tail!
+    let long_end = now_epoch + 90 * 86_400;
+    let mid_start = now_epoch + 30 * 86_400;
+    let mid_end = now_epoch + 60 * 86_400;
+    store
+        .set_platform_customer_pricing(
+            org_id,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1800000000")),
+                valid_seconds: None,
+                effective_from: None,
+                effective_until: Some(long_end),
+                expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
+                reason: Some("九折 90 天".into()),
+            }],
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .set_platform_customer_pricing(
+            org_id,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1600000000")),
+                valid_seconds: None,
+                effective_from: Some(mid_start),
+                effective_until: Some(mid_end),
+                expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
+                reason: Some("中段八折".into()),
+            }],
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_split = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_split["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
+        "1800000000"
+    );
+    assert_eq!(
+        after_split["items"][0]["active_promotion"]["effective_until"],
+        mid_start.to_string(),
+        "Prefix of longer agreement must end cleanly at middle override start"
+    );
+    let scheduled = after_split["items"][0]["scheduled_promotions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(scheduled.len(), 2, "Both middle override and preserved tail must exist");
+    assert_eq!(scheduled[0]["schedule"]["prompt_rate"], "1600000000");
+    assert_eq!(scheduled[0]["effective_from"], mid_start.to_string());
+    assert_eq!(scheduled[0]["effective_until"], mid_end.to_string());
+    assert_eq!(scheduled[1]["schedule"]["prompt_rate"], "1800000000");
+    assert_eq!(scheduled[1]["effective_from"], mid_end.to_string());
+    assert_eq!(scheduled[1]["effective_until"], long_end.to_string());
+
+    // 5. Active restore removes ONLY active prefix; both scheduled periods survive!
+    store
+        .reset_platform_customer_model_pricing(
+            org_id,
+            price_id,
+            None,
+            None,
+            false,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_active_reset = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_active_reset["items"][0]["scheduled_promotions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "Active standard-price restore must leave future scheduled agreements untouched"
     );
 }

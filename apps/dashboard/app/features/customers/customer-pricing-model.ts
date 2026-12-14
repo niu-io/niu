@@ -31,6 +31,8 @@ export type CustomerModelPriceRow = {
   published_at: string;
   standard_schedule: RetailSchedule;
   active_promotion: CustomerActivePromotion | null;
+  upcoming_promotion?: CustomerActivePromotion | null;
+  scheduled_promotions?: CustomerActivePromotion[];
 };
 
 export type CustomerPricingSnapshot = {
@@ -51,6 +53,8 @@ export type CustomerPricingUpdateItem = {
   effective_from?: number;
   effective_until?: number;
   expected_version?: number;
+  cancel_promotion_id?: string;
+  require_scheduled?: boolean;
   reason?: string;
 };
 
@@ -248,6 +252,127 @@ export function formatUtcIntervalRange(startEpoch: number, endEpoch: number, loc
   return `${sLabel} – ${eLabel}`;
 }
 
+export function getRowScheduledPromotions(row: CustomerModelPriceRow): CustomerActivePromotion[] {
+  if (Array.isArray(row.scheduled_promotions) && row.scheduled_promotions.length > 0) {
+    return row.scheduled_promotions;
+  }
+  const single =
+    row.upcoming_promotion ??
+    (row.active_promotion?.state === 'scheduled' ? row.active_promotion : null);
+  return single ? [single] : [];
+}
+
+export function isCurrentUtcCalendarMonthPromo(
+  promo: CustomerActivePromotion,
+  now: Date = new Date(),
+): boolean {
+  const untilSec = Number(promo.effective_until);
+  if (!Number.isFinite(untilSec) || isOngoingEpoch(untilSec)) return false;
+  const end = new Date(untilSec * 1000);
+  return (
+    end.getUTCFullYear() === now.getUTCFullYear() &&
+    end.getUTCMonth() === now.getUTCMonth()
+  );
+}
+
+export function isNextUtcCalendarMonthPromo(
+  promo: CustomerActivePromotion,
+  now: Date = new Date(),
+): boolean {
+  const fromSec = Number(promo.effective_from);
+  const untilSec = Number(promo.effective_until);
+  if (!Number.isFinite(fromSec) || !Number.isFinite(untilSec) || isOngoingEpoch(untilSec)) {
+    return false;
+  }
+  const nextMonthIndex = now.getUTCMonth() + 1;
+  const targetYear = now.getUTCFullYear() + Math.floor(nextMonthIndex / 12);
+  const targetMonth = nextMonthIndex % 12;
+  const s = new Date(fromSec * 1000);
+  const e = new Date(untilSec * 1000);
+  return (
+    s.getUTCFullYear() === targetYear &&
+    s.getUTCMonth() === targetMonth &&
+    e.getUTCFullYear() === targetYear &&
+    e.getUTCMonth() === targetMonth
+  );
+}
+
+export function formatUtcMonthLabel(
+  epochSeconds: number,
+  locale: Locale,
+  now: Date = new Date(),
+): string {
+  const dt = new Date(epochSeconds * 1000);
+  if (!Number.isFinite(dt.getTime())) return '';
+  const year = dt.getUTCFullYear();
+  const month = dt.getUTCMonth() + 1;
+  const monthsAhead =
+    (year - now.getUTCFullYear()) * 12 + (dt.getUTCMonth() - now.getUTCMonth());
+  const omitYear = monthsAhead >= 0 && monthsAhead <= 11;
+  if (locale === 'zh-CN') {
+    return omitYear ? `${month} 月` : `${year} 年 ${month} 月`;
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    ...(omitYear ? {} : { year: 'numeric' }),
+    month: 'short',
+  }).format(dt);
+}
+
+export function formatUtcNearDate(
+  epochSeconds: number,
+  locale: Locale,
+  now: Date = new Date(),
+): string {
+  const dt = new Date(epochSeconds * 1000);
+  if (!Number.isFinite(dt.getTime())) return '';
+  const year = dt.getUTCFullYear();
+  const month = dt.getUTCMonth() + 1;
+  const day = dt.getUTCDate();
+  const monthsAhead =
+    (year - now.getUTCFullYear()) * 12 + (dt.getUTCMonth() - now.getUTCMonth());
+  const omitYear = monthsAhead >= 0 && monthsAhead <= 11;
+  if (locale === 'zh-CN') {
+    return omitYear ? `${month} 月 ${day} 日` : `${year} 年 ${month} 月 ${day} 日`;
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    ...(omitYear ? {} : { year: 'numeric' }),
+    month: 'short',
+    day: 'numeric',
+  }).format(dt);
+}
+
+export function formatPromotionRateLabel(
+  standard: RetailSchedule,
+  promo: CustomerActivePromotion,
+  locale: Locale,
+): string {
+  const inferred = inferCustomerDiscountPercent(standard, promo.schedule);
+  if (inferred !== null && inferred > 0 && inferred < 100) {
+    return formatZheOrPercent(inferred, locale);
+  }
+  if (standard.kind === 'text' && promo.schedule.kind === 'text') {
+    const stdIn = BigInt(standard.prompt_rate);
+    const stdOut = BigInt(standard.completion_rate);
+    const prIn = BigInt(promo.schedule.prompt_rate);
+    const prOut = BigInt(promo.schedule.completion_rate);
+    if (stdIn > 0n && prIn < stdIn && prOut === stdOut) {
+      const pct = Math.round(Number((prIn * 10_000n) / stdIn)) / 100;
+      return locale === 'zh-CN'
+        ? `仅输入${formatZheOrPercent(pct, 'zh-CN')}`
+        : `Input only ${formatZheOrPercent(pct, 'en')}`;
+    }
+    if (stdOut > 0n && prOut < stdOut && prIn === stdIn) {
+      const pct = Math.round(Number((prOut * 10_000n) / stdOut)) / 100;
+      return locale === 'zh-CN'
+        ? `仅输出${formatZheOrPercent(pct, 'zh-CN')}`
+        : `Output only ${formatZheOrPercent(pct, 'en')}`;
+    }
+  }
+  return locale === 'zh-CN' ? '专属价' : 'Custom price';
+}
+
 export function formatScheduleCompact(schedule: RetailSchedule, currency: string): string {
   if (schedule.kind === 'text') {
     return `${formatPer1MShort(schedule.prompt_rate, currency)} / ${formatPer1MShort(schedule.completion_rate, currency)}`;
@@ -376,13 +501,29 @@ function hasPrefixNegation(prefix: string): boolean {
   );
 }
 
+function hasSuffixNegationOrEnded(suffix: string): boolean {
+  const s = suffix.trim().toLowerCase();
+  if (!s) return false;
+  return /^(?:的?(?:优惠|折扣|打折|方案|价格|约定))?\s*(?:已经?|都?已|早就)?\s*(?:取消|撤销|终止|作废|结束|到期|过期|失效|停止|废止|不再有效|不再生效|没了|没有了|作罢|(?:is|was|has\s+been)?\s*(?:cancel(?:led|ed)?|revoke[d]?|terminated|ended|expired|discontinued|void|no\s+longer\s+(?:valid|active)))/i.test(
+    s,
+  );
+}
+
 function segmentHasStandaloneCancellation(segment: string): boolean {
   const s = segment.trim();
   if (!s) return false;
   if (/(?:输入|输出|input|output)\s*(?:按原价|原价|不变|不打折|at\s+standard|unchanged)/i.test(s)) {
     return false;
   }
-  return /(?:已?取消|已?撤销|已?终止|已?作废|停止(?:优惠|折扣|打折)|不再(?:享受|享有|打折|优惠)|恢复标准价|恢复原价|cancel(?:led|ed)?|revoke[d]?|no\s+longer\s+discounted|back\s+to\s+standard)/i.test(
+  return /(?:已经?取消|取消了|已?撤销|已经?终止|终止了|已?作废|停止(?:优惠|折扣|打折)|不再(?:享受|享有|打折|优惠)|恢复标准价|恢复原价|cancel(?:led|ed)?|revoke[d]?|terminated|no\s+longer\s+discounted|back\s+to\s+standard)/i.test(
+    s,
+  );
+}
+
+function segmentHasPastEndedStatement(segment: string): boolean {
+  const s = segment.trim();
+  if (!s) return false;
+  return /(?:已于.{0,20}(?:结束|到期|截止|失效|终止|取消)|已经(?:结束|到期|过期|失效|终止)|(?:本月初|月初|昨天|昨日|前天|上周|上月底|上个月|之前|此前|早前).{0,8}(?:结束|到期|过期|失效|取消|终止)|(?:优惠|折扣|打折|活动)\s*已(?:结束|到期|过期|失效)|ended\s+(?:on|at|earlier|last)|already\s+(?:ended|expired)|expired\s+(?:on|at|earlier|last))/i.test(
     s,
   );
 }
@@ -417,8 +558,13 @@ function extractSegmentDiscounts(
 
   for (const match of segment.matchAll(tokenRe)) {
     const idx = match.index ?? 0;
+    const endIdx = idx + match[0].length;
     const prefix = segment.slice(Math.max(0, idx - 14), idx);
-    const negated = hasPrefixNegation(prefix) || (idx === 0 && hasPrefixNegation(segment));
+    const suffix = segment.slice(endIdx, Math.min(segment.length, endIdx + 24));
+    const negated =
+      hasPrefixNegation(prefix) ||
+      hasSuffixNegationOrEnded(suffix) ||
+      (idx === 0 && hasPrefixNegation(segment));
     let pct: number | null = null;
 
     if (match[1] || match[2]) {
@@ -650,11 +796,37 @@ export function parseCustomerPriceAgreement(
     };
   }
 
-  // --- 1. Clause-by-clause pricing & negation analysis (AY1 358–360) ---
+  // BA1 .132/.134 (369): A past-ended statement across clauses ("八折，已于本月初结束",
+  // "20% off ended earlier this month") NEVER creates a new active discount.
   const clauses = normalized
     .split(/[，,；;。\n]+/)
     .map(c => c.trim())
     .filter(Boolean);
+
+  const anyPastEndedClause = clauses.some(c => segmentHasPastEndedStatement(c));
+  const anyFutureOrCorrectionAfterPastEnded =
+    anyPastEndedClause &&
+    clauses.some(
+      (c, idx) =>
+        idx > clauses.findIndex(cl => segmentHasPastEndedStatement(cl)) &&
+        !segmentHasPastEndedStatement(c) &&
+        !segmentHasStandaloneCancellation(c) &&
+        /(?:改为|改成|现按|现在|下月|下个月|本月|起|长期|now|instead|next\s+month)/i.test(c),
+    );
+  if (anyPastEndedClause && !anyFutureOrCorrectionAfterPastEnded) {
+    return {
+      status: 'no_op',
+      messageZh: existing
+        ? '这项历史优惠已结束，现行价格保持不变。'
+        : '这项优惠已结束。当前按标准价计费，无需更改。',
+      messageEn: existing
+        ? 'That historical promotion has already ended; current pricing remains unchanged.'
+        : 'This promotion has already ended. Standard pricing is in effect; no change is needed.',
+    };
+  }
+
+  let anyNegationOrCancel = false;
+  const negatedPercents: number[] = [];
 
   // Detect global scope modifiers stated anywhere in the agreement ("仅限输入", "输出按原价")
   const globalInputOnly =
@@ -685,9 +857,6 @@ export function parseCustomerPriceAgreement(
   let completionPercent: number | null = null;
   let directionScope: 'all' | 'input_only' | 'output_only' | 'split' = 'all';
   let exactSchedule: RetailSchedule | null = null;
-
-  let anyNegationOrCancel = false;
-  const negatedPercents: number[] = [];
 
   if (inputRateMatch || outputRateMatch || mediaRateMatch) {
     if (options.isBatch) {
@@ -786,8 +955,10 @@ export function parseCustomerPriceAgreement(
           ? 'output'
           : 'all';
 
-    for (const clause of clauses) {
-      if (segmentHasStandaloneCancellation(clause)) {
+    for (let cIdx = 0; cIdx < clauses.length; cIdx += 1) {
+      const clause = clauses[cIdx];
+      const standaloneCancel = segmentHasStandaloneCancellation(clause);
+      if (standaloneCancel) {
         anyNegationOrCancel = true;
       }
       const { hits, invalidRate } = extractSegmentDiscounts(clause, inheritedDir);
@@ -806,6 +977,16 @@ export function parseCustomerPriceAgreement(
           messageZh: '折扣需在 0.1 折到 9.9 折之间。',
           messageEn: 'Discount must be between 1% and 99.9% of standard price.',
         };
+      }
+      // BA1 369: If a trailing clause is a standalone cancellation ("八折，已经取消" / "20% off, cancelled")
+      // with no affirmative rate of its own, it cancels the earlier mentioned rate!
+      if (standaloneCancel && hits.every(h => h.negated)) {
+        if (uniformPercent !== null) negatedPercents.push(uniformPercent);
+        if (promptPercent !== null) negatedPercents.push(promptPercent);
+        if (completionPercent !== null) negatedPercents.push(completionPercent);
+        uniformPercent = null;
+        promptPercent = null;
+        completionPercent = null;
       }
       for (const hit of hits) {
         if (hit.negated) {
@@ -899,16 +1080,12 @@ export function parseCustomerPriceAgreement(
           ? targetZh
             ? `当前没有生效中的${targetZh}优惠，现行价格保持不变。`
             : '当前约定保持不变。'
-          : targetZh
-            ? `当前按标准价计费，没有生效中的${targetZh}优惠。`
-            : '当前按标准价计费，没有生效中的专属优惠。',
+          : '这项优惠已结束。当前按标准价计费，无需更改。',
         messageEn: existing
           ? targetEn
             ? `There is no active ${targetEn} discount; current pricing remains unchanged.`
             : 'Current pricing remains unchanged.'
-          : targetEn
-            ? `Currently billed at standard price; there is no active ${targetEn} discount.`
-            : 'Currently billed at standard price; there is no active custom discount.',
+          : 'This promotion has already ended. Standard pricing is in effect; no change is needed.',
       };
     }
 
@@ -1328,17 +1505,25 @@ export async function setCustomerPricingBatch(
   await request(token, path, 'PUT', { items });
 }
 
-/** Reset one model's customer-specific discount back to platform standard pricing in 1 request. */
+/** Reset one model's active customer-specific discount or cancel one exact scheduled promotion (BA1 .136). */
 export async function resetCustomerModelDiscount(
   token: string,
   organizationId: string,
   priceId: string,
   expectedVersion?: number,
+  options?: { promotionId?: string; requireScheduled?: boolean },
 ): Promise<void> {
-  const qs =
-    typeof expectedVersion === 'number' && Number.isFinite(expectedVersion)
-      ? `?expected_version=${encodeURIComponent(String(expectedVersion))}`
-      : '';
+  const params = new URLSearchParams();
+  if (typeof expectedVersion === 'number' && Number.isFinite(expectedVersion)) {
+    params.set('expected_version', String(expectedVersion));
+  }
+  if (options?.promotionId) {
+    params.set('promotion_id', options.promotionId);
+  }
+  if (options?.requireScheduled) {
+    params.set('require_scheduled', 'true');
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
   const path = `/api/v1/admin/customers/${encodeURIComponent(organizationId)}/pricing/${encodeURIComponent(priceId)}${qs}`;
   await request(token, path, 'DELETE');
 }

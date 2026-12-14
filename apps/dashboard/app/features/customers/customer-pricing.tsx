@@ -13,6 +13,7 @@ import { catalogTitle } from '@/lib/providers';
 import { translateUI, useLocale as useUILocale } from '@/shell/ui-locale';
 import {
   CustomerBatchPriceDialog,
+  CustomerCancelUpcomingDialog,
   CustomerModelPriceDialog,
   CustomerRestoreStandardDialog,
 } from './customer-pricing-dialogs';
@@ -20,13 +21,18 @@ import {
   discountRetailSchedule,
   formatCurrencyName,
   formatDirectionalParts,
+  formatPromotionRateLabel,
+  formatUtcIntervalRange,
   formatUtcMonthDay,
   formatZheOrPercent,
-  inferCustomerDiscountPercent,
+  getRowScheduledPromotions,
+  isCurrentUtcCalendarMonthPromo,
+  isNextUtcCalendarMonthPromo,
   isOngoingEpoch,
   loadCustomerPricingSnapshot,
   resetCustomerModelDiscount,
   setCustomerPricingBatch,
+  type CustomerActivePromotion,
   type CustomerModelPriceRow,
 } from './customer-pricing-model';
 
@@ -66,6 +72,10 @@ export function CustomerPricingPanel({
 
   const [editingRow, setEditingRow] = useState<CustomerModelPriceRow | null>(null);
   const [restoreTargets, setRestoreTargets] = useState<CustomerModelPriceRow[] | null>(null);
+  const [cancelUpcomingTarget, setCancelUpcomingTarget] = useState<{
+    row: CustomerModelPriceRow;
+    upcoming: CustomerActivePromotion;
+  } | null>(null);
   const [batchTargetsSnapshot, setBatchTargetsSnapshot] = useState<CustomerModelPriceRow[] | null>(null);
   const [dialogError, setDialogError] = useState('');
 
@@ -133,7 +143,10 @@ export function CustomerPricingPanel({
     [rows, selectedIds],
   );
   const selectedDiscountedRows = useMemo(
-    () => selectedRows.filter(row => row.active_promotion !== null),
+    () =>
+      selectedRows.filter(
+        row => row.active_promotion !== null && row.active_promotion.state === 'within_period',
+      ),
     [selectedRows],
   );
 
@@ -320,6 +333,42 @@ export function CustomerPricingPanel({
     }
   }
 
+  async function confirmCancelUpcoming(
+    row: CustomerModelPriceRow,
+    upcoming: CustomerActivePromotion,
+  ) {
+    if (busy) return;
+    setBusy(true);
+    setDialogError('');
+    setError('');
+    setNotice('');
+    try {
+      const expectedVersion = /^\d+$/.test(row.version) ? Number(row.version) : undefined;
+      await resetCustomerModelDiscount(token, organizationId, row.price_id, expectedVersion, {
+        promotionId: upcoming.revision,
+        requireScheduled: true,
+      });
+      setCancelUpcomingTarget(null);
+      setNotice(uiF('Cancelled upcoming promotion for {0}.', [catalogTitle(row.model_alias)]));
+      await load();
+      onChanged?.();
+    } catch (failure) {
+      if (failure instanceof ProviderRequestError && failure.status === 409) {
+        setDialogError(
+          uiT(
+            'This scheduled promotion has already started or changed. Latest pricing has been refreshed.',
+            '该排期优惠已开始生效或发生变更，已刷新最新价格状态。',
+          ),
+        );
+        await load();
+      } else {
+        setDialogError(failure instanceof Error ? failure.message : uiT('Could not cancel upcoming promotion.'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       {notice && (
@@ -384,7 +433,6 @@ export function CustomerPricingPanel({
                     onClick={event => {
                       openerRef.current = event.currentTarget;
                       setDialogError('');
-                      // Freeze explicit selected snapshot so filter/pagination never expands targets.
                       setBatchTargetsSnapshot([...selectedRows]);
                     }}
                   >
@@ -436,56 +484,214 @@ export function CustomerPricingPanel({
             </div>
           )}
 
-          {/* Clean model pricing list matching AU1 329, 332, 335 */}
+          {/* Clean model pricing list matching AU1 329, 332, 335, BA1 366–368 & BB1 370, 372 */}
           <ul
             aria-label={uiT('Customer model pricing')}
             className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border"
           >
             {visibleRows.map(row => {
-              const promo = row.active_promotion;
+              // BA1 .136 & BB1 .137 (366–373): Strictly separate CURRENT effective pricing from
+              // ALL non-overlapping UPCOMING scheduled periods. Never repeat the model name on
+              // each period row and keep input/output rate pairs intact on narrow screens.
+              const currentPromo =
+                row.active_promotion?.state === 'within_period' ? row.active_promotion : null;
+              const scheduledPromos = getRowScheduledPromotions(row);
+              const hasBothCurrentAndScheduled = Boolean(currentPromo && scheduledPromos.length > 0);
               const displayModel = catalogTitle(row.model_alias);
-              const inferredPercent = promo
-                ? inferCustomerDiscountPercent(row.standard_schedule, promo.schedule)
-                : null;
-              const activeParts = formatDirectionalParts(
-                promo?.schedule ?? row.standard_schedule,
+              const currentRateLabel = currentPromo
+                ? formatPromotionRateLabel(row.standard_schedule, currentPromo, locale)
+                : uiT('Current standard price', '当前标准价');
+              const currentParts = formatDirectionalParts(
+                currentPromo?.schedule ?? row.standard_schedule,
                 row.currency,
               );
-              const priceLine =
-                'input' in activeParts
-                  ? `${uiT('Input', '输入')} ${activeParts.input} · ${uiT('Output', '输出')} ${activeParts.output}`
-                  : activeParts.unit;
-              const promoPrefix = promo
-                ? inferredPercent !== null && inferredPercent > 0 && inferredPercent < 100
-                  ? formatZheOrPercent(inferredPercent, locale)
-                  : uiT('Custom price', '专属价')
-                : uiT('Standard price', '标准价');
 
-              const untilEpoch = promo && /^\d+$/.test(promo.effective_until) ? Number(promo.effective_until) : null;
-              const fromEpoch = promo && /^\d+$/.test(promo.effective_from) ? Number(promo.effective_from) : null;
-              const isScheduled = promo?.state === 'scheduled';
+              const untilEpoch =
+                currentPromo && /^\d+$/.test(currentPromo.effective_until)
+                  ? Number(currentPromo.effective_until)
+                  : null;
               const ongoing = isOngoingEpoch(untilEpoch);
               const expiryTitle =
-                promo && untilEpoch !== null
-                  ? isScheduled && fromEpoch !== null
-                    ? ongoing
-                      ? uiF('Starts {0}', [formatUtcMonthDay(fromEpoch, locale)])
-                      : uiF('{0} – {1}', [
-                          formatUtcMonthDay(fromEpoch, locale),
-                          formatUtcMonthDay(untilEpoch, locale),
-                        ])
-                    : ongoing
-                      ? uiT('Ongoing', '长期有效')
-                      : uiF('Ends {0}', [formatUtcMonthDay(untilEpoch, locale)])
+                currentPromo && untilEpoch !== null
+                  ? ongoing
+                    ? uiT('Ongoing', '长期有效')
+                    : uiF('Ends {0}', [formatUtcMonthDay(untilEpoch, locale)])
                   : '';
               const expirySub =
-                promo && untilEpoch !== null
-                  ? isScheduled
-                    ? uiT('Current month stays at standard price', '本月仍按标准价计费，到期自动恢复')
-                    : ongoing
-                      ? uiT('Continues until changed', '变更前持续生效')
-                      : uiT('Returns to standard pricing after expiry', '到期后按标准价计费')
+                currentPromo && untilEpoch !== null
+                  ? ongoing
+                    ? uiT('Continues until changed', '变更前持续生效')
+                    : uiT('Returns to standard pricing after expiry', '到期后按标准价计费')
                   : '';
+              const currentPeriodHeading = currentPromo
+                ? isCurrentUtcCalendarMonthPromo(currentPromo)
+                  ? locale === 'zh-CN'
+                    ? `本月${currentRateLabel}`
+                    : `${currentRateLabel} · ${uiT('This month', '本月')}`
+                  : currentRateLabel
+                : uiT('Current standard price', '当前标准价');
+
+              const renderRatePair = (parts: { input: string; output: string } | { unit: string }) =>
+                'input' in parts ? (
+                  <span className="inline-flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
+                    <span className="whitespace-nowrap">
+                      {uiT('Input', '输入')} {parts.input}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">
+                      {uiT('Output', '输出')} {parts.output}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="whitespace-nowrap tabular-nums">{parts.unit}</span>
+                );
+
+              const renderScheduledRow = (upcoming: CustomerActivePromotion) => {
+                const upcomingFrom = /^\d+$/.test(upcoming.effective_from)
+                  ? Number(upcoming.effective_from)
+                  : null;
+                const upcomingUntil = /^\d+$/.test(upcoming.effective_until)
+                  ? Number(upcoming.effective_until)
+                  : null;
+                const upcomingRateLabel = formatPromotionRateLabel(
+                  row.standard_schedule,
+                  upcoming,
+                  locale,
+                );
+                const upcomingParts = formatDirectionalParts(upcoming.schedule, row.currency);
+                const upcomingRange =
+                  upcomingFrom !== null && upcomingUntil !== null
+                    ? isOngoingEpoch(upcomingUntil)
+                      ? uiF('Starts {0}', [formatUtcMonthDay(upcomingFrom, locale)])
+                      : formatUtcIntervalRange(upcomingFrom, upcomingUntil, locale)
+                    : '';
+                const isNextMonth = isNextUtcCalendarMonthPromo(upcoming);
+                const upcomingHeading =
+                  upcoming.reason?.trim() ||
+                  (isNextMonth
+                    ? locale === 'zh-CN'
+                      ? `下月${upcomingRateLabel}`
+                      : `${upcomingRateLabel} · ${uiT('Next month', '下月')}`
+                    : uiF('Upcoming {0}', [upcomingRateLabel]));
+
+                return (
+                  <div
+                    key={upcoming.revision}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-muted/20"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground break-words">
+                        {upcomingHeading}
+                      </p>
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+                        {upcomingRange && (
+                          <>
+                            <span className="whitespace-nowrap">{upcomingRange}</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
+                        {renderRatePair(upcomingParts)}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={event => {
+                        openerRef.current = event.currentTarget;
+                        setDialogError('');
+                        setCancelUpcomingTarget({ row, upcoming });
+                      }}
+                    >
+                      {isNextMonth
+                        ? uiT('Cancel next month promotion', '取消下月优惠')
+                        : uiT('Cancel scheduled promotion', '取消排期优惠')}
+                    </Button>
+                  </div>
+                );
+              };
+
+              if (hasBothCurrentAndScheduled && currentPromo) {
+                return (
+                  <li key={row.price_id} className="divide-y divide-border/70">
+                    {/* BB1 370 & 372: Model named once cleanly above its distinct period rows */}
+                    <div className="flex items-center gap-3 px-4 py-2.5 bg-muted/10">
+                      {hasMultipleModels && (
+                        <Checkbox
+                          aria-label={uiF('Select {0}', [displayModel])}
+                          checked={selectedIds.has(row.price_id)}
+                          disabled={busy}
+                          onCheckedChange={checked => toggleOne(row.price_id, checked === true)}
+                        />
+                      )}
+                      <p className="min-w-0 flex-1 text-sm font-medium text-foreground break-words">
+                        {displayModel}
+                        {displayModel !== row.model_alias && (
+                          <span className="sr-only"> {row.model_alias}</span>
+                        )}
+                      </p>
+                    </div>
+
+                    {/* Current active period row */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-sm font-medium text-foreground break-words">
+                          {currentPeriodHeading}
+                        </p>
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+                          {expiryTitle && (
+                            <>
+                              <span className="whitespace-nowrap">{expiryTitle}</span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          {renderRatePair(currentParts)}
+                          {!uniformUnitSubtitle && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="whitespace-nowrap">
+                                {formatCurrencyName(row.currency, locale)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={event => {
+                            openerRef.current = event.currentTarget;
+                            setDialogError('');
+                            setEditingRow(row);
+                          }}
+                        >
+                          {uiT('Edit', '修改')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={event => {
+                            openerRef.current = event.currentTarget;
+                            setDialogError('');
+                            setRestoreTargets([row]);
+                          }}
+                        >
+                          {uiT('Restore standard price', '恢复标准价')}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Distinct scheduled future period rows */}
+                    {scheduledPromos.map(renderScheduledRow)}
+                  </li>
+                );
+              }
 
               return (
                 <li key={row.price_id} className="divide-y divide-border/70">
@@ -507,15 +713,19 @@ export function CustomerPricingPanel({
                             <span className="sr-only"> {row.model_alias}</span>
                           )}
                         </p>
-                        <p className="text-xs text-muted-foreground tabular-nums break-words">
-                          {promoPrefix} · {priceLine}
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+                          <span className="whitespace-nowrap">{currentRateLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          {renderRatePair(currentParts)}
                           {!uniformUnitSubtitle && (
                             <>
-                              {' · '}
-                              {formatCurrencyName(row.currency, locale)}
+                              <span aria-hidden="true">·</span>
+                              <span className="whitespace-nowrap">
+                                {formatCurrencyName(row.currency, locale)}
+                              </span>
                             </>
                           )}
-                        </p>
+                        </div>
                       </div>
                     </div>
                     <Button
@@ -529,12 +739,12 @@ export function CustomerPricingPanel({
                         setEditingRow(row);
                       }}
                     >
-                      {promo ? uiT('Edit', '修改') : uiT('Set custom price', '设置专属价')}
+                      {currentPromo ? uiT('Edit', '修改') : uiT('Set custom price', '设置专属价')}
                     </Button>
                   </div>
 
-                  {/* AU1 332: Dedicated expiry & explicit Restore standard price row when active */}
-                  {promo && (
+                  {/* AU1 332: Active custom price expiry & Restore standard price row */}
+                  {currentPromo && (
                     <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-muted/20">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-sm font-medium text-foreground">{expiryTitle}</p>
@@ -555,6 +765,9 @@ export function CustomerPricingPanel({
                       </Button>
                     </div>
                   )}
+
+                  {/* BA1 .136 (366–368): Dedicated row(s) for unstarted future promotion(s) */}
+                  {scheduledPromos.map(renderScheduledRow)}
                 </li>
               );
             })}
@@ -589,6 +802,20 @@ export function CustomerPricingPanel({
           returnFocusTo={openerRef.current}
           onClose={() => setRestoreTargets(null)}
           onConfirm={confirmRestoreStandard}
+        />
+      )}
+
+      {cancelUpcomingTarget && (
+        <CustomerCancelUpcomingDialog
+          key={`${cancelUpcomingTarget.row.price_id}:${cancelUpcomingTarget.upcoming.revision}`}
+          customerName={customerName}
+          row={cancelUpcomingTarget.row}
+          upcoming={cancelUpcomingTarget.upcoming}
+          busy={busy}
+          error={dialogError}
+          returnFocusTo={openerRef.current}
+          onClose={() => setCancelUpcomingTarget(null)}
+          onConfirm={confirmCancelUpcoming}
         />
       )}
 

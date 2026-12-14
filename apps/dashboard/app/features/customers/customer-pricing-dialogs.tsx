@@ -18,11 +18,20 @@ import {
   discountRetailSchedule,
   formatCurrencyName,
   formatDirectionalParts,
+  formatPromotionRateLabel,
+  formatUtcIntervalRange,
+  formatUtcMonthDay,
+  formatUtcMonthLabel,
+  formatUtcNearDate,
   formatZheOrPercent,
+  getRowScheduledPromotions,
   inferCustomerDiscountPercent,
   initialEditAgreementText,
+  isCurrentUtcCalendarMonthPromo,
+  isNextUtcCalendarMonthPromo,
   parseCustomerPriceAgreement,
   schedulesEqual,
+  type CustomerActivePromotion,
   type CustomerModelPriceRow,
 } from './customer-pricing-model';
 
@@ -123,10 +132,15 @@ export function CustomerModelPriceDialog({
   }) => Promise<void>;
   onRestoreStandard?: (row: CustomerModelPriceRow) => Promise<void>;
 }) {
-  const { locale, t: uiT } = useUILocale();
+  const { locale, t: uiT, format: uiF } = useUILocale();
   const isZh = locale === 'zh-CN';
-  const promo = row.active_promotion;
+  const promo =
+    row.active_promotion?.state === 'within_period' ? row.active_promotion : null;
+  const scheduledPromos = getRowScheduledPromotions(row);
   const isEditing = Boolean(promo);
+  const isEditingCurrentMonthWithScheduled = Boolean(
+    promo && isCurrentUtcCalendarMonthPromo(promo) && scheduledPromos.length > 0,
+  );
   const currentSchedule = promo?.schedule ?? row.standard_schedule;
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -143,6 +157,46 @@ export function CustomerModelPriceDialog({
       }),
     [agreementInput, row.standard_schedule, promo],
   );
+
+  // BB1 .137 (371): Identify scheduled future promotions strictly outside the edited interval
+  // so the dialog transparently confirms what stays untouched next.
+  const preservedScheduled = useMemo(() => {
+    if (parsed.status !== 'ready' || scheduledPromos.length === 0) return [];
+    const editStart = parsed.effectiveFrom ?? Math.floor(Date.now() / 1000);
+    const editUntil = parsed.effectiveUntil;
+    return scheduledPromos.filter(up => {
+      const upFrom = Number(up.effective_from);
+      const upUntil = Number(up.effective_until);
+      if (!Number.isFinite(upFrom) || !Number.isFinite(upUntil)) return false;
+      return upFrom >= editUntil || upUntil <= editStart;
+    });
+  }, [parsed, scheduledPromos]);
+
+  const preservedFootnote = useMemo(() => {
+    if (parsed.status !== 'ready' || preservedScheduled.length === 0) return null;
+    const nextUp = preservedScheduled[0];
+    const nextFrom = Number(nextUp.effective_from);
+    if (!Number.isFinite(nextFrom)) return null;
+    const nextMonthLabel = formatUtcMonthLabel(nextFrom, locale);
+    const nextRateLabel = formatPromotionRateLabel(row.standard_schedule, nextUp, locale);
+    const newRateLabel =
+      parsed.directionScope === 'input_only' && parsed.promptDiscountPercent !== null
+        ? isZh
+          ? `仅输入${formatZheOrPercent(parsed.promptDiscountPercent, 'zh-CN')}`
+          : `input-only ${formatZheOrPercent(parsed.promptDiscountPercent, 'en')}`
+        : parsed.directionScope === 'output_only' && parsed.completionDiscountPercent !== null
+          ? isZh
+            ? `仅输出${formatZheOrPercent(parsed.completionDiscountPercent, 'zh-CN')}`
+            : `output-only ${formatZheOrPercent(parsed.completionDiscountPercent, 'en')}`
+          : parsed.discountPercent !== null
+            ? formatZheOrPercent(parsed.discountPercent, locale)
+            : uiT('the new custom price', '新专属价');
+    const endLabel = formatUtcMonthDay(parsed.effectiveUntil, locale);
+    return uiF(
+      'Applies at {0} from the next request until {1}. {2} stays at the agreed {3}.',
+      [newRateLabel, endLabel, nextMonthLabel, nextRateLabel],
+    );
+  }, [parsed, preservedScheduled, locale, row.standard_schedule, isZh, uiT, uiF]);
 
   const isCloseOnlyState = parsed.status === 'no_op' || parsed.status === 'unsupported';
   const isRestoreState = parsed.status === 'restore_standard' && Boolean(promo && onRestoreStandard);
@@ -191,7 +245,11 @@ export function CustomerModelPriceDialog({
       >
         <DialogHeader>
           <DialogTitle>
-            {isEditing ? uiT('Edit custom price', '修改专属价') : uiT('Set custom price', '设置专属价')}
+            {isEditingCurrentMonthWithScheduled
+              ? uiT('Edit current period price', '修改本月价格')
+              : isEditing
+                ? uiT('Edit custom price', '修改专属价')
+                : uiT('Set custom price', '设置专属价')}
           </DialogTitle>
           <DialogDescription asChild>
             <div className="space-y-0.5 text-sm">
@@ -238,7 +296,7 @@ export function CustomerModelPriceDialog({
                 markUnchangedDirection
               />
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {isZh ? parsed.footnoteZh : parsed.footnoteEn}
+                {preservedFootnote ?? (isZh ? parsed.footnoteZh : parsed.footnoteEn)}
               </p>
             </div>
           ) : parsed.status === 'restore_standard' ? (
@@ -318,13 +376,17 @@ export function CustomerModelPriceDialog({
                     ? uiT('Saving…', '保存中…')
                     : isRestoreState
                       ? uiT('Confirm restore standard price', '确认恢复标准价')
-                      : parsed.status === 'ready'
-                        ? isZh
-                          ? parsed.confirmLabelZh
-                          : parsed.confirmLabelEn
-                        : isEditing
-                          ? uiT('Confirm edit', '确认修改')
-                          : uiT('Confirm price', '确认设价')}
+                      : isEditingCurrentMonthWithScheduled &&
+                          parsed.status === 'ready' &&
+                          !parsed.isFutureStart
+                        ? uiT('Confirm current period edit', '确认修改本月价格')
+                        : parsed.status === 'ready'
+                          ? isZh
+                            ? parsed.confirmLabelZh
+                            : parsed.confirmLabelEn
+                          : isEditing
+                            ? uiT('Confirm edit', '确认修改')
+                            : uiT('Confirm price', '确认设价')}
                 </Button>
               </>
             )}
@@ -423,10 +485,15 @@ export function CustomerRestoreStandardDialog({
           )}
 
           <p className="text-xs leading-relaxed text-muted-foreground">
-            {uiT(
-              'Standard pricing applies from the next request. Already settled charges remain unchanged.',
-              '下一次调用起按标准价计费，已产生的费用不变。',
-            )}
+            {targets.some(row => getRowScheduledPromotions(row).length > 0)
+              ? uiT(
+                  'Standard pricing applies from the next request. Scheduled future promotions and already settled charges remain unchanged.',
+                  '下一次调用起按标准价计费，已排期的后续优惠与已产生的费用不变。',
+                )
+              : uiT(
+                  'Standard pricing applies from the next request. Already settled charges remain unchanged.',
+                  '下一次调用起按标准价计费，已产生的费用不变。',
+                )}
           </p>
 
           {error && (
@@ -447,6 +514,138 @@ export function CustomerRestoreStandardDialog({
               {busy
                 ? uiT('Restoring…', '恢复中…')
                 : uiT('Confirm restore standard price', '确认恢复标准价')}
+            </Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * BA1 .136 (367): Dedicated confirmation dialog for cancelling an UNSTARTED scheduled promotion.
+ * Never treats the future price as active today and never claims the next request's price increases.
+ */
+export function CustomerCancelUpcomingDialog({
+  customerName,
+  row,
+  upcoming,
+  busy,
+  error,
+  returnFocusTo,
+  onClose,
+  onConfirm,
+}: {
+  customerName: string;
+  row: CustomerModelPriceRow;
+  upcoming: CustomerActivePromotion;
+  busy: boolean;
+  error: string;
+  returnFocusTo: HTMLElement | null;
+  onClose: () => void;
+  onConfirm: (row: CustomerModelPriceRow, upcoming: CustomerActivePromotion) => Promise<void>;
+}) {
+  const { locale, t: uiT, format: uiF } = useUILocale();
+  const isZh = locale === 'zh-CN';
+  const currentTitle = customerName || uiT('Customer', '客户');
+  const displayModel = catalogTitle(row.model_alias);
+  const fromSec = Number(upcoming.effective_from);
+  const untilSec = Number(upcoming.effective_until);
+  const isNextMonth = isNextUtcCalendarMonthPromo(upcoming);
+  const rangeText =
+    Number.isFinite(fromSec) && Number.isFinite(untilSec)
+      ? formatUtcIntervalRange(fromSec, untilSec, locale)
+      : '';
+  const rateLabel = formatPromotionRateLabel(row.standard_schedule, upcoming, locale);
+  const cancelledSummary = rangeText
+    ? isZh
+      ? `${rangeText}${rateLabel}`
+      : `${rateLabel} (${rangeText})`
+    : rateLabel;
+
+  // BB1 .137 (373): State the exact remaining current-period rate (e.g. "七折，不变") and the
+  // exact date when standard pricing resumes for the cancelled future period!
+  const currentPromo =
+    row.active_promotion?.state === 'within_period' ? row.active_promotion : null;
+  const currentPriceRowLabel =
+    currentPromo && isCurrentUtcCalendarMonthPromo(currentPromo)
+      ? uiT('Current month price', '本月价格')
+      : uiT('Current price', '当前价格');
+  const currentPriceLabel = currentPromo
+    ? uiF('{0}, unchanged', [formatPromotionRateLabel(row.standard_schedule, currentPromo, locale)])
+    : uiT('Standard price, unchanged', '标准价，不变');
+  const stdParts = formatDirectionalParts(row.standard_schedule, row.currency);
+  const startLabel = Number.isFinite(fromSec) ? formatUtcNearDate(fromSec, locale) : '';
+  const stdFootnote = startLabel
+    ? 'input' in stdParts
+      ? uiF('Standard pricing applies from {0}: {1} input, {2} output per 1M tokens.', [
+          startLabel,
+          stdParts.input,
+          stdParts.output,
+        ])
+      : uiF('Standard pricing applies from {0}: {1} per unit.', [startLabel, stdParts.unit])
+    : 'input' in stdParts
+      ? uiF(
+          'Standard pricing continues for that period: {0} input, {1} output per 1M tokens.',
+          [stdParts.input, stdParts.output],
+        )
+      : uiF('Standard pricing continues for that period: {0} per unit.', [stdParts.unit]);
+
+  return (
+    <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={event => {
+          if (returnFocusTo?.isConnected) {
+            event.preventDefault();
+            returnFocusTo.focus();
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isNextMonth
+              ? uiT('Cancel next month promotion', '取消下月优惠')
+              : uiT('Cancel scheduled promotion', '取消排期优惠')}
+          </DialogTitle>
+          <DialogDescription asChild>
+            <div className="space-y-0.5 text-sm">
+              <p className="font-medium text-foreground break-words">{currentTitle}</p>
+              <p className="text-xs text-muted-foreground break-words">{displayModel}</p>
+            </div>
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <dl className="divide-y divide-border text-sm">
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{uiT('Scheduled promotion', '取消的优惠')}</dt>
+              <dd className="text-right font-medium text-foreground">{cancelledSummary}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{currentPriceRowLabel}</dt>
+              <dd className="text-right font-medium text-foreground">{currentPriceLabel}</dd>
+            </div>
+          </dl>
+
+          <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">{stdFootnote}</p>
+
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+              {uiT('Keep promotion', '保留优惠')}
+            </Button>
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => void onConfirm(row, upcoming)}
+            >
+              {busy ? uiT('Cancelling…', '取消中…') : uiT('Confirm cancellation', '确认取消优惠')}
             </Button>
           </DialogFooter>
         </div>

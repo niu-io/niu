@@ -51,6 +51,14 @@ pub struct CustomerPricingItemInput {
     pub effective_until: Option<i64>,
     #[serde(default)]
     pub expected_version: Option<i64>,
+    /// BA1 .136 (366–368): Target one exact promotion revision to cancel/retire without
+    /// touching any current active or unrelated scheduled promotions.
+    #[serde(default)]
+    pub cancel_promotion_id: Option<Uuid>,
+    /// When true alongside `cancel_promotion_id`, require the target promotion to still be
+    /// unstarted (`effective_from > now`), returning Conflict if the start boundary has passed.
+    #[serde(default)]
+    pub require_scheduled: bool,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -457,7 +465,9 @@ impl Store {
                 'revision', s.id,
                 'published_at', sc.created_at,
                 'standard_schedule', s.schedule,
-                'active_promotion', promo.doc
+                'active_promotion', promo.doc,
+                'upcoming_promotion', upcoming.doc,
+                'scheduled_promotions', COALESCE(scheduled.docs, '[]'::jsonb)
             )
             FROM platform_retail_price_heads h
             JOIN platform_retail_standard_revisions s ON s.id = h.current_revision
@@ -471,7 +481,7 @@ impl Store {
                     'baseline_revision', p.baseline_revision,
                     'schedule', p.schedule,
                     'effective_from', p.effective_from::text,
-                    'effective_until', p.effective_until::text,
+                    'effective_until', LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))::text,
                     'eligibility_until', LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))::text,
                     'state', CASE WHEN $2 < p.effective_from THEN 'scheduled' ELSE 'within_period' END
                 ) AS doc
@@ -480,12 +490,58 @@ impl Store {
                 LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
                 WHERE p.head_id = h.id
                   AND p.customer_organization_id = $1
-                  AND r.promotion_id IS NULL
-                  AND p.effective_from < p.effective_until
-                  AND $2 < p.effective_until
-                ORDER BY (CASE WHEN $2 >= p.effective_from THEN 0 ELSE 1 END), pc.version DESC
+                  AND p.effective_from < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                  AND $2 < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                ORDER BY (CASE WHEN $2 >= p.effective_from THEN 0 ELSE 1 END), p.effective_from ASC, pc.version DESC
                 LIMIT 1
             ) promo ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT jsonb_build_object(
+                    'revision', p.id,
+                    'version', pc.version::text,
+                    'created_at', pc.created_at,
+                    'reason', pc.reason,
+                    'baseline_revision', p.baseline_revision,
+                    'schedule', p.schedule,
+                    'effective_from', p.effective_from::text,
+                    'effective_until', LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))::text,
+                    'eligibility_until', LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))::text,
+                    'state', 'scheduled'
+                ) AS doc
+                FROM platform_retail_promotions p
+                JOIN platform_retail_price_changes pc ON pc.id = p.id
+                LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+                WHERE p.head_id = h.id
+                  AND p.customer_organization_id = $1
+                  AND p.effective_from < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                  AND $2 < p.effective_from
+                ORDER BY p.effective_from ASC, pc.version DESC
+                LIMIT 1
+            ) upcoming ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'revision', p.id,
+                        'version', pc.version::text,
+                        'created_at', pc.created_at,
+                        'reason', pc.reason,
+                        'baseline_revision', p.baseline_revision,
+                        'schedule', p.schedule,
+                        'effective_from', p.effective_from::text,
+                        'effective_until', LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))::text,
+                        'eligibility_until', LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))::text,
+                        'state', 'scheduled'
+                    )
+                    ORDER BY p.effective_from ASC, pc.version DESC
+                ) AS docs
+                FROM platform_retail_promotions p
+                JOIN platform_retail_price_changes pc ON pc.id = p.id
+                LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+                WHERE p.head_id = h.id
+                  AND p.customer_organization_id = $1
+                  AND p.effective_from < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                  AND $2 < p.effective_from
+            ) scheduled ON TRUE
             WHERE h.current_revision IS NOT NULL
             ORDER BY h.model_alias ASC, h.currency ASC, h.rate_kind ASC, h.id ASC",
         )
@@ -622,32 +678,157 @@ impl Store {
                 .to_owned();
             reason(&note)?;
 
-            let active_promos: Vec<(Uuid, i64, i64)> = sqlx::query_as(
-                "SELECT p.id, p.effective_from, p.effective_until
-                 FROM platform_retail_promotions p
-                 LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
-                 WHERE p.head_id = $1
-                   AND p.customer_organization_id = $2
-                   AND r.promotion_id IS NULL
-                   AND p.effective_until > $3
-                 ORDER BY p.id ASC",
-            )
-            .bind(item.price_id)
-            .bind(customer)
-            .bind(if is_reset { now } else { start })
-            .fetch_all(&mut *tx)
-            .await?;
+            // BA1 .136 (366–368) & BB1 .137 (370–373):
+            // - Targeted cancellation retires ONLY the exact `cancel_promotion_id`.
+            // - Active reset retires ONLY currently active promotions (`effective_from <= now`),
+            //   leaving future scheduled agreements untouched.
+            // - Bounded writes compute full half-open interval intersection
+            //   `[promo_from, promo_eff_until) ∩ [start, target_until)` so disjoint earlier/later
+            //   agreements (e.g. next month's 80% when editing this month to 70%) are NEVER touched,
+            //   and any existing agreement extending outside `[start, target_until)` keeps its
+            //   unmodified prefix and/or tail slices as clean unretired promotions!
+            #[allow(clippy::type_complexity)]
+            let overlapping_promos: Vec<(
+                Uuid,
+                i64,
+                i64,
+                Uuid,
+                Value,
+                String,
+                bool,
+            )> = if let Some(target_promo_id) = item.cancel_promotion_id {
+                let targeted: Option<(Uuid, i64, i64, Uuid, Value, String, bool)> =
+                    sqlx::query_as(
+                        "SELECT p.id, p.effective_from,
+                                LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)),
+                                p.baseline_revision, p.schedule, pc.reason,
+                                (r.promotion_id IS NOT NULL)
+                         FROM platform_retail_promotions p
+                         JOIN platform_retail_price_changes pc ON pc.id = p.id
+                         LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+                         WHERE p.id = $1
+                           AND p.head_id = $2
+                           AND p.customer_organization_id = $3
+                           AND p.effective_from < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                           AND LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)) > $4",
+                    )
+                    .bind(target_promo_id)
+                    .bind(item.price_id)
+                    .bind(customer)
+                    .bind(now)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                let Some(row) = targeted else {
+                    return Err(StoreError::Conflict);
+                };
+                if row.6 || (item.require_scheduled && row.1 <= now) {
+                    return Err(StoreError::Conflict);
+                }
+                vec![row]
+            } else if is_reset {
+                // Active restoration retires currently active promotions (`effective_from <= now`),
+                // leaving future scheduled agreements completely untouched.
+                sqlx::query_as(
+                    "SELECT p.id, p.effective_from,
+                            LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)),
+                            p.baseline_revision, p.schedule, pc.reason,
+                            (r.promotion_id IS NOT NULL)
+                     FROM platform_retail_promotions p
+                     JOIN platform_retail_price_changes pc ON pc.id = p.id
+                     LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+                     WHERE p.head_id = $1
+                       AND p.customer_organization_id = $2
+                       AND p.effective_from < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                       AND LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)) > $3
+                       AND p.effective_from <= $3
+                     ORDER BY p.effective_from ASC, p.id ASC",
+                )
+                .bind(item.price_id)
+                .bind(customer)
+                .bind(now)
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                let target_until = until.ok_or(StoreError::InvalidPrice)?;
+                sqlx::query_as(
+                    "SELECT p.id, p.effective_from,
+                            LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)),
+                            p.baseline_revision, p.schedule, pc.reason,
+                            (r.promotion_id IS NOT NULL)
+                     FROM platform_retail_promotions p
+                     JOIN platform_retail_price_changes pc ON pc.id = p.id
+                     LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+                     WHERE p.head_id = $1
+                       AND p.customer_organization_id = $2
+                       AND p.effective_from < LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until))
+                       AND p.effective_from < $4
+                       AND LEAST(p.effective_until, COALESCE(r.effective_until, p.effective_until)) > $3
+                     ORDER BY p.effective_from ASC, p.id ASC",
+                )
+                .bind(item.price_id)
+                .bind(customer)
+                .bind(start)
+                .bind(target_until)
+                .fetch_all(&mut *tx)
+                .await?
+            };
 
-            for (promo_id, promo_from, promo_until) in active_promos {
-                let cutoff = if is_reset {
+            // Preserved prefix/tail slices of longer existing agreements outside `[start, target_until)`.
+            let mut preserved_slices: Vec<(i64, i64, Uuid, Value, String)> = Vec::new();
+
+            for (
+                promo_id,
+                promo_from,
+                promo_until,
+                promo_baseline,
+                promo_schedule,
+                promo_reason,
+                already_retired,
+            ) in overlapping_promos
+            {
+                if already_retired {
+                    return Err(StoreError::Conflict);
+                }
+                let cutoff = if item.cancel_promotion_id.is_some() {
+                    if promo_from > now {
+                        promo_from.min(promo_until)
+                    } else {
+                        now.min(promo_until)
+                    }
+                } else if is_reset {
                     now.min(promo_until)
-                } else if promo_from >= start {
-                    // Supersede a conflicting future promotion cleanly at its own start boundary.
-                    promo_from.min(promo_until)
                 } else {
-                    // Trim an active promotion at the new promotion's `start` boundary without
-                    // disturbing the period before `start` (AY1 363).
-                    start.min(promo_until)
+                    let target_until = until.ok_or(StoreError::InvalidPrice)?;
+                    if promo_until > target_until {
+                        preserved_slices.push((
+                            target_until,
+                            promo_until,
+                            promo_baseline,
+                            promo_schedule.clone(),
+                            promo_reason.clone(),
+                        ));
+                    }
+                    if promo_from >= start {
+                        // Supersede an overlapping agreement starting on/after `start`.
+                        promo_from.min(promo_until)
+                    } else if start > now {
+                        // Retire at `now` (or `promo_from` if future) and emit an unretired prefix
+                        // slice covering `[preserve_from, start)` so it stays independently editable.
+                        let preserve_from = promo_from.max(now);
+                        if preserve_from < start {
+                            preserved_slices.push((
+                                preserve_from,
+                                start,
+                                promo_baseline,
+                                promo_schedule,
+                                promo_reason,
+                            ));
+                        }
+                        preserve_from.min(promo_until)
+                    } else {
+                        // `promo_from < start <= now`: retire cleanly at `start` (history untouched).
+                        start.min(promo_until)
+                    }
                 };
                 version = version.checked_add(1).ok_or(StoreError::Conflict)?;
                 let retire_reason = if is_reset {
@@ -692,6 +873,62 @@ impl Store {
                 .bind(item.price_id)
                 .bind(promo_id)
                 .bind(cutoff)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE platform_retail_price_heads SET version=$2 WHERE id=$1")
+                    .bind(item.price_id)
+                    .bind(version)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+
+            // Re-publish unmodified prefix/tail segments outside `[start, target_until)` atomically.
+            preserved_slices.sort_by_key(|(slice_from, slice_until, _, _, _)| (*slice_from, *slice_until));
+            for (slice_from, slice_until, slice_baseline, slice_schedule, slice_reason) in
+                preserved_slices
+            {
+                if slice_from >= slice_until {
+                    continue;
+                }
+                version = version.checked_add(1).ok_or(StoreError::Conflict)?;
+                let key = Uuid::new_v4();
+                let intent = json!({
+                    "action": "promotion_published",
+                    "price_id": item.price_id,
+                    "input": {
+                        "baseline_revision": slice_baseline,
+                        "customer_organization_id": customer,
+                        "schedule": slice_schedule,
+                        "effective_from": slice_from.to_string(),
+                        "effective_until": slice_until.to_string(),
+                        "expected_version": (version - 1).to_string(),
+                        "idempotency_key": key,
+                        "reason": slice_reason,
+                    }
+                });
+                let rev = change(
+                    &mut tx,
+                    item.price_id,
+                    version,
+                    Change {
+                        action: "promotion_published",
+                        key,
+                        intent,
+                        reason: &slice_reason,
+                        actor,
+                    },
+                )
+                .await?;
+                sqlx::query(
+                    "INSERT INTO platform_retail_promotions(id,head_id,baseline_revision,customer_organization_id,effective_from,effective_until,schedule) VALUES($1,$2,$3,$4,$5,$6,$7)",
+                )
+                .bind(rev)
+                .bind(item.price_id)
+                .bind(slice_baseline)
+                .bind(customer)
+                .bind(slice_from)
+                .bind(slice_until)
+                .bind(slice_schedule)
                 .execute(&mut *tx)
                 .await?;
                 sqlx::query("UPDATE platform_retail_price_heads SET version=$2 WHERE id=$1")
@@ -765,12 +1002,15 @@ impl Store {
         })))
     }
 
-    /// Reset one model's customer-specific discount back to platform standard pricing.
+    /// Reset one model's customer-specific discount back to platform standard pricing,
+    /// or cancel one exact scheduled promotion revision when `promotion_id` is supplied (BA1 .136).
     pub async fn reset_platform_customer_model_pricing(
         &self,
         customer: Uuid,
         price_id: Uuid,
         expected_version: Option<i64>,
+        promotion_id: Option<Uuid>,
+        require_scheduled: bool,
         actor: OperatorAuditActor,
     ) -> Result<Option<Value>, StoreError> {
         self.set_platform_customer_pricing(
@@ -782,7 +1022,13 @@ impl Store {
                 effective_from: None,
                 effective_until: None,
                 expected_version,
-                reason: Some("Reset to platform standard price".to_owned()),
+                cancel_promotion_id: promotion_id,
+                require_scheduled,
+                reason: Some(if promotion_id.is_some() && require_scheduled {
+                    "Cancel scheduled customer promotion".to_owned()
+                } else {
+                    "Reset to platform standard price".to_owned()
+                }),
             }],
             actor,
         )
