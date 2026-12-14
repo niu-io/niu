@@ -165,7 +165,14 @@ impl VendorPoolMember {
     }
 
     pub fn matches_route(&self, route: &VendorCatalogRoute) -> bool {
-        route.provider_id == Some(self.provider_id)
+        // Commercial keys (personal_organization_id IS NULL) MUST NOT share a
+        // route via credential pooling (P0 .86 / AA1 .88): each authorized
+        // commercial key owns its own vendor_models route and provider_offers
+        // row and participates via the canonical model_route_pools instead.
+        // Only personal/internal own-API-key routes pool sibling credentials.
+        self.personal_organization_id.is_some()
+            && route.personal_organization_id.is_some()
+            && route.provider_id == Some(self.provider_id)
             && self.adapter == route.vendor.adapter
             && self.api_base.trim_end_matches('/') == route.vendor.api_base.trim_end_matches('/')
             && self.personal_organization_id == route.personal_organization_id
@@ -1205,7 +1212,8 @@ impl Store {
         .await?;
 
         // A new key may belong to a different org/tier with restored model access;
-        // reset any stale per-model 403/404 health exclusions for this vendor.
+        // reset any stale per-model health exclusions, cooldown isolation, and open
+        // incidents from prior credential revisions (AG1 .95 / X1 .81).
         if key_changed {
             let has_model_health: Option<String> =
                 sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
@@ -1217,6 +1225,32 @@ impl Store {
                     .execute(&mut *transaction)
                     .await?;
             }
+            sqlx::query("DELETE FROM vendor_cooldown_failures WHERE vendor_id=$1")
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?;
+            sqlx::query(
+                "UPDATE vendor_cooldowns \
+                 SET cooldown_until=NULL, requires_recovery_evidence=FALSE, \
+                     isolated_credential_revision=NULL, isolation_cause=NULL, isolated_at=NULL \
+                 WHERE vendor_id=$1",
+            )
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
+            sqlx::query(
+                "UPDATE connection_incidents \
+                 SET resolved_at = clock_timestamp(), \
+                     resolved_by_credential_revision = $2, \
+                     resolution_kind = 'credential_replaced' \
+                 WHERE vendor_id = $1 \
+                   AND resolved_at IS NULL \
+                   AND (credential_version IS NULL OR credential_version < $2)",
+            )
+            .bind(id)
+            .bind(new_revision)
+            .execute(&mut *transaction)
+            .await?;
         }
 
         let mut reauthorized = 0usize;
@@ -1418,7 +1452,7 @@ impl Store {
             "SELECT route.*,niu_supplier_model_route_available(route.alias) AS supplier_available, \
              EXISTS(SELECT 1 FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision \
              WHERE o.model_alias=route.alias AND r.rate_kind='media') AS uses_media_offer, \
-             EXISTS(SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=route.vendor_id AND c.cooldown_until>statement_timestamp()) AS cooling_down \
+             niu_vendor_cooldown_active(route.vendor_id) AS cooling_down \
              FROM ({}) route",
             route_query("WHERE m.alias=$1")
         );
@@ -1460,9 +1494,7 @@ impl Store {
         excluded_vendors: &[Uuid],
     ) -> Result<Option<PooledRouteSelection>, StoreError> {
         let unhealthy_expr = if has_model_health {
-            "EXISTS(SELECT 1 FROM vendor_model_health mh \
-                    WHERE mh.vendor_id = v.id AND mh.model_alias = pr.alias \
-                      AND mh.unhealthy_until > statement_timestamp())"
+            "niu_vendor_model_health_unhealthy(v.id, pr.alias)"
         } else {
             "false"
         };
@@ -1473,9 +1505,7 @@ impl Store {
                        EXISTS(SELECT 1 FROM provider_offers o \
                               JOIN provider_offer_revisions r ON r.id = o.current_revision \
                               WHERE o.model_alias = route.alias AND r.rate_kind = 'media') AS uses_media_offer, \
-                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                              WHERE c.vendor_id = route.vendor_id \
-                                AND c.cooldown_until > statement_timestamp()) AS cooling_down \
+                       niu_vendor_cooldown_active(route.vendor_id) AS cooling_down \
                 FROM ({}) route\
              ) \
              SELECT pr.*, \
@@ -1536,9 +1566,7 @@ impl Store {
                 SELECT v.id, v.name, v.adapter, v.api_base, v.enabled, v.revision, \
                        (octet_length(v.credential_ciphertext) > 0) AS has_credential, \
                        v.credential_ciphertext, \
-                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                              WHERE c.vendor_id = v.id \
-                                AND c.cooldown_until > statement_timestamp()) AS cooling_down, \
+                       niu_vendor_cooldown_active(v.id) AS cooling_down, \
                        EXISTS(SELECT 1 FROM vendor_request_rate_limits rl \
                               WHERE rl.vendor_id = v.id AND rl.requests_per_minute IS NOT NULL \
                                 AND (SELECT count(*) FROM vendor_request_rate_admissions ra \
@@ -2040,7 +2068,11 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         let cooling_down: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until>transaction_timestamp()",
+            "SELECT c.vendor_id FROM vendor_cooldowns c \
+             JOIN vendors v ON v.id = c.vendor_id \
+             WHERE c.cooldown_until > transaction_timestamp() \
+                OR (c.requires_recovery_evidence \
+                    AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision)",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -2051,10 +2083,15 @@ impl Store {
         let mut unhealthy_models = std::collections::BTreeMap::new();
         if has_model_health.is_some() {
             let health_rows: Vec<(Uuid, String, String, Option<i32>, String)> = sqlx::query_as(
-                "SELECT vendor_id, model_alias, status, http_status, \
-                        to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-                 FROM vendor_model_health \
-                 WHERE unhealthy_until > transaction_timestamp()",
+                "SELECT mh.vendor_id, mh.model_alias, mh.status, mh.http_status, \
+                        to_char(COALESCE(mh.unhealthy_until, mh.last_checked_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                 FROM vendor_model_health mh \
+                 JOIN vendors v ON v.id = mh.vendor_id \
+                 WHERE mh.status <> 'healthy' \
+                   AND (mh.unhealthy_until > transaction_timestamp() \
+                        OR (mh.requires_recovery_evidence \
+                            AND (mh.credential_version IS NULL \
+                                 OR mh.credential_version IS NOT DISTINCT FROM v.credential_effective_revision)))",
             )
             .fetch_all(&mut *tx)
             .await?;

@@ -26,8 +26,8 @@ it('keeps the page actions stable while changing incident views and links to the
   render(<MemoryRouter><ConnectionIncidents /></MemoryRouter>);
   await screen.findByText('Production connection');
   expect(screen.getByText('Incomplete · 1 not notified')).toBeTruthy();
-  expect(screen.getByText('Detection uses requests actually sent to Providers. No proactive upstream probe is configured, so an idle connection can be unhealthy without an incident here.')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe('/admin/providers/example-provider/keys');
+  expect(screen.getByText('Incidents and recovery are based on actual Provider requests. Idle connections are not probed.')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe('/admin/providers/example-provider');
   const refresh = screen.getByRole('button', { name: 'Refresh' });
   await userEvent.setup().click(screen.getByRole('tab', { name: 'History' }));
   await screen.findByText('No recovered incidents recorded');
@@ -39,7 +39,7 @@ it('reports an absent receiver instead of claiming a notification was sent', asy
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ model: 'Example model', owner_funded: false }], more: false, notifications })));
   render(<MemoryRouter><WorkspaceIncidentNotice token="fixture" workspaceId="workspace" workspaceSlug="example" /></MemoryRouter>);
   await screen.findByText('Some model requests need attention');
-  expect(screen.getByText('No external notification receiver is configured for this workspace. Niu records the incident here; no message was sent.')).toBeTruthy();
+  expect(screen.getByText('Notification receiver unconfigured')).toBeTruthy();
 });
 
 it('reports unknown state for malformed evidence instead of claiming no incidents', async () => {

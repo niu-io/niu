@@ -296,12 +296,26 @@ fn push_activity_scope_and_filters<'a>(
     query: &mut QueryBuilder<'a, Postgres>,
     scope: TenantScope,
     filter: &'a GatewayActivityFilter,
+    include_superseded_attempts: bool,
 ) {
     query
         .push(" WHERE a.organization_id = ")
         .push_bind(scope.organization_id)
         .push(" AND a.project_id = ")
         .push_bind(scope.project_id);
+    // X1 .80 / AI1 267–268: Aggregate by user operation unless inspecting a
+    // specific attempt or drilling into one operation_id — hide superseded
+    // internal failover predecessor attempts so a transparently switched
+    // request appears once with its final outcome rather than adding a red row.
+    if !include_superseded_attempts && filter.operation_id.is_none() {
+        query.push(
+            " AND NOT EXISTS ( \
+                SELECT 1 FROM gateway_retry_attempts succ \
+                WHERE succ.operation_id = a.operation_id \
+                  AND succ.predecessor_id = a.id \
+              )",
+        );
+    }
     if filter.pending_settlement {
         query.push(
             " AND a.dispatched_at IS NOT NULL AND a.execution <> 'confirmed_not_executed'
@@ -415,7 +429,7 @@ impl Store {
             // nested loop when statistics underestimate a new workspace.
             count.push(" JOIN operations o ON o.id=a.operation_id");
         }
-        push_activity_scope_and_filters(&mut count, scope, filter);
+        push_activity_scope_and_filters(&mut count, scope, filter, false);
         count.push(" LIMIT 10001) bounded");
         let matching: i64 = count.build_query_scalar().fetch_one(&mut *snapshot).await?;
         if matching > 10_000 {
@@ -450,7 +464,7 @@ impl Store {
              LEFT JOIN request_finish_reasons rfr ON rfr.attempt_id=a.id \
              LEFT JOIN request_failures f ON f.attempt_id=a.id",
         );
-        push_activity_scope_and_filters(&mut query, scope, filter);
+        push_activity_scope_and_filters(&mut query, scope, filter, false);
         push_activity_order(&mut query, filter.sort);
         let rows = query.build_query_as().fetch_all(&mut *snapshot).await?;
         crate::commit_tx(snapshot).await?;
@@ -667,7 +681,7 @@ impl Store {
                'outcomes', (SELECT COALESCE(jsonb_agg(jsonb_build_object('authority', outcome->>'authority', 'result', outcome->>'result')), '[]'::jsonb) FROM jsonb_array_elements(e.payload->'outcomes') AS items(outcome)) \
              ) AS evidence FROM execution_imports e WHERE e.organization_id=o.organization_id AND e.project_id=o.project_id AND e.task_id=o.task_id ORDER BY e.imported_at DESC, e.id DESC LIMIT 1) task ON true",
         );
-        push_activity_scope_and_filters(&mut query, scope, filter);
+        push_activity_scope_and_filters(&mut query, scope, filter, attempt.is_some());
         if let Some(attempt) = attempt {
             query.push(" AND a.id = ").push_bind(attempt);
         }
@@ -749,7 +763,7 @@ impl Store {
                 FROM attempts a \
                 JOIN operations o ON o.organization_id=a.organization_id AND o.project_id=a.project_id AND o.id=a.operation_id",
         );
-        push_activity_scope_and_filters(&mut query, scope, filter);
+        push_activity_scope_and_filters(&mut query, scope, filter, false);
         query.push(
             "), \
             enriched AS MATERIALIZED ( \

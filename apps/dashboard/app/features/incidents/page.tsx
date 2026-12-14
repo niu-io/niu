@@ -24,8 +24,34 @@ import { formatFinancialMoney } from '@/lib/money';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { catalogTitle } from '@/lib/providers';
 import { readLocale, useLocale, type Locale } from '@/shell/ui-locale';
-import { loadIncidents } from './api';
+import { loadIncidents, type EnrichedConnectionIncident } from './api';
 import IncidentConnection from './IncidentConnection';
+
+function formatClockOnly(iso: string | null | undefined, locale: Locale): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (!Number.isFinite(dt.getTime())) return '';
+  return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(dt);
+}
+
+function formatIncidentKeyTitle(
+  incident: EnrichedConnectionIncident,
+  locale: Locale,
+  t: (en: string, zh?: string) => string,
+): string {
+  if (typeof incident.key_ordinal === 'number' && incident.key_ordinal > 0) {
+    return formatKeyIdentity(
+      {
+        has_credential: true,
+        key_ordinal: incident.key_ordinal,
+        credential_hint: incident.credential_hint ?? incident.current_credential_hint,
+      },
+      locale,
+      incident.key_ordinal,
+    );
+  }
+  return incident.connection_name || t('API key', 'API 密钥');
+}
 
 function notificationLabel(t: (english: string, chinese?: string) => string, value: PlatformConnectionIncident['notifications']) {
   if (value.state === 'delivered') return t('Receiver acknowledged', '接收方已确认');
@@ -60,9 +86,10 @@ function formatReconciliationKey(
 
 function IncidentList({ token, status }: { token: string; status: 'active' | 'resolved' }) {
   const { locale, t, format } = useLocale();
-  const [rows, setRows] = useState<PlatformConnectionIncident[]>([]);
+  const [rows, setRows] = useState<EnrichedConnectionIncident[]>([]);
   const [reconciliations, setReconciliations] = useState<ProviderCostReconciliation[]>([]);
   const [detailTarget, setDetailTarget] = useState<ProviderCostReconciliation | null>(null);
+  const [impactTarget, setImpactTarget] = useState<EnrichedConnectionIncident | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [cursor, setCursor] = useState<string>();
   const [next, setNext] = useState<string | null>(null);
@@ -133,15 +160,187 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
 
     {loading && !hasAnyItem ? <TableSkeleton label={t('Loading incidents…', '正在加载事故…')} rows={4} columns={4} /> : rows.length ? <Table className="block sm:table">
       <TableHeader className="hidden sm:table-header-group"><TableRow><TableHead>{t('Connection and model', '连接与模型')}</TableHead><TableHead>{t('Issue', '问题')}</TableHead><TableHead>{t('Status', '状态')}</TableHead><TableHead>{t('Observed', '观察时间')}</TableHead><TableHead className="text-right">{t('Recorded failures', '记录的失败次数')}</TableHead><TableHead>{t('Notifications', '通知')}</TableHead><TableHead>{t('Action', '操作')}</TableHead></TableRow></TableHeader>
-      <TableBody className="block sm:table-row-group">{rows.map(incident => <TableRow className="block py-3 sm:table-row sm:py-0" key={incident.reference}>
-        <TableCell className="block whitespace-normal align-top sm:table-cell"><p className="font-medium">{incident.connection_name}</p><p className="text-sm text-muted-foreground break-words">{catalogTitle(incident.model)}{catalogTitle(incident.model) !== incident.model && <span className="sr-only"> {incident.model}</span>}</p></TableCell>
-        <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{incident.cause === 'account_restricted' ? t('Upstream account restricted', '上游账户受限') : incident.cause === 'authentication_rejected' ? t('Upstream authentication rejected', '上游认证被拒绝') : t('Repeated upstream failures', '上游连续故障')}</p><p className="mt-1 text-sm text-muted-foreground">{incident.status === 'resolved' ? t('A later successful request verified the connection and model mapping at that time.', '后续成功请求验证了当时的连接与模型映射。') : incident.cause === 'account_restricted' ? t('Contact the Provider to restore access.', '请联系供应商恢复访问。') : incident.cause === 'authentication_rejected' ? t('Replace or reauthorize the API key.', '请更换 密钥或重新授权。') : t('Check the Provider service and connection. A new authorized request can verify recovery and may incur charges; inspect earlier requests before retrying.', '请检查供应商服务与连接。新的授权请求可验证恢复，但可能产生费用；重试前请检查先前的请求。')}</p></TableCell><TableCell className="block align-top sm:table-cell"><Badge variant={incident.status === 'active' ? 'destructive' : 'secondary'}>{incident.status === 'active' ? t('Needs attention', '需要处理') : t('Recovered', '已恢复')}</Badge></TableCell>
-        <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{date(incident.recovered_at ?? incident.last_observed_at)}</p><p className="mt-1 text-xs text-muted-foreground">{t('First observed', '首次观察')}{' '}{date(incident.first_observed_at)}</p></TableCell><TableCell className="block text-right tabular-nums align-top sm:table-cell"><span className="sm:hidden">{t('Recorded failures', '记录的失败次数')}: </span>{BigInt(incident.observations).toLocaleString(readLocale())}</TableCell>
+      <TableBody className="block sm:table-row-group">{rows.map(incident => {
+        const displayModel = incident.canonical_model_id || incident.model;
+        const keyLabel = formatIncidentKeyTitle(incident, locale, t);
+        const impact = incident.operation_impact ?? null;
+        const siblings = Array.isArray(incident.active_healthy_siblings) ? incident.active_healthy_siblings : [];
+        const hasHealthySibling = siblings.length > 0;
+        const firstSibLabel = siblings[0] && typeof siblings[0].key_ordinal === 'number'
+          ? format('Key {0}', [siblings[0].key_ordinal])
+          : t('Another key', '其他密钥');
+        const isReplaced = Boolean(incident.credential_replaced || incident.resolution_kind === 'credential_replaced');
+        const replacedClock = formatClockOnly(incident.credential_rotated_at, locale);
+        const firstCallClock = formatClockOnly(incident.first_recovered_request_at, locale);
+        return <TableRow className="block py-3 sm:table-row sm:py-0" key={incident.reference}>
+        <TableCell className="block whitespace-normal align-top sm:table-cell">
+          <p className="font-medium">
+            {typeof incident.key_ordinal === 'number' && incident.key_ordinal > 0 && incident.provider
+              ? `${incident.provider.name} · ${keyLabel}`
+              : incident.connection_name}
+          </p>
+          <p className="text-sm text-muted-foreground break-words">{catalogTitle(displayModel)}{catalogTitle(displayModel) !== displayModel && <span className="sr-only"> {displayModel}</span>}</p>
+        </TableCell>
+        <TableCell className="block whitespace-normal align-top sm:table-cell">
+          <p>
+            {incident.cause === 'account_restricted'
+              ? t('Upstream account restricted', '上游账户受限')
+              : incident.cause === 'authentication_rejected'
+                ? t('Upstream authentication rejected', '上游认证被拒绝')
+                : t('Repeated upstream failures', '上游连续故障')}
+          </p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {incident.status === 'resolved'
+              ? isReplaced
+                ? replacedClock && firstCallClock
+                  ? format('Replaced {0} · first live call succeeded {1}', [replacedClock, firstCallClock])
+                  : replacedClock
+                    ? format('Key replaced at {0}', [replacedClock])
+                    : t('Key replaced. Service restored.', '已更换新密钥，服务已恢复。')
+                : t('A later successful request verified the connection and model mapping at that time.', '后续成功请求验证了当时的连接与模型映射。')
+              : hasHealthySibling
+                ? format('{0} is currently serving. No interruption for new requests.', [firstSibLabel])
+                : incident.cause === 'account_restricted'
+                  ? t('Contact the Provider to restore access.', '请联系供应商恢复访问。')
+                  : incident.cause === 'authentication_rejected'
+                    ? t('Replace or reauthorize the API key.', '请更换 密钥或重新授权。')
+                    : t('Check the Provider service and connection. A new authorized request can verify recovery and may incur charges; inspect earlier requests before retrying.', '请检查供应商服务与连接。新的授权请求可验证恢复，但可能产生费用；重试前请检查先前的请求。')}
+          </p>
+          {impact && impact.total_requests > 0 && (
+            <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+              {impact.incomplete_requests > 0
+                ? format('{0} incomplete (not charged)', [impact.incomplete_requests])
+                : t('0 incomplete requests', '0 次未完成')}
+              {impact.switched_succeeded > 0
+                ? ` · ${format('{0} completed via automatic switch', [impact.switched_succeeded])}`
+                : ''}
+            </p>
+          )}
+        </TableCell>
+        <TableCell className="block align-top sm:table-cell">
+          <Badge variant={incident.status === 'active' ? (hasHealthySibling ? 'secondary' : 'destructive') : 'secondary'}>
+            {incident.status === 'active'
+              ? hasHealthySibling
+                ? t('Service healthy', '服务正常')
+                : t('Needs attention', '需要处理')
+              : isReplaced
+                ? t('Key replaced', '已换钥恢复')
+                : t('Recovered', '已恢复')}
+          </Badge>
+        </TableCell>
+        <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{date(incident.recovered_at ?? incident.last_observed_at)}</p><p className="mt-1 text-xs text-muted-foreground">{t('First observed', '首次观察')}{' '}{date(incident.first_observed_at)}</p></TableCell>
+        <TableCell className="block text-right tabular-nums align-top sm:table-cell"><span className="sm:hidden">{t('Recorded failures', '记录的失败次数')}: </span>{BigInt(incident.observations).toLocaleString(readLocale())}</TableCell>
         <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{notificationLabel(t, incident.notifications)}</p><p className="mt-1 text-xs text-muted-foreground">{incident.notifications.workspaces === 1 ? t('1 affected workspace', '1 个受影响工作空间') : `${incident.notifications.workspaces} ${t('affected workspaces', '个受影响工作空间')}`}</p></TableCell>
-        <TableCell className="block align-top sm:table-cell"><Button asChild variant="outline" size="sm"><Link to={incident.provider ? `/admin/providers/${encodeURIComponent(incident.provider.slug)}` : `/admin/incidents?connection=${encodeURIComponent(incident.reference)}`}>{t('Manage connection', '管理连接')}</Link></Button></TableCell>
-      </TableRow>)}</TableBody>
+        <TableCell className="block align-top sm:table-cell">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {impact && impact.total_requests > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={event => {
+                  detailTriggerRef.current = event.currentTarget;
+                  setImpactTarget(incident);
+                }}
+              >
+                {t('View details', '查看明细')}
+              </Button>
+            )}
+            {incident.status === 'active' && !isReplaced && (
+              <Button asChild variant="outline" size="sm">
+                <Link to={incident.provider ? `/admin/providers/${encodeURIComponent(incident.provider.slug)}` : `/admin/incidents?connection=${encodeURIComponent(incident.reference)}`}>
+                  {incident.cause === 'authentication_rejected' ? t('Replace key', '替换密钥') : t('Manage connection', '管理连接')}
+                </Link>
+              </Button>
+            )}
+          </div>
+        </TableCell>
+      </TableRow>;
+      })}</TableBody>
     </Table> : !error && !hasAnyItem && <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><IconAlertTriangle size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{status === 'active' ? t('No active incidents recorded', '暂无待处理事故记录') : t('No recovered incidents recorded', '暂无已恢复事故记录')}</EmptyTitle><EmptyDescription>{t('This view covers recognized account restrictions, authentication refusals and repeated upstream failures. Other failures remain in request logs.', '此处显示已识别的账户限制、认证拒绝及上游连续故障，其他失败请查看请求日志。')}</EmptyDescription></EmptyHeader></Empty>}
     {next && !error && <div className="flex justify-end"><Button variant="outline" disabled={loading} onClick={() => setCursor(next)}>{loading ? t('Loading…', '加载中…') : t('Load more', '加载更多')}</Button></div>}
+
+    {/* AG1 258: Operation-level impact detail dialog */}
+    <Dialog open={Boolean(impactTarget)} onOpenChange={open => { if (!open) setImpactTarget(null); }}>
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={event => {
+          if (!detailTriggerRef.current?.isConnected) return;
+          event.preventDefault();
+          detailTriggerRef.current.focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{t('Request impact summary', '故障期间请求明细')}</DialogTitle>
+          <DialogDescription>
+            {impactTarget
+              ? `${impactTarget.provider?.name ?? impactTarget.connection_name} · ${catalogTitle(impactTarget.canonical_model_id || impactTarget.model)}`
+              : ''}
+          </DialogDescription>
+        </DialogHeader>
+        {impactTarget?.operation_impact && (
+          <dl className="divide-y divide-border text-sm">
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Total requests', '总提交请求')}</dt>
+              <dd className="text-right font-medium tabular-nums text-foreground">
+                {impactTarget.operation_impact.total_requests}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Completed directly', '直接完成')}</dt>
+              <dd className="text-right font-medium tabular-nums text-foreground">
+                {impactTarget.operation_impact.direct_succeeded}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Completed via automatic switch', '自动切换密钥完成')}</dt>
+              <dd className="text-right font-medium tabular-nums text-foreground">
+                {impactTarget.operation_impact.switched_succeeded}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Incomplete (not charged)', '未完成（未扣款）')}</dt>
+              <dd className="text-right font-medium tabular-nums text-foreground">
+                {impactTarget.operation_impact.incomplete_requests}
+              </dd>
+            </div>
+            {impactTarget.operation_impact.actual_charges_currency && (
+              <div className="flex items-baseline justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{t('Actual charges', '实际扣款')}</dt>
+                <dd className="text-right font-medium tabular-nums text-foreground">
+                  {format('{0} calls', [impactTarget.operation_impact.actual_charges_count])} ·{' '}
+                  {formatFinancialMoney(
+                    impactTarget.operation_impact.actual_charges_nanos,
+                    impactTarget.operation_impact.actual_charges_currency,
+                  )}
+                </dd>
+              </div>
+            )}
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Unsettled holds', '未释放预留')}</dt>
+              <dd className="text-right font-medium tabular-nums text-foreground">
+                {impactTarget.operation_impact.outstanding_hold_nanos === '0'
+                  ? t('None', '无')
+                  : impactTarget.operation_impact.outstanding_hold_nanos}
+              </dd>
+            </div>
+            {impactTarget.operation_impact.workspace_names.length > 0 && (
+              <div className="flex items-baseline justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{t('Affected workspaces', '涉及工作空间')}</dt>
+                <dd className="text-right font-medium text-foreground break-words">
+                  {impactTarget.operation_impact.workspace_names.join(', ')}
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setImpactTarget(null)}>
+            {t('Close', '关闭')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     {/* Z1 .86 (234): Single-level read-only cost reconciliation detail dialog */}
     <Dialog open={Boolean(detailTarget)} onOpenChange={open => { if (!open) setDetailTarget(null); }}>
@@ -256,8 +455,8 @@ export default function ConnectionIncidents() {
         action={<Button variant="outline" onClick={() => setRefresh(value => value + 1)}><IconRefresh size={16} />{t('Refresh', '刷新')}</Button>}
       />
       <p className="text-sm text-muted-foreground">{t('Incidents and recovery are based on actual Provider requests. Idle connections are not probed.', '仅根据实际请求判断故障和恢复状态，空闲连接不会主动探测。')}</p>
-      <TabsContent value="active"><IncidentList key={`${identity}:active:${refresh}`} token={context.token} status="active" /></TabsContent>
-      <TabsContent value="resolved"><IncidentList key={`${identity}:resolved:${refresh}`} token={context.token} status="resolved" /></TabsContent>
+      <TabsContent value="active">{status === 'active' ? <IncidentList key={`${identity}:active:${refresh}`} token={context.token} status="active" /> : null}</TabsContent>
+      <TabsContent value="resolved">{status === 'resolved' ? <IncidentList key={`${identity}:resolved:${refresh}`} token={context.token} status="resolved" /> : null}</TabsContent>
     </Tabs>
   </div>;
 }

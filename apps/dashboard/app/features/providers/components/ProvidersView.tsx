@@ -33,6 +33,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import PageHeader from '@/components/PageHeader';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { invalidateForMutation } from '@/lib/query-cache';
+import {
+  applyFocusReturnOnClose,
+  hasOpenModal,
+  scheduleSafeFocusReturn,
+} from '@/lib/focus-return';
 import type { AdminSession } from '@/shell/dashboard-context';
 import { Button } from '@/components/ui/button';
 import {
@@ -152,6 +157,24 @@ export default function ProvidersView({
   const [disconnectTarget, setDisconnectTarget] = useState<ProviderConnection | null>(null);
   const [rateLimitTarget, setRateLimitTarget] = useState<ProviderConnection | null>(null);
   const [termsKeyTarget, setTermsKeyTarget] = useState<ProviderConnection | null>(null);
+  const [pricingSavedVendorIds, setPricingSavedVendorIds] = useState<Set<string>>(() => new Set());
+
+  // Clear local optimistic verifying state once refreshed server receipts settle.
+  useEffect(() => {
+    if (pricingSavedVendorIds.size === 0 || !discoveryReceipts) return;
+    setPricingSavedVendorIds(prev => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const vid of prev) {
+        const receipt = discoveryReceipts.find(r => r.vendor_id === vid);
+        if (receipt && (receipt.awaiting_pricing_models ?? 0) === 0 && (receipt.ready_models ?? 0) > 0) {
+          next.delete(vid);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [discoveryReceipts, pricingSavedVendorIds.size]);
 
   const credentialTrigger = useRef<HTMLButtonElement | null>(null);
   const rateLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -167,29 +190,47 @@ export default function ProvidersView({
 
   const scheduleFocusReturn = useCallback((duplicateId?: string | null) => {
     const targetDupId = duplicateId ?? duplicateHighlightIdRef.current;
-    const trigger = credentialTrigger.current;
-    const apply = () => {
-      if (targetDupId) {
-        const rowNode = rowRefs.current.get(targetDupId);
-        if (rowNode?.isConnected) {
-          rowNode.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-          rowNode.focus();
-          return;
+    const capturedTrigger = credentialTrigger.current;
+    scheduleSafeFocusReturn(
+      () => {
+        if (targetDupId) {
+          const rowNode = rowRefs.current.get(targetDupId);
+          if (rowNode?.isConnected) return rowNode;
         }
-      }
-      if (trigger?.isConnected && !duplicateHighlightIdRef.current) {
-        trigger.focus();
-      }
-    };
-    requestAnimationFrame(() => {
-      apply();
-      requestAnimationFrame(apply);
-    });
+        if (
+          capturedTrigger?.isConnected &&
+          credentialTrigger.current === capturedTrigger &&
+          !duplicateHighlightIdRef.current
+        ) {
+          return capturedTrigger;
+        }
+        return null;
+      },
+      { scrollIntoView: Boolean(targetDupId) },
+    );
   }, []);
 
   function restoreCredentialFocus(event: Event) {
-    event.preventDefault();
-    scheduleFocusReturn();
+    const targetDupId = duplicateHighlightIdRef.current;
+    const capturedTrigger = credentialTrigger.current;
+    applyFocusReturnOnClose(
+      event,
+      () => {
+        if (targetDupId) {
+          const rowNode = rowRefs.current.get(targetDupId);
+          if (rowNode?.isConnected) return rowNode;
+        }
+        if (
+          capturedTrigger?.isConnected &&
+          credentialTrigger.current === capturedTrigger &&
+          !duplicateHighlightIdRef.current
+        ) {
+          return capturedTrigger;
+        }
+        return null;
+      },
+      { scrollIntoView: Boolean(targetDupId) },
+    );
   }
 
   const matchedPreset = useMemo(() => {
@@ -343,16 +384,11 @@ export default function ProvidersView({
   useEffect(() => {
     duplicateHighlightIdRef.current = highlightedConnectionId;
     if (!highlightedConnectionId || connections.length === 0) return;
-    const focusRow = () => {
-      const node = rowRefs.current.get(highlightedConnectionId);
-      if (node?.isConnected) {
-        node.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-        node.focus();
-      }
-    };
-    focusRow();
-    const raf = requestAnimationFrame(focusRow);
-    return () => cancelAnimationFrame(raf);
+    if (hasOpenModal()) return;
+    return scheduleSafeFocusReturn(
+      () => rowRefs.current.get(highlightedConnectionId) ?? null,
+      { scrollIntoView: true },
+    );
   }, [highlightedConnectionId, connections.length]);
 
   const notifyProviderUpdated = useCallback(() => {
@@ -783,8 +819,11 @@ export default function ProvidersView({
                   fallbackOrdinal={idx + 1}
                   highlighted={highlightedConnectionId === connection.id}
                   busy={busy || resumingId === connection.id}
+                  pricingSavedVerifying={pricingSavedVendorIds.has(connection.id)}
                   awaitingPricing={Boolean(
-                    connection.enabled && (receipt?.awaiting_pricing_models ?? 0) > 0,
+                    connection.enabled &&
+                      !pricingSavedVendorIds.has(connection.id) &&
+                      (receipt?.awaiting_pricing_models ?? 0) > 0,
                   )}
                   discoveryReceipt={receipt}
                   onOpenDiscoveryResult={onOpenDiscoveryResult}
@@ -909,6 +948,23 @@ export default function ProvidersView({
           }}
           onCloseAutoFocus={restoreCredentialFocus}
           onSaved={outcome => {
+            if (outcome.savedAsDraft) {
+              setNotice(
+                uiT(
+                  'Draft saved. Your current agreement remains unchanged.',
+                  '草稿已保存，现行约定保持不变。',
+                ),
+              );
+              return;
+            }
+            // AG1 261: Immediately clear "Purchase price needed" and button on this key row
+            // on the same commit frame without waiting for reload!
+            const savedVendorId = outcome.targetVendorId ?? termsKeyTarget.id;
+            setPricingSavedVendorIds(prev => {
+              const next = new Set(prev);
+              next.add(savedVendorId);
+              return next;
+            });
             setNotice(
               outcome.authorizedWaiver
                 ? uiT(
@@ -916,8 +972,8 @@ export default function ProvidersView({
                     '采购价与授权已保存，覆盖模型正在后台自动核验并发布。',
                   )
                 : uiT(
-                    'Purchase price saved. Existing customer prices remain unchanged.',
-                    '采购价已保存，已有客户售价保持不变。',
+                    'Purchase price saved, waiting for model verification.',
+                    '采购价已保存，等待模型验证。',
                   ),
             );
             notifyProviderUpdated();

@@ -82,6 +82,48 @@ function formatRatioExample(
   return format('At {0}100 official list, purchase cost is {0}{1}.', [unit, examplePayable]);
 }
 
+function formatCurrencyAmount(amountDisplay: string, currency: string, locale: string): string {
+  if (currency === 'USD') {
+    return locale === 'zh-CN' ? `${amountDisplay} 美元` : `$${amountDisplay}`;
+  }
+  if (currency === 'CNY') {
+    return locale === 'zh-CN' ? `${amountDisplay} 元` : `CNY ${amountDisplay}`;
+  }
+  if (currency === 'EUR') {
+    return locale === 'zh-CN' ? `${amountDisplay} 欧元` : `€${amountDisplay}`;
+  }
+  return `${currency} ${amountDisplay}`;
+}
+
+function formatResumedBaselineNote(
+  rb: NonNullable<
+    NonNullable<ProviderProcurementTermsPreviewResponse['data']['readback']>['resumed_baseline']
+  >,
+  locale: string,
+  t: (en: string, zh?: string) => string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): string | null {
+  const dt = new Date(rb.resumes_at);
+  if (!Number.isFinite(dt.getTime())) return null;
+  if (locale === 'zh-CN') {
+    const month = dt.getUTCMonth() + 1;
+    const rate =
+      rb.zhe_label_zh ||
+      (rb.payable_percent ? format('{0}% of official list', [rb.payable_percent]) : t('the prior agreement', '原约定'));
+    return `${month} 月起恢复${rate}。`;
+  }
+  const dateStr = new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(dt);
+  const rate = rb.payable_percent
+    ? format('{0}% of official list', [rb.payable_percent])
+    : t('the prior agreement', '原约定');
+  return format('Resumes {0} starting {1}.', [rate, dateStr]);
+}
+
 function formatPreviewCost(
   preview: ProviderProcurementTermsPreviewResponse['data'],
   locale: string,
@@ -179,6 +221,7 @@ export function ProcurementTermsDialog({
   targetKeyCreatedAt = null,
   targetCredentialVersion = null,
   existingAgreementLabel = null,
+  initialClauseText = null,
   onClose,
   onCloseAutoFocus,
   onSaved,
@@ -193,9 +236,15 @@ export function ProcurementTermsDialog({
   targetKeyCreatedAt?: string | null;
   targetCredentialVersion?: number | null;
   existingAgreementLabel?: string | null;
+  initialClauseText?: string | null;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
-  onSaved?: (outcome: { authorizedWaiver: boolean; workspaceName?: string }) => void;
+  onSaved?: (outcome: {
+    authorizedWaiver: boolean;
+    savedAsDraft?: boolean;
+    workspaceName?: string;
+    targetVendorId?: string | null;
+  }) => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
   const [termsInfo, setTermsInfo] = useState<ProviderProcurementTermsListResponse | null>(null);
@@ -219,7 +268,7 @@ export function ProcurementTermsDialog({
     if (!open || !token || !providerId) return;
     const controller = new AbortController();
     setDialogError('');
-    setClauseText('');
+    setClauseText(initialClauseText ?? '');
     setPreview(null);
     setIncludeSellingAuth(false);
     setSelectedVendorId(targetVendorId ?? '');
@@ -254,7 +303,7 @@ export function ProcurementTermsDialog({
       controller.abort();
       cancelAnimationFrame(raf);
     };
-  }, [open, token, providerId, targetVendorId, uiT]);
+  }, [open, token, providerId, targetVendorId, initialClauseText, uiT]);
 
   // Debounced live local-server preview (W1 208–209) so typing a pricing clause
   // automatically displays the parsed purchase cost and (when applicable) the
@@ -392,15 +441,40 @@ export function ProcurementTermsDialog({
       activePreview = await runPreview(clauseText, selectedVendorId);
       if (!activePreview) return;
     }
-    if (!activePreview.ready_to_authorize) {
+    const savingDraft = !activePreview.ready_to_authorize;
+    if (savingDraft && !activePreview.can_save_draft) {
       return;
     }
     if (!idemKeyRef.current) {
-      idemKeyRef.current = createIdempotencyKey('proc-terms');
+      idemKeyRef.current = createIdempotencyKey(savingDraft ? 'proc-terms-draft' : 'proc-terms');
     }
     setConfirmBusy(true);
     setDialogError('');
     try {
+      if (savingDraft) {
+        await authorizeProviderProcurementTerms(
+          token,
+          providerId,
+          {
+            clause_text: clauseText.trim(),
+            ...(effectiveVendorId ? { vendor_id: effectiveVendorId } : {}),
+            ...(resolvedCredentialVersion != null
+              ? { expected_credential_version: resolvedCredentialVersion }
+              : {}),
+            save_as_draft: true,
+          },
+          { idempotencyKey: idemKeyRef.current },
+        );
+        idemKeyRef.current = null;
+        onSaved?.({
+          authorizedWaiver: false,
+          savedAsDraft: true,
+          targetVendorId: effectiveVendorId || null,
+        });
+        onClose();
+        return;
+      }
+
       let sellingAuth: SellingAuthorizationInput | undefined;
       const activeProposal = activePreview.selling_authorization_proposal;
       if (includeSellingAuth && activeProposal?.required) {
@@ -464,7 +538,9 @@ export function ProcurementTermsDialog({
       idemKeyRef.current = null;
       onSaved?.({
         authorizedWaiver: Boolean(sellingAuth),
+        savedAsDraft: false,
         workspaceName: targetWorkspace?.project_name,
+        targetVendorId: effectiveVendorId || null,
       });
       onClose();
     } catch (err) {
@@ -492,13 +568,20 @@ export function ProcurementTermsDialog({
     }
   }
 
+  const canSaveAsDraftOnly = Boolean(
+    preview && !preview.ready_to_authorize && preview.can_save_draft,
+  );
   const primarySubmitLabel = confirmBusy
     ? uiT('Saving…', '正在保存…')
-    : includeSellingAuth && eligibleForInlineConsent
-      ? proposal?.recommended_rule_kind === 'workspace_waiver'
-        ? uiT('Save and authorize waiver', '保存并授权免扣款')
-        : uiT('Save and authorize', '保存并授权使用')
-      : uiT('Save purchase price', '保存采购价');
+    : canSaveAsDraftOnly
+      ? uiT('Save draft', '保存草稿')
+      : includeSellingAuth && eligibleForInlineConsent
+        ? proposal?.recommended_rule_kind === 'workspace_waiver'
+          ? uiT('Save and authorize waiver', '保存并授权免扣款')
+          : uiT('Save and authorize', '保存并授权使用')
+        : existingAgreementLabel
+          ? uiT('Save agreement', '保存约定')
+          : uiT('Save purchase price', '保存采购价');
 
   const modelHeadline =
     discoveredModels.length === 1
@@ -616,50 +699,144 @@ export function ProcurementTermsDialog({
 
           {preview && (
             <div className="space-y-3 border-t border-border pt-3 text-sm">
-              {/* AF1 253: Show resolved calendar start date for future scheduled agreements */}
-              {preview.effective_local_date && preview.effective_from_is_future && (
+              {/* AH1 264: Bounded calendar month range ("2027 年 1 至 3 月" | "官方价八折") */}
+              {preview.readback?.period_label_zh || preview.readback?.period_label_en ? (
                 <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
-                  <span className="text-muted-foreground">{uiT('Effective date', '生效日期')}</span>
+                  <span className="text-muted-foreground">
+                    {locale === 'zh-CN'
+                      ? preview.readback.period_label_zh || preview.readback.period_label_en
+                      : preview.readback.period_label_en || preview.readback.period_label_zh}
+                  </span>
                   <span className="font-semibold tabular-nums text-foreground">
-                    {formatCalendarDateLabel(preview.effective_local_date, locale)}
+                    {locale === 'zh-CN' && preview.readback.zhe_label_zh
+                      ? `官方价${preview.readback.zhe_label_zh}`
+                      : formatPreviewCost(preview, locale, uiT, uiF)}
                   </span>
                 </div>
-              )}
-
-              {/* AF1 End dates: Show inclusive end date ("适用至 2027 年 1 月 31 日（含）") */}
-              {preview.effective_until_inclusive_local_date && (
+              ) : preview.readback?.relative_duration ? (
+                /* AH1 262: Relative duration ("前 3 个月" | "官方价八折") */
                 <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
-                  <span className="text-muted-foreground">{uiT('Applicable period', '适用期限')}</span>
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {uiF('Applies through {0} (inclusive)', [
-                      formatCalendarDateLabel(preview.effective_until_inclusive_local_date, locale),
-                    ])}
+                  <span className="text-muted-foreground">
+                    {locale === 'zh-CN'
+                      ? preview.readback.relative_duration.label_zh
+                      : preview.readback.relative_duration.label_en}
                   </span>
-                </div>
-              )}
-
-              {/* AF1 255: Show detected capped/limited tier separately without applying unrestricted */}
-              {preview.readback?.limited_tier_label ? (
-                <div className="flex items-baseline justify-between gap-4">
-                  <span className="text-muted-foreground">{preview.readback.limited_tier_label}</span>
                   <span className="font-semibold tabular-nums text-foreground">
-                    {preview.readback.zhe_label_zh && locale === 'zh-CN'
-                      ? preview.readback.zhe_label_zh
+                    {locale === 'zh-CN' && preview.readback.zhe_label_zh
+                      ? `官方价${preview.readback.zhe_label_zh}`
                       : formatPreviewCost(preview, locale, uiT, uiF)}
                   </span>
                 </div>
               ) : (
-                <div className="flex items-baseline justify-between gap-4">
-                  <span className="text-muted-foreground">
-                    {preview.readback?.addon_fee_breakdown
-                      ? uiT('Purchase price with fee', '含手续费采购价')
-                      : uiT('Purchase cost', '采购费用')}
-                  </span>
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {formatPreviewCost(preview, locale, uiT, uiF)}
-                  </span>
-                </div>
+                <>
+                  {/* AF1 253: Show resolved calendar start date for future scheduled agreements */}
+                  {preview.effective_local_date && preview.effective_from_is_future && (
+                    <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
+                      <span className="text-muted-foreground">{uiT('Effective date', '生效日期')}</span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {formatCalendarDateLabel(preview.effective_local_date, locale)}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* AF1 End dates: Show inclusive end date ("适用至 2027 年 1 月 31 日（含）") */}
+                  {preview.effective_until_inclusive_local_date && (
+                    <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
+                      <span className="text-muted-foreground">{uiT('Applicable period', '适用期限')}</span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {uiF('Applies through {0} (inclusive)', [
+                          formatCalendarDateLabel(preview.effective_until_inclusive_local_date, locale),
+                        ])}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* AF1 255: Show detected capped/limited tier separately without applying unrestricted */}
+                  {preview.readback?.limited_tier_label ? (
+                    <div className="flex items-baseline justify-between gap-4">
+                      <span className="text-muted-foreground">{preview.readback.limited_tier_label}</span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {preview.readback.zhe_label_zh && locale === 'zh-CN'
+                          ? preview.readback.zhe_label_zh
+                          : formatPreviewCost(preview, locale, uiT, uiF)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-baseline justify-between gap-4">
+                      <span className="text-muted-foreground">
+                        {preview.readback?.addon_fee_breakdown
+                          ? uiT('Purchase price with fee', '含手续费采购价')
+                          : preview.readback?.monthly_minimum?.has_account_scope
+                            ? uiT('Account monthly total', '全账户每月合计')
+                            : uiT('Purchase cost', '采购费用')}
+                      </span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {formatPreviewCost(preview, locale, uiT, uiF)}
+                      </span>
+                    </div>
+                  )}
+                </>
               )}
+
+              {/* AH1 262/264 & AJ1 271: Separate trigger threshold from payable charge! */}
+              {preview.readback?.monthly_minimum && (
+                preview.readback.monthly_minimum.threshold_charge_mismatch ? (
+                  <div className="flex items-baseline justify-between gap-4 border-t border-border pt-2.5">
+                    <span className="text-muted-foreground">
+                      {uiF('Below {0} after discount', [
+                        formatCurrencyAmount(
+                          preview.readback.monthly_minimum.amount_display,
+                          preview.readback.monthly_minimum.currency,
+                          locale,
+                        ),
+                      ])}
+                    </span>
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {preview.readback.monthly_minimum.charge_amount_display
+                        ? uiF('Charge {0}', [
+                            formatCurrencyAmount(
+                              preview.readback.monthly_minimum.charge_amount_display,
+                              preview.readback.monthly_minimum.charge_currency ||
+                                preview.readback.monthly_minimum.currency,
+                              locale,
+                            ),
+                          ])
+                        : uiT('Custom charge', '自定义收费')}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span className="text-muted-foreground">
+                      {preview.readback.monthly_minimum.has_account_scope
+                        ? uiT('Account monthly minimum', '全账户每月最低消费')
+                        : uiT('Monthly minimum', '每月最低消费')}
+                    </span>
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {formatCurrencyAmount(
+                        preview.readback.monthly_minimum.amount_display,
+                        preview.readback.monthly_minimum.currency,
+                        locale,
+                      )}
+                    </span>
+                  </div>
+                )
+              )}
+
+              {/* AH1 264: Explicit post-discount monthly minimum reconciliation summary & resumed baseline */}
+              {preview.readback?.monthly_minimum &&
+                !preview.readback.monthly_minimum.threshold_charge_mismatch &&
+                preview.readback.monthly_minimum.has_account_scope &&
+                preview.readback.monthly_minimum.has_post_discount_basis && (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {uiT(
+                      'Calculated on account-wide discounted spend; shortfalls are reconciled monthly.',
+                      '按折后金额合计，未达最低消费的月份补足差额。',
+                    )}
+                    {preview.readback.resumed_baseline
+                      ? ` ${formatResumedBaselineNote(preview.readback.resumed_baseline, locale, uiT, uiF) ?? ''}`
+                      : ''}
+                  </p>
+                )}
 
               {/* AF1 256: Explicit add-on fee math breakdown */}
               {preview.readback?.addon_fee_breakdown ? (
@@ -674,7 +851,8 @@ export function ProcurementTermsDialog({
                 /* AB1 239: Plain-language ratio example in the known currency before saving */
                 preview.readback?.payable_bps != null &&
                 preview.readback.example_payable != null &&
-                !preview.readback.limited_tier_label && (
+                !preview.readback.limited_tier_label &&
+                !preview.readback.monthly_minimum && (
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {formatRatioExample(
                       preview.readback.currency || preview.currency,
@@ -688,7 +866,8 @@ export function ProcurementTermsDialog({
               {/* AF1 253: Only mention current terms stay active when a prior agreement exists */}
               {preview.ready_to_authorize &&
                 preview.effective_from_is_future &&
-                preview.readback?.has_prior_active_agreement && (
+                preview.readback?.has_prior_active_agreement &&
+                !preview.readback?.resumed_baseline && (
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {uiT(
                       'Current agreement remains in effect until then.',
@@ -709,9 +888,19 @@ export function ProcurementTermsDialog({
                   </p>
                 )}
 
-              {/* AB1 241–242 / AF1 255: Single concise clarifying prompt while preserving partial input */}
+              {/* AB1 241–242 / AF1 255 / AH1 262 / AJ1 271: Single concise prompt preserving input */}
               {preview.missing_facts.length > 0 && (
-                <div role="status" className="space-y-1 text-xs leading-relaxed text-destructive">
+                <div
+                  role="status"
+                  className={
+                    canSaveAsDraftOnly &&
+                    ['minimum_threshold_charge_mismatch', 'unexplained_monetary_amount', 'unresolved_clause_restriction'].includes(
+                      preview.missing_facts[0]?.code ?? '',
+                    )
+                      ? 'space-y-1 text-xs leading-relaxed text-muted-foreground'
+                      : 'space-y-1 text-xs leading-relaxed text-destructive'
+                  }
+                >
                   {preview.missing_facts.slice(0, 1).map(fact => (
                     <p key={`${fact.field}:${fact.code}`}>
                       {locale === 'zh-CN'
@@ -862,7 +1051,7 @@ export function ProcurementTermsDialog({
               confirmBusy ||
               previewBusy ||
               !clauseText.trim() ||
-              (preview !== null && !preview.ready_to_authorize) ||
+              (preview !== null && !preview.ready_to_authorize && !preview.can_save_draft) ||
               (includeSellingAuth &&
                 proposal?.recommended_scope_type === 'workspace' &&
                 proposalWorkspaces.length > 1 &&

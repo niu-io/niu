@@ -30,6 +30,7 @@ export type ProviderKeyRowProps = {
   highlighted?: boolean;
   busy?: boolean;
   awaitingPricing?: boolean;
+  pricingSavedVerifying?: boolean;
   discoveryReceipt?: ProviderDiscoveryReceipt | null;
   rowRef?: Ref<HTMLLIElement>;
   onOpenDiscoveryResult?: (trigger: HTMLButtonElement | null) => void;
@@ -51,6 +52,7 @@ export default function ProviderKeyRow({
   highlighted = false,
   busy = false,
   awaitingPricing = false,
+  pricingSavedVerifying = false,
   discoveryReceipt = null,
   rowRef,
   onOpenDiscoveryResult,
@@ -146,6 +148,18 @@ export default function ProviderKeyRow({
         }
         return null;
       default:
+        // AG1 261: Immediately after saving purchase terms, clear "Purchase price needed"
+        // and display verification status without requiring a full page reload.
+        if (pricingSavedVerifying && connection.enabled && !verifying && status.tone === 'default') {
+          return {
+            text: t(
+              'Purchase price saved, waiting for model verification.',
+              '采购价已保存，等待模型验证。',
+            ),
+            clickable: false,
+            replacesPrimary: true,
+          };
+        }
         // AF1 / Z1 231: Verified does NOT mean serving — when models on this key still
         // lack procurement terms, state that explicitly on THIS key row!
         if (awaitingPricing && !connection.last_used_at && status.tone === 'default') {
@@ -158,13 +172,32 @@ export default function ProviderKeyRow({
         return null;
     }
   })();
+  const showPricingSavedFallback =
+    !discoveryStatus &&
+    pricingSavedVerifying &&
+    connection.enabled &&
+    !verifying &&
+    status.tone === 'default';
   const showAwaitingPricingFallback =
     !discoveryStatus &&
+    !pricingSavedVerifying &&
     awaitingPricing &&
     connection.enabled &&
     !verifying &&
     !connection.last_used_at &&
     status.tone === 'default';
+  const rotatedTime =
+    !discoveryStatus &&
+    !showPricingSavedFallback &&
+    !showAwaitingPricingFallback &&
+    connection.credential_rotated_at &&
+    connection.enabled &&
+    !verifying &&
+    !connection.last_used_at &&
+    connection.verification_status === 'verified' &&
+    status.tone === 'default'
+      ? formatShortDiscoveryTime(connection.credential_rotated_at, locale)
+      : '';
 
   return (
     <li
@@ -215,9 +248,17 @@ export default function ProviderKeyRow({
                 {discoveryStatus.text}
               </p>
             )
+          ) : showPricingSavedFallback ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {t('Purchase price saved, waiting for model verification.', '采购价已保存，等待模型验证。')}
+            </p>
           ) : showAwaitingPricingFallback ? (
             <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 break-words">
               {t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价')}
+            </p>
+          ) : rotatedTime ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {format('New key verified · replaced {0}', [rotatedTime])}
             </p>
           ) : (
             <p className={`text-xs leading-relaxed break-words ${primaryStatusClass}`}>
@@ -233,7 +274,7 @@ export default function ProviderKeyRow({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {awaitingPricing && !isPaused && onAddPurchasePrice && (
+        {awaitingPricing && !pricingSavedVerifying && !isPaused && onAddPurchasePrice && (
           <Button
             type="button"
             variant="outline"

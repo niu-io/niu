@@ -397,18 +397,26 @@ impl Store {
         let has_model_health = self.has_vendor_model_health_table().await?;
         let health_json_expr = if has_model_health {
             "COALESCE((SELECT jsonb_agg(jsonb_build_object(\
-                'vendor_id', vendor_id, \
-                'model_alias', model_alias, \
-                'status', status, \
-                'http_status', http_status, \
-                'unhealthy_until', to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\
-            )) FROM vendor_model_health WHERE unhealthy_until > statement_timestamp()), '[]'::jsonb)"
+                'vendor_id', mh.vendor_id, \
+                'model_alias', mh.model_alias, \
+                'status', mh.status, \
+                'http_status', mh.http_status, \
+                'unhealthy_until', to_char(COALESCE(mh.unhealthy_until, mh.last_checked_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\
+            )) FROM vendor_model_health mh JOIN vendors v ON v.id = mh.vendor_id \
+             WHERE mh.status <> 'healthy' \
+               AND (mh.unhealthy_until > statement_timestamp() \
+                    OR (mh.requires_recovery_evidence \
+                        AND (mh.credential_version IS NULL \
+                             OR mh.credential_version IS NOT DISTINCT FROM v.credential_effective_revision)))), '[]'::jsonb)"
         } else {
             "'[]'::jsonb"
         };
         let query = format!(
             "SELECT ARRAY(SELECT model_alias FROM provider_offers WHERE NOT niu_supplier_model_route_available(model_alias)), \
-                    ARRAY(SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until > statement_timestamp()), \
+                    ARRAY(SELECT c.vendor_id FROM vendor_cooldowns c JOIN vendors v ON v.id = c.vendor_id \
+                          WHERE c.cooldown_until > statement_timestamp() \
+                             OR (c.requires_recovery_evidence \
+                                 AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision)), \
                     {health_json_expr}"
         );
         let row: (Vec<String>, Vec<uuid::Uuid>, Value) =

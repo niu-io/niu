@@ -144,6 +144,7 @@ pub struct ModelCommercialSnapshot {
     pub provider_slug: String,
     pub existing_route_alias: Option<String>,
     pub existing_route_revision: Option<i64>,
+    pub existing_offer_revision: Option<Uuid>,
     pub canonical_alias_owner: Option<Uuid>,
     pub has_active_offer: bool,
     pub active_offer_currency: Option<String>,
@@ -2279,15 +2280,14 @@ impl Store {
                         FROM vendor_model_health mh
                         WHERE mh.vendor_id = v.id
                           AND mh.model_alias = vm.alias
-                          AND mh.status <> 'healthy'
-                          AND mh.unhealthy_until > statement_timestamp()
+                          AND niu_vendor_model_health_unhealthy(v.id, vm.alias)
                         LIMIT 1
                     ) AS unhealthy_status,
                     (
-                        SELECT to_char(c.cooldown_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        SELECT to_char(COALESCE(c.cooldown_until, c.isolated_at, statement_timestamp()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                         FROM vendor_cooldowns c
                         WHERE c.vendor_id = v.id
-                          AND c.cooldown_until > statement_timestamp()
+                          AND niu_vendor_cooldown_active(v.id)
                         LIMIT 1
                     ) AS cooldown_until,
                     (
@@ -2388,10 +2388,10 @@ impl Store {
                     ) AS retail_rate_kind,
                     NULL::text AS unhealthy_status,
                     (
-                        SELECT to_char(c.cooldown_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        SELECT to_char(COALESCE(c.cooldown_until, c.isolated_at, statement_timestamp()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                         FROM vendor_cooldowns c
                         WHERE c.vendor_id = v.id
-                          AND c.cooldown_until > statement_timestamp()
+                          AND niu_vendor_cooldown_active(v.id)
                         LIMIT 1
                     ) AS cooldown_until,
                     (vmr.last_verified_at IS NOT NULL) AS has_execution_evidence,
@@ -2895,6 +2895,16 @@ impl Store {
                     LIMIT 1
                 ) AS existing_route_revision,
                 (
+                    SELECT f.current_revision
+                    FROM provider_offers f
+                    JOIN vendor_models vm ON vm.alias = f.model_alias AND vm.vendor_id = f.vendor_id
+                    WHERE f.provider_id = $1
+                      AND f.vendor_id = $2
+                      AND vm.upstream_model = $3
+                    ORDER BY vm.enabled DESC, vm.alias ASC
+                    LIMIT 1
+                ) AS existing_offer_revision,
+                (
                     SELECT vm.vendor_id FROM vendor_models vm
                     WHERE vm.alias = $4
                     LIMIT 1
@@ -2960,6 +2970,7 @@ impl Store {
             provider_slug: r.get("provider_slug"),
             existing_route_alias: r.get("existing_route_alias"),
             existing_route_revision: r.get("existing_route_revision"),
+            existing_offer_revision: r.get("existing_offer_revision"),
             canonical_alias_owner: r.get("canonical_alias_owner"),
             has_active_offer: r.get("has_active_offer"),
             active_offer_currency: r.get("active_offer_currency"),
@@ -2970,6 +2981,46 @@ impl Store {
             retail_completion_rate: r.get("retail_completion_rate"),
             has_sustainable_workspace_tariff: r.get("has_sustainable_workspace_tariff"),
         }))
+    }
+
+    /// Immediately transition waiting/unpriced discovered models for `provider_id`
+    /// (optionally narrowed to a single `vendor_id`) into `checking_pricing` /
+    /// `checking` as soon as a currently effective procurement agreement is accepted
+    /// (AG1 .96 / 261), clearing any stale lease so the readiness worker picks them
+    /// up immediately without leaving a conflicting missing-price banner.
+    pub async fn mark_vendor_terms_accepted_and_schedule_readiness(
+        &self,
+        provider_id: Uuid,
+        vendor_id: Option<Uuid>,
+    ) -> Result<u64, StoreError> {
+        let updated = sqlx::query(
+            r#"
+            UPDATE vendor_model_readiness r
+            SET
+                stage = 'checking_pricing',
+                pricing_status = 'checking',
+                error_code = NULL,
+                next_check_at = statement_timestamp(),
+                pricing_next_check_at = statement_timestamp(),
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = statement_timestamp()
+            FROM vendors v
+            WHERE r.vendor_id = v.id
+              AND r.provider_id = $1
+              AND ($2::uuid IS NULL OR r.vendor_id = $2)
+              AND v.enabled
+              AND octet_length(v.credential_ciphertext) > 0
+              AND r.credential_version = v.credential_effective_revision
+              AND r.stage IN ('discovered', 'awaiting_pricing', 'pricing_required', 'checking_pricing')
+            "#,
+        )
+        .bind(provider_id)
+        .bind(vendor_id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(updated)
     }
 
     /// Atomically record verified canonical identity + runtime signature, promote

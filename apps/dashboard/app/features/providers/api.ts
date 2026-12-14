@@ -104,6 +104,9 @@ export type ProviderConnection = {
   last_used_at?: string | null;
   cooling_down?: boolean;
   cooldown_until?: string | null;
+  isolation_cause?: string | null;
+  requires_recovery_evidence?: boolean;
+  active_incident_count?: number;
   owner_funded?: boolean;
   access_scope?: 'commercial' | 'personal' | 'internal';
   provider?: { id: string; slug?: string; name: string } | null;
@@ -562,6 +565,35 @@ export type ProviderProcurementReadback = {
   effective_from_is_future?: boolean;
   effective_until?: string | null;
   effective_until_inclusive_local_date?: string | null;
+  period_label_zh?: string | null;
+  period_label_en?: string | null;
+  relative_duration?: {
+    count: number;
+    unit: string;
+    label_zh: string;
+    label_en: string;
+  } | null;
+  monthly_minimum?: {
+    amount_nanos: string | null;
+    amount_display: string;
+    currency: string;
+    charge_amount_display?: string | null;
+    charge_currency?: string | null;
+    threshold_charge_mismatch?: boolean;
+    has_account_scope: boolean;
+    has_post_discount_basis: boolean;
+    basis?: string | null;
+  } | null;
+  resumed_baseline?: {
+    term_id: string;
+    version: number;
+    basis_kind: string;
+    discount_bps?: number | null;
+    zhe_label_zh?: string | null;
+    payable_percent?: string | null;
+    resumes_at: string;
+  } | null;
+  unresolved_qualifiers?: string[];
   has_prior_active_agreement?: boolean;
   limited_tier_label?: string | null;
   addon_fee_breakdown?: {
@@ -638,8 +670,33 @@ export type ProviderProcurementTermsRecord = {
   source_timezone: string;
   clause_text: string;
   parsed_summary?: Record<string, unknown>;
+  monthly_minimum_spend_nanos?: number | null;
+  monthly_minimum_currency?: string | null;
+  monthly_minimum_basis?: string | null;
+  unresolved_qualifiers?: unknown;
   authorized_by_actor: string;
   created_at: string;
+};
+
+export type ProviderMonthlyMinimumReconciliation = {
+  term_id?: string;
+  term_version?: number;
+  account_scope_key: string;
+  billing_month: string;
+  period_start?: string;
+  period_end?: string;
+  source_timezone?: string;
+  as_of_contract_date?: string;
+  currency: string;
+  basis?: string;
+  minimum_spend_nanos: string;
+  eligible_discounted_spend_nanos: string;
+  shortfall_nanos: string | null;
+  effective_payable_nanos: string | null;
+  met_minimum?: boolean;
+  period_closed: boolean;
+  pending_reconciliation_count: number;
+  status: 'in_progress' | 'pending_reconciliation' | 'final_reconciled' | string;
 };
 
 export type ProviderProcurementTermsListResponse = {
@@ -659,11 +716,13 @@ export type ProviderProcurementTermsListResponse = {
   keys?: ProviderKeyAccount[];
   enabled_keys: ProviderKeyAccount[];
   platform_currency: string;
+  monthly_minimum_reconciliations?: ProviderMonthlyMinimumReconciliation[];
 };
 
 export type ProviderProcurementTermsPreviewResponse = {
   data: {
     ready_to_authorize: boolean;
+    can_save_draft?: boolean;
     reference_status: string;
     preview_digest?: string;
     target_key?: ProviderKeyAccount | null;
@@ -680,6 +739,10 @@ export type ProviderProcurementTermsPreviewResponse = {
     fixed_completion_rate_nanos: string | null;
     fixed_prompt_per_million: string | null;
     fixed_completion_per_million: string | null;
+    monthly_minimum_spend_nanos?: string | null;
+    monthly_minimum_currency?: string | null;
+    monthly_minimum_basis?: string | null;
+    unresolved_qualifiers?: string[];
     pricing_mode: string;
     source_timezone: string;
     effective_from?: string | null;
@@ -723,6 +786,7 @@ export type ProviderProcurementTermsInput = {
   expected_credential_version?: number;
   expected_prior_term_version?: number;
   selling_authorization?: SellingAuthorizationInput;
+  save_as_draft?: boolean;
 };
 
 export function listProviderProcurementTerms(
@@ -761,6 +825,7 @@ export function authorizeProviderProcurementTerms(
   options?: { idempotencyKey?: string; signal?: AbortSignal },
 ): Promise<{
   data: ProviderProcurementTermsRecord;
+  draft_saved?: boolean;
   selling_policy?: CommercialSellingPolicyRecord | null;
   reconcile_queued: boolean;
 }> {

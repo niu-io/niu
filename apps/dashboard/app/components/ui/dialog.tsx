@@ -7,6 +7,12 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
+import {
+  cancelPendingFocusReturn,
+  hasOpenModal,
+  isInsideOpenModal,
+  notifyModalOpened,
+} from "@/lib/focus-return"
 
 function Dialog({
   ...props
@@ -62,23 +68,41 @@ function DialogContent({
 }) {
   const { t } = useLocale()
   const opener = React.useRef<HTMLElement | null>(null)
+  React.useLayoutEffect(() => {
+    notifyModalOpened()
+  }, [])
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         onOpenAutoFocus={event => {
+          notifyModalOpened()
           const active = document.activeElement
-          opener.current = active instanceof HTMLElement && active.matches('button, a[href], input, [tabindex]') ? active : null
+          opener.current =
+            active instanceof HTMLElement &&
+            !isInsideOpenModal(active) &&
+            active.matches('button, a[href], input, [tabindex]')
+              ? active
+              : null
           onOpenAutoFocus?.(event)
         }}
-        onCloseAutoFocus={onCloseAutoFocus ?? (event => {
+        onCloseAutoFocus={event => {
+          if (hasOpenModal()) {
+            event.preventDefault()
+            cancelPendingFocusReturn()
+            return
+          }
+          if (onCloseAutoFocus) {
+            onCloseAutoFocus(event)
+            return
+          }
           const target = opener.current
           if (target?.isConnected && !target.matches(':disabled') && target.getClientRects().length) {
             event.preventDefault()
             target.focus({ preventScroll: true })
           }
-        })}
+        }}
         className={cn(
           "fixed top-[50%] left-[50%] z-50 grid grid-cols-1 max-h-[90dvh] w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto overscroll-contain rounded-[var(--radius-dialog)] border-0 bg-popover p-6 text-popover-foreground shadow-[var(--shadow-overlay)] duration-150 outline-none data-[state=closed]:pointer-events-none! data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:zoom-in-95 motion-reduce:animate-none sm:max-w-lg",
           className

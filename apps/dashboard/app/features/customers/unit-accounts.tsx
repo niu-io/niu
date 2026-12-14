@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features/providers/api';
+import { scheduleSafeFocusReturn } from '@/lib/focus-return';
 
 type UnitBalanceGroup = {
   definition_revision: string;
@@ -343,7 +344,9 @@ export function CompanyBrandedUnitsDialog({
     if (busy) return;
     const opener = openerRef.current;
     onClose();
-    if (opener?.isConnected) window.setTimeout(() => { if (opener.isConnected) opener.focus(); }, 50);
+    if (opener?.isConnected) {
+      scheduleSafeFocusReturn(() => opener);
+    }
   }
 
   async function reloadCurrent() {

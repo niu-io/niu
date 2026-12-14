@@ -146,8 +146,16 @@ pub(crate) const VENDOR_DETAIL_JSON_SQL: &str = r#"jsonb_build_object(
     ) ELSE NULL END,
     'owner_funded', EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id),
     'access_scope', COALESCE((SELECT po.access_scope FROM personal_vendor_ownership po WHERE po.vendor_id = v.id), 'commercial'),
-    'cooling_down', EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND c.cooldown_until > statement_timestamp()),
-    'cooldown_until', (SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND c.cooldown_until > statement_timestamp()),
+    'cooling_down', niu_vendor_cooldown_active(v.id),
+    'cooldown_until', (SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND niu_vendor_cooldown_active(v.id)),
+    'isolation_cause', (SELECT c.isolation_cause FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND niu_vendor_cooldown_active(v.id)),
+    'requires_recovery_evidence', COALESCE((SELECT c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision FROM vendor_cooldowns c WHERE c.vendor_id = v.id), FALSE),
+    'active_incident_count', (
+        SELECT COUNT(*) FROM connection_incidents ci
+        WHERE ci.vendor_id = v.id
+          AND ci.resolved_at IS NULL
+          AND (ci.credential_version IS NULL OR ci.credential_version >= v.credential_effective_revision)
+    ),
     'supplier', CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object(
         'id', p.id,
         'slug', p.slug,
@@ -2768,6 +2776,34 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        // Clear any stale cooldown/isolation state and retire open incidents from
+        // the superseded credential revision (AG1 .95 / 259 / X1 .81).
+        sqlx::query("DELETE FROM vendor_cooldown_failures WHERE vendor_id = $1")
+            .bind(vendor_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE vendor_cooldowns \
+             SET cooldown_until = NULL, requires_recovery_evidence = FALSE, \
+                 isolated_credential_revision = NULL, isolation_cause = NULL, isolated_at = NULL \
+             WHERE vendor_id = $1",
+        )
+        .bind(vendor_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE connection_incidents \
+             SET resolved_at = clock_timestamp(), \
+                 resolved_by_credential_revision = $2, \
+                 resolution_kind = 'credential_replaced' \
+             WHERE vendor_id = $1 \
+               AND resolved_at IS NULL \
+               AND (credential_version IS NULL OR credential_version < $2)",
+        )
+        .bind(vendor_id)
+        .bind(new_revision)
+        .execute(&mut *tx)
+        .await?;
 
         let reauthorized_offers = if current_enabled {
             reauthorize_active_offers_in_tx(&mut tx, vendor_id, actor).await?
@@ -2866,11 +2902,7 @@ impl Store {
                      AND rtrim(sib.api_base, '/') = rtrim($4, '/')
                      AND po.organization_id IS NOT DISTINCT FROM $5
                      AND po.access_scope IS NOT DISTINCT FROM $6
-                     AND NOT EXISTS (
-                         SELECT 1 FROM vendor_cooldowns c
-                         WHERE c.vendor_id = sib.id
-                           AND c.cooldown_until > statement_timestamp()
-                     )
+                     AND NOT niu_vendor_cooldown_active(sib.id)
                    ORDER BY sib.key_ordinal NULLS LAST, sib.created_at, sib.id"#,
             )
             .bind(provider_id)
@@ -2922,18 +2954,8 @@ impl Store {
                             AND octet_length(sib.credential_ciphertext) > 0
                             AND sib.verification_status NOT IN ('failed', 'transient_error')
                             AND niu_vendor_serves_model(sib.id, m.alias)
-                            AND NOT EXISTS (
-                                SELECT 1 FROM vendor_cooldowns c
-                                WHERE c.vendor_id = sib.id
-                                  AND c.cooldown_until > statement_timestamp()
-                            )
-                            AND NOT EXISTS (
-                                SELECT 1 FROM vendor_model_health mh
-                                WHERE mh.vendor_id = sib.id
-                                  AND mh.model_alias = m.alias
-                                  AND mh.status <> 'healthy'
-                                  AND mh.unhealthy_until > statement_timestamp()
-                            )
+                            AND NOT niu_vendor_cooldown_active(sib.id)
+                            AND NOT niu_vendor_model_health_unhealthy(sib.id, m.alias)
                       ) AS has_eligible_sibling,
                       EXISTS (
                           SELECT 1
@@ -2976,18 +2998,8 @@ impl Store {
                                   AND octet_length(srv.credential_ciphertext) > 0
                                   AND srv.verification_status NOT IN ('failed', 'transient_error')
                                   AND niu_vendor_serves_model(srv.id, alt_m.alias)
-                                  AND NOT EXISTS (
-                                      SELECT 1 FROM vendor_cooldowns c
-                                      WHERE c.vendor_id = srv.id
-                                        AND c.cooldown_until > statement_timestamp()
-                                  )
-                                  AND NOT EXISTS (
-                                      SELECT 1 FROM vendor_model_health mh
-                                      WHERE mh.vendor_id = srv.id
-                                        AND mh.model_alias = alt_m.alias
-                                        AND mh.status <> 'healthy'
-                                        AND mh.unhealthy_until > statement_timestamp()
-                                  )
+                                  AND NOT niu_vendor_cooldown_active(srv.id)
+                                  AND NOT niu_vendor_model_health_unhealthy(srv.id, alt_m.alias)
                             )
                       ) AS has_eligible_pool_alternative,
                       (

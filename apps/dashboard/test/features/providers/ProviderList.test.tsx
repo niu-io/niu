@@ -608,3 +608,88 @@ it('finds TypeSafe preset via TypeSafe, Jev, System One, and SystemOne with Set 
     expect(within(availableList).queryByRole('button', { name: 'Set up Google AI Studio' })).toBeNull();
   }
 });
+
+it('keeps exclusive focus in a newly opened preset dialog after immediate Esc switch in both directions (A1 .97)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse({
+        data: String(input).endsWith('/presets')
+          ? [
+              {
+                id: 'typesafe',
+                name: 'TypeSafe',
+                protocol: 'openai',
+                api_base: 'https://api.typesafe.ai/v1',
+                website: 'https://console.typesafe.ai/keys',
+                api_key_url: 'https://console.typesafe.ai/keys',
+                api_key_url_kind: 'direct',
+                model_families: ['typesafe', 'jev', 'systemone', 'system one'],
+                price_support: 'official_catalog_unqualified',
+                price_source: 'https://typesafe.ai/pricing',
+                adapter_version: '1',
+                capabilities: ['models'],
+                price_currency: null,
+              },
+              {
+                id: 'google',
+                name: 'Google AI Studio',
+                protocol: 'gemini',
+                api_base: 'https://generativelanguage.googleapis.com/v1beta',
+                website: 'https://aistudio.google.com/apikey',
+                api_key_url: 'https://aistudio.google.com/apikey',
+                api_key_url_kind: 'direct',
+                model_families: ['google', 'gemini'],
+                price_support: 'official_catalog_unqualified',
+                price_source: 'https://aistudio.google.com/docs/pricing',
+                adapter_version: '1',
+                capabilities: ['models'],
+                price_currency: null,
+              },
+            ]
+          : [],
+        pending_connect_jobs: [],
+      }),
+    ),
+  );
+  const { default: userEvent } = await import('@testing-library/user-event');
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <ProviderList />
+    </MemoryRouter>,
+  );
+
+  const typesafeBtn = await screen.findByRole('button', { name: 'Set up TypeSafe' });
+  const googleBtn = screen.getByRole('button', { name: 'Set up Google AI Studio' });
+
+  // Direction 1: Open TypeSafe -> Esc -> immediately open Google AI Studio -> wait frames -> type 4 chars.
+  await user.click(typesafeBtn);
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+  await user.keyboard('{Escape}');
+  await user.click(googleBtn);
+  await new Promise(resolve => window.setTimeout(resolve, 60));
+  const googleInput = (await screen.findByLabelText('API key')) as HTMLInputElement;
+  expect(document.activeElement).toBe(googleInput);
+  await user.keyboard('abcd');
+  expect(googleInput.value).toBe('abcd');
+
+  // Closing Google must return focus to Google's trigger, never TypeSafe.
+  await user.keyboard('{Escape}');
+  await new Promise(resolve => window.setTimeout(resolve, 60));
+  expect(document.activeElement).toBe(googleBtn);
+
+  // Direction 2 (reverse): Open Google -> Esc -> immediately open TypeSafe -> wait frames -> type 4 chars.
+  await user.click(googleBtn);
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+  await user.keyboard('{Escape}');
+  await user.click(typesafeBtn);
+  await new Promise(resolve => window.setTimeout(resolve, 60));
+  const typesafeInput = (await screen.findByLabelText('API key')) as HTMLInputElement;
+  expect(document.activeElement).toBe(typesafeInput);
+  await user.keyboard('wxyz');
+  expect(typesafeInput.value).toBe('wxyz');
+  await user.keyboard('{Escape}');
+  await new Promise(resolve => window.setTimeout(resolve, 60));
+  expect(document.activeElement).toBe(typesafeBtn);
+});

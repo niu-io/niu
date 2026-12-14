@@ -3653,6 +3653,7 @@ pub async fn replace_vendor_key(
                             vendor,
                             reauthorized_offers,
                         } => {
+                            crate::vendors::publication::invalidate_local_snapshot();
                             super::discovery::trigger_vendor_discovery(&state, id).await;
                             Ok((
                                 StatusCode::OK,
@@ -4779,6 +4780,7 @@ async fn process_replace_job(
                 .await
             {
                 Ok(niu_storage::ReplaceSwapOutcome::Replaced { .. }) => {
+                    crate::vendors::publication::invalidate_local_snapshot();
                     super::discovery::trigger_vendor_discovery(state, vendor_id).await;
                 }
                 Ok(niu_storage::ReplaceSwapOutcome::VerificationIncomplete) => {

@@ -2193,12 +2193,18 @@ pub(super) struct ProviderResponse {
 
 /// Update per-model upstream health on live inference outcomes without cooling
 /// down healthy sibling models on the same upstream API key.
-/// - Live `2xx`: clears any active unhealthy exclusion (self-healing).
+/// - Live `2xx`: clears any active unhealthy exclusion for the same credential
+///   revision (self-healing without letting a late older-key success clear a
+///   newer key's open failure).
+/// - Live `401` (`auth_rejected`) or connection failure (`connection_failed`):
+///   records durable `requires_recovery_evidence` exclusion for the dispatched
+///   credential revision so `vendor_model_health` never stays falsely `healthy 200`.
 /// - Live `403` (`refused` / `region_unavailable`) or `404` (`not_found`):
 ///   records bounded exponential backoff (15m -> 30m -> 60m cap).
 pub(super) async fn record_per_model_health_outcome(
     state: &AppState,
     vendor_id: Option<uuid::Uuid>,
+    vendor_revision: Option<i64>,
     model_alias: Option<&str>,
     is_success: bool,
     failure: Option<niu_storage::RequestFailure>,
@@ -2209,7 +2215,7 @@ pub(super) async fn record_per_model_health_outcome(
     if is_success {
         let _ = state
             .store
-            .clear_vendor_model_health_if_unhealthy(vendor_id, alias)
+            .clear_vendor_model_health_if_unhealthy_for_revision(vendor_id, vendor_revision, alias)
             .await;
         return;
     }
@@ -2217,6 +2223,12 @@ pub(super) async fn record_per_model_health_outcome(
         return;
     };
     let classification = match (failure.kind, failure.upstream_http_status) {
+        (niu_storage::RequestFailureKind::UpstreamHttpError, Some(401)) => {
+            Some(("auth_rejected", Some(401)))
+        }
+        (niu_storage::RequestFailureKind::UpstreamConnectionError, _) => {
+            Some(("connection_failed", None))
+        }
         (niu_storage::RequestFailureKind::UpstreamRegionUnavailable, _) => {
             Some(("region_unavailable", Some(403)))
         }
@@ -2234,7 +2246,14 @@ pub(super) async fn record_per_model_health_outcome(
     if let Some((status, http_status)) = classification {
         let _ = state
             .store
-            .record_vendor_model_unhealthy(vendor_id, alias, status, http_status, 900)
+            .record_vendor_model_unhealthy_for_revision(
+                vendor_id,
+                vendor_revision,
+                alias,
+                status,
+                http_status,
+                900,
+            )
             .await;
     }
 }

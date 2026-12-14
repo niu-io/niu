@@ -1027,7 +1027,7 @@ async fn reconcile_single_model_readiness(
             ) && let (Some(p_rate), Some(c_rate)) =
                 (term.fixed_prompt_rate, term.fixed_completion_rate)
             {
-                if materialize_route_for_model(
+                let route_res = materialize_route_for_model(
                     state,
                     item.vendor_id,
                     &vendor.adapter,
@@ -1038,12 +1038,40 @@ async fn reconcile_single_model_readiness(
                     &item.catalog_metadata,
                     snapshot.existing_route_revision,
                 )
-                .await
-                .is_ok()
-                {
+                .await;
+                if let Err(err) = route_res {
+                    tracing::warn!(
+                        vendor_id = %item.vendor_id,
+                        route_alias = %route_alias,
+                        error = ?err,
+                        "reconcile_single_model_readiness failed to materialize route for account terms; scheduling retry"
+                    );
+                    let _ = state
+                        .store
+                        .record_model_pricing_outcome(
+                            item.vendor_id,
+                            item.provider_id,
+                            item.credential_version,
+                            item.lease_generation,
+                            &item.upstream_model,
+                            Some(&route_alias),
+                            ModelReadinessStage::CheckingPricing,
+                            "checking",
+                            Some("account_terms"),
+                            Some(term.version),
+                            true,
+                            Some("route_materialization_retry"),
+                            Some(30),
+                            Some(30),
+                            false,
+                        )
+                        .await;
+                    false
+                } else {
                     let cached_str = term.fixed_cached_prompt_rate.map(|v| v.to_string());
                     let cw_str = term.fixed_cache_write_prompt_rate.map(|v| v.to_string());
                     let reas_str = term.fixed_reasoning_completion_rate.map(|v| v.to_string());
+                    let updating_existing_offer = snapshot.existing_offer_revision.is_some();
                     let offer_res = state
                         .store
                         .publish_and_activate_provider_offer_schedule(
@@ -1053,92 +1081,137 @@ async fn reconcile_single_model_readiness(
                                 currency: term.currency.clone(),
                                 prompt_rate: p_rate.to_string(),
                                 completion_rate: c_rate.to_string(),
-                                expected_revision: None,
+                                expected_revision: snapshot.existing_offer_revision,
                             },
                             ProviderOfferSchedule {
-                                cached_prompt_rate: cached_str.as_deref().map(Some),
-                                reasoning_completion_rate: reas_str.as_deref().map(Some),
-                                cache_write_prompt_rate: cw_str.as_deref().map(Some),
-                                context_tiers: None,
+                                cached_prompt_rate: if updating_existing_offer {
+                                    Some(cached_str.as_deref())
+                                } else {
+                                    cached_str.as_deref().map(Some)
+                                },
+                                reasoning_completion_rate: if updating_existing_offer {
+                                    Some(reas_str.as_deref())
+                                } else {
+                                    reas_str.as_deref().map(Some)
+                                },
+                                cache_write_prompt_rate: if updating_existing_offer {
+                                    Some(cw_str.as_deref())
+                                } else {
+                                    cw_str.as_deref().map(Some)
+                                },
+                                context_tiers: if updating_existing_offer {
+                                    Some(&[])
+                                } else {
+                                    None
+                                },
                             },
                             actor,
                         )
                         .await;
-                    if offer_res.is_ok() {
-                        match ensure_selling_authorization_for_model(
-                            state,
-                            &item,
-                            &snapshot,
-                            &acct_scope,
-                            is_std_text,
-                            &term.currency,
-                            p_rate,
-                            c_rate,
-                            term.fixed_cached_prompt_rate,
-                            term.fixed_reasoning_completion_rate,
-                            term.fixed_cache_write_prompt_rate,
-                            actor,
-                        )
-                        .await
-                        {
-                            SellingAuthStatus::Authorized => {
-                                let _ = state
-                                    .store
-                                    .record_model_pricing_outcome(
-                                        item.vendor_id,
-                                        item.provider_id,
-                                        item.credential_version,
-                                        item.lease_generation,
-                                        &item.upstream_model,
-                                        Some(&route_alias),
-                                        ModelReadinessStage::Verifying,
-                                        "contract_applied",
-                                        Some("account_terms"),
-                                        Some(term.version),
-                                        true,
-                                        None,
-                                        None,
-                                        Some(0),
-                                        true,
-                                    )
-                                    .await;
-                                true
-                            }
-                            auth_fail => {
-                                let err_code = if matches!(auth_fail, SellingAuthStatus::BelowCost)
-                                {
-                                    "retail_below_cost"
-                                } else {
-                                    "missing_retail_price"
-                                };
-                                let _ = state
-                                    .store
-                                    .record_model_pricing_outcome(
-                                        item.vendor_id,
-                                        item.provider_id,
-                                        item.credential_version,
-                                        item.lease_generation,
-                                        &item.upstream_model,
-                                        Some(&route_alias),
-                                        ModelReadinessStage::PricingRequired,
-                                        "contract_applied",
-                                        Some("account_terms"),
-                                        Some(term.version),
-                                        true,
-                                        Some(err_code),
-                                        None,
-                                        None,
-                                        false,
-                                    )
-                                    .await;
-                                false
+                    match offer_res {
+                        Ok(_) => {
+                            crate::vendors::publication::invalidate_local_snapshot();
+                            match ensure_selling_authorization_for_model(
+                                state,
+                                &item,
+                                &snapshot,
+                                &acct_scope,
+                                is_std_text,
+                                &term.currency,
+                                p_rate,
+                                c_rate,
+                                term.fixed_cached_prompt_rate,
+                                term.fixed_reasoning_completion_rate,
+                                term.fixed_cache_write_prompt_rate,
+                                actor,
+                            )
+                            .await
+                            {
+                                SellingAuthStatus::Authorized => {
+                                    let _ = state
+                                        .store
+                                        .record_model_pricing_outcome(
+                                            item.vendor_id,
+                                            item.provider_id,
+                                            item.credential_version,
+                                            item.lease_generation,
+                                            &item.upstream_model,
+                                            Some(&route_alias),
+                                            ModelReadinessStage::Verifying,
+                                            "contract_applied",
+                                            Some("account_terms"),
+                                            Some(term.version),
+                                            true,
+                                            None,
+                                            None,
+                                            Some(0),
+                                            true,
+                                        )
+                                        .await;
+                                    true
+                                }
+                                auth_fail => {
+                                    let err_code =
+                                        if matches!(auth_fail, SellingAuthStatus::BelowCost) {
+                                            "retail_below_cost"
+                                        } else {
+                                            "missing_retail_price"
+                                        };
+                                    let _ = state
+                                        .store
+                                        .record_model_pricing_outcome(
+                                            item.vendor_id,
+                                            item.provider_id,
+                                            item.credential_version,
+                                            item.lease_generation,
+                                            &item.upstream_model,
+                                            Some(&route_alias),
+                                            ModelReadinessStage::PricingRequired,
+                                            "contract_applied",
+                                            Some("account_terms"),
+                                            Some(term.version),
+                                            true,
+                                            Some(err_code),
+                                            None,
+                                            None,
+                                            false,
+                                        )
+                                        .await;
+                                    false
+                                }
                             }
                         }
-                    } else {
-                        false
+                        Err(err) => {
+                            tracing::warn!(
+                                vendor_id = %item.vendor_id,
+                                route_alias = %route_alias,
+                                existing_offer_revision = ?snapshot.existing_offer_revision,
+                                error = ?err,
+                                "reconcile_single_model_readiness failed to publish/activate offer from account terms; scheduling retry"
+                            );
+                            let _ = state
+                                .store
+                                .record_model_pricing_outcome(
+                                    item.vendor_id,
+                                    item.provider_id,
+                                    item.credential_version,
+                                    item.lease_generation,
+                                    &item.upstream_model,
+                                    Some(&route_alias),
+                                    ModelReadinessStage::CheckingPricing,
+                                    "checking",
+                                    Some("account_terms"),
+                                    Some(term.version),
+                                    true,
+                                    Some("offer_activation_retry"),
+                                    Some(30),
+                                    Some(30),
+                                    false,
+                                )
+                                .await;
+                            false
+                        }
                     }
-                } else {
-                    false
                 }
             } else {
                 let _ = state
@@ -1230,7 +1303,8 @@ async fn reconcile_single_model_readiness(
                             let cached_s = cached.map(|v| v.to_string());
                             let cw_s = cw.map(|v| v.to_string());
                             let reas_s = reas.map(|v| v.to_string());
-                            let offer_ok = state
+                            let updating_existing_offer = snapshot.existing_offer_revision.is_some();
+                            let offer_res = state
                                 .store
                                 .publish_and_activate_provider_offer_schedule(
                                     item.provider_id,
@@ -1239,19 +1313,35 @@ async fn reconcile_single_model_readiness(
                                         currency: platform_currency.clone(),
                                         prompt_rate: p_rate.to_string(),
                                         completion_rate: c_rate.to_string(),
-                                        expected_revision: None,
+                                        expected_revision: snapshot.existing_offer_revision,
                                     },
                                     ProviderOfferSchedule {
-                                        cached_prompt_rate: cached_s.as_deref().map(Some),
-                                        reasoning_completion_rate: reas_s.as_deref().map(Some),
-                                        cache_write_prompt_rate: cw_s.as_deref().map(Some),
-                                        context_tiers: None,
+                                        cached_prompt_rate: if updating_existing_offer {
+                                            Some(cached_s.as_deref())
+                                        } else {
+                                            cached_s.as_deref().map(Some)
+                                        },
+                                        reasoning_completion_rate: if updating_existing_offer {
+                                            Some(reas_s.as_deref())
+                                        } else {
+                                            reas_s.as_deref().map(Some)
+                                        },
+                                        cache_write_prompt_rate: if updating_existing_offer {
+                                            Some(cw_s.as_deref())
+                                        } else {
+                                            cw_s.as_deref().map(Some)
+                                        },
+                                        context_tiers: if updating_existing_offer {
+                                            Some(&[])
+                                        } else {
+                                            None
+                                        },
                                     },
                                     actor,
                                 )
-                                .await
-                                .is_ok();
-                            if offer_ok {
+                                .await;
+                            if offer_res.is_ok() {
+                                crate::vendors::publication::invalidate_local_snapshot();
                                 match ensure_selling_authorization_for_model(
                                     state,
                                     &item,
@@ -1322,6 +1412,33 @@ async fn reconcile_single_model_readiness(
                                     }
                                 }
                             } else {
+                                tracing::warn!(
+                                    vendor_id = %item.vendor_id,
+                                    route_alias = %route_alias,
+                                    existing_offer_revision = ?snapshot.existing_offer_revision,
+                                    error = ?offer_res.err(),
+                                    "reconcile_single_model_readiness failed to publish/activate provider quote offer; scheduling retry"
+                                );
+                                let _ = state
+                                    .store
+                                    .record_model_pricing_outcome(
+                                        item.vendor_id,
+                                        item.provider_id,
+                                        item.credential_version,
+                                        item.lease_generation,
+                                        &item.upstream_model,
+                                        Some(&route_alias),
+                                        ModelReadinessStage::CheckingPricing,
+                                        "checking",
+                                        Some("provider_quote"),
+                                        saved_rev,
+                                        true,
+                                        Some("offer_activation_retry"),
+                                        Some(30),
+                                        Some(30),
+                                        false,
+                                    )
+                                    .await;
                                 false
                             }
                         } else {
@@ -1868,6 +1985,10 @@ async fn execute_live_readiness_probe(
         let _ = state
             .store
             .record_vendor_model_healthy(item.vendor_id, route_alias, Some(status_code))
+            .await;
+        let _ = state
+            .store
+            .clear_vendor_cooldown_for_revision(item.vendor_id, item.credential_version)
             .await;
         crate::vendors::publication::invalidate_local_snapshot();
         return;

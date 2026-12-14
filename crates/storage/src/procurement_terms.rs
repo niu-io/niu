@@ -59,6 +59,10 @@ pub struct ProviderProcurementTerms {
     pub source_timezone: String,
     pub clause_text: String,
     pub parsed_summary: Value,
+    pub monthly_minimum_spend_nanos: Option<i64>,
+    pub monthly_minimum_currency: Option<String>,
+    pub monthly_minimum_basis: Option<String>,
+    pub unresolved_qualifiers: Value,
     pub authorized_by_actor: String,
     pub created_at: String,
 }
@@ -83,6 +87,10 @@ pub struct NewProviderProcurementTerms {
     pub source_timezone: String,
     pub clause_text: String,
     pub parsed_summary: Value,
+    pub monthly_minimum_spend_nanos: Option<i64>,
+    pub monthly_minimum_currency: Option<String>,
+    pub monthly_minimum_basis: Option<String>,
+    pub unresolved_qualifiers: Value,
     pub idempotency_key: Option<String>,
     pub authorized_by_actor: String,
 }
@@ -124,6 +132,10 @@ const SELECT_TERMS_COLS: &str = r#"
     source_timezone,
     clause_text,
     parsed_summary,
+    monthly_minimum_spend_nanos,
+    monthly_minimum_currency,
+    monthly_minimum_basis,
+    unresolved_qualifiers,
     authorized_by_actor,
     to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
 "#;
@@ -152,6 +164,10 @@ fn row_to_terms(row: &sqlx::postgres::PgRow) -> ProviderProcurementTerms {
         source_timezone: row.get("source_timezone"),
         clause_text: row.get("clause_text"),
         parsed_summary: row.get("parsed_summary"),
+        monthly_minimum_spend_nanos: row.get("monthly_minimum_spend_nanos"),
+        monthly_minimum_currency: row.get("monthly_minimum_currency"),
+        monthly_minimum_basis: row.get("monthly_minimum_basis"),
+        unresolved_qualifiers: row.get("unresolved_qualifiers"),
         authorized_by_actor: row.get("authorized_by_actor"),
         created_at: row.get("created_at"),
     }
@@ -667,6 +683,394 @@ impl Store {
         Ok(best.map(|(_, _, term)| term))
     }
 
+    /// Resolve an explicit inclusive calendar month range `[start_month..=end_month]`
+    /// in `year` within `tz_name` using PostgreSQL's authoritative calendar (AH1 264–265).
+    /// Returns `(start_utc_rfc3339, start_local_yyyy_mm_dd, end_exclusive_utc_rfc3339, end_inclusive_local_yyyy_mm_dd)`.
+    pub async fn resolve_month_range_in_timezone(
+        &self,
+        year: i32,
+        start_month: i32,
+        end_month: i32,
+        tz_name: &str,
+    ) -> Result<Option<(String, String, String, String)>, StoreError> {
+        if !(2020..=2100).contains(&year)
+            || !(1..=12).contains(&start_month)
+            || !(1..=12).contains(&end_month)
+            || end_month < start_month
+        {
+            return Ok(None);
+        }
+        let safe_tz = if tz_name.trim().is_empty() || tz_name.len() > 64 {
+            "UTC"
+        } else {
+            tz_name.trim()
+        };
+        let row: Option<(String, String, String, String)> = sqlx::query_as(
+            r#"
+            WITH bounds AS (
+                SELECT
+                    make_timestamp($1, $2, 1, 0, 0, 0) AS local_start,
+                    (make_timestamp($1, $3, 1, 0, 0, 0) + interval '1 month') AS local_end_excl
+            )
+            SELECT
+                to_char((local_start AT TIME ZONE $4) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                to_char(local_start, 'YYYY-MM-DD'),
+                to_char((local_end_excl AT TIME ZONE $4) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                to_char(local_end_excl - interval '1 day', 'YYYY-MM-DD')
+            FROM bounds
+            "#,
+        )
+        .bind(year)
+        .bind(start_month)
+        .bind(end_month)
+        .bind(safe_tz)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    /// Persist an incomplete or unresolved procurement clause strictly as a durable
+    /// `status = 'draft'` without modifying, truncating, or superseding any active or
+    /// scheduled agreement, offer, retail tariff, or model readiness state (AH1 .98 / 262–263).
+    pub async fn save_provider_procurement_terms_draft(
+        &self,
+        provider_id: Uuid,
+        input: NewProviderProcurementTerms,
+    ) -> Result<Option<ProviderProcurementTerms>, StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM provider_businesses WHERE id = $1 AND deleted_at IS NULL FOR UPDATE)",
+        )
+        .bind(provider_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !exists {
+            return Ok(None);
+        }
+
+        if let Some(ref idem_key) = input.idempotency_key {
+            let existing_sql = format!(
+                r#"
+                SELECT {SELECT_TERMS_COLS}
+                FROM provider_procurement_terms
+                WHERE provider_id = $1 AND idempotency_key = $2
+                LIMIT 1
+                "#
+            );
+            if let Some(existing_row) = sqlx::query(&existing_sql)
+                .bind(provider_id)
+                .bind(idem_key)
+                .fetch_optional(&mut *tx)
+                .await?
+            {
+                crate::commit_tx(tx).await?;
+                return Ok(Some(row_to_terms(&existing_row)));
+            }
+        }
+
+        // Supersede ONLY earlier drafts on the exact same account_scope_key (never active/scheduled!).
+        sqlx::query(
+            r#"
+            UPDATE provider_procurement_terms
+            SET status = 'superseded'
+            WHERE provider_id = $1
+              AND account_scope_key = $2
+              AND status = 'draft'
+            "#,
+        )
+        .bind(provider_id)
+        .bind(&input.account_scope_key)
+        .execute(&mut *tx)
+        .await?;
+
+        let next_version: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(MAX(version), 0) + 1
+            FROM provider_procurement_terms
+            WHERE provider_id = $1
+              AND account_scope_key = $2
+              AND scope_key = $3
+            "#,
+        )
+        .bind(provider_id)
+        .bind(&input.account_scope_key)
+        .bind(&input.scope_key)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let id = Uuid::new_v4();
+        let insert_sql = format!(
+            r#"
+            INSERT INTO provider_procurement_terms (
+                id,
+                provider_id,
+                account_scope_key,
+                account_verified,
+                scope_key,
+                version,
+                status,
+                basis_kind,
+                currency,
+                discount_bps,
+                fixed_prompt_rate,
+                fixed_completion_rate,
+                fixed_cached_prompt_rate,
+                fixed_cache_write_prompt_rate,
+                fixed_reasoning_completion_rate,
+                model_scope,
+                pricing_mode,
+                effective_from,
+                effective_until,
+                source_timezone,
+                clause_text,
+                parsed_summary,
+                monthly_minimum_spend_nanos,
+                monthly_minimum_currency,
+                monthly_minimum_basis,
+                unresolved_qualifiers,
+                idempotency_key,
+                authorized_by_actor
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9,
+                $10, $11, $12, $13, $14,
+                $15, $16,
+                COALESCE($17::timestamptz, statement_timestamp()),
+                $18::timestamptz,
+                $19, $20, $21, $22, $23, $24, $25, $26, $27
+            )
+            RETURNING {SELECT_TERMS_COLS}
+            "#
+        );
+        let safe_basis = if matches!(
+            input.basis_kind.as_str(),
+            "discount_off_official"
+                | "official_list"
+                | "fixed_net_rate"
+                | "internal_operating"
+                | "unresolved_draft"
+        ) {
+            input.basis_kind.as_str()
+        } else {
+            "unresolved_draft"
+        };
+        let safe_discount = if matches!(safe_basis, "fixed_net_rate" | "internal_operating") {
+            None
+        } else {
+            input.discount_bps
+        };
+        let row = sqlx::query(&insert_sql)
+            .bind(id)
+            .bind(provider_id)
+            .bind(&input.account_scope_key)
+            .bind(input.account_verified)
+            .bind(&input.scope_key)
+            .bind(next_version)
+            .bind(safe_basis)
+            .bind(&input.currency)
+            .bind(safe_discount)
+            .bind(input.fixed_prompt_rate)
+            .bind(input.fixed_completion_rate)
+            .bind(input.fixed_cached_prompt_rate)
+            .bind(input.fixed_cache_write_prompt_rate)
+            .bind(input.fixed_reasoning_completion_rate)
+            .bind(&input.model_scope)
+            .bind(&input.pricing_mode)
+            .bind(input.effective_from_rfc3339.as_deref())
+            .bind(input.effective_until_rfc3339.as_deref())
+            .bind(&input.source_timezone)
+            .bind(&input.clause_text)
+            .bind(&input.parsed_summary)
+            .bind(input.monthly_minimum_spend_nanos)
+            .bind(input.monthly_minimum_currency.as_deref())
+            .bind(input.monthly_minimum_basis.as_deref())
+            .bind(&input.unresolved_qualifiers)
+            .bind(input.idempotency_key.as_deref())
+            .bind(&input.authorized_by_actor)
+            .fetch_one(&mut *tx)
+            .await?;
+
+        crate::commit_tx(tx).await?;
+        Ok(Some(row_to_terms(&row)))
+    }
+
+    /// Reconcile account-level monthly minimum commitments ONCE per
+    /// `(account_scope_key, billing_month, currency)` across ALL models and
+    /// ALL credentials belonging to that verified account (AH1 264–265).
+    /// Strictly administrator-only; NEVER exposed to customer bills or endpoints.
+    pub async fn account_monthly_minimum_reconciliations(
+        &self,
+        provider_id: Uuid,
+    ) -> Result<Vec<Value>, StoreError> {
+        let sql = format!(
+            r#"
+            SELECT {SELECT_TERMS_COLS}
+            FROM provider_procurement_terms
+            WHERE provider_id = $1
+              AND status = 'active'
+              AND monthly_minimum_spend_nanos IS NOT NULL
+              AND monthly_minimum_basis = 'post_discount_account_aggregate'
+            ORDER BY effective_from DESC, version DESC
+            "#
+        );
+        let term_rows = sqlx::query(&sql)
+            .bind(provider_id)
+            .fetch_all(&self.pool)
+            .await?;
+        if term_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut results = Vec::new();
+        for term_row in term_rows {
+            let term = row_to_terms(&term_row);
+            let Some(min_nanos) = term.monthly_minimum_spend_nanos else {
+                continue;
+            };
+            let min_currency = term
+                .monthly_minimum_currency
+                .clone()
+                .unwrap_or_else(|| term.currency.clone());
+            let tz = if term.source_timezone.trim().is_empty() || term.source_timezone.len() > 64 {
+                "UTC"
+            } else {
+                term.source_timezone.trim()
+            };
+
+            // AK1 .102 (273–275): Enumerate ONLY contractual months that have ALREADY STARTED
+            // in the authoritative contract timezone (`local_month <= current_month_in_tz`).
+            // NEVER issue reconciliations, shortfalls, or debts for future months!
+            let month_rows = sqlx::query(
+                r#"
+                WITH clock AS (
+                    SELECT
+                        statement_timestamp() AS now_ts,
+                        date_trunc('month', (statement_timestamp() AT TIME ZONE $4)) AS current_m,
+                        to_char(statement_timestamp() AT TIME ZONE $4, 'YYYY-MM-DD') AS as_of_contract_date
+                ),
+                bounds AS (
+                    SELECT
+                        date_trunc('month', ($2::timestamptz AT TIME ZONE $4)) AS start_m,
+                        LEAST(
+                            clock.current_m,
+                            CASE
+                                WHEN $3::timestamptz IS NOT NULL THEN date_trunc('month', (($3::timestamptz - interval '1 microsecond') AT TIME ZONE $4))
+                                ELSE clock.current_m
+                            END
+                        ) AS last_m,
+                        clock.now_ts,
+                        clock.as_of_contract_date
+                    FROM clock
+                ),
+                months AS (
+                    SELECT
+                        generate_series(bounds.start_m, bounds.last_m, interval '1 month') AS local_month,
+                        bounds.now_ts,
+                        bounds.as_of_contract_date
+                    FROM bounds
+                    WHERE bounds.last_m >= bounds.start_m
+                ),
+                account_vendors AS (
+                    SELECT v.id
+                    FROM vendors v
+                    JOIN vendor_supplier_ownership own ON own.vendor_id = v.id
+                    WHERE own.provider_id = $1
+                      AND (
+                          $5 LIKE 'acct:%'
+                          OR ($5 = 'vendor:' || v.id::text || ':rev:' || v.credential_effective_revision::text)
+                          OR ($5 LIKE 'vendor:' || v.id::text || ':rev:%')
+                      )
+                )
+                SELECT
+                    to_char(m.local_month, 'YYYY-MM') AS billing_month,
+                    to_char((m.local_month AT TIME ZONE $4) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS period_start,
+                    to_char(((m.local_month + interval '1 month') AT TIME ZONE $4) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS period_end,
+                    ((m.local_month + interval '1 month') AT TIME ZONE $4) <= m.now_ts AS period_closed,
+                    m.as_of_contract_date,
+                    COALESCE((
+                        SELECT SUM(pe.amount_nanos)::bigint
+                        FROM provider_earnings pe
+                        JOIN attempts a ON a.id = pe.attempt_id
+                        JOIN managed_attempt_routes mar ON mar.attempt_id = a.id
+                        JOIN account_vendors av ON av.id = mar.vendor_id
+                        WHERE pe.provider_id = $1
+                          AND pe.currency = $6
+                          AND COALESCE(a.dispatched_at, a.created_at) >= GREATEST($2::timestamptz, (m.local_month AT TIME ZONE $4))
+                          AND COALESCE(a.dispatched_at, a.created_at) < LEAST(COALESCE($3::timestamptz, 'infinity'::timestamptz), ((m.local_month + interval '1 month') AT TIME ZONE $4))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM provider_cost_reconciliations pcr
+                              WHERE pcr.attempt_id = pe.attempt_id
+                                AND pcr.status = 'pending_reconciliation'
+                          )
+                    ), 0)::bigint AS eligible_spend_nanos,
+                    (
+                        SELECT COUNT(*)::bigint
+                        FROM provider_cost_reconciliations pcr
+                        JOIN attempts a ON a.id = pcr.attempt_id
+                        JOIN account_vendors av ON av.id = pcr.actual_vendor_id
+                        WHERE pcr.provider_id = $1
+                          AND pcr.status = 'pending_reconciliation'
+                          AND COALESCE(a.dispatched_at, a.created_at) >= GREATEST($2::timestamptz, (m.local_month AT TIME ZONE $4))
+                          AND COALESCE(a.dispatched_at, a.created_at) < LEAST(COALESCE($3::timestamptz, 'infinity'::timestamptz), ((m.local_month + interval '1 month') AT TIME ZONE $4))
+                    ) AS pending_reconciliation_count
+                FROM months m
+                WHERE (m.local_month AT TIME ZONE $4) <= m.now_ts
+                  AND $2::timestamptz <= m.now_ts
+                ORDER BY m.local_month ASC
+                LIMIT 24
+                "#,
+            )
+            .bind(provider_id)
+            .bind(&term.effective_from)
+            .bind(term.effective_until.as_deref())
+            .bind(tz)
+            .bind(&term.account_scope_key)
+            .bind(&min_currency)
+            .fetch_all(&self.pool)
+            .await?;
+
+            for mr in month_rows {
+                let spend: i64 = mr.get("eligible_spend_nanos");
+                let pending_rec: i64 = mr.get("pending_reconciliation_count");
+                let closed: bool = mr.get("period_closed");
+                let as_of_contract_date: String = mr.get("as_of_contract_date");
+                // AK1 .102 (274–275): NEVER emit an early shortfall or payable top-up before
+                // the contractual month has closed AND all underlying records are reconciled!
+                let finalized = closed && pending_rec == 0;
+                let shortfall = (min_nanos - spend).max(0);
+                let effective_payable = spend.max(min_nanos);
+                let status = if pending_rec > 0 {
+                    "pending_reconciliation"
+                } else if closed {
+                    "final_reconciled"
+                } else {
+                    "in_progress"
+                };
+                results.push(json!({
+                    "term_id": term.id,
+                    "term_version": term.version,
+                    "account_scope_key": term.account_scope_key,
+                    "billing_month": mr.get::<String, _>("billing_month"),
+                    "period_start": mr.get::<String, _>("period_start"),
+                    "period_end": mr.get::<String, _>("period_end"),
+                    "source_timezone": tz,
+                    "as_of_contract_date": as_of_contract_date,
+                    "currency": min_currency,
+                    "basis": "post_discount_account_aggregate",
+                    "minimum_spend_nanos": min_nanos.to_string(),
+                    "eligible_discounted_spend_nanos": spend.to_string(),
+                    "shortfall_nanos": if finalized { json!(shortfall.to_string()) } else { Value::Null },
+                    "effective_payable_nanos": if finalized { json!(effective_payable.to_string()) } else { Value::Null },
+                    "met_minimum": finalized && spend >= min_nanos,
+                    "period_closed": closed,
+                    "pending_reconciliation_count": pending_rec,
+                    "status": status,
+                }));
+            }
+        }
+        Ok(results)
+    }
+
     /// Return all active and historical versioned procurement terms for `provider_id`.
     pub async fn list_provider_procurement_terms(
         &self,
@@ -834,6 +1238,56 @@ impl Store {
         .execute(&mut *tx)
         .await?;
 
+        // Retire any pending draft on this same account_scope_key now that an active
+        // agreement is being authorized (AH1 263 -> 265).
+        sqlx::query(
+            r#"
+            UPDATE provider_procurement_terms
+            SET status = 'superseded'
+            WHERE provider_id = $1
+              AND account_scope_key = $2
+              AND status = 'draft'
+            "#,
+        )
+        .bind(provider_id)
+        .bind(&input.account_scope_key)
+        .execute(&mut *tx)
+        .await?;
+
+        // Capture any continuing prior active term on the same `(account_scope_key, scope_key)`
+        // whose original effective window extends PAST our new bounded `resolved_eff_until`
+        // so that a bounded temporary exception (e.g., Jan–Mar 2027 80% + monthly minimum)
+        // preserves the independent continuing baseline resumption (e.g., Apr 2027 90%, AH1 264–265).
+        let continuing_baseline_after_end: Option<ProviderProcurementTerms> =
+            if let Some(ref bounded_end) = resolved_eff_until {
+                let prior_sql = format!(
+                    r#"
+                    SELECT {SELECT_TERMS_COLS}
+                    FROM provider_procurement_terms
+                    WHERE provider_id = $1
+                      AND account_scope_key = $2
+                      AND scope_key = $3
+                      AND status = 'active'
+                      AND effective_from < $4::timestamptz
+                      AND (effective_until IS NULL OR effective_until > $5::timestamptz)
+                    ORDER BY effective_from DESC, version DESC
+                    LIMIT 1
+                    FOR UPDATE
+                    "#
+                );
+                sqlx::query(&prior_sql)
+                    .bind(provider_id)
+                    .bind(&input.account_scope_key)
+                    .bind(&input.scope_key)
+                    .bind(&eff_from_iso)
+                    .bind(bounded_end.as_str())
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .map(|r| row_to_terms(&r))
+            } else {
+                None
+            };
+
         // Cap (do NOT supersede!) any earlier active term on the same account+scope whose window
         // extends past `eff_from`, using the exact same `eff_from` timestamp so no gap exists.
         sqlx::query(
@@ -881,6 +1335,10 @@ impl Store {
                 source_timezone,
                 clause_text,
                 parsed_summary,
+                monthly_minimum_spend_nanos,
+                monthly_minimum_currency,
+                monthly_minimum_basis,
+                unresolved_qualifiers,
                 idempotency_key,
                 authorized_by_actor
             )
@@ -890,7 +1348,7 @@ impl Store {
                 $15, $16,
                 $17::timestamptz,
                 $18::timestamptz,
-                $19, $20, $21, $22, $23
+                $19, $20, $21, $22, $23, $24, $25, $26, $27
             )
             RETURNING {SELECT_TERMS_COLS}
             "#
@@ -917,10 +1375,96 @@ impl Store {
             .bind(&input.source_timezone)
             .bind(&input.clause_text)
             .bind(&input.parsed_summary)
+            .bind(input.monthly_minimum_spend_nanos)
+            .bind(input.monthly_minimum_currency.as_deref())
+            .bind(input.monthly_minimum_basis.as_deref())
+            .bind(&input.unresolved_qualifiers)
             .bind(input.idempotency_key.as_deref())
             .bind(&input.authorized_by_actor)
             .fetch_one(&mut *tx)
             .await?;
+
+        // If an independent continuing baseline existed past `resolved_eff_until` and no
+        // other active agreement already begins at `resolved_eff_until`, preserve its
+        // resumption segment automatically without inventing any new rate (AH1 264–265).
+        if let (Some(baseline), Some(bounded_end)) =
+            (continuing_baseline_after_end, resolved_eff_until.as_deref())
+        {
+            let already_has_after: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM provider_procurement_terms
+                    WHERE provider_id = $1
+                      AND account_scope_key = $2
+                      AND scope_key = $3
+                      AND status = 'active'
+                      AND effective_from = $4::timestamptz
+                )
+                "#,
+            )
+            .bind(provider_id)
+            .bind(&input.account_scope_key)
+            .bind(&input.scope_key)
+            .bind(bounded_end)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !already_has_after {
+                let mut resume_summary = baseline.parsed_summary.clone();
+                if let Some(obj) = resume_summary.as_object_mut() {
+                    obj.insert("resumed_from_term_id".to_owned(), json!(baseline.id));
+                    obj.insert("resumed_after_exception_term_id".to_owned(), json!(id));
+                }
+                let resume_id = Uuid::new_v4();
+                sqlx::query(
+                    r#"
+                    INSERT INTO provider_procurement_terms (
+                        id, provider_id, account_scope_key, account_verified, scope_key,
+                        version, status, basis_kind, currency, discount_bps,
+                        fixed_prompt_rate, fixed_completion_rate, fixed_cached_prompt_rate,
+                        fixed_cache_write_prompt_rate, fixed_reasoning_completion_rate,
+                        model_scope, pricing_mode, effective_from, effective_until,
+                        source_timezone, clause_text, parsed_summary,
+                        monthly_minimum_spend_nanos, monthly_minimum_currency, monthly_minimum_basis,
+                        unresolved_qualifiers, authorized_by_actor
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5, $6, 'active', $7, $8, $9,
+                        $10, $11, $12, $13, $14,
+                        $15, $16, $17::timestamptz, $18::timestamptz,
+                        $19, $20, $21, $22, $23, $24, $25, $26
+                    )
+                    "#,
+                )
+                .bind(resume_id)
+                .bind(provider_id)
+                .bind(&baseline.account_scope_key)
+                .bind(baseline.account_verified)
+                .bind(&baseline.scope_key)
+                .bind(next_version + 1)
+                .bind(&baseline.basis_kind)
+                .bind(&baseline.currency)
+                .bind(baseline.discount_bps)
+                .bind(baseline.fixed_prompt_rate)
+                .bind(baseline.fixed_completion_rate)
+                .bind(baseline.fixed_cached_prompt_rate)
+                .bind(baseline.fixed_cache_write_prompt_rate)
+                .bind(baseline.fixed_reasoning_completion_rate)
+                .bind(&baseline.model_scope)
+                .bind(&baseline.pricing_mode)
+                .bind(bounded_end)
+                .bind(baseline.effective_until.as_deref())
+                .bind(&baseline.source_timezone)
+                .bind(&baseline.clause_text)
+                .bind(&resume_summary)
+                .bind(baseline.monthly_minimum_spend_nanos)
+                .bind(baseline.monthly_minimum_currency.as_deref())
+                .bind(baseline.monthly_minimum_basis.as_deref())
+                .bind(&baseline.unresolved_qualifiers)
+                .bind(&baseline.authorized_by_actor)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
 
         sqlx::query(
             "INSERT INTO provider_audit_events(provider_id, action, resource_id) VALUES($1, 'procurement_terms_authorized', $2)",
@@ -931,7 +1475,10 @@ impl Store {
         .await?;
 
         // Wake awaiting-pricing models on enabled keys for this provider that fall within
-        // the newly effective term's time window.
+        // the newly effective term's time window (AG1 .96 / 261): transition immediately
+        // out of awaiting_pricing/discovered into checking_pricing/checking and clear any
+        // stale worker lease so the UI immediately removes the missing-price prompt and the
+        // background reconciler activates the offer without waiting for lease expiry.
         let is_effective_now: bool = sqlx::query_scalar(
             "SELECT effective_from <= statement_timestamp() AND (effective_until IS NULL OR effective_until > statement_timestamp()) FROM provider_procurement_terms WHERE id = $1",
         )
@@ -944,11 +1491,13 @@ impl Store {
                 r#"
                 UPDATE vendor_model_readiness r
                 SET
-                    stage = 'discovered',
-                    pricing_status = 'not_started',
+                    stage = 'checking_pricing',
+                    pricing_status = 'checking',
                     error_code = NULL,
-                    pricing_next_check_at = NULL,
+                    pricing_next_check_at = statement_timestamp(),
                     next_check_at = statement_timestamp(),
+                    lease_owner = NULL,
+                    lease_expires_at = NULL,
                     updated_at = statement_timestamp()
                 FROM vendors v
                 JOIN vendor_supplier_ownership own ON own.vendor_id = v.id
@@ -958,10 +1507,15 @@ impl Store {
                   AND v.enabled
                   AND octet_length(v.credential_ciphertext) > 0
                   AND r.credential_version = v.credential_effective_revision
+                  AND (
+                      $2 LIKE 'acct:%'
+                      OR $2 = 'vendor:' || v.id::text || ':rev:' || v.credential_effective_revision::text
+                  )
                   AND r.stage IN ('discovered', 'awaiting_pricing', 'checking_pricing', 'pricing_required', 'verification_failed')
                 "#,
             )
             .bind(provider_id)
+            .bind(&input.account_scope_key)
             .execute(&mut *tx)
             .await?;
         }

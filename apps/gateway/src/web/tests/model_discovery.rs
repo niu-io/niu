@@ -5,7 +5,7 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const ADMIN: &str = "niu-test-admin-token-that-is-long-1234";
 const MASTER: &str = "vendor-test-master-secret-at-least-32-characters";
@@ -2065,4 +2065,552 @@ async fn ab1_af1_ac1_ad1_agreements_schedules_ordinals_and_reconciliations(pool:
     assert_eq!(st, StatusCode::CREATED, "{saved_next}");
     let saved_from = saved_next["data"]["effective_from"].as_str().unwrap();
     assert_eq!(&saved_from[..10], &next_start[..10]);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
+async fn ah1_aj1_draft_persistence_monthly_minimum_and_threshold_mismatch(pool: PgPool) {
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("CNY")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let key1_secret = "sk-ah1-key1-9A01";
+    let upstream = Router::new().route(
+        "/v1/models",
+        get(move |headers: HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != format!("Bearer {key1_secret}") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            (
+                StatusCode::OK,
+                [("content-type", "application/json")],
+                r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+            )
+                .into_response()
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let (st, conn1) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key1_secret })),
+    )
+    .await;
+    assert!(st.is_success(), "{conn1}");
+    let prov_id: Uuid = conn1["provider_id"].as_str().unwrap().parse().unwrap();
+    let key1_id: Uuid = conn1["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    // 1. Activate an open-ended 90% baseline agreement.
+    let (st, base) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": "全账户按官方价打九折" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{base}");
+    assert_eq!(base["data"]["status"], "active");
+    assert_eq!(base["data"]["discount_bps"], 9000);
+    let base_id = base["data"]["id"].as_str().unwrap().to_owned();
+
+    // 2. AH1 262: Incomplete duration + minimum ("官方价打八折，限前三个月，每月最低消费1000元")
+    //    MUST fail direct activation (400), preserve 90% active baseline, and allow `save_as_draft: true`!
+    let ah1_incomplete = "官方价打八折，限前三个月，每月最低消费1000元";
+    let (st, reject_ah1) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": ah1_incomplete })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reject_ah1}");
+
+    let (st, draft1) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": ah1_incomplete, "save_as_draft": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{draft1}");
+    assert_eq!(draft1["data"]["status"], "draft");
+    assert_eq!(draft1["draft_saved"], true);
+
+    // 3. AJ1 271–272 P0: Distinct threshold ($1,000) vs payable charge ($500)
+    //    MUST NEVER collapse threshold 1000 into payable minimum or activate!
+    let aj1_clause = "按官方价八折，全账户每月折后不足1000美元按500美元收取";
+    let (st, preview_aj1) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": aj1_clause })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{preview_aj1}");
+    assert_eq!(preview_aj1["data"]["ready_to_authorize"], false);
+    assert_eq!(preview_aj1["data"]["can_save_draft"], true);
+    assert!(preview_aj1["data"]["monthly_minimum_spend_nanos"].is_null());
+    assert_eq!(
+        preview_aj1["data"]["readback"]["monthly_minimum"]["threshold_charge_mismatch"],
+        true
+    );
+    assert_eq!(
+        preview_aj1["data"]["readback"]["monthly_minimum"]["amount_display"],
+        "1,000"
+    );
+    assert_eq!(
+        preview_aj1["data"]["readback"]["monthly_minimum"]["charge_amount_display"],
+        "500"
+    );
+
+    let (st, reject_aj1) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": aj1_clause })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reject_aj1}");
+
+    let (st, draft_aj1) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": aj1_clause, "save_as_draft": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{draft_aj1}");
+    assert_eq!(draft_aj1["data"]["status"], "draft");
+
+    // Verify 90% baseline is STILL active with effective_until = NULL after both drafts!
+    let (st, list_after_drafts) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_after_drafts}");
+    let terms = list_after_drafts["data"].as_array().unwrap();
+    let baseline_row = terms.iter().find(|t| t["id"] == base_id).unwrap();
+    assert_eq!(baseline_row["status"], "active");
+    assert!(baseline_row["effective_until"].is_null(), "Draft MUST NOT cap baseline: {baseline_row}");
+
+    // 4. AH1 264–265: Complete bounded Jan–Mar 2027 80% + account post-discount 1000元 minimum
+    //    activates cleanly, caps baseline to 2027-01-01, resumes 90% on 2027-04-01, and retires draft!
+    let ah1_complete = "2027年1月至3月按官方价八折，全账户每月折后不足1000元按1000元收取。";
+    let (st, p_complete) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": ah1_complete })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_complete}");
+    assert_eq!(p_complete["data"]["ready_to_authorize"], true);
+    assert_eq!(p_complete["data"]["discount_bps"], 8000);
+    assert_eq!(p_complete["data"]["monthly_minimum_spend_nanos"], "1000000000000");
+    assert_eq!(p_complete["data"]["monthly_minimum_currency"], "CNY");
+    assert_eq!(p_complete["data"]["monthly_minimum_basis"], "post_discount_account_aggregate");
+    assert_eq!(p_complete["data"]["readback"]["resumed_baseline"]["discount_bps"], 9000);
+
+    let (st, saved_complete) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key1_id, "clause_text": ah1_complete })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{saved_complete}");
+    assert_eq!(saved_complete["data"]["status"], "active");
+    assert_eq!(saved_complete["data"]["monthly_minimum_spend_nanos"], 1_000_000_000_000_i64);
+    assert_eq!(saved_complete["data"]["effective_from"], "2027-01-01T00:00:00Z");
+    assert_eq!(saved_complete["data"]["effective_until"], "2027-04-01T00:00:00Z");
+
+    let (st, list_final) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_final}");
+    let final_terms = list_final["data"].as_array().unwrap();
+    // Active drafts retired once activated; 3 active windows: baseline (capped Jan 1), Jan-Mar 80%, Apr 1+ 90%!
+    assert!(
+        final_terms.iter().all(|t| t["status"] != "draft"),
+        "Activating complete terms should retire prior pending draft: {list_final}"
+    );
+    let apr_resume = final_terms
+        .iter()
+        .find(|t| t["status"] == "active" && t["effective_from"] == "2027-04-01T00:00:00Z")
+        .expect("90% baseline resumption on 2027-04-01 MUST exist");
+    assert_eq!(apr_resume["discount_bps"], 9000);
+    // AK1 .102 (273): Future months (Jan–Mar 2027 in Dec 2026) MUST emit ZERO reconciliation / shortfall rows!
+    assert_eq!(
+        list_final["monthly_minimum_reconciliations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "AK1 .102: Future months MUST NEVER generate shortfall or reconciliation rows: {list_final}"
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
+async fn aa1_x1_ag1_failover_operation_logs_and_rotation_recovery(pool: PgPool) {
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let key_a = "sk-aa1-keyA-1111";
+    let key_b = "sk-aa1-keyB-2222";
+    let key_c = "sk-aa1-keyC-3333";
+    let b_revoked = Arc::new(AtomicBool::new(false));
+    let a_hits = Arc::new(AtomicUsize::new(0));
+    let b_hits = Arc::new(AtomicUsize::new(0));
+    let c_hits = Arc::new(AtomicUsize::new(0));
+
+    let b_rev_m = b_revoked.clone();
+    let b_rev_c = b_revoked.clone();
+    let a_h = a_hits.clone();
+    let b_h = b_hits.clone();
+    let c_h = c_hits.clone();
+
+    let upstream = Router::new()
+        .route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let b_rev = b_rev_m.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let ok = auth == format!("Bearer {key_a}")
+                        || auth == format!("Bearer {key_c}")
+                        || (auth == format!("Bearer {key_b}") && !b_rev.load(Ordering::SeqCst));
+                    if !ok {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap, Json(_body): Json<Value>| {
+                let b_rev = b_rev_c.clone();
+                let a_h = a_h.clone();
+                let b_h = b_h.clone();
+                let c_h = c_h.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let tag = if auth == format!("Bearer {key_a}") {
+                        a_h.fetch_add(1, Ordering::SeqCst);
+                        "KEY_A"
+                    } else if auth == format!("Bearer {key_b}") {
+                        b_h.fetch_add(1, Ordering::SeqCst);
+                        if b_rev.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                [("content-type", "application/json")],
+                                r#"{"error":{"message":"key B revoked"}}"#,
+                            )
+                                .into_response();
+                        }
+                        "KEY_B"
+                    } else if auth == format!("Bearer {key_c}") {
+                        c_h.fetch_add(1, Ordering::SeqCst);
+                        "KEY_C"
+                    } else {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    };
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        json!({
+                            "id": format!("chatcmpl-{tag}"),
+                            "object": "chat.completion",
+                            "created": 1700000000,
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": tag}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    // Connect Key A and Key B to the same endpoint, authorize both with zero-fee terms + workspace waiver.
+    let (st, conn_a) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key_a })),
+    )
+    .await;
+    assert!(st.is_success(), "{conn_a}");
+    let prov_id: Uuid = conn_a["provider_id"].as_str().unwrap().parse().unwrap();
+    let key_a_id: Uuid = conn_a["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let (st, conn_b) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key_b, "provider_id": prov_id })),
+    )
+    .await;
+    assert!(st.is_success(), "{conn_b}");
+    let key_b_id: Uuid = conn_b["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+
+    let org_id = state.store.create_organization("AA1 Org").await.unwrap();
+    let scope = state
+        .store
+        .create_project(org_id, "AA1 Workspace")
+        .await
+        .unwrap();
+    let (st, pol) = call_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/organizations/{org_id}/billing/accounts/USD/policy"),
+        Some(json!({ "unlimited_credit": true, "expected_revision": "0" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pol}");
+    let (st, ws_key_resp) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{}/keys", scope.project_id),
+        Some(json!({ "name": "aa1-key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ws_key_resp}");
+    let ws_token = ws_key_resp["token"].as_str().unwrap().to_owned();
+
+    // Authorize Key A with inline workspace waiver, and Key B with its own zero-fee terms
+    // (Key B automatically inherits the workspace waiver for the same canonical model!).
+    let (st, t_a) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": key_a_id,
+            "clause_text": "这台自建服务不收取费用",
+            "selling_authorization": {
+                "scope_type": "workspace",
+                "workspace_id": scope.project_id,
+                "scope_kind": "models",
+                "models": ["Qwen2.5-0.5B-Instruct"],
+                "rule_kind": "workspace_waiver"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{t_a}");
+    let (st, t_b) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": key_b_id,
+            "clause_text": "这台自建服务不收取费用"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{t_b}");
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    *state.route_registry.write().await = None;
+    let ready_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM vendor_model_readiness WHERE provider_id = $1 AND stage = 'ready'",
+    )
+    .bind(prov_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ready_before, 2, "Both Key A and Key B must be ready before failover test");
+
+    // Revoke Key B! Then send 6 live workspace requests:
+    // AA1 .88: ALL 6 MUST return 200 via Key A (ZERO 401s to client!), Key B hit at most ONCE!
+    a_hits.store(0, Ordering::SeqCst);
+    b_hits.store(0, Ordering::SeqCst);
+    b_revoked.store(true, Ordering::SeqCst);
+
+    for idx in 0..6 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {ws_token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "messages": [{ "role": "user", "content": format!("failover {idx}") }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "AA1 .88: call {idx} must seamlessly fail over to Key A without returning 401: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["choices"][0]["message"]["content"], "KEY_A");
+    }
+    assert_eq!(a_hits.load(Ordering::SeqCst), 6);
+    assert!(
+        b_hits.load(Ordering::SeqCst) <= 1,
+        "AA1 .88: revoked Key B must isolate after at most 1 confirmed 401 (got {})",
+        b_hits.load(Ordering::SeqCst)
+    );
+
+    // X1 .81: Even after cooldown_until expires in the past, Key B stays isolated until recovery evidence!
+    sqlx::query("UPDATE vendor_cooldowns SET cooldown_until = now() - INTERVAL '1 hour' WHERE vendor_id = $1")
+        .bind(key_b_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let still_isolated: bool = sqlx::query_scalar("SELECT niu_vendor_cooldown_active($1)")
+        .bind(key_b_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    if b_hits.load(Ordering::SeqCst) > 0 {
+        assert!(
+            still_isolated,
+            "X1 .81: expired cooldown timer MUST NOT re-admit revoked Key B without recovery evidence"
+        );
+    }
+
+    // X1 .80: Workspace activity list MUST show EXACTLY 6 operations (never 7 with an extra red failover attempt)!
+    let activity = state
+        .store
+        .gateway_activity(scope, None, 50, &niu_storage::GatewayActivityFilter::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        activity.len(),
+        6,
+        "X1 .80: 6 succeeded operations must show as 6 rows without internal failover noise: {activity:?}"
+    );
+
+    // AA1 .87: Workspace active incidents MUST be empty because every workspace operation succeeded!
+    let ws_incidents = state.store.workspace_active_incidents(scope).await.unwrap();
+    assert_eq!(
+        ws_incidents["data"].as_array().unwrap().len(),
+        0,
+        "AA1 .87: workspace must not see alerts when automatic failover succeeded: {ws_incidents}"
+    );
+
+    // AG1 .95/.96: Replace revoked Key B with healthy Key C -> retires old incident cleanly,
+    // and saving Key C's new terms activates Key C's offer (updating existing offer revision) -> Key C serves!
+    let rev_b: i64 = sqlx::query_scalar("SELECT revision FROM vendors WHERE id = $1")
+        .bind(key_b_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (st, rep) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{key_b_id}/replace"),
+        Some(json!({ "api_key": key_c, "expected_revision": rev_b })),
+    )
+    .await;
+    assert!(st.is_success(), "{rep}");
+
+    let open_incidents_after_replace: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM connection_incidents WHERE vendor_id = $1 AND resolved_at IS NULL",
+    )
+    .bind(key_b_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        open_incidents_after_replace, 0,
+        "AG1 .95: replacing Key B with Key C must retire prior-revision active incidents"
+    );
+
+    let (st, terms_c) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({ "vendor_id": key_b_id, "clause_text": "这台自建服务不收取费用" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{terms_c}");
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    let c_stage: String = sqlx::query_scalar(
+        "SELECT stage FROM vendor_model_readiness WHERE vendor_id = $1 AND canonical_model_id = 'Qwen2.5-0.5B-Instruct'",
+    )
+    .bind(key_b_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        c_stage, "ready",
+        "AG1 .96: saving new agreement on rotated Key C must reconcile to ready without offer conflict"
+    );
 }

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import PageHeader from '@/components/PageHeader';
+import { scheduleSafeFocusReturn } from '@/lib/focus-return';
 import type { AdminSession } from '@/shell/dashboard-context';
 import {
   AdminRequestError,
@@ -132,7 +133,7 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
     setCredential(null); setResetLink(null); setConfirmTarget(null); setRevokeTarget(null);
     setIssuedInvitation(null); setCreateOpen(false); setCancelInvitation(null);
     setError('');
-    requestAnimationFrame(() => { (trigger?.isConnected ? trigger : createButtonRef.current)?.focus(); });
+    scheduleSafeFocusReturn(() => (trigger?.isConnected ? trigger : createButtonRef.current));
     returnTrigger.current = null;
   }
 
@@ -459,7 +460,7 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
         ? { ...item, status: 'canceled' as const, revoked_at: new Date().toISOString() }
         : item));
       setCancelInvitation(null);
-      requestAnimationFrame(() => { (returnTrigger.current?.isConnected ? returnTrigger.current : createButtonRef.current)?.focus(); });
+      scheduleSafeFocusReturn(() => (returnTrigger.current?.isConnected ? returnTrigger.current : createButtonRef.current));
     });
   }
 
@@ -535,7 +536,7 @@ export default function OperatorsView({ token, session, refreshWorkspace, initia
       setRevokeTarget(null);
       await loadAudit(operator.id);
       await refreshWorkspace?.();
-      requestAnimationFrame(() => { (returnTrigger.current?.isConnected ? returnTrigger.current : createButtonRef.current)?.focus(); });
+      scheduleSafeFocusReturn(() => (returnTrigger.current?.isConnected ? returnTrigger.current : createButtonRef.current));
     });
   }
 

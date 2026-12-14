@@ -868,3 +868,26 @@ describe('Provider setup and shared pricing', () => {
     expect(termsDialog).not.toMatch(/enabledKeys\.findIndex\(/);
     expect(providersView).not.toMatch(/connections\.findIndex\([^)]*\)\s*\+\s*1/);
   });
+
+  it('prevents closing dialogs from stealing focus via unguarded async focus returns (A1 .97)', () => {
+    const dialog = readFileSync(resolve(process.cwd(), 'app/components/ui/dialog.tsx'), 'utf8');
+    const providerList = readFileSync(
+      resolve(process.cwd(), 'app/features/providers/ProviderList.tsx'),
+      'utf8',
+    );
+    const providersView = readFileSync(
+      resolve(process.cwd(), 'app/features/providers/components/ProvidersView.tsx'),
+      'utf8',
+    );
+    const unitAccounts = readFileSync(
+      resolve(process.cwd(), 'app/features/customers/unit-accounts.tsx'),
+      'utf8',
+    );
+    expect(dialog).toContain('notifyModalOpened');
+    expect(dialog).toContain('hasOpenModal');
+    expect(providerList).toContain('scheduleSafeFocusReturn');
+    expect(providerList).not.toMatch(/requestAnimationFrame\(\(\)\s*=>\s*\{\s*apply\(\);\s*requestAnimationFrame\(apply\)/);
+    expect(providersView).toContain('scheduleSafeFocusReturn');
+    expect(providersView).not.toMatch(/requestAnimationFrame\(\(\)\s*=>\s*\{\s*apply\(\);\s*requestAnimationFrame\(apply\)/);
+    expect(unitAccounts).not.toMatch(/setTimeout\(\(\)\s*=>\s*\{\s*if\s*\(opener\.isConnected\)\s*opener\.focus/);
+  });

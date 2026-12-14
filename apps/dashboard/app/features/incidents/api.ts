@@ -2,8 +2,41 @@ import type { PlatformConnectionIncident } from '@niu-io/sdk/admin';
 import type { ProviderCostReconciliation } from '@/features/providers/api';
 import { request } from '@/lib/api-client';
 
+export type IncidentOperationImpact = {
+  total_requests: number;
+  direct_succeeded: number;
+  switched_succeeded: number;
+  incomplete_requests: number;
+  actual_charges_count: number;
+  actual_charges_nanos: string;
+  actual_charges_currency?: string | null;
+  outstanding_hold_nanos: string;
+  workspace_names: string[];
+};
+
+export type IncidentHealthySibling = {
+  vendor_id: string;
+  key_ordinal?: number | null;
+  credential_hint?: string | null;
+};
+
+export type EnrichedConnectionIncident = PlatformConnectionIncident & {
+  canonical_model_id?: string | null;
+  key_ordinal?: number | null;
+  credential_hint?: string | null;
+  current_credential_hint?: string | null;
+  credential_version?: number | null;
+  current_credential_version?: number | null;
+  credential_replaced?: boolean;
+  credential_rotated_at?: string | null;
+  resolution_kind?: string | null;
+  first_recovered_request_at?: string | null;
+  active_healthy_siblings?: IncidentHealthySibling[];
+  operation_impact?: IncidentOperationImpact | null;
+};
+
 export type IncidentPage = {
-  data: PlatformConnectionIncident[];
+  data: EnrichedConnectionIncident[];
   next_before: string | null;
   coverage: { request_observed: true; proactive_probe: 'not_configured' };
   cost_reconciliations?: ProviderCostReconciliation[];

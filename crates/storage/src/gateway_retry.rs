@@ -80,9 +80,10 @@ impl Store {
             {
                 return Err(StoreError::Conflict);
             }
+            let session_actor = principal.session_auth().map(|s| s.actor_label.as_str());
             sqlx::query(
-                "INSERT INTO attempts(id,organization_id,project_id,operation_id,resource_id,offer_revision,dispatch_provider,api_key_id) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT k.id FROM api_keys k WHERE k.organization_id=$2 AND k.project_id=$3 AND k.id=$8))",
+                "INSERT INTO attempts(id,organization_id,project_id,operation_id,resource_id,offer_revision,dispatch_provider,api_key_id,session_operator_id,session_id,session_actor) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT k.id FROM api_keys k WHERE k.organization_id=$2 AND k.project_id=$3 AND k.id=$8),$9,$10,$11)",
             )
             .bind(admission.attempt_id)
             .bind(scope.organization_id)
@@ -92,6 +93,9 @@ impl Store {
             .bind(&admission.revision)
             .bind(&admission.dispatch_provider)
             .bind(set_api_key.then_some(principal_key_opt).flatten())
+            .bind(session_operator_id)
+            .bind(session_id)
+            .bind(session_actor)
             .execute(&mut **tx)
             .await?;
             sqlx::query("INSERT INTO gateway_retry_attempts(attempt_id,operation_id,ordinal,predecessor_id) VALUES($1,$2,2,$3)")

@@ -618,6 +618,12 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
     <Dialog open onOpenChange={open => { if (!open) handleClose(); }}>
       <DialogContent
         className="sm:max-w-[440px]"
+        onOpenAutoFocus={event => {
+          if (inputRef.current && !inputRef.current.disabled) {
+            event.preventDefault();
+            inputRef.current.focus();
+          }
+        }}
         onCloseAutoFocus={props.onCloseAutoFocus}
         onInteractOutside={event => {
           if (busy && !reconciling) event.preventDefault();

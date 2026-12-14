@@ -31,12 +31,227 @@ import {
   StandaloneSellingAuthorizationDialog,
 } from './ProcurementTermsDialog';
 
+function formatMinimumAmount(
+  nanos: number,
+  currency: string,
+  locale: Locale,
+): string {
+  const whole = nanos / 1_000_000_000;
+  const formatted = Number.isInteger(whole)
+    ? whole.toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US')
+    : whole.toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+        maximumFractionDigits: 2,
+      });
+  if (currency === 'USD') {
+    return locale === 'zh-CN' ? `${formatted} 美元` : `$${formatted}`;
+  }
+  if (currency === 'CNY') {
+    return locale === 'zh-CN' ? `${formatted} 元` : `CNY ${formatted}`;
+  }
+  if (currency === 'EUR') {
+    return locale === 'zh-CN' ? `${formatted} 欧元` : `€${formatted}`;
+  }
+  return `${currency} ${formatted}`;
+}
+
+function formatContractDateInZone(
+  isoString: string,
+  timeZone: string | null | undefined,
+  locale: Locale,
+  options?: { inclusiveExclusiveEnd?: boolean },
+): string | null {
+  const rawMs = Date.parse(isoString);
+  if (!Number.isFinite(rawMs)) return null;
+  const tz = timeZone && timeZone.trim() ? timeZone.trim() : 'UTC';
+  const target = new Date(options?.inclusiveExclusiveEnd ? rawMs - 1000 : rawMs);
+  const partsOf = (dt: Date) => {
+    try {
+      const parts = new Intl.DateTimeFormat(locale, {
+        timeZone: tz,
+        numberingSystem: 'latn',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).formatToParts(dt);
+      const get = (type: string) => Number(parts.find(p => p.type === type)?.value ?? 0);
+      return {
+        year: get('year'),
+        month: get('month'),
+        day: get('day'),
+        hour: get('hour') % 24,
+        minute: get('minute'),
+        second: get('second'),
+      };
+    } catch {
+      return {
+        year: dt.getUTCFullYear(),
+        month: dt.getUTCMonth() + 1,
+        day: dt.getUTCDate(),
+        hour: dt.getUTCHours(),
+        minute: dt.getUTCMinutes(),
+        second: dt.getUTCSeconds(),
+      };
+    }
+  };
+
+  // AK1 .102 (273): Show whole calendar dates ONLY for complete day boundaries
+  // (`00:00:00` in the contract timezone, or inclusive end `23:59:59`).
+  // For partial-day boundaries, display exact adjacent instant in the SAME contract timezone.
+  const rawParts = partsOf(new Date(rawMs));
+  const isWholeDayBoundary =
+    rawParts.hour === 0 && rawParts.minute === 0 && rawParts.second === 0;
+  const displayParts = partsOf(target);
+
+  if (isWholeDayBoundary) {
+    if (locale === 'zh-CN') {
+      return `${displayParts.year} 年 ${displayParts.month} 月 ${displayParts.day} 日`;
+    }
+    try {
+      return new Intl.DateTimeFormat(locale, {
+        timeZone: tz,
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      }).format(target);
+    } catch {
+      return `${displayParts.year}-${String(displayParts.month).padStart(2, '0')}-${String(displayParts.day).padStart(2, '0')}`;
+    }
+  }
+
+  const hh = String(displayParts.hour).padStart(2, '0');
+  const mm = String(displayParts.minute).padStart(2, '0');
+  if (locale === 'zh-CN') {
+    return `${displayParts.year} 年 ${displayParts.month} 月 ${displayParts.day} 日 ${hh}:${mm}`;
+  }
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(target);
+  } catch {
+    return `${displayParts.year}-${String(displayParts.month).padStart(2, '0')}-${String(displayParts.day).padStart(2, '0')} ${hh}:${mm}`;
+  }
+}
+
+function formatBoundedFuturePeriod(term: ProviderProcurementTermsRecord, locale: Locale): string {
+  const rb = term.parsed_summary?.readback as Record<string, unknown> | undefined;
+  const pZh = typeof rb?.period_label_zh === 'string' ? rb.period_label_zh : null;
+  const pEn = typeof rb?.period_label_en === 'string' ? rb.period_label_en : null;
+  if (locale === 'zh-CN' && pZh) return pZh;
+  if (locale !== 'zh-CN' && pEn) return pEn;
+  const tz = term.source_timezone || 'UTC';
+  const start = formatContractDateInZone(term.effective_from, tz, locale) || term.effective_from;
+  if (term.effective_until) {
+    const end = formatContractDateInZone(term.effective_until, tz, locale, {
+      inclusiveExclusiveEnd: true,
+    });
+    if (end) return `${start} – ${end}`;
+  }
+  return start;
+}
+
+function describeSavedDraft(
+  draft: ProviderProcurementTermsRecord,
+  locale: Locale,
+  t: (en: string, zh?: string) => string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): { title: string; summary: string; actionLabel: string } {
+  const summaryObj = (draft.parsed_summary ?? {}) as Record<string, unknown>;
+  const rb = (summaryObj.readback ?? {}) as Record<string, unknown>;
+  const mm = (rb.monthly_minimum ?? null) as Record<string, unknown> | null;
+  const isThresholdMismatch = Boolean(mm?.threshold_charge_mismatch);
+  const missingFacts = Array.isArray(summaryObj.missing_facts)
+    ? (summaryObj.missing_facts as Array<Record<string, unknown>>)
+    : [];
+  const firstFact = missingFacts[0];
+  const factText =
+    locale === 'zh-CN'
+      ? (typeof firstFact?.message_zh === 'string' ? firstFact.message_zh : null)
+      : (typeof firstFact?.message_en === 'string' ? firstFact.message_en : null);
+
+  if (isThresholdMismatch && mm) {
+    const rateLabel =
+      locale === 'zh-CN' && typeof rb.zhe_label_zh === 'string'
+        ? `按${rb.zhe_label_zh}计算`
+        : typeof rb.payable_percent === 'string'
+          ? format('{0}% of official list', [rb.payable_percent])
+          : t('Draft rate', '草稿费率');
+    const thAmt = typeof mm.amount_display === 'string' ? mm.amount_display : '';
+    const thCcy = typeof mm.currency === 'string' ? mm.currency : draft.currency;
+    const chAmt = typeof mm.charge_amount_display === 'string' ? mm.charge_amount_display : '';
+    const chCcy = typeof mm.charge_currency === 'string' ? mm.charge_currency : thCcy;
+    const fmt = (amt: string, ccy: string) =>
+      ccy === 'USD'
+        ? locale === 'zh-CN'
+          ? `${amt} 美元`
+          : `$${amt}`
+        : ccy === 'CNY'
+          ? locale === 'zh-CN'
+            ? `${amt} 元`
+            : `CNY ${amt}`
+          : `${ccy} ${amt}`;
+    const summary =
+      thAmt && chAmt
+        ? locale === 'zh-CN'
+          ? `${rateLabel}，每月不足 ${fmt(thAmt, thCcy)}收取 ${fmt(chAmt, chCcy)}。`
+          : format('{0}; below {1}/mo charged {2}.', [
+              rateLabel,
+              fmt(thAmt, thCcy),
+              fmt(chAmt, chCcy),
+            ])
+        : draft.clause_text;
+    return {
+      title: t('Draft saved', '草稿已保存'),
+      summary,
+      actionLabel: t('View draft', '查看草稿'),
+    };
+  }
+
+  return {
+    title: t('New agreement saved as draft', '新约定已存为草稿'),
+    summary: factText || draft.clause_text,
+    actionLabel: t('Continue editing', '继续填写'),
+  };
+}
+
+function formatBpsZheZh(bps: number): string | null {
+  if (bps < 100 || bps >= 10000) return null;
+  const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  if (bps % 1000 === 0) {
+    const d = bps / 1000;
+    return d === 2 ? '两折' : `${digits[d]}折`;
+  }
+  if (bps % 100 === 0) {
+    const tens = Math.floor(bps / 1000);
+    const ones = Math.floor((bps % 1000) / 100);
+    if (tens === 0) return `0.${ones}折`;
+    return `${digits[tens]}${digits[ones]}折`;
+  }
+  const whole = Math.floor(bps / 1000);
+  const rem = String(bps % 1000).padStart(3, '0').replace(/0+$/, '');
+  return `${whole}.${rem}折`;
+}
+
 function formatTermBasis(
   term: ProviderProcurementTermsRecord,
+  locale: Locale,
   t: (en: string, zh?: string) => string,
   format: (en: string, values: ReadonlyArray<string | number>) => string,
 ): string {
   if (term.basis_kind === 'discount_off_official' && term.discount_bps != null) {
+    if (locale === 'zh-CN') {
+      const zhe = formatBpsZheZh(term.discount_bps);
+      if (zhe) return `官方价${zhe}`;
+    }
     const pct = Number((term.discount_bps / 100).toFixed(2));
     return format('{0}% of official list', [pct]);
   }
@@ -49,7 +264,7 @@ function formatTermBasis(
     term.fixed_completion_rate != null
   ) {
     if (term.fixed_prompt_rate === 0 && term.fixed_completion_rate === 0) {
-      return t('Zero upstream fee', '无上游费用');
+      return t('Zero upstream fee', '免收上游费用');
     }
     const p = (term.fixed_prompt_rate / 1_000_000_000).toFixed(4).replace(/\.?0+$/, '');
     const c = (term.fixed_completion_rate / 1_000_000_000).toFixed(4).replace(/\.?0+$/, '');
@@ -78,6 +293,9 @@ function formatScopeLabel(
 }
 
 function matchesKeyAccount(term: ProviderProcurementTermsRecord, key: ProviderKeyAccount): boolean {
+  if (term.account_scope_key.startsWith('acct:')) {
+    return true;
+  }
   const exactPrefix = `vendor:${key.vendor_id}:`;
   return term.account_scope_key.startsWith(exactPrefix);
 }
@@ -135,6 +353,7 @@ export default function AccountProcurementTermsSection({
   const [termsTargetKey, setTermsTargetKey] = useState<{
     key: ProviderKeyAccount;
     existingLabel: string | null;
+    initialClauseText?: string | null;
   } | null>(null);
   const [inspectTerm, setInspectTerm] = useState<{
     title: string;
@@ -249,14 +468,22 @@ export default function AccountProcurementTermsSection({
     0,
   );
 
-  // Separate currently active terms vs scheduled future terms (AF1 254).
+  // Separate currently active terms vs scheduled future terms (AF1 254 / AH1 265),
+  // ALWAYS ordered chronologically ascending (e.g. Jan–Mar before Apr resumption!).
   const nowMs = Date.now();
   const scheduledFutureTerms = useMemo(
     () =>
-      savedTerms.filter(
-        t => t.status === 'active' && Date.parse(t.effective_from) > nowMs,
-      ),
+      savedTerms
+        .filter(t => t.status === 'active' && Date.parse(t.effective_from) > nowMs)
+        .sort((a, b) => Date.parse(a.effective_from) - Date.parse(b.effective_from)),
     [nowMs, savedTerms],
+  );
+  const monthlyReconciliations = useMemo(
+    () =>
+      Array.isArray(termsPayload?.monthly_minimum_reconciliations)
+        ? termsPayload.monthly_minimum_reconciliations
+        : [],
+    [termsPayload?.monthly_minimum_reconciliations],
   );
 
   const showAlerts = sectionPart === 'all' || sectionPart === 'alerts';
@@ -432,108 +659,296 @@ export default function AccountProcurementTermsSection({
         </div>
       )}
 
-      {/* AC1 .90/.94 (243–246) + AF1 254: Per-key persisted-ordinal procurement agreements */}
+      {/* AC1 .90/.94 (243–246) + AF1 254 + AK1 .102 (273–275): Per-key persisted-ordinal procurement agreements */}
       {showAgreements && allKeys.length > 0 && (
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="text-sm font-semibold text-foreground">
               {uiT('Purchase agreements', '采购约定')}
             </h3>
+            {savedTerms.some(t => t.status === 'active') && (
+              <p className="text-xs text-muted-foreground">
+                {uiF('Settled in contract time ({0})', [
+                  savedTerms.find(t => t.status === 'active')?.source_timezone || 'UTC',
+                ])}
+              </p>
+            )}
           </div>
           <ul className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border">
-            {allKeys.map(key => {
-              const keyTerms = savedTerms.filter(t => matchesKeyAccount(t, key));
+            {(() => {
+              // AK1 .102 (273): Group keys that share a verified account-level agreement (`acct:*`)
+              // so account-level terms are shown ONCE while preserving related key cues.
+              const groups: Array<{
+                groupKey: string;
+                primaryKey: ProviderKeyAccount;
+                memberKeys: ProviderKeyAccount[];
+                terms: ProviderProcurementTermsRecord[];
+              }> = [];
+              const sharedAcctMap = new Map<string, number>();
+              for (const key of allKeys) {
+                const keyTerms = savedTerms.filter(t => matchesKeyAccount(t, key));
+                const sharedAcct = keyTerms.find(t => t.account_scope_key.startsWith('acct:'))?.account_scope_key;
+                if (sharedAcct) {
+                  const existingIdx = sharedAcctMap.get(sharedAcct);
+                  if (existingIdx !== undefined) {
+                    groups[existingIdx].memberKeys.push(key);
+                    continue;
+                  }
+                  sharedAcctMap.set(sharedAcct, groups.length);
+                  groups.push({
+                    groupKey: sharedAcct,
+                    primaryKey: key,
+                    memberKeys: [key],
+                    terms: savedTerms.filter(t => t.account_scope_key === sharedAcct),
+                  });
+                } else {
+                  groups.push({
+                    groupKey: key.vendor_id,
+                    primaryKey: key,
+                    memberKeys: [key],
+                    terms: keyTerms.filter(t => t.account_scope_key.startsWith(`vendor:${key.vendor_id}:`)),
+                  });
+                }
+              }
+              return groups.map(({ groupKey, primaryKey: key, memberKeys, terms: keyTerms }) => {
               const currentTerm =
                 keyTerms.find(
                   t => t.status === 'active' && Date.parse(t.effective_from) <= nowMs,
                 ) ?? null;
-              const futureTerms = keyTerms.filter(
-                t => t.status === 'active' && Date.parse(t.effective_from) > nowMs,
-              );
-              const basisLabel = currentTerm ? formatTermBasis(currentTerm, uiT, uiF) : null;
-              const { title: rowTitle, addedLine } = formatKeyRowParts(key, locale, uiT, uiF);
-              const isPaused = key.enabled === false;
+              const futureTerms = keyTerms
+                .filter(t => t.status === 'active' && Date.parse(t.effective_from) > nowMs)
+                .sort((a, b) => Date.parse(a.effective_from) - Date.parse(b.effective_from));
+              const draftTerm = keyTerms.find(t => t.status === 'draft') ?? null;
+              const basisLabel = currentTerm ? formatTermBasis(currentTerm, locale, uiT, uiF) : null;
+              const { title: singleRowTitle, addedLine } = formatKeyRowParts(key, locale, uiT, uiF);
+              const rowTitle =
+                memberKeys.length > 1
+                  ? memberKeys.map(mk => formatKeyRowParts(mk, locale, uiT, uiF).title).join(' · ')
+                  : singleRowTitle;
+              const isPaused = memberKeys.every(mk => mk.enabled === false);
               const refStatus =
                 typeof currentTerm?.parsed_summary?.reference_status === 'string'
                   ? currentTerm.parsed_summary.reference_status
                   : null;
+              const currentEndLabel = currentTerm?.effective_until
+                ? formatContractDateInZone(
+                    currentTerm.effective_until,
+                    currentTerm.source_timezone || 'UTC',
+                    locale,
+                    { inclusiveExclusiveEnd: true },
+                  )
+                : null;
+              const currentMinLabel =
+                currentTerm?.monthly_minimum_spend_nanos != null &&
+                currentTerm.monthly_minimum_spend_nanos > 0
+                  ? formatMinimumAmount(
+                      currentTerm.monthly_minimum_spend_nanos,
+                      currentTerm.monthly_minimum_currency || currentTerm.currency,
+                      locale,
+                    )
+                  : null;
+              const draftInfo = draftTerm
+                ? describeSavedDraft(draftTerm, locale, uiT, uiF)
+                : null;
+              const keyMinReconciliations = monthlyReconciliations.filter(r =>
+                groupKey.startsWith('acct:')
+                  ? r.account_scope_key === groupKey
+                  : r.account_scope_key.startsWith(`vendor:${key.vendor_id}:`),
+              );
               return (
                 <li
-                  key={key.vendor_id}
-                  className="flex flex-col gap-3 px-4 py-3.5 text-sm sm:flex-row sm:items-start sm:justify-between"
+                  key={groupKey}
+                  className="divide-y divide-border text-sm"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <IconFileText
-                        size={15}
-                        className="shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span className="font-medium text-foreground break-words">{rowTitle}</span>
-                      {isPaused && (
-                        <Badge variant="outline">{uiT('Paused', '已暂停')}</Badge>
+                  <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <IconFileText
+                          size={15}
+                          className="shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium text-foreground break-words">{rowTitle}</span>
+                        {isPaused && (
+                          <Badge variant="outline">{uiT('Paused', '已暂停')}</Badge>
+                        )}
+                      </div>
+                      {memberKeys.length === 1 && addedLine && (
+                        <p className="text-xs text-muted-foreground break-words">{addedLine}</p>
                       )}
-                    </div>
-                    {addedLine && (
-                      <p className="text-xs text-muted-foreground break-words">{addedLine}</p>
-                    )}
-                    <p className="text-xs text-muted-foreground break-words">
-                      {basisLabel
-                        ? refStatus === 'official_reference_pending_background'
-                          ? `${basisLabel} · ${uiT('Looking up official price automatically', '正在查询官方价，查到后自动核算。')}`
-                          : basisLabel
-                        : uiT('No purchase agreement yet', '暂未设置采购约定')}
-                    </p>
-                    {futureTerms.map(ft => {
-                      const startLabel = formatCreatedStamp(ft.effective_from, locale);
-                      return (
-                        <p key={ft.id} className="text-xs text-muted-foreground break-words">
-                          {uiF('{0} starting {1} · Switches automatically', [
-                            formatTermBasis(ft, uiT, uiF),
-                            startLabel || ft.effective_from,
-                          ])}
+                      <p className="text-xs text-muted-foreground break-words">
+                        {basisLabel
+                          ? refStatus === 'official_reference_pending_background'
+                            ? `${basisLabel} · ${uiT('Looking up official price automatically', '正在查询官方价，查到后自动核算。')}`
+                            : basisLabel
+                          : uiT('No purchase agreement yet', '暂未设置采购约定')}
+                        {currentEndLabel
+                          ? ` · ${uiF('Applies through {0}', [currentEndLabel])}`
+                          : ''}
+                      </p>
+                      {currentMinLabel && (
+                        <p className="text-xs text-muted-foreground break-words">
+                          {uiF('Account monthly minimum: {0}', [currentMinLabel])}
                         </p>
-                      );
-                    })}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {isPaused ? (
-                      currentTerm ? (
+                      )}
+                      {draftInfo && (
+                        <p className="text-xs text-muted-foreground">
+                          {uiT('New agreement is not yet in effect.', '新约定尚未生效。')}
+                        </p>
+                      )}
+                      {futureTerms.map((ft, ftIdx) => {
+                        const periodText = formatBoundedFuturePeriod(ft, locale);
+                        const ftBasis = formatTermBasis(ft, locale, uiT, uiF);
+                        const ftMin =
+                          ft.monthly_minimum_spend_nanos != null &&
+                          ft.monthly_minimum_spend_nanos > 0
+                            ? formatMinimumAmount(
+                                ft.monthly_minimum_spend_nanos,
+                                ft.monthly_minimum_currency || ft.currency,
+                                locale,
+                              )
+                            : null;
+                        const isBaselineResumption =
+                          !ft.effective_until &&
+                          (ftIdx > 0 || Boolean(currentTerm?.effective_until));
+                        return (
+                          <div key={ft.id} className="space-y-0.5 pt-1">
+                            <p className="text-xs font-medium text-foreground break-words">
+                              {ft.effective_until
+                                ? `${periodText} · ${ftBasis}`
+                                : isBaselineResumption
+                                  ? uiF('Resumes {0} on {1}', [ftBasis, periodText])
+                                  : uiF('{0} starting {1}', [ftBasis, periodText])}
+                            </p>
+                            {!ft.effective_until && (
+                              <p className="text-xs text-muted-foreground">
+                                {uiT('Switches automatically when due', '到期自动切换')}
+                              </p>
+                            )}
+                            {ftMin && (
+                              <p className="text-xs text-muted-foreground break-words">
+                                {uiF('Account monthly minimum: {0}', [ftMin])}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {keyMinReconciliations.map(rec => {
+                        const spendNanos = Number(rec.eligible_discounted_spend_nanos || 0);
+                        const shortfallNanos =
+                          rec.shortfall_nanos != null ? Number(rec.shortfall_nanos) : null;
+                        const payableNanos =
+                          rec.effective_payable_nanos != null
+                            ? Number(rec.effective_payable_nanos)
+                            : null;
+                        const spendLabel = formatMinimumAmount(spendNanos, rec.currency, locale);
+                        return (
+                          <p
+                            key={`${rec.billing_month}:${rec.currency}`}
+                            className="text-xs text-muted-foreground break-words"
+                          >
+                            {rec.status === 'pending_reconciliation'
+                              ? uiF('{0} verified spend {1} · pending full reconciliation', [
+                                  rec.billing_month,
+                                  spendLabel,
+                                ])
+                              : rec.period_closed && shortfallNanos != null && payableNanos != null
+                                ? shortfallNanos > 0
+                                  ? uiF('{0} payable {1} (minimum top-up {2})', [
+                                      rec.billing_month,
+                                      formatMinimumAmount(payableNanos, rec.currency, locale),
+                                      formatMinimumAmount(shortfallNanos, rec.currency, locale),
+                                    ])
+                                  : uiF('{0} payable {1} (minimum met)', [
+                                      rec.billing_month,
+                                      formatMinimumAmount(payableNanos, rec.currency, locale),
+                                    ])
+                                : rec.as_of_contract_date
+                                  ? uiF('{0} discounted spend so far {1} (as of {2}, settled at month-end)', [
+                                      rec.billing_month,
+                                      spendLabel,
+                                      rec.as_of_contract_date,
+                                    ])
+                                  : uiF('{0} discounted spend so far {1} (settled at month-end)', [
+                                      rec.billing_month,
+                                      spendLabel,
+                                    ])}
+                          </p>
+                        );
+                      })}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {isPaused ? (
+                        currentTerm ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={event => {
+                              termsTriggerRef.current = event.currentTarget;
+                              setInspectTerm({
+                                title: addedLine ? `${rowTitle} · ${addedLine}` : rowTitle,
+                                term: currentTerm,
+                              });
+                            }}
+                          >
+                            {uiT('View agreement', '查看约定')}
+                          </Button>
+                        ) : null
+                      ) : (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           onClick={event => {
                             termsTriggerRef.current = event.currentTarget;
-                            setInspectTerm({
-                              title: addedLine ? `${rowTitle} · ${addedLine}` : rowTitle,
-                              term: currentTerm,
+                            setTermsTargetKey({
+                              key,
+                              existingLabel: basisLabel,
+                              initialClauseText: null,
                             });
+                            setTermsDialogOpen(true);
                           }}
                         >
-                          {uiT('View agreement', '查看约定')}
+                          {currentTerm
+                            ? uiT('Update agreement', '更新约定')
+                            : uiT('Add purchase price', '补充采购价')}
                         </Button>
-                      ) : null
-                    ) : (
+                      )}
+                    </div>
+                  </div>
+                  {/* AH1 263 & AJ1 272: Visibly distinct saved draft row with full text restore */}
+                  {draftTerm && draftInfo && !isPaused && (
+                    <div className="flex flex-col gap-3 bg-muted/20 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-sm font-medium text-foreground">{draftInfo.title}</p>
+                        <p className="text-xs text-muted-foreground break-words">
+                          {draftInfo.summary}
+                        </p>
+                      </div>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="self-start sm:self-center"
                         onClick={event => {
                           termsTriggerRef.current = event.currentTarget;
-                          setTermsTargetKey({ key, existingLabel: basisLabel });
+                          setTermsTargetKey({
+                            key,
+                            existingLabel: basisLabel,
+                            initialClauseText: draftTerm.clause_text,
+                          });
                           setTermsDialogOpen(true);
                         }}
                       >
-                        {currentTerm
-                          ? uiT('Update agreement', '更新约定')
-                          : uiT('Add purchase price', '补充采购价')}
+                        {draftInfo.actionLabel}
                       </Button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </li>
               );
-            })}
+            });
+            })()}
           </ul>
         </div>
       )}
@@ -551,7 +966,7 @@ export default function AccountProcurementTermsSection({
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">
-                      {formatTermBasis(term, uiT, uiF)}
+                      {formatTermBasis(term, locale, uiT, uiF)}
                     </span>
                     <Badge variant="outline">{uiT('Scheduled', '待生效')}</Badge>
                   </div>
@@ -578,6 +993,7 @@ export default function AccountProcurementTermsSection({
         targetKeyCreatedAt={termsTargetKey?.key.created_at ?? null}
         targetCredentialVersion={termsTargetKey?.key.credential_version ?? null}
         existingAgreementLabel={termsTargetKey?.existingLabel ?? null}
+        initialClauseText={termsTargetKey?.initialClauseText ?? null}
         onClose={() => {
           setTermsDialogOpen(false);
           setTermsTargetKey(null);
@@ -589,18 +1005,25 @@ export default function AccountProcurementTermsSection({
         }}
         onSaved={outcome => {
           setBanner(
-            outcome.authorizedWaiver
+            outcome.savedAsDraft
               ? uiT(
-                  'Agreement and authorization saved. Covered models are being verified automatically in the background.',
-                  '采购价与授权已保存，覆盖模型正在后台自动核验并发布。',
+                  'Draft saved. Your current agreement remains unchanged.',
+                  '草稿已保存，现行约定保持不变。',
                 )
-              : uiT(
-                  'Purchase price saved. Existing customer prices remain unchanged.',
-                  '采购价已保存，已有客户售价保持不变。',
-                ),
+              : outcome.authorizedWaiver
+                ? uiT(
+                    'Agreement and authorization saved. Covered models are being verified automatically in the background.',
+                    '采购价与授权已保存，覆盖模型正在后台自动核验并发布。',
+                  )
+                : uiT(
+                    'Purchase price saved. Existing customer prices remain unchanged.',
+                    '采购价已保存，已有客户售价保持不变。',
+                  ),
           );
           void loadData();
-          onReconcileQueued?.();
+          if (!outcome.savedAsDraft) {
+            onReconcileQueued?.();
+          }
         }}
       />
 
@@ -623,7 +1046,7 @@ export default function AccountProcurementTermsSection({
               <div className="flex items-baseline justify-between gap-4 py-2.5">
                 <dt className="text-muted-foreground">{uiT('Agreement', '当前约定')}</dt>
                 <dd className="text-right font-medium text-foreground">
-                  {formatTermBasis(inspectTerm.term, uiT, uiF)}
+                  {formatTermBasis(inspectTerm.term, locale, uiT, uiF)}
                 </dd>
               </div>
               <div className="flex items-baseline justify-between gap-4 py-2.5">

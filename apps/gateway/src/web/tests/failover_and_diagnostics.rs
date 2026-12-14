@@ -695,21 +695,21 @@ async fn single_key_429_does_not_trip_connection_cooldown_for_sibling_models(poo
         "ok:upstream-healthy-sibling"
     );
 
-    // Confirm real credential failures (3x HTTP 401) still trip connection cooldown.
-    for i in 0..3 {
-        let (status, _, body) = json_call(
-            &app,
-            Method::POST,
-            "/v1/chat/completions",
-            Some(&workspace_key.token),
-            Some(json!({
-                "model": "single/auth-rejected",
-                "messages": [{ "role": "user", "content": format!("auth {i}") }]
-            })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    }
+    // AA1 .88 / X1 .81: Real credential rejection (HTTP 401) immediately isolates the
+    // credential on the 1st confirmed refusal so subsequent requests never keep probing
+    // the revoked key.
+    let (status, _, body) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "single/auth-rejected",
+            "messages": [{ "role": "user", "content": "auth 0" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
     let (status, _, cooldown) = json_call(
         &app,
@@ -722,8 +722,22 @@ async fn single_key_429_does_not_trip_connection_cooldown_for_sibling_models(poo
     assert_eq!(status, StatusCode::OK, "{cooldown}");
     assert_eq!(
         cooldown["data"]["active"], true,
-        "3x HTTP 401 must still trip credential cooldown: {cooldown}"
+        "1st confirmed HTTP 401 must immediately isolate credential: {cooldown}"
     );
+
+    // Subsequent call with no healthy sibling fails fast with 503 instead of re-probing dead key.
+    let (status2, _, body2) = json_call(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&workspace_key.token),
+        Some(json!({
+            "model": "single/auth-rejected",
+            "messages": [{ "role": "user", "content": "auth 1" }]
+        })),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::SERVICE_UNAVAILABLE, "{body2}");
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

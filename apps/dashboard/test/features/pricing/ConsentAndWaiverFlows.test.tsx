@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProcurementTermsDialog } from '@/features/provider-business/ProcurementTermsDialog';
+import AccountProcurementTermsSection from '@/features/provider-business/AccountProcurementTermsSection';
+import ProviderKeyRow from '@/features/providers/components/ProviderKeyRow';
 import SellingPolicyProposalBanner from '@/features/pricing/SellingPolicyProposalBanner';
 
 vi.mock('@/shell/dashboard-context', () => ({
@@ -410,7 +412,7 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
     expect(await screen.findByText(/Applies through .*2027 \(inclusive\)/)).toBeTruthy();
     expect(screen.getByText(/At \$100 official list, purchase cost is \$80\./)).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'Save purchase price' }));
+    await user.click(screen.getByRole('button', { name: 'Save agreement' }));
     await waitFor(() => expect(committed).toHaveLength(1));
     expect(committed[0]).toMatchObject({
       vendor_id: 'ven-k2',
@@ -419,5 +421,310 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
       expected_credential_version: 4,
       expected_prior_term_version: 3,
     });
+  });
+
+  it('AJ1 271–272 & AH1 262–265: separates threshold vs payable charge, saves draft without overwriting active terms, restores full draft text, and lists scheduled agreements chronologically', async () => {
+    localStorage.setItem('niu-dashboard-locale', 'en');
+    const posts: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/v1/admin/providers/prov-aj1/terms' && method === 'GET') {
+          return jsonRes({
+            data: [
+              // Deliberately returned out of order (Apr before Jan) to assert chronological sort!
+              {
+                id: 'term-apr',
+                provider_id: 'prov-aj1',
+                account_scope_key: 'vendor:ven-1:rev:1',
+                account_verified: false,
+                scope_key: 'modality:standard_text',
+                version: 3,
+                status: 'active',
+                basis_kind: 'discount_off_official',
+                currency: 'CNY',
+                discount_bps: 9000,
+                fixed_prompt_rate: null,
+                fixed_completion_rate: null,
+                model_scope: { kind: 'standard_text' },
+                pricing_mode: 'unspecified',
+                effective_from: '2027-04-01T00:00:00Z',
+                effective_until: null,
+                source_timezone: 'UTC',
+                clause_text: '90% resumes',
+                parsed_summary: {},
+                authorized_by_actor: 'admin',
+                created_at: '2026-12-15T03:00:00Z',
+              },
+              {
+                id: 'term-jan-mar',
+                provider_id: 'prov-aj1',
+                account_scope_key: 'vendor:ven-1:rev:1',
+                account_verified: false,
+                scope_key: 'modality:standard_text',
+                version: 2,
+                status: 'active',
+                basis_kind: 'discount_off_official',
+                currency: 'CNY',
+                discount_bps: 8000,
+                fixed_prompt_rate: null,
+                fixed_completion_rate: null,
+                model_scope: { kind: 'all_discovered_account' },
+                pricing_mode: 'unspecified',
+                effective_from: '2027-01-01T00:00:00Z',
+                effective_until: '2027-04-01T00:00:00Z',
+                source_timezone: 'UTC',
+                clause_text: 'Jan-Mar 80% min 1000',
+                parsed_summary: {
+                  readback: { period_label_en: '2027-01 to 2027-03', period_label_zh: '2027 年 1 至 3 月' },
+                },
+                monthly_minimum_spend_nanos: 1_000_000_000_000,
+                monthly_minimum_currency: 'CNY',
+                monthly_minimum_basis: 'post_discount_account_aggregate',
+                authorized_by_actor: 'admin',
+                created_at: '2026-12-15T03:00:00Z',
+              },
+              {
+                id: 'term-now',
+                provider_id: 'prov-aj1',
+                account_scope_key: 'vendor:ven-1:rev:1',
+                account_verified: false,
+                scope_key: 'modality:standard_text',
+                version: 1,
+                status: 'active',
+                basis_kind: 'discount_off_official',
+                currency: 'CNY',
+                discount_bps: 9000,
+                fixed_prompt_rate: null,
+                fixed_completion_rate: null,
+                model_scope: { kind: 'standard_text' },
+                pricing_mode: 'unspecified',
+                effective_from: '2026-12-01T00:00:00Z',
+                effective_until: '2027-01-01T00:00:00Z',
+                source_timezone: 'UTC',
+                clause_text: '90% baseline',
+                parsed_summary: {},
+                authorized_by_actor: 'admin',
+                created_at: '2026-12-01T00:00:00Z',
+              },
+              {
+                id: 'term-draft',
+                provider_id: 'prov-aj1',
+                account_scope_key: 'vendor:ven-1:rev:1',
+                account_verified: false,
+                scope_key: 'modality:standard_text',
+                version: 4,
+                status: 'draft',
+                basis_kind: 'unresolved_draft',
+                currency: 'USD',
+                discount_bps: null,
+                fixed_prompt_rate: null,
+                fixed_completion_rate: null,
+                model_scope: { kind: 'standard_text' },
+                pricing_mode: 'unspecified',
+                effective_from: '2026-12-15T04:00:00Z',
+                effective_until: null,
+                source_timezone: 'UTC',
+                clause_text: '按官方价八折，全账户每月折后不足1000美元按500美元收取',
+                parsed_summary: {
+                  readback: {
+                    payable_percent: '80',
+                    zhe_label_zh: '八折',
+                    monthly_minimum: {
+                      amount_display: '1,000',
+                      currency: 'USD',
+                      charge_amount_display: '500',
+                      charge_currency: 'USD',
+                      threshold_charge_mismatch: true,
+                      has_account_scope: true,
+                      has_post_discount_basis: true,
+                    },
+                  },
+                },
+                authorized_by_actor: 'admin',
+                created_at: '2026-12-15T04:00:00Z',
+              },
+            ],
+            discovered_models: [],
+            keys: [
+              {
+                vendor_id: 'ven-1',
+                key_ordinal: 1,
+                credential_version: 1,
+                credential_hint: '•••• 7K2P',
+                enabled: true,
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+            enabled_keys: [
+              {
+                vendor_id: 'ven-1',
+                key_ordinal: 1,
+                credential_version: 1,
+                credential_hint: '•••• 7K2P',
+                enabled: true,
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+            platform_currency: 'USD',
+          });
+        }
+        if (url === '/api/v1/admin/pricing/policies' && method === 'GET') {
+          return jsonRes({ data: [], proposals: [], workspaces: [] });
+        }
+        if (url === '/api/v1/admin/providers/prov-aj1/terms/preview' && method === 'POST') {
+          return jsonRes({
+            data: {
+              ready_to_authorize: false,
+              can_save_draft: true,
+              reference_status: 'needs_clarification',
+              account_scope_key: 'vendor:ven-1:rev:1',
+              account_verified: false,
+              scope_key: 'modality:standard_text',
+              model_scope: { kind: 'standard_text' },
+              basis_kind: null,
+              currency: 'USD',
+              discount_bps: null,
+              payable_bps_preview: 8000,
+              fixed_prompt_rate_nanos: null,
+              fixed_completion_rate_nanos: null,
+              fixed_prompt_per_million: null,
+              fixed_completion_per_million: null,
+              pricing_mode: 'unspecified',
+              source_timezone: 'UTC',
+              readback: {
+                payable_bps: 8000,
+                payable_percent: '80',
+                zhe_label_zh: '八折',
+                example_base: '100',
+                example_payable: '80',
+                currency: 'USD',
+                reference_lookup_status: 'needs_clarification',
+                monthly_minimum: {
+                  amount_nanos: null,
+                  amount_display: '1,000',
+                  currency: 'USD',
+                  charge_amount_display: '500',
+                  charge_currency: 'USD',
+                  threshold_charge_mismatch: true,
+                  has_account_scope: true,
+                  has_post_discount_basis: true,
+                },
+                clarification_en: 'This conditional charge cannot be settled automatically yet.',
+                clarification_zh: '暂时无法自动结算这项收费。',
+              },
+              missing_facts: [
+                {
+                  field: 'clause_text',
+                  code: 'minimum_threshold_charge_mismatch',
+                  message: 'This conditional charge cannot be settled automatically yet.',
+                  message_en: 'This conditional charge cannot be settled automatically yet.',
+                  message_zh: '暂时无法自动结算这项收费。',
+                },
+              ],
+              covered_models: [],
+              selling_authorization_proposal: null,
+            },
+          });
+        }
+        if (url === '/api/v1/admin/providers/prov-aj1/terms' && method === 'POST') {
+          const payload = JSON.parse(String(init?.body));
+          posts.push(payload);
+          return jsonRes({ data: { id: 'term-draft-2', status: 'draft' }, draft_saved: true, reconcile_queued: false }, 201);
+        }
+        return jsonRes({ data: [] });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <AccountProcurementTermsSection
+          token="admin-token"
+          providerId="prov-aj1"
+          providerSlugOrId="prov-aj1"
+          providerName="Galaxy Cloud"
+        />
+      </MemoryRouter>,
+    );
+
+    // Monthly minimum displayed + Jan–Mar appears BEFORE Apr resumption chronologically!
+    const janLine = await screen.findByText(/2027-01 to 2027-03 · 80% of official list/);
+    const aprLine = screen.getByText(/Resumes 90% of official list on/);
+    expect(
+      Boolean(janLine.compareDocumentPosition(aprLine) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(screen.getByText(/Account monthly minimum: CNY 1,000/)).toBeTruthy();
+
+    // Saved draft is visibly distinct and View draft restores full clause text & threshold/charge split!
+    expect(screen.getByText('Draft saved')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'View draft' }));
+    const dialog = await screen.findByRole('dialog');
+    const textarea = within(dialog).getByLabelText('Purchase agreement') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('按官方价八折，全账户每月折后不足1000美元按500美元收取');
+    expect(await within(dialog).findByText('Below $1,000 after discount')).toBeTruthy();
+    expect(within(dialog).getByText('Charge $500')).toBeTruthy();
+
+    // Primary CTA saves draft explicitly (`save_as_draft: true`) without activating!
+    await user.click(within(dialog).getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].save_as_draft).toBe(true);
+  });
+
+  it('AG1 261: immediately removes Purchase price needed & button when pricingSavedVerifying flips true', () => {
+    localStorage.setItem('niu-dashboard-locale', 'en');
+    const conn = {
+      id: 'ven-c',
+      name: 'Local Qwen',
+      adapter: 'openai' as const,
+      api_base: 'http://127.0.0.1:8080/v1',
+      enabled: true,
+      revision: 2,
+      has_credential: true,
+      key_ordinal: 2,
+      credential_hint: '•••• C999',
+      verification_status: 'verified' as const,
+    };
+    const { rerender } = render(
+      <MemoryRouter>
+        <ul>
+          <ProviderKeyRow
+            connection={conn}
+            siblings={[conn]}
+            awaitingPricing
+            pricingSavedVerifying={false}
+            onAddPurchasePrice={() => {}}
+            onReplace={() => {}}
+            onPause={() => {}}
+            onResume={() => {}}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('Models discovered · Purchase price needed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add purchase price' })).toBeTruthy();
+
+    // Instant post-save frame: awaitingPricing clears and verifying copy replaces it with NO reload!
+    rerender(
+      <MemoryRouter>
+        <ul>
+          <ProviderKeyRow
+            connection={conn}
+            siblings={[conn]}
+            awaitingPricing={false}
+            pricingSavedVerifying
+            onAddPurchasePrice={() => {}}
+            onReplace={() => {}}
+            onPause={() => {}}
+            onResume={() => {}}
+          />
+        </ul>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByText(/Purchase price needed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add purchase price' })).toBeNull();
+    expect(screen.getByText('Purchase price saved, waiting for model verification.')).toBeTruthy();
   });
 });

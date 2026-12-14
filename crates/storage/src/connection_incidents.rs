@@ -195,11 +195,38 @@ impl Store {
         scope: TenantScope,
         after: Option<(&str, bool)>,
     ) -> Result<Value, StoreError> {
-        let models: Vec<(String, bool)> = sqlx::query_as(
-            "SELECT model_alias,owner_funded FROM (SELECT DISTINCT i.model_alias, EXISTS(SELECT 1 FROM personal_vendor_ownership p WHERE p.vendor_id=i.vendor_id AND p.organization_id=a.organization_id) AS owner_funded FROM connection_incidents i \
-             JOIN connection_incident_observations o ON o.incident_id=i.id \
-             JOIN attempts a ON a.id=o.attempt_id \
-             WHERE i.resolved_at IS NULL AND a.organization_id=$1 AND a.project_id=$2) affected \
+        // AA1 .87 / X1 .80 / AG1 257: Only surface an active incident to a workspace
+        // if (1) it belongs to the credential's current effective revision (never a
+        // retired key) and (2) at least one user operation in this workspace observed
+        // by this incident did NOT complete transparently via automatic failover.
+        let models: Vec<(String, bool, i64)> = sqlx::query_as(
+            "SELECT model_alias, owner_funded, incomplete_operations FROM (\
+                SELECT \
+                    COALESCE(\
+                        CASE WHEN NOT EXISTS(SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id) \
+                             THEN COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.canonical_model_id, \
+                                  (SELECT mrp.alias FROM model_route_pools mrp WHERE mrp.provider_managed \
+                                   AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', i.model_alias)) LIMIT 1)) \
+                        END, \
+                        i.model_alias\
+                    ) AS model_alias, \
+                    EXISTS(SELECT 1 FROM personal_vendor_ownership p WHERE p.vendor_id=i.vendor_id AND p.organization_id=a.organization_id) AS owner_funded, \
+                    COUNT(DISTINCT a.operation_id) AS incomplete_operations \
+                FROM connection_incidents i \
+                JOIN vendors v ON v.id = i.vendor_id \
+                LEFT JOIN vendor_models vm ON vm.alias = i.model_alias \
+                JOIN connection_incident_observations o ON o.incident_id=i.id \
+                JOIN attempts a ON a.id=o.attempt_id \
+                WHERE i.resolved_at IS NULL \
+                  AND (i.credential_version IS NULL OR i.credential_version = v.credential_effective_revision) \
+                  AND a.organization_id=$1 AND a.project_id=$2 \
+                  AND NOT EXISTS ( \
+                      SELECT 1 FROM attempts succ \
+                      WHERE succ.operation_id = a.operation_id \
+                        AND succ.execution = 'confirmed_completed' \
+                  ) \
+                GROUP BY 1, 2 \
+             ) affected \
              WHERE $3::text IS NULL OR (model_alias,owner_funded)>($3,$4::boolean) \
              ORDER BY model_alias,owner_funded LIMIT 51",
         )
@@ -212,18 +239,42 @@ impl Store {
         let more = models.len() > 50;
         let notifications = self.workspace_incident_notifications(scope).await?;
         Ok(
-            json!({"data": models.into_iter().take(50).map(|(model,owner_funded)| json!({"model":model,"owner_funded":owner_funded})).collect::<Vec<_>>(), "more":more, "notifications":notifications}),
+            json!({
+                "data": models.into_iter().take(50).map(|(model, owner_funded, incomplete_operations)| json!({
+                    "model": model,
+                    "owner_funded": owner_funded,
+                    "incomplete_operations": incomplete_operations,
+                })).collect::<Vec<_>>(),
+                "more": more,
+                "notifications": notifications,
+            }),
         )
     }
 
-    /// Workspace-facing notification state for currently active incidents.
-    /// This is exact-workspace projection data, not a platform incident list.
+    /// Workspace-facing notification state for currently active incidents that
+    /// actually left at least one user operation incomplete in this workspace.
     pub async fn workspace_incident_notifications(
         &self,
         scope: TenantScope,
     ) -> Result<Value, StoreError> {
         let sql = format!(
-            "{INCIDENT_NOTIFICATION_SQL} WHERE b.organization_id=$1 AND b.project_id=$2 AND i.resolved_at IS NULL ORDER BY b.created_at,b.incident_id"
+            "{INCIDENT_NOTIFICATION_SQL} \
+             JOIN vendors v ON v.id = i.vendor_id \
+             WHERE b.organization_id=$1 AND b.project_id=$2 \
+               AND i.resolved_at IS NULL \
+               AND (i.credential_version IS NULL OR i.credential_version = v.credential_effective_revision) \
+               AND EXISTS ( \
+                   SELECT 1 FROM connection_incident_observations obs \
+                   JOIN attempts a ON a.id = obs.attempt_id \
+                   WHERE obs.incident_id = i.id \
+                     AND a.organization_id = $1 AND a.project_id = $2 \
+                     AND NOT EXISTS ( \
+                         SELECT 1 FROM attempts succ \
+                         WHERE succ.operation_id = a.operation_id \
+                           AND succ.execution = 'confirmed_completed' \
+                     ) \
+               ) \
+             ORDER BY b.created_at,b.incident_id"
         )
         .replace("{AUTHORITY}", EVENT_AUTHORITY);
         let rows: Vec<Value> = sqlx::query_scalar(&sql)
@@ -284,12 +335,161 @@ impl Store {
         before: Option<i64>,
     ) -> Result<Value, StoreError> {
         let mut rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('incident_id',i.id,'reference',i.reference,'model',i.model_alias,'cause',i.cause,'connection_name',v.name, 'provider',CASE WHEN p.id IS NULL OR p.slug IS NULL THEN NULL ELSE jsonb_build_object('name',p.name,'slug',p.slug) END,\
-             'status',CASE WHEN i.resolved_at IS NULL THEN 'active' ELSE 'resolved' END,\
-             'first_observed_at',first_observed_at,'last_observed_at',last_observed_at,\
-             'observations',observations::text,'recovered_at',resolved_at) \
-             FROM connection_incidents i JOIN vendors v ON v.id=i.vendor_id LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id LEFT JOIN provider_businesses p ON p.id=o.provider_id AND p.deleted_at IS NULL WHERE ($1::uuid IS NULL OR i.vendor_id=$1) AND ($2::bigint IS NULL OR i.id<$2) AND ($3::text IS NULL OR ($3='active' AND i.resolved_at IS NULL) OR ($3='resolved' AND i.resolved_at IS NOT NULL)) \
-             ORDER BY i.id DESC LIMIT 51",
+            r#"
+            SELECT jsonb_build_object(
+                'incident_id', i.id,
+                'reference', i.reference,
+                'model', i.model_alias,
+                'canonical_model_id', COALESCE(
+                    CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
+                         THEN COALESCE(
+                             niu_public_model_id(v.api_base, vm.upstream_model),
+                             vm.canonical_model_id,
+                             (
+                                 SELECT mrp.alias FROM model_route_pools mrp
+                                 WHERE mrp.provider_managed
+                                   AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', i.model_alias))
+                                 LIMIT 1
+                             )
+                         )
+                    END,
+                    i.model_alias
+                ),
+                'cause', i.cause,
+                'connection_name', v.name,
+                'key_ordinal', v.key_ordinal,
+                'credential_hint', COALESCE(
+                    (
+                        SELECT vcv.credential_hint FROM vendor_credential_versions vcv
+                        WHERE vcv.vendor_id = v.id AND vcv.effective_from_revision = i.credential_version
+                        LIMIT 1
+                    ),
+                    CASE WHEN octet_length(v.credential_ciphertext) > 0 THEN v.credential_hint ELSE NULL END
+                ),
+                'current_credential_hint', CASE WHEN octet_length(v.credential_ciphertext) > 0 THEN v.credential_hint ELSE NULL END,
+                'credential_version', i.credential_version,
+                'current_credential_version', v.credential_effective_revision,
+                'credential_replaced', (
+                    (i.credential_version IS NOT NULL AND i.credential_version < v.credential_effective_revision)
+                    OR i.resolution_kind = 'credential_replaced'
+                ),
+                'credential_rotated_at', v.credential_rotated_at,
+                'resolution_kind', i.resolution_kind,
+                'provider', CASE WHEN p.id IS NULL OR p.slug IS NULL THEN NULL ELSE jsonb_build_object('name', p.name, 'slug', p.slug) END,
+                'status', CASE WHEN i.resolved_at IS NULL THEN 'active' ELSE 'resolved' END,
+                'first_observed_at', i.first_observed_at,
+                'last_observed_at', i.last_observed_at,
+                'observations', i.observations::text,
+                'recovered_at', i.resolved_at,
+                'first_recovered_request_at', (
+                    SELECT MIN(COALESCE(a.completed_at, a.dispatched_at, a.created_at))
+                    FROM managed_attempt_routes mar
+                    JOIN attempts a ON a.id = mar.attempt_id
+                    WHERE mar.vendor_id = v.id
+                      AND a.execution = 'confirmed_completed'
+                      AND COALESCE(
+                          niu_attempt_credential_version(v.id, mar.vendor_revision),
+                          CASE WHEN mar.vendor_revision >= v.credential_effective_revision THEN v.credential_effective_revision END
+                      ) = v.credential_effective_revision
+                      AND COALESCE(a.completed_at, a.dispatched_at, a.created_at) >= COALESCE(v.credential_rotated_at, i.resolved_at, i.first_observed_at)
+                      AND (i.resolved_at IS NOT NULL OR v.credential_effective_revision > COALESCE(i.credential_version, 0))
+                ),
+                'active_healthy_siblings', COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                        'key_ordinal', sib.key_ordinal,
+                        'credential_hint', CASE WHEN octet_length(sib.credential_ciphertext) > 0 THEN sib.credential_hint ELSE NULL END
+                    ) ORDER BY sib.key_ordinal NULLS LAST, sib.created_at, sib.id)
+                    FROM (
+                        SELECT DISTINCT alt_v.id, alt_v.key_ordinal, alt_v.credential_hint, alt_v.credential_ciphertext, alt_v.created_at
+                        FROM model_route_pools mrp
+                        CROSS JOIN LATERAL jsonb_array_elements(mrp.candidates) AS cand
+                        JOIN vendor_models alt_vm ON alt_vm.alias = cand->>'alias'
+                        JOIN vendors alt_v ON alt_v.id = alt_vm.vendor_id
+                        WHERE mrp.enabled
+                          AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', i.model_alias))
+                          AND alt_v.id <> v.id
+                          AND alt_v.enabled
+                          AND octet_length(alt_v.credential_ciphertext) > 0
+                          AND alt_vm.enabled
+                          AND NOT niu_vendor_cooldown_active(alt_v.id)
+                          AND NOT niu_vendor_model_health_unhealthy(alt_v.id, alt_vm.alias)
+                          AND niu_supplier_model_route_available(alt_vm.alias)
+                    ) sib
+                ), '[]'::jsonb),
+                'operation_impact', (
+                    WITH incident_obs_ops AS (
+                        SELECT DISTINCT a.operation_id, a.organization_id, a.project_id, a.resource_id
+                        FROM connection_incident_observations obs
+                        JOIN attempts a ON a.id = obs.attempt_id
+                        WHERE obs.incident_id = i.id
+                    ),
+                    affected_scopes AS (
+                        SELECT DISTINCT organization_id, project_id, resource_id FROM incident_obs_ops
+                    ),
+                    window_ops AS (
+                        SELECT
+                            a.operation_id,
+                            a.organization_id,
+                            a.project_id,
+                            BOOL_OR(a.execution = 'confirmed_completed') AS any_completed,
+                            BOOL_OR(obs.attempt_id IS NOT NULL) AS touched_incident,
+                            COUNT(*) AS attempt_count
+                        FROM attempts a
+                        JOIN affected_scopes sc
+                          ON sc.organization_id = a.organization_id
+                         AND sc.project_id = a.project_id
+                         AND sc.resource_id = a.resource_id
+                        LEFT JOIN connection_incident_observations obs
+                          ON obs.attempt_id = a.id AND obs.incident_id = i.id
+                        WHERE a.created_at >= i.first_observed_at - INTERVAL '1 second'
+                          AND a.created_at <= COALESCE(i.resolved_at, i.last_observed_at) + INTERVAL '5 seconds'
+                        GROUP BY a.operation_id, a.organization_id, a.project_id
+                    ),
+                    charges AS (
+                        SELECT
+                            COUNT(DISTINCT cc.attempt_id) AS charges_count,
+                            COALESCE(SUM(cc.amount_nanos), 0)::bigint AS charges_nanos,
+                            MIN(cc.currency) AS charges_currency
+                        FROM customer_charges cc
+                        JOIN attempts a ON a.id = cc.attempt_id
+                        JOIN window_ops w ON w.operation_id = a.operation_id
+                    ),
+                    holds AS (
+                        SELECT COALESCE(SUM(cbr.amount_nanos), 0)::bigint AS hold_nanos
+                        FROM customer_balance_reservations cbr
+                        JOIN attempts a ON a.id = cbr.attempt_id
+                        JOIN window_ops w ON w.operation_id = a.operation_id
+                        WHERE cbr.released_at IS NULL
+                    ),
+                    ws_names AS (
+                        SELECT COALESCE(jsonb_agg(DISTINCT pr.name ORDER BY pr.name), '[]'::jsonb) AS names
+                        FROM affected_scopes sc
+                        JOIN projects pr ON pr.organization_id = sc.organization_id AND pr.id = sc.project_id
+                    )
+                    SELECT jsonb_build_object(
+                        'total_requests', (SELECT COUNT(*) FROM window_ops),
+                        'direct_succeeded', (SELECT COUNT(*) FROM window_ops WHERE any_completed AND NOT touched_incident AND attempt_count = 1),
+                        'switched_succeeded', (SELECT COUNT(*) FROM window_ops WHERE any_completed AND (touched_incident OR attempt_count > 1)),
+                        'incomplete_requests', (SELECT COUNT(*) FROM window_ops WHERE NOT any_completed),
+                        'actual_charges_count', (SELECT charges_count FROM charges),
+                        'actual_charges_nanos', (SELECT charges_nanos::text FROM charges),
+                        'actual_charges_currency', (SELECT charges_currency FROM charges),
+                        'outstanding_hold_nanos', (SELECT hold_nanos::text FROM holds),
+                        'workspace_names', (SELECT names FROM ws_names)
+                    )
+                )
+            )
+            FROM connection_incidents i
+            JOIN vendors v ON v.id = i.vendor_id
+            LEFT JOIN vendor_models vm ON vm.alias = i.model_alias
+            LEFT JOIN vendor_supplier_ownership o ON o.vendor_id = v.id
+            LEFT JOIN provider_businesses p ON p.id = o.provider_id AND p.deleted_at IS NULL
+            WHERE ($1::uuid IS NULL OR i.vendor_id = $1)
+              AND ($2::bigint IS NULL OR i.id < $2)
+              AND ($3::text IS NULL OR ($3 = 'active' AND i.resolved_at IS NULL) OR ($3 = 'resolved' AND i.resolved_at IS NOT NULL))
+            ORDER BY i.id DESC
+            LIMIT 51
+            "#,
         )
         .bind(vendor)
         .bind(before)

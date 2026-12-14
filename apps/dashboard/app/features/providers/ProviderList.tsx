@@ -28,6 +28,12 @@ import ProviderDiscoveryDialog, {
   type ProviderDiscoverySummary,
 } from './components/ProviderDiscoveryDialog';
 import { useScheduledDueRefresh } from './useScheduledDueRefresh';
+import {
+  applyFocusReturnOnClose,
+  cancelPendingFocusReturn,
+  hasOpenModal,
+  scheduleSafeFocusReturn,
+} from '@/lib/focus-return';
 import ProviderKeyRow from './components/ProviderKeyRow';
 import {
   formatKeyIdentity,
@@ -209,6 +215,46 @@ export default function ProviderList() {
     targetCredentialVersion?: number | null;
   } | null>(null);
   const [proposalTarget, setProposalTarget] = useState<{ id: string; name: string } | null>(null);
+  const [pricingSavedVendorIds, setPricingSavedVendorIds] = useState<Set<string>>(() => new Set());
+  const [pricingSavedProviderIds, setPricingSavedProviderIds] = useState<Set<string>>(() => new Set());
+
+  // Clear local optimistic verifying state once refreshed provider receipts settle.
+  useEffect(() => {
+    if ((pricingSavedVendorIds.size === 0 && pricingSavedProviderIds.size === 0) || !providers) {
+      return;
+    }
+    if (pricingSavedVendorIds.size > 0) {
+      setPricingSavedVendorIds(prev => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const vid of prev) {
+          const receipt = providers
+            .flatMap(p => p.discovery?.receipts ?? [])
+            .find(r => r.vendor_id === vid);
+          if (receipt && (receipt.awaiting_pricing_models ?? 0) === 0 && (receipt.ready_models ?? 0) > 0) {
+            next.delete(vid);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (pricingSavedProviderIds.size > 0) {
+      setPricingSavedProviderIds(prev => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const pid of prev) {
+          const p = providers.find(item => item.id === pid);
+          if (p && (p.discovery?.awaiting_pricing_models ?? 0) === 0 && (p.discovery?.ready_models ?? 0) > 0) {
+            next.delete(pid);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [providers, pricingSavedProviderIds.size, pricingSavedVendorIds.size]);
+
   const [billingEventTarget, setBillingEventTarget] = useState<{
     providerName: string;
     event: SettledBillingEventSummary;
@@ -226,27 +272,68 @@ export default function ProviderList() {
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const duplicateHighlightIdRef = useRef<string | null>(null);
 
-  const scheduleFocusReturn = useCallback((duplicateId?: string | null) => {
+  const resolveFocusReturnTarget = useCallback((duplicateId?: string | null) => {
     const targetDupId = duplicateId ?? duplicateHighlightIdRef.current;
+    if (targetDupId) {
+      const rowNode = rowRefs.current.get(targetDupId);
+      if (rowNode?.isConnected) {
+        return { element: rowNode as HTMLElement, isDuplicateRow: true };
+      }
+    }
     const trigger = dialogTrigger.current;
-    const apply = () => {
-      if (targetDupId) {
-        const rowNode = rowRefs.current.get(targetDupId);
-        if (rowNode?.isConnected) {
-          rowNode.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-          rowNode.focus();
-          return;
-        }
-      }
-      if (trigger?.isConnected && !duplicateHighlightIdRef.current) {
-        trigger.focus();
-      }
-    };
-    requestAnimationFrame(() => {
-      apply();
-      requestAnimationFrame(apply);
-    });
+    if (trigger?.isConnected && !duplicateHighlightIdRef.current) {
+      return { element: trigger as HTMLElement, isDuplicateRow: false };
+    }
+    return { element: null, isDuplicateRow: false };
   }, []);
+
+  const scheduleFocusReturn = useCallback(
+    (duplicateId?: string | null) => {
+      const targetDupId = duplicateId ?? duplicateHighlightIdRef.current;
+      const capturedTrigger = dialogTrigger.current;
+      scheduleSafeFocusReturn(
+        () => {
+          if (targetDupId) {
+            const rowNode = rowRefs.current.get(targetDupId);
+            if (rowNode?.isConnected) return rowNode;
+          }
+          if (
+            capturedTrigger?.isConnected &&
+            dialogTrigger.current === capturedTrigger &&
+            !duplicateHighlightIdRef.current
+          ) {
+            return capturedTrigger;
+          }
+          return null;
+        },
+        { scrollIntoView: Boolean(targetDupId) },
+      );
+    },
+    [],
+  );
+
+  const handleDialogCloseAutoFocus = useCallback(
+    (event: Event) => {
+      const capturedTrigger = dialogTrigger.current;
+      const targetDupId = duplicateHighlightIdRef.current;
+      applyFocusReturnOnClose(
+        event,
+        () => {
+          if (targetDupId) {
+            const rowNode = rowRefs.current.get(targetDupId);
+            if (rowNode?.isConnected) return rowNode;
+          }
+          const resolved = resolveFocusReturnTarget(targetDupId);
+          if (resolved.element) return resolved.element;
+          return capturedTrigger?.isConnected && dialogTrigger.current === capturedTrigger
+            ? capturedTrigger
+            : null;
+        },
+        { scrollIntoView: Boolean(targetDupId) },
+      );
+    },
+    [resolveFocusReturnTarget],
+  );
 
   const refreshAll = useCallback(() => {
     invalidateForMutation(token, PROVIDERS_PATH, 'POST');
@@ -363,25 +450,22 @@ export default function ProviderList() {
   useEffect(() => {
     duplicateHighlightIdRef.current = highlightedConnectionId;
     if (!highlightedConnectionId || !providers?.length) return;
-    const focusRow = () => {
-      const node = rowRefs.current.get(highlightedConnectionId);
-      if (node?.isConnected) {
-        node.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-        node.focus();
-      }
-    };
-    focusRow();
-    const raf = requestAnimationFrame(focusRow);
-    return () => cancelAnimationFrame(raf);
+    if (hasOpenModal()) return;
+    return scheduleSafeFocusReturn(
+      () => rowRefs.current.get(highlightedConnectionId) ?? null,
+      { scrollIntoView: true },
+    );
   }, [highlightedConnectionId, providers?.length]);
 
   function openCustomEndpointDialog(initialUrl = '') {
+    cancelPendingFocusReturn();
     setError('');
     setCustomEndpointInitialUrl(initialUrl);
     setCustomEndpointOpen(true);
   }
 
   function openDeleteDialog(provider: ProviderSummary) {
+    cancelPendingFocusReturn();
     setError('');
     setDeleteTarget(provider);
   }
@@ -679,10 +763,7 @@ export default function ProviderList() {
             setDiscoveryTargetId(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
         />
       )}
 
@@ -695,10 +776,7 @@ export default function ProviderList() {
           setCustomEndpointInitialUrl('');
           scheduleFocusReturn(null);
         }}
-        onCloseAutoFocus={event => {
-          event.preventDefault();
-          scheduleFocusReturn();
-        }}
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
         onComplete={handleCustomEndpointComplete}
       />
 
@@ -710,10 +788,7 @@ export default function ProviderList() {
           setBillingEventTarget(null);
           scheduleFocusReturn(null);
         }}
-        onCloseAutoFocus={event => {
-          event.preventDefault();
-          scheduleFocusReturn();
-        }}
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
       />
 
       {termsTarget && (
@@ -731,11 +806,32 @@ export default function ProviderList() {
             setTermsTarget(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
           onSaved={outcome => {
+            if (outcome.savedAsDraft) {
+              setBanner(
+                uiT(
+                  'Draft saved. Your current agreement remains unchanged.',
+                  '草稿已保存，现行约定保持不变。',
+                ),
+              );
+              return;
+            }
+            // AG1 261: Immediately clear "Purchase price needed" on the saved key/provider
+            // on the same commit frame without waiting for reload.
+            const savedVendorId = outcome.targetVendorId ?? termsTarget.targetVendorId ?? null;
+            if (savedVendorId) {
+              setPricingSavedVendorIds(prev => {
+                const next = new Set(prev);
+                next.add(savedVendorId);
+                return next;
+              });
+            }
+            setPricingSavedProviderIds(prev => {
+              const next = new Set(prev);
+              next.add(termsTarget.id);
+              return next;
+            });
             setBanner(
               outcome.authorizedWaiver
                 ? uiT(
@@ -743,8 +839,8 @@ export default function ProviderList() {
                     '采购价与授权已保存，正在后台自动验证模型。',
                   )
                 : uiT(
-                    'Purchase price saved. Existing customer prices remain unchanged.',
-                    '采购价已保存，已有客户售价保持不变。',
+                    'Purchase price saved, waiting for model verification.',
+                    '采购价已保存，等待模型验证。',
                   ),
             );
             refreshAll();
@@ -762,10 +858,7 @@ export default function ProviderList() {
             setProposalTarget(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
           onAuthorized={() => {
             setBanner(
               uiT(
@@ -790,10 +883,7 @@ export default function ProviderList() {
             setConnectTarget(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
           onComplete={result => handleConnectComplete(connectTarget.preset, result)}
         />
       )}
@@ -812,10 +902,7 @@ export default function ProviderList() {
             setAddCustomTarget(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
           onComplete={result => handleAddCustomComplete(addCustomTarget.providerName, result)}
         />
       )}
@@ -840,10 +927,7 @@ export default function ProviderList() {
             setReplaceTarget(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
           onComplete={result =>
             handleReplaceComplete(
               replaceTarget.provider.name,
@@ -865,10 +949,7 @@ export default function ProviderList() {
             setPauseTarget(null);
             scheduleFocusReturn(null);
           }}
-          onCloseAutoFocus={event => {
-            event.preventDefault();
-            scheduleFocusReturn();
-          }}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
           onPaused={(_updated, impact) =>
             handlePaused(pauseTarget.connection, pauseTarget.fallbackOrdinal, impact)
           }
@@ -1065,7 +1146,8 @@ export default function ProviderList() {
                                 {presentation.actionLabel}
                               </Link>
                             </Button>
-                          ) : presentation.actionKind === 'add_terms' ? (
+                          ) : presentation.actionKind === 'add_terms' &&
+                            !pricingSavedProviderIds.has(provider.id) ? (
                             <Button
                               type="button"
                               variant="outline"
@@ -1178,7 +1260,19 @@ export default function ProviderList() {
                                 setDiscoveryTargetId(provider.id);
                                 refreshIfStale();
                               }}
+                              pricingSavedVerifying={
+                                pricingSavedVendorIds.has(conn.id) ||
+                                (providerKeys.length === 1 &&
+                                  pricingSavedProviderIds.has(provider.id))
+                              }
                               awaitingPricing={(() => {
+                                if (
+                                  pricingSavedVendorIds.has(conn.id) ||
+                                  (providerKeys.length === 1 &&
+                                    pricingSavedProviderIds.has(provider.id))
+                                ) {
+                                  return false;
+                                }
                                 const receipt = provider.discovery?.receipts?.find(
                                   r => r.vendor_id === conn.id,
                                 );
@@ -1354,6 +1448,7 @@ export default function ProviderList() {
                         variant="outline"
                         size="sm"
                         onClick={event => {
+                          cancelPendingFocusReturn();
                           dialogTrigger.current = event.currentTarget;
                           setConnectTarget({ preset: item });
                         }}

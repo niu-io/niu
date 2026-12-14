@@ -326,10 +326,42 @@ pub(crate) enum EndScheduleHint {
     AmbiguousEnd,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct MonthRangeHint {
+    pub year: i32,
+    pub start_month: i32,
+    pub end_month: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct RelativeDurationHint {
+    pub count: u32,
+    pub unit: &'static str,
+    pub label_zh: String,
+    pub label_en: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct MonthlyMinimumHint {
+    pub amount_nanos: i64,
+    pub amount_display: String,
+    pub currency: Option<String>,
+    pub charge_amount_nanos: Option<i64>,
+    pub charge_amount_display: Option<String>,
+    pub charge_currency: Option<String>,
+    pub threshold_charge_mismatch: bool,
+    pub has_account_scope: bool,
+    pub has_post_discount_basis: bool,
+    #[serde(skip_serializing)]
+    pub matched_spans: Vec<(usize, usize)>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct ClauseSchedule {
     pub start: Option<StartScheduleHint>,
     pub end: Option<EndScheduleHint>,
+    pub month_range: Option<MonthRangeHint>,
+    pub relative_duration: Option<RelativeDurationHint>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -342,10 +374,14 @@ pub(crate) struct ParsedClause {
     pub payable_bps_preview: Option<i32>,
     /// Explicit base + add-on fee breakdown when automatically computed (AF1 256).
     pub addon_fee_breakdown: Option<AddonFeeBreakdown>,
-    /// Grammatical start/end schedule hints extracted from the clause (AF1 253–254 & End dates).
+    /// Grammatical start/end schedule hints extracted from the clause (AF1 253–254 & End dates / AH1 262–265).
     pub schedule: ClauseSchedule,
     /// Detected quota/cap tier label when a limited-quantity clause is missing excess pricing (AF1 255).
     pub limited_tier_label: Option<String>,
+    /// Detected monthly minimum commitment when present in clause text (AH1 262–265).
+    pub monthly_minimum: Option<MonthlyMinimumHint>,
+    /// Residual unrecognized restriction sub-clauses captured by fail-closed coverage guard.
+    pub unresolved_qualifiers: Vec<String>,
     pub fixed_prompt_rate: Option<i64>,
     pub fixed_completion_rate: Option<i64>,
     pub fixed_cached_prompt_rate: Option<i64>,
@@ -906,10 +942,82 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         });
     }
 
-    // 7b. Detect explicit/relative start and end schedules grammatically (AF1 253–254 & End dates)
-    //     so "下月底结束" resolves to end-of-next-month inclusive (NEVER inventing a Jan 1 start!)
-    //     and "下个月起" resolves to next-month start!
+    // 7b. Detect explicit/relative start, end, bounded month ranges ("2027年1月至3月"), and
+    //     relative durations ("限前三个月") grammatically (AF1 253–254 & AH1 262–265).
     parsed.schedule = detect_clause_schedule(trimmed);
+
+    // 7b-2. Detect monthly minimum spend commitments (AH1 .98 / 262–265) BEFORE the generic
+    //       residual-clause guard so known facts (amount, currency, scope, basis) are preserved
+    //       and incomplete or mismatched commitments fail closed as draft-only.
+    parsed.monthly_minimum = detect_monthly_minimum_commitment(trimmed);
+    if let Some(ref mm) = parsed.monthly_minimum
+        && mm.has_account_scope
+        && !mm.threshold_charge_mismatch
+        && parsed.scope_kind.is_none()
+    {
+        parsed.scope_kind = Some("all_discovered_account".to_owned());
+    }
+
+    // 7b-3. Fail closed when:
+    //       (a) a threshold/payable charge mismatch exists ("不足1000美元按500美元收取" — NEVER
+    //           collapse threshold 1000 into payable minimum 1000 or ignore 500!),
+    //       (b) a relative duration ("限前三个月") lacks an explicit calendar start, or
+    //       (c) a monthly minimum lacks explicit account scope or post-discount basis (AH1 262).
+    if let Some(ref mm) = parsed.monthly_minimum
+        && mm.threshold_charge_mismatch
+    {
+        let th_ccy = mm
+            .currency
+            .as_deref()
+            .or(parsed.currency.as_deref())
+            .unwrap_or("");
+        let ch_ccy = mm
+            .charge_currency
+            .as_deref()
+            .or(mm.currency.as_deref())
+            .or(parsed.currency.as_deref())
+            .unwrap_or("");
+        let th_str = format_currency_amount_label(&mm.amount_display, th_ccy);
+        let ch_str = mm
+            .charge_amount_display
+            .as_deref()
+            .map(|d| format_currency_amount_label(d, ch_ccy))
+            .unwrap_or_else(|| "?".to_owned());
+        parsed.unresolved_qualifiers.push(format!(
+            "threshold {th_str} != payable charge {ch_str}"
+        ));
+        parsed.clause_issues.push(ClauseIssue {
+            code: "minimum_threshold_charge_mismatch",
+            message_en: "This conditional charge cannot be settled automatically yet. Saving as a draft preserves the current agreement unchanged.".to_owned(),
+            message_zh: "暂时无法自动结算这项收费。保存草稿后，现行约定保持不变。".to_owned(),
+        });
+    }
+    let missing_rel_duration_start = parsed.schedule.relative_duration.is_some()
+        && parsed.schedule.start.is_none()
+        && parsed.schedule.month_range.is_none();
+    let missing_min_details = parsed
+        .monthly_minimum
+        .as_ref()
+        .is_some_and(|m| !m.threshold_charge_mismatch && (!m.has_account_scope || !m.has_post_discount_basis));
+    if missing_rel_duration_start && missing_min_details {
+        parsed.clause_issues.push(ClauseIssue {
+            code: "missing_start_date_and_minimum_terms",
+            message_en: "Paste the start date and the applicable terms for the monthly minimum.".to_owned(),
+            message_zh: "请粘贴起算日期和最低消费的相关条款。".to_owned(),
+        });
+    } else if missing_rel_duration_start {
+        parsed.clause_issues.push(ClauseIssue {
+            code: "missing_effective_start_date",
+            message_en: "Paste the exact start date for this temporary period so it does not activate indefinitely.".to_owned(),
+            message_zh: "请粘贴该临时优惠的起算日期与结束边界，系统不会按无期限立即生效。".to_owned(),
+        });
+    } else if missing_min_details {
+        parsed.clause_issues.push(ClauseIssue {
+            code: "missing_minimum_spend_terms",
+            message_en: "Paste the clauses stating the account scope and whether the monthly minimum applies to discounted spend.".to_owned(),
+            message_zh: "请粘贴最低消费的适用范围（如全账户合并）及是否按折后金额计算的相关条款。".to_owned(),
+        });
+    }
 
     // 7c. Detect usage caps, quotas, cumulative quantities, and limited-tier qualifiers
     //     (AF1 255: e.g. "只对前100万Token按官方价八折", "first 1M tokens at 20% off",
@@ -938,6 +1046,22 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
             message_en: en_prompt,
             message_zh: zh_prompt,
         });
+    }
+
+    // 7d. Structural fail-closed residual-clause guard (AB1 241–242 / AH1 .98):
+    //     ANY sub-clause containing a restriction, condition, tax, commitment, or
+    //     unrecognized qualifier that is NOT already represented in parsed structures
+    //     blocks automatic activation and can only be saved as a draft.
+    let residual = detect_unresolved_clause_restrictions(trimmed, &parsed);
+    if !residual.is_empty() {
+        parsed.unresolved_qualifiers = residual;
+        if parsed.clause_issues.is_empty() {
+            parsed.clause_issues.push(ClauseIssue {
+                code: "unresolved_clause_restriction",
+                message_en: "This clause includes conditions that cannot be settled automatically yet. Saving as a draft preserves the current agreement unchanged.".to_owned(),
+                message_zh: "条款中包含暂时无法自动结算的附加条件。保存草稿后，现行约定保持不变。".to_owned(),
+            });
+        }
     }
 
     // 8. Scan ALL Chinese `折` tokens AND ALL `%` tokens without ever skipping `%` after `折`!
@@ -1234,6 +1358,52 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
     let has_fixed_rates =
         parsed.fixed_prompt_rate.is_some() || parsed.fixed_completion_rate.is_some();
 
+    // Global unexplained-monetary-amount guard (AH1 .98 P0):
+    // Every explicit monetary amount in the clause MUST be accounted for by either
+    // parsed per-1M fixed token rates or a verified non-mismatched monthly minimum
+    // commitment. Any extra/unrecognized monetary amount (e.g., extra service fee,
+    // flat surcharge, credit cap, or different threshold vs payable charge) MUST
+    // block automatic activation and remain draft-only.
+    let all_money = scan_all_monetary_amounts(trimmed);
+    if !all_money.is_empty() && !has_fixed_rates {
+        let accounted_spans: &[(usize, usize)] = parsed
+            .monthly_minimum
+            .as_ref()
+            .filter(|m| !m.threshold_charge_mismatch)
+            .map(|m| m.matched_spans.as_slice())
+            .unwrap_or(&[]);
+        let unexplained_money: Vec<&MonetaryToken> = all_money
+            .iter()
+            .filter(|tok| {
+                !accounted_spans
+                    .iter()
+                    .any(|(s, e)| tok.start >= *s && tok.end <= *e)
+            })
+            .collect();
+        if !unexplained_money.is_empty() {
+            for tok in &unexplained_money {
+                let label = format_currency_amount_label(
+                    &tok.amount_display,
+                    tok.currency.as_deref().unwrap_or(""),
+                );
+                if !parsed.unresolved_qualifiers.iter().any(|u| u.contains(&label)) {
+                    parsed.unresolved_qualifiers.push(label);
+                }
+            }
+            if !parsed
+                .clause_issues
+                .iter()
+                .any(|i| i.code == "minimum_threshold_charge_mismatch")
+            {
+                parsed.clause_issues.push(ClauseIssue {
+                    code: "unexplained_monetary_amount",
+                    message_en: "This clause includes a conditional amount that cannot be settled automatically yet. Saving as a draft preserves the current agreement unchanged.".to_owned(),
+                    message_zh: "条款中包含暂时无法自动结算的金额条件。保存草稿后，现行约定保持不变。".to_owned(),
+                });
+            }
+        }
+    }
+
     if mentions_net && has_any_ratio_token && !has_fixed_rates {
         parsed.clause_issues.push(ClauseIssue {
             code: "net_quote_cannot_re_discount",
@@ -1423,6 +1593,18 @@ fn detect_clause_schedule(clause_text: &str) -> ClauseSchedule {
         return schedule;
     }
     let lower = trimmed.to_ascii_lowercase();
+
+    // 0. Detect explicit bounded month ranges FIRST ("2027年1月至3月", "2027年1至3月", "2027年1-3月",
+    //    "January through March 2027", "Jan to Mar 2027") — AH1 264–265.
+    if let Some(mr) = extract_explicit_month_range(trimmed) {
+        schedule.month_range = Some(mr);
+    }
+
+    // 0b. Detect relative duration phrases ("限前三个月", "限前3个月", "前三个月", "有效期3个月",
+    //     "for the first 3 months", "for 90 days") — AH1 262–263.
+    if let Some(rd) = extract_relative_duration(trimmed) {
+        schedule.relative_duration = Some(rd);
+    }
 
     // 1. Detect explicit calendar dates and classify each by grammatical role (start vs end).
     let dates = extract_all_calendar_dates(trimmed);
@@ -1676,6 +1858,685 @@ fn detect_usage_cap_or_quota_qualifier(clause_text: &str) -> Option<String> {
     None
 }
 
+fn parse_small_zh_or_ascii_count(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<u32>().ok().filter(|v| *v > 0 && *v <= 3650);
+    }
+    match s {
+        "一" | "首" => Some(1),
+        "二" | "两" => Some(2),
+        "三" => Some(3),
+        "四" => Some(4),
+        "五" => Some(5),
+        "六" | "半" => Some(6),
+        "七" => Some(7),
+        "八" => Some(8),
+        "九" => Some(9),
+        "十" => Some(10),
+        "十一" => Some(11),
+        "十二" => Some(12),
+        "二十四" => Some(24),
+        "三十六" => Some(36),
+        _ => None,
+    }
+}
+
+/// Extract explicit calendar month ranges like `"2027年1月至3月"`, `"2027年1至3月"`, `"2027年1-3月"`,
+/// `"Jan to Mar 2027"`, `"January through March 2027"` (AH1 264–265).
+fn extract_explicit_month_range(text: &str) -> Option<MonthRangeHint> {
+    // Chinese: YYYY年M[月]至/到/-/–/~M月
+    let mut search = 0usize;
+    while let Some(rel) = text[search..].find('年') {
+        let y_pos = search + rel;
+        search = y_pos + '年'.len_utf8();
+        let before_y: String = text[..y_pos]
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if before_y.len() != 4 {
+            continue;
+        }
+        let Ok(year) = before_y.parse::<i32>() else {
+            continue;
+        };
+        if !(2020..=2100).contains(&year) {
+            continue;
+        }
+        let after_y = text[y_pos + '年'.len_utf8()..].trim_start();
+        let m1_str: String = after_y.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(m1) = m1_str.parse::<i32>() else {
+            continue;
+        };
+        if !(1..=12).contains(&m1) {
+            continue;
+        }
+        let mut rest = after_y[m1_str.len()..].trim_start();
+        if let Some(after_m) = rest.strip_prefix('月') {
+            // Do not confuse "2027年1月1日至..." (day-level explicit date) with a month range.
+            if after_m.trim_start().chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            rest = after_m.trim_start();
+        }
+        let after_sep = rest
+            .strip_prefix('至')
+            .or_else(|| rest.strip_prefix('到'))
+            .or_else(|| rest.strip_prefix('-'))
+            .or_else(|| rest.strip_prefix('–'))
+            .or_else(|| rest.strip_prefix('—'))
+            .or_else(|| rest.strip_prefix('~'));
+        let Some(after_sep) = after_sep else {
+            continue;
+        };
+        let after_sep = after_sep.trim_start();
+        let m2_str: String = after_sep.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(m2) = m2_str.parse::<i32>() else {
+            continue;
+        };
+        if !(1..=12).contains(&m2) || m2 < m1 {
+            continue;
+        }
+        let tail = after_sep[m2_str.len()..].trim_start();
+        if tail.starts_with('月')
+            && !tail['月'.len_utf8()..]
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        {
+            return Some(MonthRangeHint {
+                year,
+                start_month: m1,
+                end_month: m2,
+            });
+        }
+    }
+
+    // English: "January through March 2027" / "Jan to Mar 2027" / "Jan-Mar 2027"
+    let lower = text.to_ascii_lowercase();
+    let month_map: &[(&str, i32)] = &[
+        ("january", 1),
+        ("jan", 1),
+        ("february", 2),
+        ("feb", 2),
+        ("march", 3),
+        ("mar", 3),
+        ("april", 4),
+        ("apr", 4),
+        ("may", 5),
+        ("june", 6),
+        ("jun", 6),
+        ("july", 7),
+        ("jul", 7),
+        ("august", 8),
+        ("aug", 8),
+        ("september", 9),
+        ("sep", 9),
+        ("sept", 9),
+        ("october", 10),
+        ("oct", 10),
+        ("november", 11),
+        ("nov", 11),
+        ("december", 12),
+        ("dec", 12),
+    ];
+    for &(name1, m1) in month_map {
+        if let Some(pos1) = lower.find(name1) {
+            let after1 = lower[pos1 + name1.len()..].trim_start();
+            let sep_rest = after1
+                .strip_prefix("through ")
+                .or_else(|| after1.strip_prefix("to "))
+                .or_else(|| after1.strip_prefix('-'))
+                .or_else(|| after1.strip_prefix('–'));
+            let Some(sep_rest) = sep_rest.map(str::trim_start) else {
+                continue;
+            };
+            for &(name2, m2) in month_map {
+                if let Some(after2) = sep_rest.strip_prefix(name2) {
+                    let after2_trim = after2.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+                    let y_str: String = after2_trim.chars().take(4).collect();
+                    if y_str.len() == 4
+                        && y_str.bytes().all(|b| b.is_ascii_digit())
+                        && let Ok(year) = y_str.parse::<i32>()
+                        && (2020..=2100).contains(&year)
+                        && m2 >= m1
+                    {
+                        return Some(MonthRangeHint {
+                            year,
+                            start_month: m1,
+                            end_month: m2,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract relative promotional durations without an explicit calendar start date, such as
+/// `"限前三个月"`, `"限前3个月"`, `"前三个月"`, `"有效期3个月"`, `"for the first 3 months"`, `"for 90 days"`.
+fn extract_relative_duration(text: &str) -> Option<RelativeDurationHint> {
+    // Chinese patterns: 限前/仅限前/前/首/有效期/连续 + <num> + 个月/月/天/日/周/年
+    for prefix in ["限前", "仅限前", "仅前", "有效期", "前", "首"] {
+        let mut search = 0usize;
+        while let Some(rel) = text[search..].find(prefix) {
+            let start = search + rel + prefix.len();
+            search = start;
+            let rest = text[start..].trim_start();
+            // Collect ASCII digits or short Chinese numeral token.
+            let num_token: String = rest
+                .chars()
+                .take_while(|c| {
+                    c.is_ascii_digit()
+                        || matches!(
+                            c,
+                            '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '半'
+                        )
+                })
+                .collect();
+            let tail = rest[num_token.len()..].trim_start();
+            if prefix == "首" && num_token.is_empty() && tail.starts_with('月') {
+                return Some(RelativeDurationHint {
+                    count: 1,
+                    unit: "months",
+                    label_zh: "首月".to_owned(),
+                    label_en: "First month".to_owned(),
+                });
+            }
+            let Some(count) = parse_small_zh_or_ascii_count(&num_token) else {
+                continue;
+            };
+            if tail.starts_with("个月") || tail.starts_with('月') {
+                return Some(RelativeDurationHint {
+                    count,
+                    unit: "months",
+                    label_zh: format!("前 {count} 个月"),
+                    label_en: format!("First {count} months"),
+                });
+            }
+            if tail.starts_with("天") || tail.starts_with("日") {
+                return Some(RelativeDurationHint {
+                    count,
+                    unit: "days",
+                    label_zh: format!("前 {count} 天"),
+                    label_en: format!("First {count} days"),
+                });
+            }
+            if tail.starts_with("周") || tail.starts_with("星期") {
+                return Some(RelativeDurationHint {
+                    count,
+                    unit: "weeks",
+                    label_zh: format!("前 {count} 周"),
+                    label_en: format!("First {count} weeks"),
+                });
+            }
+            if tail.starts_with("年") {
+                return Some(RelativeDurationHint {
+                    count,
+                    unit: "years",
+                    label_zh: format!("前 {count} 年"),
+                    label_en: format!("First {count} years"),
+                });
+            }
+        }
+    }
+
+    // English: "first 3 months" / "for 90 days" / "first 2 weeks"
+    let lower = text.to_ascii_lowercase();
+    for prefix in ["first ", "for the first ", "valid for "] {
+        if let Some(pos) = lower.find(prefix) {
+            let rest = lower[pos + prefix.len()..].trim_start();
+            let num_str: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(count) = num_str.parse::<u32>()
+                && count > 0
+                && count <= 3650
+            {
+                let unit_tail = rest[num_str.len()..].trim_start();
+                if unit_tail.starts_with("month") {
+                    return Some(RelativeDurationHint {
+                        count,
+                        unit: "months",
+                        label_zh: format!("前 {count} 个月"),
+                        label_en: format!("First {count} months"),
+                    });
+                }
+                if unit_tail.starts_with("day") {
+                    return Some(RelativeDurationHint {
+                        count,
+                        unit: "days",
+                        label_zh: format!("前 {count} 天"),
+                        label_en: format!("First {count} days"),
+                    });
+                }
+                if unit_tail.starts_with("week") {
+                    return Some(RelativeDurationHint {
+                        count,
+                        unit: "weeks",
+                        label_zh: format!("前 {count} 周"),
+                        label_en: format!("First {count} weeks"),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn format_grouped_amount(raw_num: &str) -> String {
+    let mut parts = raw_num.split('.');
+    let whole = parts.next().unwrap_or(raw_num);
+    let frac = parts.next();
+    let mut out = String::new();
+    for (idx, ch) in whole.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    let grouped: String = out.chars().rev().collect();
+    match frac {
+        Some(f) if !f.is_empty() => format!("{grouped}.{f}"),
+        _ => grouped,
+    }
+}
+
+fn format_currency_amount_label(amount_display: &str, currency: &str) -> String {
+    match currency {
+        "USD" => format!("${amount_display}"),
+        "CNY" => format!("{amount_display} 元"),
+        "EUR" => format!("€{amount_display}"),
+        "" => amount_display.to_owned(),
+        other => format!("{other} {amount_display}"),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MonetaryToken {
+    start: usize,
+    end: usize,
+    amount_nanos: i64,
+    amount_display: String,
+    currency: Option<String>,
+}
+
+/// Scan ALL explicit monetary amounts in `text` (`$500`, `1000美元`, `1000元`, `¥1,000`, `USD 500`,
+/// `500 CNY`, etc.) with exact byte spans, strictly ignoring non-monetary quantities (`100万Token`,
+/// `2027年`, `80%`, `3个月`). Used both by `detect_monthly_minimum_commitment` (so threshold vs
+/// payable charge are NEVER conflated) and by the global fail-closed unexplained-amount guard.
+fn scan_all_monetary_amounts(text: &str) -> Vec<MonetaryToken> {
+    let mut out: Vec<MonetaryToken> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = match text[i..].chars().next() {
+            Some(c) => c,
+            None => break,
+        };
+        let mut span_start = i;
+        let mut prefix_currency: Option<&'static str> = None;
+        let mut num_start: Option<usize> = None;
+
+        // 1. Prefix currency symbol or ISO code (`$`, `¥`, `￥`, `€`, `USD `, `CNY `, `RMB `, `EUR `)
+        if ch == '$' {
+            prefix_currency = Some("USD");
+            let rest_start = i + 1;
+            let trimmed_off = text[rest_start..].len() - text[rest_start..].trim_start().len();
+            if bytes
+                .get(rest_start + trimmed_off)
+                .is_some_and(u8::is_ascii_digit)
+            {
+                num_start = Some(rest_start + trimmed_off);
+            }
+        } else if ch == '¥' || ch == '￥' {
+            prefix_currency = Some("CNY");
+            let rest_start = i + ch.len_utf8();
+            let trimmed_off = text[rest_start..].len() - text[rest_start..].trim_start().len();
+            if bytes
+                .get(rest_start + trimmed_off)
+                .is_some_and(u8::is_ascii_digit)
+            {
+                num_start = Some(rest_start + trimmed_off);
+            }
+        } else if ch == '€' {
+            prefix_currency = Some("EUR");
+            let rest_start = i + ch.len_utf8();
+            let trimmed_off = text[rest_start..].len() - text[rest_start..].trim_start().len();
+            if bytes
+                .get(rest_start + trimmed_off)
+                .is_some_and(u8::is_ascii_digit)
+            {
+                num_start = Some(rest_start + trimmed_off);
+            }
+        } else if ch.is_ascii_alphabetic() {
+            let prev_is_alpha = i > 0 && bytes[i - 1].is_ascii_alphabetic();
+            if !prev_is_alpha {
+                for (code, norm) in [
+                    ("usd", "USD"),
+                    ("cny", "CNY"),
+                    ("rmb", "CNY"),
+                    ("eur", "EUR"),
+                ] {
+                    if text.len() >= i + code.len()
+                        && text[i..i + code.len()].eq_ignore_ascii_case(code)
+                    {
+                        let after_code = i + code.len();
+                        let ws_off = text[after_code..].len()
+                            - text[after_code..].trim_start().len();
+                        if ws_off > 0
+                            && bytes
+                                .get(after_code + ws_off)
+                                .is_some_and(u8::is_ascii_digit)
+                        {
+                            prefix_currency = Some(norm);
+                            num_start = Some(after_code + ws_off);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if ch.is_ascii_digit() {
+            let prev_is_num_or_sep = i > 0
+                && (bytes[i - 1].is_ascii_digit() || matches!(bytes[i - 1], b'.' | b'-' | b'/'));
+            if !prev_is_num_or_sep {
+                num_start = Some(i);
+                span_start = i;
+            }
+        }
+
+        let Some(ns) = num_start else {
+            i += ch.len_utf8();
+            continue;
+        };
+
+        let mut ne = ns;
+        for (rel, nc) in text[ns..].char_indices() {
+            if nc.is_ascii_digit() || nc == '.' || nc == ',' {
+                ne = ns + rel + nc.len_utf8();
+            } else {
+                break;
+            }
+        }
+        // Trim trailing `.` or `,`
+        while ne > ns && matches!(bytes[ne - 1], b'.' | b',') {
+            ne -= 1;
+        }
+        let raw_num: String = text[ns..ne].chars().filter(|c| *c != ',').collect();
+        let after_num = &text[ne..];
+        let after_trim_off = after_num.len() - after_num.trim_start().len();
+        let after_ws = &after_num[after_trim_off..];
+        let after_ws_lower = after_ws.to_ascii_lowercase();
+
+        let mut suffix_currency: Option<(&'static str, usize)> = None;
+        for (suf, norm) in [
+            ("人民币", "CNY"),
+            ("美元", "USD"),
+            ("美金", "USD"),
+            ("欧元", "EUR"),
+            ("元", "CNY"),
+            ("块", "CNY"),
+        ] {
+            if after_ws.starts_with(suf) {
+                suffix_currency = Some((norm, ne + after_trim_off + suf.len()));
+                break;
+            }
+        }
+        if suffix_currency.is_none() {
+            for (suf, norm) in [
+                ("usd", "USD"),
+                ("cny", "CNY"),
+                ("rmb", "CNY"),
+                ("eur", "EUR"),
+                ("dollars", "USD"),
+                ("dollar", "USD"),
+                ("yuan", "CNY"),
+            ] {
+                if after_ws_lower.starts_with(suf) {
+                    let end_pos = ne + after_trim_off + suf.len();
+                    let next_is_alpha = text[end_pos..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic());
+                    if !next_is_alpha {
+                        suffix_currency = Some((norm, end_pos));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let resolved_currency = prefix_currency
+            .or_else(|| suffix_currency.map(|(c, _)| c))
+            .map(str::to_owned);
+        let span_end = suffix_currency.map(|(_, e)| e).unwrap_or(ne);
+
+        if resolved_currency.is_some()
+            && let Some(amount_nanos) = parse_decimal_to_nanos_per_million(&raw_num)
+        {
+            out.push(MonetaryToken {
+                start: span_start,
+                end: span_end,
+                amount_nanos,
+                amount_display: format_grouped_amount(&raw_num),
+                currency: resolved_currency,
+            });
+            i = span_end;
+        } else {
+            i = ne.max(i + ch.len_utf8());
+        }
+    }
+    out
+}
+
+/// Detect account-level monthly minimum spend commitments (AH1 .98 / 262–265), e.g.:
+/// - `"每月最低消费1000元"` (missing scope + post-discount basis -> draft only!)
+/// - `"全账户每月折后不足1000元按1000元收取"` (threshold == charge -> valid!)
+/// - `"全账户每月折后不足1000美元按500美元收取"` (threshold != charge -> MISMATCH, fail closed!)
+fn detect_monthly_minimum_commitment(text: &str) -> Option<MonthlyMinimumHint> {
+    let lower = text.to_ascii_lowercase();
+    let markers = [
+        "每月最低消费",
+        "月最低消费",
+        "最低消费",
+        "每月保底消费",
+        "月保底消费",
+        "保底消费",
+        "每月折后不足",
+        "月折后不足",
+        "折后不足",
+        "每月不足",
+        "monthly minimum spend",
+        "minimum monthly spend",
+        "monthly minimum",
+        "minimum spend",
+        "minimum commitment",
+    ];
+    let mut matched_pos: Option<(usize, usize)> = None;
+    for marker in markers {
+        if let Some(pos) = lower.find(marker) {
+            matched_pos = Some((pos, marker.len()));
+            break;
+        }
+    }
+    let (pos, _len) = matched_pos?;
+
+    // Isolate the exact sub-clause containing this minimum commitment marker.
+    let seg_start = text[..pos]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
+        .map(|(idx, c)| idx + c.len_utf8())
+        .unwrap_or(0);
+    let seg_end = text[pos..]
+        .char_indices()
+        .find(|(_, c)| matches!(c, '，' | ',' | '。' | '；' | ';' | '\n'))
+        .map(|(idx, _)| pos + idx)
+        .unwrap_or(text.len());
+    let seg = &text[seg_start..seg_end];
+
+    let seg_money: Vec<MonetaryToken> = scan_all_monetary_amounts(text)
+        .into_iter()
+        .filter(|tok| tok.start >= seg_start && tok.end <= seg_end)
+        .collect();
+    if seg_money.is_empty() {
+        return None;
+    }
+
+    let first = &seg_money[0];
+    let second = seg_money.get(1);
+    let has_extra_money = seg_money.len() > 2;
+    let threshold_charge_mismatch = has_extra_money
+        || second.is_some_and(|s| {
+            s.amount_nanos != first.amount_nanos
+                || (first.currency.is_some()
+                    && s.currency.is_some()
+                    && first.currency != s.currency)
+        });
+
+    let has_account_scope = text.contains("全账户")
+        || text.contains("整个账户")
+        || text.contains("整账户")
+        || text.contains("本账户")
+        || text.contains("账户合并")
+        || text.contains("账户合计")
+        || lower.contains("entire account")
+        || lower.contains("account-wide")
+        || lower.contains("whole account")
+        || lower.contains("across the account");
+    let has_post_discount_basis = text.contains("折后")
+        || text.contains("折扣后")
+        || text.contains("按折后")
+        || lower.contains("after discount")
+        || lower.contains("discounted spend")
+        || lower.contains("post-discount")
+        || lower.contains("net spend");
+
+    // If phrasing is "不足 X" without stating a matching payable amount (e.g. "折后不足1000元"
+    // with no "按1000元收取"/"补足" and no "最低消费"/"保底"), treat payable basis as incomplete.
+    let uses_shortfall_without_payable = seg.contains("不足")
+        && second.is_none()
+        && !seg.contains("最低消费")
+        && !seg.contains("保底")
+        && !seg.contains("补足");
+
+    let matched_spans = if threshold_charge_mismatch {
+        Vec::new()
+    } else {
+        seg_money.iter().map(|t| (t.start, t.end)).collect()
+    };
+
+    Some(MonthlyMinimumHint {
+        amount_nanos: first.amount_nanos,
+        amount_display: first.amount_display.clone(),
+        currency: first.currency.clone(),
+        charge_amount_nanos: second.map(|s| s.amount_nanos),
+        charge_amount_display: second.map(|s| s.amount_display.clone()),
+        charge_currency: second.and_then(|s| s.currency.clone()),
+        threshold_charge_mismatch,
+        has_account_scope,
+        has_post_discount_basis: has_post_discount_basis && !uses_shortfall_without_payable,
+        matched_spans,
+    })
+}
+
+/// Structural fail-closed coverage guard (AB1 241–242 / AH1 .98):
+/// inspects every sub-clause for commercial qualifiers, restrictions, thresholds, taxes,
+/// or commitments that were NOT explicitly modeled in `parsed`. Any unrecognized restriction
+/// blocks auto-activation so nothing is ever silently discarded into a simpler discount.
+fn detect_unresolved_clause_restrictions(text: &str, parsed: &ParsedClause) -> Vec<String> {
+    let mut unresolved = Vec::new();
+    let qualifier_tokens_zh = [
+        "最低", "保底", "限", "仅", "只", "满", "超过", "超出", "不足", "阶梯",
+        "返点", "返佣", "返现", "税", "增值税", "代金券", "赠金", "预付", "起充",
+        "充值", "条件", "前提", "否则", "违约", "罚", "低峰", "高峰", "时段",
+    ];
+    let qualifier_tokens_en = [
+        "minimum", "commit", "rebate", "cashback", "credit", "tax", "vat",
+        "tier", "cap", "overage", "excess", "unless", "except", "otherwise",
+        "only ", "limited to", "off-peak", "peak hours", "for the first",
+    ];
+
+    for raw_seg in text.split(['，', ',', '；', ';', '。', '\n']) {
+        let seg = raw_seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let seg_lower = seg.to_ascii_lowercase();
+        let has_qualifier = qualifier_tokens_zh.iter().any(|tok| seg.contains(tok))
+            || qualifier_tokens_en.iter().any(|tok| seg_lower.contains(tok));
+        if !has_qualifier {
+            continue;
+        }
+
+        // Check whether this exact sub-clause was already fully captured by a structured rule.
+        // Never allow `explained_by_minimum` to mask unrelated restrictions (tax, rebate, fee,
+        // peak-hour, penalty, quota, etc.) in the same sub-clause!
+        let has_unrelated_restriction = [
+            "税", "增值税", "返点", "返佣", "返现", "阶梯", "限额", "封顶", "超出", "超过",
+            "低峰", "高峰", "时段", "否则", "违约", "罚", "代金券", "赠金", "预付", "起充",
+            "充值", "另收", "加收", "满减", "消费满",
+        ]
+        .iter()
+        .any(|tok| seg.contains(tok))
+            || [
+                "tax", "vat", "rebate", "cashback", "tier", "cap", "overage", "excess",
+                "off-peak", "peak hours", "otherwise", "unless", "except",
+            ]
+            .iter()
+            .any(|tok| seg_lower.contains(tok));
+        let explained_by_minimum = parsed
+            .monthly_minimum
+            .as_ref()
+            .is_some_and(|m| !m.threshold_charge_mismatch)
+            && !has_unrelated_restriction
+            && (seg.contains("最低")
+                || seg.contains("保底")
+                || seg.contains("折后不足")
+                || seg.contains("每月不足")
+                || seg_lower.contains("minimum"));
+        let explained_by_duration = parsed.schedule.relative_duration.is_some()
+            && (seg.contains("限前")
+                || seg.contains("仅限前")
+                || seg.contains("前")
+                || seg.contains("有效期")
+                || seg_lower.contains("first "));
+        let explained_by_quota = parsed.limited_tier_label.is_some()
+            && (seg.contains("只对")
+                || seg.contains("仅对")
+                || seg.contains("限额")
+                || seg.contains("封顶")
+                || seg_lower.contains("quota")
+                || seg_lower.contains("cap")
+                || seg_lower.contains("only for"));
+        let explained_by_standard_text_scope = parsed.scope_kind.as_deref() == Some("standard_text")
+            && (seg.contains("仅限标准文本") || seg.contains("只含标准文本"))
+            && !seg.contains("最低")
+            && !seg.contains("限前");
+        let explained_by_zero_fee = seg.contains("无上游费用")
+            || seg.contains("上游免费")
+            || seg.contains("不收费")
+            || seg_lower.contains("no upstream fee");
+
+        if !(explained_by_minimum
+            || explained_by_duration
+            || explained_by_quota
+            || explained_by_standard_text_scope
+            || explained_by_zero_fee)
+        {
+            unresolved.push(seg.to_owned());
+        }
+    }
+    unresolved
+}
+
 /// Optional inline selling-policy authorization submitted in the SAME confirmation
 /// read-back when authorizing procurement terms (R1 172–173 / W1 209–210).
 /// NEVER pre-checked or synthesized when omitted; enforces exact model list scope.
@@ -1757,6 +2618,10 @@ pub struct ProcurementTermsInput {
     /// Optional single-confirmation selling policy authorized in the same read-back (R1 172–173).
     #[serde(default)]
     pub selling_authorization: Option<SellingAuthorizationInput>,
+    /// When true, store incomplete/unresolved terms strictly as a durable `status = 'draft'`
+    /// without activating or superseding any current/scheduled agreement (AH1 .98 / 262–263).
+    #[serde(default)]
+    pub save_as_draft: Option<bool>,
 }
 
 struct ResolvedTermsDraft {
@@ -1780,6 +2645,11 @@ struct ResolvedTermsDraft {
     effective_from_is_future: bool,
     resolved_effective_until: Option<String>,
     resolved_effective_until_inclusive_date: Option<String>,
+    monthly_minimum_spend_nanos: Option<i64>,
+    monthly_minimum_currency: Option<String>,
+    monthly_minimum_basis: Option<String>,
+    unresolved_qualifiers: Vec<String>,
+    can_save_draft: bool,
     missing_facts: Vec<Value>,
     reference_status: &'static str,
     covered_models: Vec<Value>,
@@ -1939,6 +2809,44 @@ async fn resolve_terms_draft(
     let mut resolved_effective_from = input.effective_from.clone();
     let mut resolved_effective_local_date: Option<String> = None;
     let mut effective_from_is_future = false;
+    let mut resolved_effective_until = input.effective_until.clone();
+    let mut resolved_effective_until_inclusive_date: Option<String> = None;
+    let mut period_label_zh: Option<String> = None;
+    let mut period_label_en: Option<String> = None;
+
+    // AH1 264–265: Explicit bounded calendar month range ("2027年1月至3月" / "Jan–Mar 2027").
+    if let Some(ref mr) = parsed.schedule.month_range
+        && resolved_effective_from.is_none()
+        && resolved_effective_until.is_none()
+        && let Some((start_utc, start_local, end_excl_utc, end_incl_local)) = state
+            .store
+            .resolve_month_range_in_timezone(mr.year, mr.start_month, mr.end_month, &source_timezone)
+            .await
+            .map_err(ApiError::from_store)?
+    {
+        resolved_effective_from = Some(start_utc.clone());
+        resolved_effective_local_date = Some(start_local);
+        resolved_effective_until = Some(end_excl_utc);
+        resolved_effective_until_inclusive_date = Some(end_incl_local);
+        if let Some(ms) = niu_storage::parse_rfc3339_ms_public(&start_utc) {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            effective_from_is_future = ms > now_ms;
+        }
+        period_label_zh = Some(if mr.start_month == mr.end_month {
+            format!("{} 年 {} 月", mr.year, mr.start_month)
+        } else {
+            format!("{} 年 {} 至 {} 月", mr.year, mr.start_month, mr.end_month)
+        });
+        period_label_en = Some(if mr.start_month == mr.end_month {
+            format!("{:04}-{:02}", mr.year, mr.start_month)
+        } else {
+            format!("{:04}-{:02} to {:04}-{:02}", mr.year, mr.start_month, mr.year, mr.end_month)
+        });
+    }
+
     if resolved_effective_from.is_none() {
         match &parsed.schedule.start {
             Some(StartScheduleHint::NextMonthStart) => {
@@ -2013,8 +2921,6 @@ async fn resolve_terms_draft(
     }
 
     // Resolve END boundary (stored as exclusive `effective_until`, displayed as inclusive last day).
-    let mut resolved_effective_until = input.effective_until.clone();
-    let mut resolved_effective_until_inclusive_date: Option<String> = None;
     if resolved_effective_until.is_none() {
         match &parsed.schedule.end {
             Some(EndScheduleHint::ThisMonthEndInclusive) => {
@@ -2355,6 +3261,58 @@ async fn resolve_terms_draft(
         .map(|t| t.version)
         .max();
 
+    // AH1 264–265: Independently detect whether an existing open-ended (or longer) active
+    // baseline will automatically resume after this bounded exception ends — NEVER invent one!
+    let resumed_baseline = if let (Some(from_iso), Some(until_iso)) =
+        (&resolved_effective_from, &resolved_effective_until)
+        && let (Some(f_ms), Some(u_ms)) = (
+            niu_storage::parse_rfc3339_ms_public(from_iso),
+            niu_storage::parse_rfc3339_ms_public(until_iso),
+        ) {
+        existing_terms
+            .iter()
+            .filter(|t| {
+                t.account_scope_key == account_scope_key
+                    && t.scope_key == scope_key
+                    && t.status == "active"
+                    && niu_storage::parse_rfc3339_ms_public(&t.effective_from)
+                        .is_some_and(|tf| tf < f_ms)
+                    && t.effective_until
+                        .as_deref()
+                        .and_then(niu_storage::parse_rfc3339_ms_public)
+                        .is_none_or(|tu| tu > u_ms)
+            })
+            .max_by_key(|t| t.version)
+            .map(|t| {
+                json!({
+                    "term_id": t.id,
+                    "version": t.version,
+                    "basis_kind": t.basis_kind,
+                    "discount_bps": t.discount_bps,
+                    "zhe_label_zh": t.discount_bps.and_then(format_bps_zhe_zh),
+                    "payable_percent": t.discount_bps.map(format_bps_percent),
+                    "resumes_at": until_iso,
+                })
+            })
+    } else {
+        None
+    };
+
+    let monthly_minimum_spend_nanos = parsed
+        .monthly_minimum
+        .as_ref()
+        .filter(|m| !m.threshold_charge_mismatch)
+        .map(|m| m.amount_nanos);
+    let monthly_minimum_currency = parsed
+        .monthly_minimum
+        .as_ref()
+        .filter(|m| !m.threshold_charge_mismatch)
+        .map(|m| m.currency.clone().unwrap_or_else(|| currency.clone()));
+    let monthly_minimum_basis = parsed.monthly_minimum.as_ref().and_then(|m| {
+        (!m.threshold_charge_mismatch && m.has_account_scope && m.has_post_discount_basis)
+            .then(|| "post_discount_account_aggregate".to_owned())
+    });
+
     let mut covered_models = Vec::new();
     for m in &discovered {
         let matches_scope = niu_storage::term_scope_match_rank(
@@ -2408,6 +3366,26 @@ async fn resolve_terms_draft(
         "effective_from_is_future": effective_from_is_future,
         "effective_until": resolved_effective_until,
         "effective_until_inclusive_local_date": resolved_effective_until_inclusive_date,
+        "period_label_zh": period_label_zh,
+        "period_label_en": period_label_en,
+        "relative_duration": parsed.schedule.relative_duration,
+        "monthly_minimum": parsed.monthly_minimum.as_ref().map(|m| json!({
+            "amount_nanos": if m.threshold_charge_mismatch { None } else { Some(m.amount_nanos.to_string()) },
+            "amount_display": m.amount_display,
+            "currency": m.currency.clone().unwrap_or_else(|| currency.clone()),
+            "charge_amount_display": m.charge_amount_display,
+            "charge_currency": m.charge_currency.clone().or_else(|| m.currency.clone()).unwrap_or_else(|| currency.clone()),
+            "threshold_charge_mismatch": m.threshold_charge_mismatch,
+            "has_account_scope": m.has_account_scope,
+            "has_post_discount_basis": m.has_post_discount_basis,
+            "basis": if !m.threshold_charge_mismatch && m.has_account_scope && m.has_post_discount_basis {
+                Some("post_discount_account_aggregate")
+            } else {
+                None
+            },
+        })),
+        "resumed_baseline": resumed_baseline,
+        "unresolved_qualifiers": parsed.unresolved_qualifiers,
         "has_prior_active_agreement": prior_active_term_version.is_some(),
         "limited_tier_label": parsed.limited_tier_label,
         "addon_fee_breakdown": parsed.addon_fee_breakdown,
@@ -2435,6 +3413,14 @@ async fn resolve_terms_draft(
     );
 
     let ready_to_authorize = missing_facts.is_empty();
+    let can_save_draft = !input.clause_text.trim().is_empty()
+        && target_key.is_some()
+        && !missing_facts.iter().any(|f| {
+            matches!(
+                f.get("code").and_then(Value::as_str),
+                Some("target_credential_paused" | "target_credential_not_found" | "no_active_credential")
+            )
+        });
 
     Ok((
         ResolvedTermsDraft {
@@ -2458,6 +3444,11 @@ async fn resolve_terms_draft(
             effective_from_is_future,
             resolved_effective_until,
             resolved_effective_until_inclusive_date,
+            monthly_minimum_spend_nanos,
+            monthly_minimum_currency,
+            monthly_minimum_basis,
+            unresolved_qualifiers: parsed.unresolved_qualifiers,
+            can_save_draft,
             missing_facts,
             reference_status,
             covered_models,
@@ -2540,12 +3531,18 @@ pub async fn list_terms(
         .await
         .map_err(ApiError::from_store)?
         .unwrap_or_else(|| "USD".to_owned());
+    let monthly_minimum_reconciliations = state
+        .store
+        .account_monthly_minimum_reconciliations(provider)
+        .await
+        .map_err(ApiError::from_store)?;
     Ok(Json(json!({
         "data": terms,
         "discovered_models": discovered,
         "keys": keys,
         "enabled_keys": enabled_keys,
         "platform_currency": platform_currency,
+        "monthly_minimum_reconciliations": monthly_minimum_reconciliations,
     })))
 }
 
@@ -2655,6 +3652,7 @@ pub async fn preview_terms(
     Ok(Json(json!({
         "data": {
             "ready_to_authorize": draft.ready_to_authorize,
+            "can_save_draft": draft.can_save_draft,
             "reference_status": draft.reference_status,
             "preview_digest": draft.preview_digest,
             "target_key": draft.target_key.as_ref().map(serialize_key_row),
@@ -2671,6 +3669,10 @@ pub async fn preview_terms(
             "fixed_completion_rate_nanos": draft.fixed_completion_rate.map(|v| v.to_string()),
             "fixed_prompt_per_million": draft.fixed_prompt_rate.map(format_nanos_per_million),
             "fixed_completion_per_million": draft.fixed_completion_rate.map(format_nanos_per_million),
+            "monthly_minimum_spend_nanos": draft.monthly_minimum_spend_nanos.map(|v| v.to_string()),
+            "monthly_minimum_currency": draft.monthly_minimum_currency,
+            "monthly_minimum_basis": draft.monthly_minimum_basis,
+            "unresolved_qualifiers": draft.unresolved_qualifiers,
             "pricing_mode": draft.pricing_mode,
             "source_timezone": draft.source_timezone,
             "effective_from": draft.resolved_effective_from,
@@ -2758,6 +3760,76 @@ pub async fn authorize_terms(
     {
         return Err(ApiError::conflict_message(
             "Agreement preview is stale or no longer matches the current target and clause. Review the latest read-back before confirming.",
+        ));
+    }
+
+    // AH1 .98 / 262–263: Explicit draft persistence stores unresolved clauses cleanly
+    // as `status = 'draft'` without ever activating, superseding active terms, or
+    // touching live routing/offers/retail tariffs.
+    if input.save_as_draft == Some(true) {
+        if !draft.can_save_draft {
+            return Err(ApiError::invalid_request(
+                "Enter contract text for an active key before saving a draft.",
+            ));
+        }
+        let idempotency_key = headers
+            .get("idempotency-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 120)
+            .map(str::to_owned);
+        let saved_draft = state
+            .store
+            .save_provider_procurement_terms_draft(
+                provider,
+                NewProviderProcurementTerms {
+                    account_scope_key: draft.account_scope_key.clone(),
+                    account_verified: draft.account_verified,
+                    scope_key: draft.scope_key.clone(),
+                    basis_kind: draft
+                        .basis_kind
+                        .clone()
+                        .unwrap_or_else(|| "unresolved_draft".to_owned()),
+                    currency: draft.currency.clone(),
+                    discount_bps: draft.discount_bps,
+                    fixed_prompt_rate: draft.fixed_prompt_rate,
+                    fixed_completion_rate: draft.fixed_completion_rate,
+                    fixed_cached_prompt_rate: draft.fixed_cached_prompt_rate,
+                    fixed_cache_write_prompt_rate: None,
+                    fixed_reasoning_completion_rate: None,
+                    model_scope: draft.model_scope.clone(),
+                    pricing_mode: draft.pricing_mode.clone(),
+                    effective_from_rfc3339: draft.resolved_effective_from.clone(),
+                    effective_until_rfc3339: draft.resolved_effective_until.clone(),
+                    source_timezone: draft.source_timezone.clone(),
+                    clause_text: input.clause_text.clone(),
+                    parsed_summary: json!({
+                        "draft": true,
+                        "reference_status": draft.reference_status,
+                        "readback": draft.readback,
+                        "missing_facts": draft.missing_facts,
+                        "preview_digest": draft.preview_digest,
+                        "target_key": draft.target_key.as_ref().map(serialize_key_row),
+                    }),
+                    monthly_minimum_spend_nanos: draft.monthly_minimum_spend_nanos,
+                    monthly_minimum_currency: draft.monthly_minimum_currency.clone(),
+                    monthly_minimum_basis: draft.monthly_minimum_basis.clone(),
+                    unresolved_qualifiers: json!(draft.unresolved_qualifiers),
+                    idempotency_key,
+                    authorized_by_actor: actor_label(&auth),
+                },
+            )
+            .await
+            .map_err(ApiError::from_store)?
+            .ok_or_else(ApiError::not_found)?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "data": saved_draft,
+                "draft_saved": true,
+                "selling_policy": null,
+                "reconcile_queued": false,
+            })),
         ));
     }
 
@@ -3007,6 +4079,10 @@ pub async fn authorize_terms(
                     "target_key": draft.target_key.as_ref().map(serialize_key_row),
                     "covered_models": draft.covered_models,
                 }),
+                monthly_minimum_spend_nanos: draft.monthly_minimum_spend_nanos,
+                monthly_minimum_currency: draft.monthly_minimum_currency.clone(),
+                monthly_minimum_basis: draft.monthly_minimum_basis.clone(),
+                unresolved_qualifiers: json!(draft.unresolved_qualifiers),
                 idempotency_key,
                 authorized_by_actor: actor_label(&auth),
             },
@@ -3333,6 +4409,74 @@ mod tests {
                 .iter()
                 .any(|i| i.code == "rebate_or_tier_requires_clarification")
         );
+
+        // AH1 .98 (262–265): Relative duration + incomplete monthly minimum MUST block activation!
+        let ah1_draft = parse_procurement_clause("官方价打八折，限前三个月，每月最低消费1000元");
+        assert_eq!(ah1_draft.discount_bps, None, "Incomplete AH1 clause must NOT set active discount_bps");
+        assert_eq!(ah1_draft.payable_bps_preview, Some(8000));
+        assert_eq!(
+            ah1_draft.schedule.relative_duration.as_ref().map(|d| (d.count, d.unit)),
+            Some((3, "months"))
+        );
+        assert_eq!(
+            ah1_draft.monthly_minimum.as_ref().map(|m| (m.amount_nanos, m.currency.as_deref(), m.has_account_scope, m.has_post_discount_basis)),
+            Some((1_000_000_000_000, Some("CNY"), false, false))
+        );
+        assert!(
+            ah1_draft.clause_issues.iter().any(|i| i.code == "missing_start_date_and_minimum_terms"),
+            "Expected missing_start_date_and_minimum_terms: {:?}",
+            ah1_draft.clause_issues
+        );
+
+        // AH1 264–265: Complete bounded calendar range + account-wide post-discount equal minimum activates!
+        let ah1_complete =
+            parse_procurement_clause("2027年1月至3月按官方价八折，全账户每月折后不足1000元按1000元收取。");
+        assert_eq!(ah1_complete.discount_bps, Some(8000));
+        assert_eq!(
+            ah1_complete.schedule.month_range,
+            Some(MonthRangeHint { year: 2027, start_month: 1, end_month: 3 })
+        );
+        let mm_ok = ah1_complete.monthly_minimum.as_ref().expect("monthly_minimum parsed");
+        assert_eq!(mm_ok.amount_nanos, 1_000_000_000_000);
+        assert_eq!(mm_ok.currency.as_deref(), Some("CNY"));
+        assert!(!mm_ok.threshold_charge_mismatch);
+        assert!(mm_ok.has_account_scope && mm_ok.has_post_discount_basis);
+        assert!(ah1_complete.clause_issues.is_empty(), "Expected clean parse: {:?}", ah1_complete.clause_issues);
+
+        // AJ1 271–272 P0: Distinct trigger threshold ($1,000) vs actual payable charge ($500)
+        // MUST NEVER collapse threshold into payable minimum or activate!
+        let aj1_mismatch =
+            parse_procurement_clause("按官方价八折，全账户每月折后不足1000美元按500美元收取");
+        assert_eq!(aj1_mismatch.discount_bps, None, "AJ1 mismatch MUST block auto-activation!");
+        assert_eq!(aj1_mismatch.payable_bps_preview, Some(8000));
+        let mm_bad = aj1_mismatch.monthly_minimum.as_ref().expect("threshold + charge captured");
+        assert!(mm_bad.threshold_charge_mismatch);
+        assert_eq!(mm_bad.amount_display, "1,000");
+        assert_eq!(mm_bad.charge_amount_display.as_deref(), Some("500"));
+        assert!(
+            aj1_mismatch.clause_issues.iter().any(|i| i.code == "minimum_threshold_charge_mismatch"),
+            "Expected minimum_threshold_charge_mismatch: {:?}",
+            aj1_mismatch.clause_issues
+        );
+
+        // Global unexplained monetary amount guard: NEVER ignore an extra monetary fee!
+        let extra_fee = parse_procurement_clause("按官方价八折，每月另收50美元服务费");
+        assert_eq!(extra_fee.discount_bps, None);
+        assert!(
+            extra_fee.clause_issues.iter().any(|i| i.code == "unexplained_monetary_amount"),
+            "Expected unexplained_monetary_amount: {:?}",
+            extra_fee.clause_issues
+        );
+
+        // Residual fail-closed guard: unrecognized tax / off-peak restrictions MUST block!
+        for phrase in [
+            "官方价打八折，不含6%增值税",
+            "官方价打八折，仅限夜间低峰时段使用",
+        ] {
+            let res = parse_procurement_clause(phrase);
+            assert_eq!(res.discount_bps, None, "Must fail closed for '{phrase}'");
+            assert!(!res.clause_issues.is_empty(), "Must emit blocking issue for '{phrase}'");
+        }
 
         // Exact decimal formatting helpers.
         assert_eq!(parse_exact_percent_bps("12.25"), Some(1225));
