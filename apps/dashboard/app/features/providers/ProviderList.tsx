@@ -432,13 +432,23 @@ export default function ProviderList() {
       for (const m of disc.discovered_models_detail ?? []) {
         if (m.pricing_next_check_at) out.push(m.pricing_next_check_at);
       }
+      for (const k of p.keys ?? []) {
+        if (k.enabled && k.revalidation_next_check_at) {
+          out.push(k.revalidation_next_check_at);
+        }
+      }
     }
     return out;
   }, [providers]);
 
+  const hasRevalidationChecking = useMemo(
+    () => (providers ?? []).some(p => (p.keys ?? []).some(k => k.enabled && k.revalidation_checking)),
+    [providers],
+  );
+
   const { nowMs, refreshIfStale } = useScheduledDueRefresh({
     dueTimestamps: scheduledDueTimestamps,
-    hasActiveWork: hasActiveVerification,
+    hasActiveWork: hasActiveVerification || hasRevalidationChecking,
     enabled: Boolean(token),
     onRefresh: useCallback(() => {
       invalidateForMutation(token, PROVIDERS_PATH, 'POST');
@@ -1286,6 +1296,7 @@ export default function ProviderList() {
                                 provider.discovery?.receipts?.find(r => r.vendor_id === conn.id) ??
                                 null
                               }
+                              nowMs={nowMs}
                               onOpenDiscoveryResult={trigger => {
                                 dialogTrigger.current = trigger;
                                 setDiscoveryTargetId(provider.id);

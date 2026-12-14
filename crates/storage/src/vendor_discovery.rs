@@ -1742,6 +1742,9 @@ impl Store {
                         "last_checked_at": s.last_checked_at,
                         "last_verified_at": s.last_verified_at,
                         "next_check_at": s.next_check_at,
+                        "last_revalidation_at": s.last_revalidation_at,
+                        "last_revalidation_outcome": s.last_revalidation_outcome,
+                        "revalidation_checking": s.revalidation_checking,
                         "selection_reason": s.selection_reason,
                         "previous_attempts": s.previous_attempts,
                     })
@@ -2284,12 +2287,49 @@ impl Store {
                         LIMIT 1
                     ) AS unhealthy_status,
                     (
-                        SELECT to_char(COALESCE(c.cooldown_until, c.isolated_at, statement_timestamp()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        SELECT to_char(COALESCE(c.revalidation_next_check_at, c.cooldown_until, c.isolated_at, statement_timestamp()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                         FROM vendor_cooldowns c
                         WHERE c.vendor_id = v.id
                           AND niu_vendor_cooldown_active(v.id)
                         LIMIT 1
                     ) AS cooldown_until,
+                    (
+                        SELECT to_char(c.revalidation_next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.requires_recovery_evidence
+                          AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                        LIMIT 1
+                    ) AS revalidation_next_check_at,
+                    COALESCE((
+                        SELECT (c.revalidation_lease_until > statement_timestamp())
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.requires_recovery_evidence
+                          AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                        LIMIT 1
+                    ), FALSE) AS revalidation_checking,
+                    (
+                        SELECT c.isolation_cause
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND niu_vendor_cooldown_active(v.id)
+                        LIMIT 1
+                    ) AS isolation_cause,
+                    (
+                        SELECT to_char(c.last_revalidation_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.last_revalidation_at >= COALESCE(v.credential_rotated_at, v.created_at)
+                        LIMIT 1
+                    ) AS last_revalidation_at,
+                    (
+                        SELECT c.last_revalidation_outcome
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.last_revalidation_at >= COALESCE(v.credential_rotated_at, v.created_at)
+                        LIMIT 1
+                    ) AS last_revalidation_outcome,
                     (
                         (vmr.last_verified_at IS NOT NULL)
                         OR EXISTS(
@@ -2388,12 +2428,49 @@ impl Store {
                     ) AS retail_rate_kind,
                     NULL::text AS unhealthy_status,
                     (
-                        SELECT to_char(COALESCE(c.cooldown_until, c.isolated_at, statement_timestamp()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        SELECT to_char(COALESCE(c.revalidation_next_check_at, c.cooldown_until, c.isolated_at, statement_timestamp()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                         FROM vendor_cooldowns c
                         WHERE c.vendor_id = v.id
                           AND niu_vendor_cooldown_active(v.id)
                         LIMIT 1
                     ) AS cooldown_until,
+                    (
+                        SELECT to_char(c.revalidation_next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.requires_recovery_evidence
+                          AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                        LIMIT 1
+                    ) AS revalidation_next_check_at,
+                    COALESCE((
+                        SELECT (c.revalidation_lease_until > statement_timestamp())
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.requires_recovery_evidence
+                          AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                        LIMIT 1
+                    ), FALSE) AS revalidation_checking,
+                    (
+                        SELECT c.isolation_cause
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND niu_vendor_cooldown_active(v.id)
+                        LIMIT 1
+                    ) AS isolation_cause,
+                    (
+                        SELECT to_char(c.last_revalidation_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.last_revalidation_at >= COALESCE(v.credential_rotated_at, v.created_at)
+                        LIMIT 1
+                    ) AS last_revalidation_at,
+                    (
+                        SELECT c.last_revalidation_outcome
+                        FROM vendor_cooldowns c
+                        WHERE c.vendor_id = v.id
+                          AND c.last_revalidation_at >= COALESCE(v.credential_rotated_at, v.created_at)
+                        LIMIT 1
+                    ) AS last_revalidation_outcome,
                     (vmr.last_verified_at IS NOT NULL) AS has_execution_evidence,
                     vmr.stage AS readiness_stage,
                     COALESCE(vmr.pricing_status, 'not_started') AS pricing_status,
@@ -2440,6 +2517,11 @@ impl Store {
             let retail_rate_kind: Option<String> = row.get("retail_rate_kind");
             let unhealthy_status: Option<String> = row.get("unhealthy_status");
             let cooldown_until: Option<String> = row.get("cooldown_until");
+            let revalidation_next_check_at: Option<String> = row.get("revalidation_next_check_at");
+            let revalidation_checking: bool = row.get("revalidation_checking");
+            let isolation_cause: Option<String> = row.get("isolation_cause");
+            let last_revalidation_at: Option<String> = row.get("last_revalidation_at");
+            let last_revalidation_outcome: Option<String> = row.get("last_revalidation_outcome");
             let has_execution_evidence: bool = row.get("has_execution_evidence");
             let readiness_stage_raw: Option<String> = row.get("readiness_stage");
             let readiness_error_code: Option<String> = row.get("readiness_error_code");
@@ -2477,11 +2559,29 @@ impl Store {
                     (ModelReadinessStage::Paused, None, "route_disabled")
                 } else if is_personal || (offer_ready && retail_currency.is_some()) {
                     if cooldown_until.is_some() {
-                        (
-                            ModelReadinessStage::Verifying,
-                            Some("cooling_down".to_owned()),
-                            "vendor_cooling_down",
-                        )
+                        if revalidation_checking {
+                            (
+                                ModelReadinessStage::Verifying,
+                                Some(
+                                    isolation_cause
+                                        .clone()
+                                        .unwrap_or_else(|| "cooling_down".to_owned()),
+                                ),
+                                "vendor_revalidating",
+                            )
+                        } else if isolation_cause.as_deref() == Some("authentication_rejected") {
+                            (
+                                ModelReadinessStage::VerificationFailed,
+                                Some("credential_rejected".to_owned()),
+                                "vendor_auth_isolated",
+                            )
+                        } else {
+                            (
+                                ModelReadinessStage::Verifying,
+                                Some("cooling_down".to_owned()),
+                                "vendor_cooling_down",
+                            )
+                        }
                     } else if !has_execution_evidence {
                         (
                             ModelReadinessStage::Verifying,
@@ -2555,6 +2655,23 @@ impl Store {
                 None
             };
 
+            let row_last_checked: Option<String> = row.get("last_checked_at");
+            let row_last_verified: Option<String> = row.get("last_verified_at");
+            let row_next_check: Option<String> = row.get("next_check_at");
+            // AV1 .127 (341–342): When a key is actively isolated, its authoritative scheduled
+            // re-check time is `vendor_cooldowns.revalidation_next_check_at` — never an older
+            // 6h discovery schedule (`vmr.next_check_at`) or an elapsed `cooldown_until`.
+            let authoritative_next_check = if cooldown_until.is_some() {
+                revalidation_next_check_at.clone()
+            } else {
+                row_next_check
+            };
+            let authoritative_last_checked = match (&last_revalidation_at, &row_last_checked) {
+                (Some(rev), Some(chk)) if rev.as_str() >= chk.as_str() => Some(rev.clone()),
+                (Some(rev), None) => Some(rev.clone()),
+                _ => row_last_checked,
+            };
+
             out.push(AdminModelSourceRow {
                 provider_id: row.get("provider_id"),
                 provider_slug: row.get("provider_slug"),
@@ -2577,9 +2694,12 @@ impl Store {
                 last_probe_at: row.get("last_probe_at"),
                 observed_model_version: row.get("observed_model_version"),
                 error_code,
-                last_checked_at: row.get("last_checked_at"),
-                last_verified_at: row.get("last_verified_at"),
-                next_check_at: row.get::<Option<String>, _>("next_check_at").or(cooldown_until),
+                last_checked_at: authoritative_last_checked,
+                last_verified_at: row_last_verified,
+                next_check_at: authoritative_next_check,
+                last_revalidation_at,
+                last_revalidation_outcome,
+                revalidation_checking,
                 previous_attempts: row.get("previous_attempts"),
                 billing_summary,
                 retail_currency,
@@ -3665,6 +3785,9 @@ struct AdminModelSourceRow {
     last_checked_at: Option<String>,
     last_verified_at: Option<String>,
     next_check_at: Option<String>,
+    last_revalidation_at: Option<String>,
+    last_revalidation_outcome: Option<String>,
+    revalidation_checking: bool,
     previous_attempts: Value,
     billing_summary: Option<String>,
     retail_currency: Option<String>,

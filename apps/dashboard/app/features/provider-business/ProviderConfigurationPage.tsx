@@ -40,7 +40,7 @@ export default function ProviderConfigurationPage({
 }: {
   resolvedProviderId?: string;
 }) {
-  const { t: uiT, format: uiF } = useUILocale();
+  const { locale, t: uiT, format: uiF } = useUILocale();
   const navigate = useNavigate();
   const context = useDashboardContext();
   const rawParams = useParams<'providerId' | 'supplierId'>();
@@ -171,7 +171,7 @@ export default function ProviderConfigurationPage({
     ? (() => {
         const dt = new Date(earliestReval);
         return Number.isFinite(dt.getTime())
-          ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(dt)
+          ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(dt)
           : '';
       })()
     : '';
@@ -313,6 +313,7 @@ export default function ProviderConfigurationPage({
                 providerName={displayName}
                 organizationId={context.organization?.id}
                 discoveryReceipts={summary?.discovery?.receipts}
+                nowMs={nowMs}
                 onOpenDiscoveryResult={trigger => {
                   discoveryTriggerRef.current = trigger;
                   setDiscoveryDialogOpen(true);

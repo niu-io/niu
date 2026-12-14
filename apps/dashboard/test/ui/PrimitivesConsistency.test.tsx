@@ -650,9 +650,14 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(createCompany).not.toContain('Organization (optional)');
     expect(createCompany).not.toContain('归属组织（可选）');
 
+    // AU1 .123/.124: Customer pricing dialogs must NEVER pre-populate a default discount ('85')
+    // or 5-year validity ('5y'), and restoring standard pricing must always go through confirmation.
     const customerPricingDialogs = readFileSync(join(appDir, 'features/customers/customer-pricing-dialogs.tsx'), 'utf8');
-    expect(customerPricingDialogs).toContain('aria-pressed={discountInput.trim() === String(preset)}');
-    expect(customerPricingDialogs).not.toContain("variant={discountInput.trim() === String(preset) ? 'default' : 'outline'}");
+    expect(customerPricingDialogs).not.toContain("useState('85')");
+    expect(customerPricingDialogs).not.toContain("useState<ValidityId>('5y')");
+    expect(customerPricingDialogs).toContain('CustomerRestoreStandardDialog');
+    const customerPricingPage = readFileSync(join(appDir, 'features/customers/customer-pricing.tsx'), 'utf8');
+    expect(customerPricingPage).not.toContain('onClick={() => void resetSingleRow(');
   });
 });
 

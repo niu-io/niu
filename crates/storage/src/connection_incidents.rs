@@ -396,6 +396,7 @@ impl Store {
                     i.model_alias
                 ),
                 'vendor_id', v.id,
+                'vendor_revision', v.revision,
                 'vendor_created_at', v.created_at,
                 'cause', i.cause,
                 'connection_name', v.name,
@@ -426,42 +427,81 @@ impl Store {
                 'revalidation', (
                     SELECT jsonb_build_object(
                         'state', CASE
-                            WHEN c.revalidation_lease_until > statement_timestamp() THEN 'checking'
-                            WHEN c.revalidation_next_check_at IS NOT NULL THEN 'scheduled'
+                            WHEN c.requires_recovery_evidence
+                                 AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                                 AND c.revalidation_lease_until > statement_timestamp() THEN 'checking'
+                            WHEN c.requires_recovery_evidence
+                                 AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                                 AND c.revalidation_next_check_at IS NOT NULL THEN 'scheduled'
+                            WHEN c.last_revalidation_outcome = 'recovered' THEN 'recovered'
                             ELSE 'none'
                         END,
-                        'next_check_at', c.revalidation_next_check_at,
+                        'next_check_at', CASE
+                            WHEN c.requires_recovery_evidence
+                                 AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                            THEN c.revalidation_next_check_at
+                            ELSE NULL
+                        END,
                         'last_checked_at', c.last_revalidation_at,
                         'last_outcome', c.last_revalidation_outcome,
                         'attempts', c.revalidation_attempts
                     )
                     FROM vendor_cooldowns c
                     WHERE c.vendor_id = v.id
-                      AND c.requires_recovery_evidence
-                      AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                      AND (
+                          (
+                              c.requires_recovery_evidence
+                              AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                          )
+                          OR c.last_revalidation_at IS NOT NULL
+                      )
                 ),
+                -- AZ1 .135 (364–365): First confirmed completed customer request dispatched
+                -- strictly within THIS incident's recovery interval [i.resolved_at, next_incident.first_observed_at),
+                -- on THIS incident's recovered credential version and affected model alias.
+                -- Never matches prior rotations, late-finishing pre-recovery calls, fallback routes, or probes,
+                -- and preserves history even after a later credential rotation.
                 'first_recovered_request_at', (
-                    SELECT MIN(COALESCE(a.completed_at, a.dispatched_at, a.created_at))
+                    SELECT MIN(a.dispatched_at)
                     FROM managed_attempt_routes mar
                     JOIN attempts a ON a.id = mar.attempt_id
-                    WHERE mar.vendor_id = v.id
+                    WHERE i.resolved_at IS NOT NULL
+                      AND mar.vendor_id = v.id
+                      AND mar.model_alias = i.model_alias
                       AND a.execution = 'confirmed_completed'
+                      AND a.dispatched_at IS NOT NULL
+                      AND a.dispatched_at >= i.resolved_at
+                      AND a.dispatched_at < COALESCE(
+                          (
+                              SELECT MIN(next_i.first_observed_at)
+                              FROM connection_incidents next_i
+                              WHERE next_i.vendor_id = i.vendor_id
+                                AND next_i.model_alias = i.model_alias
+                                AND next_i.id <> i.id
+                                AND next_i.first_observed_at >= i.resolved_at
+                          ),
+                          'infinity'::timestamptz
+                      )
                       AND COALESCE(
                           niu_attempt_credential_version(v.id, mar.vendor_revision),
-                          CASE WHEN mar.vendor_revision >= v.credential_effective_revision THEN v.credential_effective_revision END
-                      ) = v.credential_effective_revision
-                      AND COALESCE(a.completed_at, a.dispatched_at, a.created_at) >= COALESCE(v.credential_rotated_at, i.resolved_at, i.first_observed_at)
-                      AND (i.resolved_at IS NOT NULL OR v.credential_effective_revision > COALESCE(i.credential_version, 0))
+                          mar.vendor_revision
+                      ) = COALESCE(
+                          i.resolved_by_credential_revision,
+                          i.credential_version,
+                          v.credential_effective_revision
+                      )
                 ),
                 'active_healthy_siblings', COALESCE((
                     SELECT jsonb_agg(jsonb_build_object(
                         'vendor_id', sib.id,
+                        'provider_id', sib.provider_id,
+                        'same_provider', (sib.provider_id IS NOT NULL AND p.id IS NOT NULL AND sib.provider_id = p.id),
                         'provider_name', sib.provider_name,
                         'key_ordinal', sib.key_ordinal,
                         'credential_hint', CASE WHEN octet_length(sib.credential_ciphertext) > 0 THEN sib.credential_hint ELSE NULL END
-                    ) ORDER BY sib.key_ordinal NULLS LAST, sib.created_at, sib.id)
+                    ) ORDER BY (sib.provider_id IS NOT NULL AND p.id IS NOT NULL AND sib.provider_id = p.id) DESC, sib.key_ordinal NULLS LAST, sib.created_at, sib.id)
                     FROM (
-                        SELECT DISTINCT alt_v.id, COALESCE(alt_p.name, alt_v.name) AS provider_name, alt_v.key_ordinal, alt_v.credential_hint, alt_v.credential_ciphertext, alt_v.created_at
+                        SELECT DISTINCT alt_v.id, alt_p.id AS provider_id, COALESCE(alt_p.name, alt_v.name) AS provider_name, alt_v.key_ordinal, alt_v.credential_hint, alt_v.credential_ciphertext, alt_v.created_at
                         FROM model_route_pools mrp
                         CROSS JOIN LATERAL jsonb_array_elements(mrp.candidates) AS cand
                         JOIN vendor_models alt_vm ON alt_vm.alias = cand->>'alias'

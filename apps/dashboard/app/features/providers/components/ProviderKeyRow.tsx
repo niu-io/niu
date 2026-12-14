@@ -32,6 +32,7 @@ export type ProviderKeyRowProps = {
   awaitingPricing?: boolean;
   pricingSavedVerifying?: boolean;
   discoveryReceipt?: ProviderDiscoveryReceipt | null;
+  nowMs?: number;
   rowRef?: Ref<HTMLLIElement>;
   onOpenDiscoveryResult?: (trigger: HTMLButtonElement | null) => void;
   onAddPurchasePrice?: (connection: ProviderConnection, trigger: HTMLButtonElement | null) => void;
@@ -54,6 +55,7 @@ export default function ProviderKeyRow({
   awaitingPricing = false,
   pricingSavedVerifying = false,
   discoveryReceipt = null,
+  nowMs,
   rowRef,
   onOpenDiscoveryResult,
   onAddPurchasePrice,
@@ -76,6 +78,7 @@ export default function ProviderKeyRow({
       : '';
   const status = describeKeyStatus(connection, siblings, locale, {
     omitAddedTimestamp: Boolean(addedTimestamp),
+    nowMs,
   });
   const note = optionalOperationalNote(connection, providerName);
   const verifying = isKeyVerifying(connection);
@@ -100,7 +103,13 @@ export default function ProviderKeyRow({
   // Never infer definitive key invalidity from a listing failure alone, never overwrite
   // a serving key's real last-use line when healthy, and keep failed replace notes intact.
   const discoveryStatus = (() => {
-    if (!discoveryReceipt || !connection.enabled || verifying || status.tone === 'danger') {
+    if (
+      !discoveryReceipt ||
+      !connection.enabled ||
+      verifying ||
+      connection.cooling_down ||
+      status.tone === 'danger'
+    ) {
       return null;
     }
     const shortTime = formatShortDiscoveryTime(discoveryReceipt.last_attempt_at, locale);

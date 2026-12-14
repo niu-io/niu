@@ -7,6 +7,7 @@ import {
   CustomerPricingPanel,
   discountRetailSchedule,
   inferCustomerDiscountPercent,
+  parseCustomerPriceAgreement,
 } from '@/features/customers/customer-pricing';
 import type { CustomerActivePromotion, CustomerModelPriceRow } from '@/features/customers/customer-pricing-model';
 import { CustomerDetail } from '@/features/customers/detail-page';
@@ -64,15 +65,208 @@ describe('discountRetailSchedule', () => {
   });
 });
 
+describe('parseCustomerPriceAgreement (AU1 .123/.124)', () => {
+  const fixedNow = new Date('2026-12-15T05:00:00Z');
+
+  it('requires explicit price and duration without inventing defaults', () => {
+    expect(parseCustomerPriceAgreement('', { standardSchedule: GPT_SCHEDULE, now: fixedNow }).status).toBe('empty');
+    const missingDuration = parseCustomerPriceAgreement('八折', { standardSchedule: GPT_SCHEDULE, now: fixedNow });
+    expect(missingDuration.status).toBe('error');
+    if (missingDuration.status === 'error') {
+      expect(missingDuration.code).toBe('missing_duration');
+    }
+    const ambiguous = parseCustomerPriceAgreement('七到八折 本月', { standardSchedule: GPT_SCHEDULE, now: fixedNow });
+    expect(ambiguous.status).toBe('unsupported');
+  });
+
+  it('AY1 .132–134: excludes negated rates, preserves input-only scope, blocks count caps, and parses spaced durations and next-month schedules', () => {
+    const qwenSchedule: RetailSchedule = {
+      kind: 'text',
+      prompt_rate: '1000000000', // $1.00 / 1M
+      completion_rate: '2000000000', // $2.00 / 1M
+      cached_prompt_rate: null,
+      cache_write_prompt_rate: null,
+      reasoning_completion_rate: null,
+      minimum_charge_nanos: '0',
+      request_fee_nanos: '0',
+      context_tiers: [],
+    };
+
+    // 358: "不要八折，本月九折" -> 90% (NOT 80%!) -> 42*900 + 6*1800 = 48,600 nanos!
+    const corrected = parseCustomerPriceAgreement('不要八折，本月九折', {
+      standardSchedule: qwenSchedule,
+      now: fixedNow,
+    });
+    expect(corrected.status).toBe('ready');
+    if (corrected.status === 'ready' && corrected.schedule?.kind === 'text') {
+      expect(corrected.discountPercent).toBe(90);
+      expect(corrected.schedule.prompt_rate).toBe('900000000');
+      expect(corrected.schedule.completion_rate).toBe('1800000000');
+      expect(corrected.summaryHeadlineZh).toBe('本月九折 · 12 月 31 日结束');
+    }
+
+    // 359: "本月已取消八折" without active promotion -> no_op (never creates an 80% promo!)
+    const cancelledNoActive = parseCustomerPriceAgreement('本月已取消八折', {
+      standardSchedule: qwenSchedule,
+      existingPromotion: null,
+      now: fixedNow,
+    });
+    expect(cancelledNoActive.status).toBe('no_op');
+
+    // 360: "本月八折仅限输入，输出按原价" -> Input 80% ($0.80), Output unchanged ($2.00) -> 42*800 + 6*2000 = 45,600 nanos!
+    const inputOnly = parseCustomerPriceAgreement('本月八折仅限输入，输出按原价', {
+      standardSchedule: qwenSchedule,
+      now: fixedNow,
+    });
+    expect(inputOnly.status).toBe('ready');
+    if (inputOnly.status === 'ready' && inputOnly.schedule?.kind === 'text') {
+      expect(inputOnly.directionScope).toBe('input_only');
+      expect(inputOnly.schedule.prompt_rate).toBe('800000000');
+      expect(inputOnly.schedule.completion_rate).toBe('2000000000');
+      expect(inputOnly.summaryHeadlineZh).toBe('本月仅输入八折 · 12 月 31 日结束');
+    }
+
+    // 361: "本月八折，限首 100 次" -> unsupported (never drops the 100-call cap!)
+    const capped = parseCustomerPriceAgreement('本月八折，限首 100 次', {
+      standardSchedule: qwenSchedule,
+      now: fixedNow,
+    });
+    expect(capped.status).toBe('unsupported');
+    if (capped.status === 'unsupported') {
+      expect(capped.reasonKind).toBe('count_cap');
+      expect(capped.messageZh).toContain('当前无法按次数结算');
+    }
+
+    // 362: "九折 90 天" (with spaces around CJK unit!) -> ready 90% for 90 days!
+    const spacedDays = parseCustomerPriceAgreement('九折 90 天', {
+      standardSchedule: qwenSchedule,
+      now: fixedNow,
+    });
+    expect(spacedDays.status).toBe('ready');
+    if (spacedDays.status === 'ready') {
+      expect(spacedDays.discountPercent).toBe(90);
+      expect(spacedDays.validSeconds).toBe(90 * 86_400);
+      expect(spacedDays.summaryHeadlineZh).toBe('九折 · 从生效时起持续 90 天');
+    }
+
+    // 363: "下月八折" -> scheduled Jan 1..31 UTC, current month unchanged!
+    const nextMonth = parseCustomerPriceAgreement('下月八折', {
+      standardSchedule: qwenSchedule,
+      now: fixedNow,
+    });
+    expect(nextMonth.status).toBe('ready');
+    if (nextMonth.status === 'ready') {
+      expect(nextMonth.discountPercent).toBe(80);
+      expect(nextMonth.isFutureStart).toBe(true);
+      expect(nextMonth.effectiveFrom).toBe(Math.floor(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000));
+      expect(nextMonth.effectiveUntil).toBe(Math.floor(Date.UTC(2027, 0, 31, 23, 59, 59) / 1000));
+      expect(nextMonth.summaryHeadlineZh).toBe('1 月 1 日至 31 日八折 · 本月价格不变');
+      expect(nextMonth.confirmLabelZh).toBe('确认下月生效');
+    }
+  });
+
+  it('parses natural-language discount and UTC month boundary accurately', () => {
+    const res = parseCustomerPriceAgreement('本月八折', { standardSchedule: GPT_SCHEDULE, now: fixedNow });
+    expect(res.status).toBe('ready');
+    if (res.status !== 'ready') return;
+    expect(res.discountPercent).toBe(80);
+    expect(res.effectiveUntil).toBe(Math.floor(Date.UTC(2026, 11, 31, 23, 59, 59) / 1000));
+    expect(res.isOngoing).toBe(false);
+    expect(res.schedule?.kind).toBe('text');
+    if (res.schedule?.kind === 'text') {
+      expect(res.schedule.prompt_rate).toBe('1600000000');
+      expect(res.schedule.completion_rate).toBe('6400000000');
+    }
+  });
+
+  it('parses concrete directional unit prices and rejects prices above standard', () => {
+    const ok = parseCustomerPriceAgreement('输入 $1.50 输出 $6.00 至 2026-12-31', {
+      standardSchedule: GPT_SCHEDULE,
+      now: fixedNow,
+    });
+    expect(ok.status).toBe('ready');
+    if (ok.status === 'ready' && ok.schedule?.kind === 'text') {
+      expect(ok.schedule.prompt_rate).toBe('1500000000');
+      expect(ok.schedule.completion_rate).toBe('6000000000');
+    }
+    const above = parseCustomerPriceAgreement('输入 $2.50 输出 $6.00 本月', {
+      standardSchedule: GPT_SCHEDULE,
+      now: fixedNow,
+    });
+    expect(above.status).toBe('error');
+    if (above.status === 'error') {
+      expect(above.code).toBe('above_standard');
+    }
+  });
+});
+
 describe('CustomerPricingPanel', () => {
-  it('loads customer pricing in 1 request, edits via Dialogs (never inline), applies atomic batch PUT, and resets via DELETE', async () => {
+  it('omits batch action for a single eligible model and starts Set custom price completely empty (AU1 329–331)', async () => {
+    saveLocale('en');
+    const orgId = '00000000-0000-4000-8000-000000000109';
+    const calls: Array<{ method: string; path: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        calls.push({ method, path: url });
+        if (method === 'GET' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
+          return Response.json({
+            data: {
+              organization_id: orgId,
+              organization_name: 'Beichen Studio',
+              as_of: '1763800000',
+              items: [
+                {
+                  price_id: 'price-qwen',
+                  model_alias: 'qwen2.5-0.5b-instruct',
+                  currency: 'USD',
+                  version: '2',
+                  revision: 'rev-qwen-2',
+                  published_at: '2026-11-20T00:00:00Z',
+                  standard_schedule: GPT_SCHEDULE,
+                  active_promotion: null,
+                },
+              ],
+            },
+          });
+        }
+        return Response.json({ error: { message: 'Unexpected' } }, { status: 404 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CustomerPricingPanel token="admin-token" organizationId={orgId} customerName="Beichen Studio" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('qwen2.5-0.5b-instruct')).toBeTruthy();
+    // 329: Single eligible model omits batch button and checkboxes
+    expect(screen.queryByRole('button', { name: /Batch pricing/i })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Set custom price' }));
+    const dialog = await screen.findByRole('dialog');
+    const input = within(dialog).getByLabelText('Agreed price and duration') as HTMLInputElement;
+    // 330: Starts completely empty; pressing Enter cannot submit a default promotion
+    expect(input.value).toBe('');
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Confirm price' }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    await user.type(input, '{Enter}');
+    expect(calls.filter(c => c.method !== 'GET')).toHaveLength(0);
+  });
+
+  it('requires explicit selection for batch pricing, confirms restore standard price in a dialog, and blocks no-op edits (AU1 332–336)', async () => {
     saveLocale('en');
     const orgId = '00000000-0000-4000-8000-000000000101';
     let gptPromo: CustomerActivePromotion | null = {
       revision: 'promo-gpt-old',
       version: '3',
       created_at: '2026-11-21T00:00:00Z',
-      reason: 'Customer discount (90%)',
+      reason: '10% off this month',
       baseline_revision: 'rev-gpt-3',
       schedule: discountRetailSchedule(GPT_SCHEDULE, 90),
       effective_from: '1700000000',
@@ -119,19 +313,19 @@ describe('CustomerPricingPanel', () => {
           });
         }
         if (method === 'PUT' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
-          const items = (body?.items as Array<{ price_id: string; schedule: RetailSchedule | null }>) ?? [];
+          const items = (body?.items as Array<{ price_id: string; schedule: RetailSchedule | null; effective_until?: number; reason?: string }>) ?? [];
           for (const item of items) {
             if (item.price_id === 'price-gpt' && item.schedule) {
               gptPromo = {
                 revision: 'promo-gpt-new',
                 version: '5',
                 created_at: '2026-11-22T00:00:00Z',
-                reason: 'Customer price',
+                reason: item.reason ?? 'Custom price',
                 baseline_revision: 'rev-gpt-3',
                 schedule: item.schedule,
                 effective_from: '1763800000',
-                effective_until: '1921480000',
-                eligibility_until: '1921480000',
+                effective_until: String(item.effective_until ?? 1921480000),
+                eligibility_until: String(item.effective_until ?? 1921480000),
                 state: 'within_period',
               };
             }
@@ -140,19 +334,19 @@ describe('CustomerPricingPanel', () => {
                 revision: 'promo-claude-new',
                 version: '3',
                 created_at: '2026-11-22T00:00:00Z',
-                reason: 'Customer price',
+                reason: item.reason ?? 'Custom price',
                 baseline_revision: 'rev-claude-2',
                 schedule: item.schedule,
                 effective_from: '1763800000',
-                effective_until: '1921480000',
-                eligibility_until: '1921480000',
+                effective_until: String(item.effective_until ?? 1921480000),
+                eligibility_until: String(item.effective_until ?? 1921480000),
                 state: 'within_period',
               };
             }
           }
           return Response.json({ data: { organization_id: orgId, updated: [] } });
         }
-        if (method === 'DELETE' && url === `/api/v1/admin/customers/${orgId}/pricing/price-gpt`) {
+        if (method === 'DELETE' && url.startsWith(`/api/v1/admin/customers/${orgId}/pricing/price-gpt`)) {
           gptPromo = null;
           return Response.json({ data: { organization_id: orgId, updated: [{ price_id: 'price-gpt', version: '6', active_revision: null }] } });
         }
@@ -163,52 +357,55 @@ describe('CustomerPricingPanel', () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
-        <CustomerPricingPanel token="admin-token" organizationId={orgId} />
+        <CustomerPricingPanel token="admin-token" organizationId={orgId} customerName="Acme AI" />
       </MemoryRouter>,
     );
 
     expect(await screen.findByText('gpt-4o')).toBeTruthy();
     expect(screen.getByText('claude-3-7-sonnet')).toBeTruthy();
-    expect(screen.getByText('$1.80 / $7.20')).toBeTruthy();
-    // No permanent batch form sprawled on the page
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByLabelText('Batch discount percentage')).toBeNull();
 
-    // Open Batch pricing dialog and apply 80% to all models in 1 atomic PUT
-    await user.click(screen.getByRole('button', { name: 'Batch pricing' }));
+    // 335: Batch pricing is DISABLED when 0 models are checked (never silently defaults to all)
+    const batchButton = screen.getByRole('button', { name: 'Batch pricing' }) as HTMLButtonElement;
+    expect(batchButton.disabled).toBe(true);
+
+    // Explicitly select both models, then open Batch pricing
+    await user.click(screen.getByRole('checkbox', { name: 'Select GPT 4o' }));
+    await user.click(screen.getByRole('checkbox', { name: /Select Claude/i }));
+    await user.click(screen.getByRole('button', { name: 'Batch pricing (2)' }));
+
     const batchDialog = await screen.findByRole('dialog');
-    await user.click(within(batchDialog).getByRole('button', { name: '80%' }));
-    await user.click(within(batchDialog).getByRole('button', { name: 'Apply to all (2)' }));
+    const batchApplyBtn = within(batchDialog).getByRole('button', { name: 'Apply to 2 models' }) as HTMLButtonElement;
+    expect(batchApplyBtn.disabled).toBe(true);
+    await user.type(within(batchDialog).getByLabelText('Agreed price and duration'), '20% off this month');
+    expect(batchApplyBtn.disabled).toBe(false);
+    await user.click(batchApplyBtn);
 
     expect(await screen.findByText('Applied 80% to 2 models.')).toBeTruthy();
-    expect(screen.getByText('$1.60 / $6.40')).toBeTruthy();
-    expect(screen.getByText('$2.40 / $12.00')).toBeTruthy();
-
     const putCall = calls.find(c => c.method === 'PUT' && c.path === `/api/v1/admin/customers/${orgId}/pricing`);
     const sentItems = (putCall?.body?.items as Array<Record<string, unknown>>) ?? [];
     expect(sentItems).toHaveLength(2);
-    expect(sentItems.every(item => 'schedule' in item && !('discount_percent' in item))).toBe(true);
+    expect(sentItems.every(item => typeof item.effective_until === 'number' && typeof item.expected_version === 'number')).toBe(true);
 
-    // Reset gpt-4o via 1 DELETE call
-    const gptRow = screen.getByText('gpt-4o').closest('tr');
-    expect(gptRow).toBeTruthy();
-    if (gptRow) {
-      await user.click(within(gptRow).getByRole('button', { name: 'Reset' }));
-    }
-    await waitFor(() => expect(screen.getByText('Reset gpt-4o to platform standard pricing.')).toBeTruthy());
-    expect(calls.some(c => c.method === 'DELETE' && c.path === `/api/v1/admin/customers/${orgId}/pricing/price-gpt`)).toBe(true);
-
-    // Single-row edit opens a Dialog instead of expanding inline inside the table cell
-    const refreshedGptRow = screen.getByText('gpt-4o').closest('tr');
-    expect(refreshedGptRow).toBeTruthy();
-    if (refreshedGptRow) {
-      await user.click(within(refreshedGptRow).getByRole('button', { name: 'Set price' }));
-    }
-    const singleDialog = await screen.findByRole('dialog');
-    expect(within(singleDialog).getByRole('heading', { name: 'Set custom price' })).toBeTruthy();
-    expect(within(refreshedGptRow!).queryByLabelText(/Discount percentage/)).toBeNull();
-    await user.click(within(singleDialog).getByRole('button', { name: 'Cancel' }));
+    // 333: Reopening an active custom price disables Confirm edit until changed
+    const gptItem = screen.getByText('GPT 4o').closest('li');
+    expect(gptItem).toBeTruthy();
+    await user.click(within(gptItem!).getByRole('button', { name: 'Edit' }));
+    const editDialog = await screen.findByRole('dialog');
+    expect((within(editDialog).getByRole('button', { name: 'Confirm edit' }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(within(editDialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // 334: Clicking "Restore standard price" opens a confirmation dialog before DELETE
+    await user.click(within(gptItem!).getByRole('button', { name: 'Restore standard price' }));
+    const restoreDialog = await screen.findByRole('dialog');
+    expect(within(restoreDialog).getByRole('heading', { name: 'Restore standard price' })).toBeTruthy();
+    expect(within(restoreDialog).getByText('$1.60 → $2.00')).toBeTruthy();
+    expect(within(restoreDialog).getByText('$6.40 → $8.00')).toBeTruthy();
+    // Still ZERO DELETE calls before confirmation!
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+    await user.click(within(restoreDialog).getByRole('button', { name: 'Confirm restore standard price' }));
+    await waitFor(() => expect(screen.getByText(/Restored .* to standard pricing\./)).toBeTruthy());
+    expect(calls.some(c => c.method === 'DELETE' && c.path.includes('/pricing/price-gpt?expected_version=3'))).toBe(true);
   });
 });
 

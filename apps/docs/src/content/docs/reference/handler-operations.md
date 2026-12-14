@@ -32376,6 +32376,15 @@ Content type: `application/json`.
     "expected_revision": {
       "type": "integer",
       "minimum": 1
+    },
+    "require_incident_active": {
+      "type": "boolean"
+    },
+    "incident_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }
@@ -32400,11 +32409,18 @@ Content type: `application/json`.
       "enum": [
         "replaced",
         "duplicate",
-        "idempotent"
+        "idempotent",
+        "already_recovered"
       ]
     },
     "duplicate": {
       "type": "boolean"
+    },
+    "recovered_at": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "data": {
       "$ref": "#/components/schemas/Vendor"

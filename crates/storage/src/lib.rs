@@ -340,7 +340,8 @@ pub use provider_settlement_history::ProviderSettlementQuery;
 mod topups;
 mod vendor_cooldown;
 pub use vendor_cooldown::{
-    IsolatedCredentialRevalidationClaim, ModelHealthExclusion, VendorModelHealth,
+    IsolatedCredentialRevalidationClaim, ModelHealthExclusion, VendorIncidentRecoveryState,
+    VendorModelHealth,
 };
 mod vendor_request_rate;
 mod workspace_spending;

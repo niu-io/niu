@@ -23,15 +23,20 @@ it('keeps the page actions stable while changing incident views and links to the
   vi.stubGlobal('fetch', vi.fn(async input => Response.json({
     data: String(input).includes('status=resolved') ? [] : [incident], next_before: null, coverage: { request_observed: true, proactive_probe: 'not_configured' },
   })));
+  const user = userEvent.setup();
   render(<MemoryRouter><ConnectionIncidents /></MemoryRouter>);
-  await screen.findByText('Production connection');
-  expect(screen.getByText('Incomplete · 1 not notified')).toBeTruthy();
+  await screen.findByText('Example Provider · Production connection');
+  // AV1 .125 (337): Notification delivery metadata lives in Details, not cluttering the compact list
+  expect(screen.queryByText('Incomplete · 1 not notified')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Details' }));
+  expect(await screen.findByText('Incomplete · 1 not notified')).toBeTruthy();
+  await user.click(screen.getAllByRole('button', { name: 'Close' })[0]);
   expect(screen.getByText('Isolated keys are re-checked automatically under existing authorization and resume new requests as soon as verification passes.')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe('/admin/providers/example-provider');
+  expect(screen.getByRole('link', { name: 'Manage' }).getAttribute('href')).toBe('/admin/providers/example-provider');
   const refresh = screen.getByRole('button', { name: 'Refresh' });
-  await userEvent.setup().click(screen.getByRole('tab', { name: 'History' }));
+  await user.click(screen.getByRole('tab', { name: 'History' }));
   await screen.findByText('No recovered incidents recorded');
-  expect(screen.queryByText('Production connection')).toBeNull();
+  expect(screen.queryByText('Example Provider · Production connection')).toBeNull();
   expect(screen.getByRole('button', { name: 'Refresh' })).toBe(refresh);
 });
 
@@ -170,5 +175,7 @@ it('opens the bound single Replace dialog directly for the clicked incident key 
   expect(JSON.parse(replaceCall?.body ?? '{}')).toEqual({
     api_key: 'sk-replacement-valid-9999',
     expected_revision: 3,
+    require_incident_active: true,
+    incident_reference: 'incident-2',
   });
 });

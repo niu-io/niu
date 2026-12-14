@@ -55,6 +55,10 @@ pub struct PresetConnectInput {
 pub struct ReplaceKeyInput {
     pub api_key: String,
     pub expected_revision: i64,
+    #[serde(default)]
+    pub require_incident_active: bool,
+    #[serde(default)]
+    pub incident_reference: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3383,7 +3387,9 @@ pub async fn connect_custom_endpoint(
 ///             "required": ["api_key", "expected_revision"],
 ///             "properties": {
 ///               "api_key": {"type": "string", "writeOnly": true, "minLength": 1, "maxLength": 8192},
-///               "expected_revision": {"type": "integer", "minimum": 1}
+///               "expected_revision": {"type": "integer", "minimum": 1},
+///               "require_incident_active": {"type": "boolean"},
+///               "incident_reference": {"type": ["string", "null"]}
 ///             }
 ///           }
 ///         }
@@ -3398,8 +3404,9 @@ pub async fn connect_custom_endpoint(
 ///               "type": "object",
 ///               "required": ["outcome", "data"],
 ///               "properties": {
-///                 "outcome": {"type": "string", "enum": ["replaced", "duplicate", "idempotent"]},
+///                 "outcome": {"type": "string", "enum": ["replaced", "duplicate", "idempotent", "already_recovered"]},
 ///                 "duplicate": {"type": "boolean"},
+///                 "recovered_at": {"type": ["string", "null"]},
 ///                 "data": {"$ref": "#/components/schemas/Vendor"},
 ///                 "reauthorized_offers": {"type": "integer", "minimum": 0},
 ///                 "job": {"type": ["object", "null"]}
@@ -3464,6 +3471,42 @@ pub async fn replace_vendor_key(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+
+    // AV1 .128 (343): Incident-scoped replacements MUST recheck live isolation and incident
+    // status against the exact expected revision BEFORE probing or mutating the credential.
+    // Intentional rotation under Provider Settings leaves `require_incident_active = false`.
+    if input.require_incident_active {
+        let incident_ref = input
+            .incident_reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match state
+            .store
+            .check_vendor_incident_recovery_status(id, input.expected_revision, incident_ref)
+            .await
+            .map_err(ApiError::from_store)?
+        {
+            niu_storage::VendorIncidentRecoveryState::StillRequiresAction => {}
+            niu_storage::VendorIncidentRecoveryState::StaleRevision => {
+                return Err(ApiError::from_store(niu_storage::StoreError::Conflict));
+            }
+            niu_storage::VendorIncidentRecoveryState::AlreadyRecovered {
+                recovered_at,
+                vendor,
+            } => {
+                return Ok((
+                    StatusCode::OK,
+                    Json(json!({
+                        "outcome": "already_recovered",
+                        "recovered_at": recovered_at,
+                        "data": vendor
+                    })),
+                )
+                    .into_response());
+            }
+        }
+    }
 
     let normalized =
         CredentialCipher::normalize_api_key(&input.api_key).map_err(ApiError::invalid_request)?;

@@ -46,6 +46,12 @@ pub struct CustomerPricingItemInput {
     #[serde(default)]
     pub valid_seconds: Option<i64>,
     #[serde(default)]
+    pub effective_from: Option<i64>,
+    #[serde(default)]
+    pub effective_until: Option<i64>,
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+    #[serde(default)]
     pub reason: Option<String>,
 }
 pub(crate) fn required_optional_uuid<'de, D: serde::Deserializer<'de>>(
@@ -541,6 +547,11 @@ impl Store {
                 crate::commit_tx(tx).await?;
                 return Ok(None);
             };
+            if let Some(expected_version) = item.expected_version
+                && expected_version != version
+            {
+                return Err(StoreError::Conflict);
+            }
             let standard_value: Value = sqlx::query_scalar(
                 "SELECT schedule FROM platform_retail_standard_revisions WHERE id=$1",
             )
@@ -560,14 +571,42 @@ impl Store {
                     None
                 };
 
-            let valid_seconds = item.valid_seconds.unwrap_or(5 * 365 * 86400);
-            if !(60..=3_153_600_000).contains(&valid_seconds) {
-                return Err(StoreError::InvalidPrice);
-            }
-            let until = now
-                .checked_add(valid_seconds)
-                .filter(|v| *v <= 253_402_300_799)
-                .ok_or(StoreError::InvalidPrice)?;
+            // AU1 .123/.124 & AY1 .134 (363): Never invent a 5-year default promotion period.
+            // Require explicit `effective_until` or `valid_seconds`, and support explicit future
+            // `effective_from` without cancelling a currently active non-overlapping period.
+            let start: i64 = if replacement_schedule.is_some() {
+                if let Some(explicit_from) = item.effective_from {
+                    if explicit_from < now.saturating_sub(60) || explicit_from > 253_402_300_798 {
+                        return Err(StoreError::InvalidPrice);
+                    }
+                    explicit_from.max(now)
+                } else {
+                    now
+                }
+            } else {
+                now
+            };
+            let until: Option<i64> = if replacement_schedule.is_some() {
+                if let Some(explicit_until) = item.effective_until {
+                    if explicit_until <= start || explicit_until > 253_402_300_799 {
+                        return Err(StoreError::InvalidPrice);
+                    }
+                    Some(explicit_until)
+                } else if let Some(valid_seconds) = item.valid_seconds {
+                    if !(60..=3_153_600_000).contains(&valid_seconds) {
+                        return Err(StoreError::InvalidPrice);
+                    }
+                    let computed = start
+                        .checked_add(valid_seconds)
+                        .filter(|v| *v <= 253_402_300_799)
+                        .ok_or(StoreError::InvalidPrice)?;
+                    Some(computed)
+                } else {
+                    return Err(StoreError::InvalidPrice);
+                }
+            } else {
+                None
+            };
 
             let default_reason = if is_reset {
                 "Reset to platform standard price".to_owned()
@@ -583,24 +622,33 @@ impl Store {
                 .to_owned();
             reason(&note)?;
 
-            let active_promos: Vec<(Uuid, i64)> = sqlx::query_as(
-                "SELECT p.id, p.effective_until
+            let active_promos: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+                "SELECT p.id, p.effective_from, p.effective_until
                  FROM platform_retail_promotions p
                  LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
                  WHERE p.head_id = $1
                    AND p.customer_organization_id = $2
                    AND r.promotion_id IS NULL
-                   AND p.effective_until >= $3
+                   AND p.effective_until > $3
                  ORDER BY p.id ASC",
             )
             .bind(item.price_id)
             .bind(customer)
-            .bind(now)
+            .bind(if is_reset { now } else { start })
             .fetch_all(&mut *tx)
             .await?;
 
-            for (promo_id, promo_until) in active_promos {
-                let cutoff = now.min(promo_until);
+            for (promo_id, promo_from, promo_until) in active_promos {
+                let cutoff = if is_reset {
+                    now.min(promo_until)
+                } else if promo_from >= start {
+                    // Supersede a conflicting future promotion cleanly at its own start boundary.
+                    promo_from.min(promo_until)
+                } else {
+                    // Trim an active promotion at the new promotion's `start` boundary without
+                    // disturbing the period before `start` (AY1 363).
+                    start.min(promo_until)
+                };
                 version = version.checked_add(1).ok_or(StoreError::Conflict)?;
                 let retire_reason = if is_reset {
                     note.clone()
@@ -654,7 +702,7 @@ impl Store {
             }
 
             let mut active_revision: Option<Uuid> = None;
-            if let Some(schedule) = replacement_schedule {
+            if let (Some(schedule), Some(until)) = (replacement_schedule, until) {
                 version = version.checked_add(1).ok_or(StoreError::Conflict)?;
                 let key = Uuid::new_v4();
                 let intent = json!({
@@ -664,7 +712,7 @@ impl Store {
                         "baseline_revision": current_revision,
                         "customer_organization_id": customer,
                         "schedule": schedule,
-                        "effective_from": now.to_string(),
+                        "effective_from": start.to_string(),
                         "effective_until": until.to_string(),
                         "expected_version": (version - 1).to_string(),
                         "idempotency_key": key,
@@ -691,7 +739,7 @@ impl Store {
                 .bind(item.price_id)
                 .bind(current_revision)
                 .bind(customer)
-                .bind(now)
+                .bind(start)
                 .bind(until)
                 .bind(json!(schedule))
                 .execute(&mut *tx)
@@ -722,6 +770,7 @@ impl Store {
         &self,
         customer: Uuid,
         price_id: Uuid,
+        expected_version: Option<i64>,
         actor: OperatorAuditActor,
     ) -> Result<Option<Value>, StoreError> {
         self.set_platform_customer_pricing(
@@ -730,6 +779,9 @@ impl Store {
                 price_id,
                 schedule: None,
                 valid_seconds: None,
+                effective_from: None,
+                effective_until: None,
+                expected_version,
                 reason: Some("Reset to platform standard price".to_owned()),
             }],
             actor,

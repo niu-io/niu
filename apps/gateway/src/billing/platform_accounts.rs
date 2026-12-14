@@ -20,6 +20,13 @@ pub struct SetCustomerPricingRequest {
     items: Vec<CustomerPricingItemInput>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetCustomerPricingQuery {
+    #[serde(default)]
+    expected_version: Option<i64>,
+}
+
 async fn actor(state: &AppState, headers: &HeaderMap) -> Result<OperatorAuditActor, ApiError> {
     Ok(match state.authorize_platform_headers(headers).await? {
         crate::state::AdminAuthorization::Installation => OperatorAuditActor::Installation,
@@ -850,11 +857,12 @@ pub async fn reset_customer_model_pricing(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((customer, price)): Path<(Uuid, Uuid)>,
+    Query(query): Query<ResetCustomerPricingQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let actor = actor(&state, &headers).await?;
     let data = state
         .store
-        .reset_platform_customer_model_pricing(customer, price, actor)
+        .reset_platform_customer_model_pricing(customer, price, query.expected_version, actor)
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;

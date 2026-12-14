@@ -233,7 +233,7 @@ export function describeKeyStatus(
   connection: ProviderConnection,
   siblings: ReadonlyArray<ProviderConnection>,
   locale: Locale,
-  options: { omitAddedTimestamp?: boolean } = {},
+  options: { omitAddedTimestamp?: boolean; nowMs?: number } = {},
 ): KeyStatusPresentation {
   const colliding = hasDuplicateSuffix(connection, siblings);
   const missingHint = connection.has_credential && !connection.credential_hint;
@@ -400,23 +400,70 @@ export function describeKeyStatus(
     };
   }
 
-  // Enabled key in temporary cooldown: cooldown expiry proves next check time only, NEVER promises recovery!
+  // Enabled key isolated or cooling down (AV1 .127: use durable revalidation_next_check_at,
+  // NEVER show an elapsed time as next check, and never conflate with 6h discovery schedule).
   if (connection.cooling_down) {
-    const until = formatShortClock(connection.cooldown_until, locale);
+    const nowMs = options.nowMs ?? Date.now();
+    const revalIso = connection.revalidation_next_check_at ?? null;
+    const revalMs = revalIso ? Date.parse(revalIso) : Number.NaN;
+    const revalDue = Number.isFinite(revalMs) && revalMs <= nowMs + 1000;
+    const isAuthRejected = connection.isolation_cause === 'authentication_rejected';
+    const nextClock = !revalDue ? formatShortClock(revalIso, locale) : '';
+    const fallbackCooldownIso =
+      !connection.requires_recovery_evidence && !revalIso ? connection.cooldown_until ?? null : null;
+    const fallbackMs = fallbackCooldownIso ? Date.parse(fallbackCooldownIso) : Number.NaN;
+    const fallbackClock =
+      Number.isFinite(fallbackMs) && fallbackMs > nowMs + 1000
+        ? formatShortClock(fallbackCooldownIso, locale)
+        : '';
+    const primaryLine =
+      connection.revalidation_checking || revalDue
+        ? isAuthRejected
+          ? translateUI('Verification failed · re-checking automatically now', locale)
+          : translateUI('Re-checking automatically now', locale)
+        : nextClock
+          ? isAuthRejected
+            ? formatLocalizedMessage('Verification failed · auto re-check {0}', [nextClock], locale)
+            : formatLocalizedMessage('Cooling down · auto re-check {0}', [nextClock], locale)
+          : fallbackClock
+            ? formatLocalizedMessage('Cooling down · next check {0}', [fallbackClock], locale)
+            : isAuthRejected
+              ? translateUI('Verification failed · awaiting automatic re-check', locale)
+              : translateUI('Cooling down', locale);
     return {
-      primaryLine: until
-        ? formatLocalizedMessage('Cooling down · next check {0}', [until], locale)
-        : translateUI('Cooling down', locale),
+      primaryLine,
       secondaryLine: combineSecondary(
         localizedCurrentKeyError || ((colliding || missingHint) && createdLabel ? createdLabel : null),
         failedReplacementNote,
       ),
-      tone: 'warning',
+      tone: isAuthRejected ? 'danger' : 'warning',
     };
   }
 
+  // AV1 .127 (342): Distinguish durable automatic revalidation pass from an older discovery time.
+  const revalPassedClock =
+    connection.last_revalidation_outcome === 'recovered' && connection.last_revalidation_at
+      ? formatShortClock(connection.last_revalidation_at, locale)
+      : '';
+  const revalPassedLabel = revalPassedClock
+    ? formatLocalizedMessage('Automatic re-check passed at {0}', [revalPassedClock], locale)
+    : null;
+  const revalAtMs = connection.last_revalidation_at ? Date.parse(connection.last_revalidation_at) : Number.NaN;
+  const usedAtMs = connection.last_used_at ? Date.parse(connection.last_used_at) : Number.NaN;
+
   // Active healthy key: show business last_used_at separately from verification
   if (connection.last_used_at) {
+    if (revalPassedLabel && Number.isFinite(revalAtMs) && Number.isFinite(usedAtMs) && revalAtMs > usedAtMs) {
+      return {
+        primaryLine: revalPassedLabel,
+        secondaryLine: combineSecondary(
+          formatLocalizedMessage('Last used · {0}', [formatLastUsedStamp(connection.last_used_at, locale)], locale),
+          localizedCurrentKeyError,
+          failedReplacementNote,
+        ),
+        tone: localizedCurrentKeyError ? 'warning' : 'default',
+      };
+    }
     const used = formatLastUsedStamp(connection.last_used_at, locale);
     const parts = [formatLocalizedMessage('Last used · {0}', [used], locale)];
     if ((colliding || missingHint) && createdLabel) {
@@ -424,7 +471,19 @@ export function describeKeyStatus(
     }
     return {
       primaryLine: parts.join(' · '),
-      secondaryLine: combineSecondary(localizedCurrentKeyError, failedReplacementNote),
+      secondaryLine: combineSecondary(revalPassedLabel, localizedCurrentKeyError, failedReplacementNote),
+      tone: localizedCurrentKeyError ? 'warning' : 'default',
+    };
+  }
+
+  if (revalPassedLabel) {
+    return {
+      primaryLine: revalPassedLabel,
+      secondaryLine: combineSecondary(
+        (colliding || missingHint) && createdLabel ? createdLabel : null,
+        localizedCurrentKeyError,
+        failedReplacementNote,
+      ),
       tone: localizedCurrentKeyError ? 'warning' : 'default',
     };
   }
@@ -464,6 +523,114 @@ export function describeKeyStatus(
   };
 }
 
+/**
+ * AV1 .126 (339): Report a duplicate replacement candidate by its authorized key label
+ * and masked hint, disambiguating suffix collisions with creation time.
+ */
+export function formatDuplicateKeyFeedback(
+  matched: Pick<ProviderConnection, 'id' | 'key_ordinal' | 'credential_hint' | 'created_at'> | null | undefined,
+  locale: Locale,
+  options: { includeDisambiguation?: boolean } = {},
+): string {
+  if (!matched) {
+    return translateUI(
+      'This API key is already saved on this provider. Original key and current service are unchanged.',
+      locale,
+    );
+  }
+  const ordinal = typeof matched.key_ordinal === 'number' && matched.key_ordinal > 0 ? matched.key_ordinal : null;
+  const hint = matched.credential_hint?.trim() || '';
+  const added = options.includeDisambiguation && matched.created_at
+    ? formatCreatedStamp(matched.created_at, locale)
+    : '';
+  if (ordinal && hint) {
+    return added
+      ? formatLocalizedMessage(
+          'Already saved as Key {0}, suffix {1} (added {2}). Original key is unchanged.',
+          [ordinal, hint, added],
+          locale,
+        )
+      : formatLocalizedMessage(
+          'Already saved as Key {0}, suffix {1}. Original key is unchanged.',
+          [ordinal, hint],
+          locale,
+        );
+  }
+  if (ordinal) {
+    return added
+      ? formatLocalizedMessage(
+          'Already saved as Key {0} (added {1}). Original key is unchanged.',
+          [ordinal, added],
+          locale,
+        )
+      : formatLocalizedMessage('Already saved as Key {0}. Original key is unchanged.', [ordinal], locale);
+  }
+  return translateUI(
+    'This API key is already saved on this provider. Original key and current service are unchanged.',
+    locale,
+  );
+}
+
+/**
+ * AV1 .126 (340): Localize rejected replacement candidate error classes cleanly without
+ * ever leaking raw English backend messages into the localized UI.
+ */
+export function localizeReplaceCandidateError(
+  errorCode: string | null | undefined,
+  providerName: string | null | undefined,
+  locale: Locale,
+): string {
+  const name = providerName?.trim() || '';
+  switch (errorCode) {
+    case 'credential_rejected':
+    case 'authentication_rejected':
+    case 'invalid_api_key':
+      return name
+        ? formatLocalizedMessage('{0} rejected the new key. Original key is unchanged.', [name], locale)
+        : translateUI('The provider rejected the new key. Original key is unchanged.', locale);
+    case 'credential_disabled':
+      return name
+        ? formatLocalizedMessage('This new key is disabled at {0}. Original key is unchanged.', [name], locale)
+        : translateUI('This new key is disabled at the provider. Original key is unchanged.', locale);
+    case 'credential_scope_insufficient':
+      return translateUI(
+        'The candidate key lacks access to all active models; the current key and service state are unchanged.',
+        locale,
+      );
+    case 'region_or_access_restricted':
+      return translateUI(
+        'Provider access is restricted in this deployment region or network policy. Saved state is unchanged.',
+        locale,
+      );
+    case 'credential_quota_or_account_blocked':
+      return translateUI(
+        'Upstream account quota or billing is unavailable; service state is unchanged.',
+        locale,
+      );
+    case 'upstream_rate_limited':
+    case 'rate_limited':
+      return translateUI(
+        'Upstream temporarily rate-limited verification. Original key is unchanged; try again shortly.',
+        locale,
+      );
+    case 'upstream_timeout':
+    case 'upstream_unreachable':
+      return translateUI(
+        'Could not reach the provider to verify the new key. Original key is unchanged.',
+        locale,
+      );
+    case 'probe_execution_uncertain':
+      return translateUI(
+        'A model check did not confirm its outcome after sending; service is unchanged and no duplicate check was sent.',
+        locale,
+      );
+    default:
+      return name
+        ? formatLocalizedMessage('{0} did not accept the new key. Original key is unchanged.', [name], locale)
+        : translateUI('The new key could not be verified. Original key is unchanged.', locale);
+  }
+}
+
 export type CredentialFeedback = {
   banner?: string;
   error?: string;
@@ -483,7 +650,10 @@ export function resolveConnectFeedback(
 ): CredentialFeedback {
   if (result.outcome === 'duplicate' || result.duplicate) {
     return {
-      banner: translateUI('This key already exists; no changes were made.', locale),
+      banner:
+        typeof result.data?.key_ordinal === 'number' && result.data.key_ordinal > 0
+          ? formatDuplicateKeyFeedback(result.data, locale, { includeDisambiguation: true })
+          : translateUI('This key already exists; no changes were made.', locale),
       highlightConnectionId: result.data?.id ?? null,
     };
   }
@@ -564,7 +734,23 @@ export function resolveReplaceFeedback(
 ): CredentialFeedback {
   if (result.outcome === 'duplicate' || result.duplicate) {
     return {
-      banner: translateUI('This key already exists; no changes were made.', locale),
+      banner: formatDuplicateKeyFeedback(result.data, locale, { includeDisambiguation: true }),
+      highlightConnectionId: result.data?.id ?? null,
+    };
+  }
+  if (result.outcome === 'already_recovered') {
+    const recoveredClock = formatShortClock(result.recovered_at, locale);
+    return {
+      banner: recoveredClock
+        ? formatLocalizedMessage(
+            'Automatic verification passed at {0}. The original key is available again; no replacement is needed.',
+            [recoveredClock],
+            locale,
+          )
+        : translateUI(
+            'Automatic verification passed. The original key is available again; no replacement is needed.',
+            locale,
+          ),
       highlightConnectionId: result.data?.id ?? null,
     };
   }

@@ -425,6 +425,27 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
     assert_eq!(initial["items"].as_array().unwrap().len(), 1);
     assert!(initial["items"][0]["active_promotion"].is_null());
 
+    // AU1 .123: Reject setting a customer discount without an explicit validity bound
+    // (never silently default to 5 years).
+    assert!(matches!(
+        store
+            .set_platform_customer_pricing(
+                org_id,
+                vec![CustomerPricingItemInput {
+                    price_id,
+                    schedule: Some(text("1700000000")),
+                    valid_seconds: None,
+                    effective_from: None,
+                    effective_until: None,
+                    expected_version: None,
+                    reason: Some("Missing duration".into()),
+                }],
+                OperatorAuditActor::Installation,
+            )
+            .await,
+        Err(StoreError::InvalidPrice)
+    ));
+
     // Set explicit customer price ($1.70 / $1.70) atomically.
     store
         .set_platform_customer_pricing(
@@ -433,6 +454,9 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 price_id,
                 schedule: Some(text("1700000000")),
                 valid_seconds: Some(86_400 * 365),
+                effective_from: None,
+                effective_until: None,
+                expected_version: None,
                 reason: Some("VIP 85%".into()),
             }],
             OperatorAuditActor::Installation,
@@ -448,6 +472,24 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
     let first_promo = &after_first["items"][0]["active_promotion"];
     assert_eq!(first_promo["schedule"]["prompt_rate"], "1700000000");
     assert_eq!(first_promo["state"], "within_period");
+    let first_version: i64 = after_first["items"][0]["version"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // AU1 .124: Reject stale expected_version on update or reset.
+    assert!(matches!(
+        store
+            .reset_platform_customer_model_pricing(
+                org_id,
+                price_id,
+                Some(first_version - 1),
+                OperatorAuditActor::Installation,
+            )
+            .await,
+        Err(StoreError::Conflict)
+    ));
 
     // Effective customer price reflects the customer schedule immediately.
     let customer_prices = store.customer_model_prices(scope).await.unwrap();
@@ -456,14 +498,18 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         "1700000000"
     );
 
-    // Replace with $1.50 / $1.50 atomically (retires $1.70 and publishes $1.50 in one transaction).
+    // Replace with $1.50 / $1.50 atomically using exact `effective_until` & `expected_version`.
+    let exact_until = 4_102_444_799i64;
     store
         .set_platform_customer_pricing(
             org_id,
             vec![CustomerPricingItemInput {
                 price_id,
                 schedule: Some(text("1500000000")),
-                valid_seconds: Some(86_400 * 365),
+                valid_seconds: None,
+                effective_from: None,
+                effective_until: Some(exact_until),
+                expected_version: Some(first_version),
                 reason: None,
             }],
             OperatorAuditActor::Installation,
@@ -480,6 +526,15 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         after_second["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
         "1500000000"
     );
+    assert_eq!(
+        after_second["items"][0]["active_promotion"]["effective_until"],
+        exact_until.to_string()
+    );
+    let second_version: i64 = after_second["items"][0]["version"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     // Reject schedules above standard price.
     assert!(matches!(
@@ -489,7 +544,10 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 vec![CustomerPricingItemInput {
                     price_id,
                     schedule: Some(text("2500000000")),
-                    valid_seconds: None,
+                    valid_seconds: Some(86_400),
+                    effective_from: None,
+                    effective_until: None,
+                    expected_version: None,
                     reason: None,
                 }],
                 OperatorAuditActor::Installation,
@@ -498,9 +556,14 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         Err(StoreError::InvalidPrice)
     ));
 
-    // Reset back to platform standard pricing via single-model reset.
+    // Reset back to platform standard pricing via single-model reset with matching expected_version.
     store
-        .reset_platform_customer_model_pricing(org_id, price_id, OperatorAuditActor::Installation)
+        .reset_platform_customer_model_pricing(
+            org_id,
+            price_id,
+            Some(second_version),
+            OperatorAuditActor::Installation,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -510,6 +573,52 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         .unwrap()
         .unwrap();
     assert!(after_reset["items"][0]["active_promotion"].is_null());
+    let third_version: i64 = after_reset["items"][0]["version"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // AY1 .134 (363): Future-scheduled customer pricing (`effective_from` in future) preserves
+    // current standard pricing until the start boundary and surfaces `state = "scheduled"`.
+    let future_start = 4_000_000_000i64;
+    let future_end = 4_002_678_399i64;
+    store
+        .set_platform_customer_pricing(
+            org_id,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1600000000")),
+                valid_seconds: None,
+                effective_from: Some(future_start),
+                effective_until: Some(future_end),
+                expected_version: Some(third_version),
+                reason: Some("下月八折".into()),
+            }],
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_future = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_future["items"][0]["active_promotion"]["state"],
+        "scheduled"
+    );
+    assert_eq!(
+        after_future["items"][0]["active_promotion"]["effective_from"],
+        future_start.to_string()
+    );
+    let current_prices_before_start = store.customer_model_prices(scope).await.unwrap();
+    assert_eq!(
+        current_prices_before_start["default-price"]["prompt_rate"],
+        "2000000000",
+        "AY1 363: current billing must stay at standard price until future start boundary"
+    );
     let customer_prices_after = store.customer_model_prices(scope).await.unwrap();
     assert_eq!(
         customer_prices_after["default-price"]["prompt_rate"],

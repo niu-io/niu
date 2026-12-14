@@ -38,6 +38,17 @@ pub struct IsolatedCredentialRevalidationClaim {
     pub revalidation_attempts: i32,
 }
 
+/// Server-side recovery recheck before executing an incident-triggered replacement (AV1 .128).
+#[derive(Clone, Debug)]
+pub enum VendorIncidentRecoveryState {
+    StillRequiresAction,
+    StaleRevision,
+    AlreadyRecovered {
+        recovered_at: Option<String>,
+        vendor: Value,
+    },
+}
+
 impl Store {
     /// Selection only. Pinned in-flight work and saved video recovery continue.
     pub async fn vendor_is_cooling_down(&self, vendor: Uuid) -> Result<bool, StoreError> {
@@ -629,5 +640,84 @@ impl Store {
 
         crate::commit_tx(tx).await?;
         Ok(true)
+    }
+
+    /// Re-verify live vendor isolation and incident state against the exact expected
+    /// revision before running an incident-scoped key replacement (AV1 .128 / 343).
+    /// Intentional rotation under Provider Settings does NOT invoke this gate.
+    pub async fn check_vendor_incident_recovery_status(
+        &self,
+        vendor_id: Uuid,
+        expected_revision: i64,
+        incident_reference: Option<&str>,
+    ) -> Result<VendorIncidentRecoveryState, StoreError> {
+        let row: Option<(i64, bool, bool, Option<String>)> = sqlx::query_as(
+            "SELECT \
+                 v.revision, \
+                 ( \
+                     niu_vendor_cooldown_active(v.id) \
+                     AND COALESCE(( \
+                         SELECT c.requires_recovery_evidence \
+                            AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision \
+                         FROM vendor_cooldowns c \
+                         WHERE c.vendor_id = v.id \
+                     ), FALSE) \
+                 ) AS isolated_now, \
+                 CASE \
+                     WHEN $2::text IS NOT NULL THEN EXISTS ( \
+                         SELECT 1 FROM connection_incidents ci \
+                         WHERE ci.vendor_id = v.id \
+                           AND ci.reference = $2 \
+                           AND ci.resolved_at IS NULL \
+                     ) \
+                     ELSE EXISTS ( \
+                         SELECT 1 FROM connection_incidents ci \
+                         WHERE ci.vendor_id = v.id \
+                           AND ci.resolved_at IS NULL \
+                           AND (ci.credential_version IS NULL OR ci.credential_version = v.credential_effective_revision) \
+                     ) \
+                 END AS incident_still_active, \
+                 COALESCE( \
+                     ( \
+                         SELECT to_char(ci.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                         FROM connection_incidents ci \
+                         WHERE ci.vendor_id = v.id \
+                           AND ($2::text IS NULL OR ci.reference = $2) \
+                           AND ci.resolved_at IS NOT NULL \
+                         ORDER BY ci.resolved_at DESC, ci.id DESC \
+                         LIMIT 1 \
+                     ), \
+                     ( \
+                         SELECT to_char(c.last_revalidation_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+                         FROM vendor_cooldowns c \
+                         WHERE c.vendor_id = v.id \
+                           AND c.last_revalidation_outcome = 'recovered' \
+                     ) \
+                 ) AS recovered_at \
+             FROM vendors v \
+             WHERE v.id = $1",
+        )
+        .bind(vendor_id)
+        .bind(incident_reference)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some((current_revision, isolated_now, incident_still_active, recovered_at)) = row
+        else {
+            return Ok(VendorIncidentRecoveryState::StaleRevision);
+        };
+        if current_revision != expected_revision {
+            return Ok(VendorIncidentRecoveryState::StaleRevision);
+        }
+        if isolated_now || incident_still_active {
+            return Ok(VendorIncidentRecoveryState::StillRequiresAction);
+        }
+        let Some(vendor) = self.vendor_detail_json(vendor_id).await? else {
+            return Ok(VendorIncidentRecoveryState::StaleRevision);
+        };
+        Ok(VendorIncidentRecoveryState::AlreadyRecovered {
+            recovered_at,
+            vendor,
+        })
     }
 }

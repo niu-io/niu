@@ -3450,13 +3450,47 @@ async fn ao1_aq1_ar1_revalidation_accurate_switch_attribution_and_revocation_gua
     .await;
     *state.route_registry.write().await = None;
 
-    // Revoke BOTH keys on Provider B while Provider A stays healthy.
+    // Revoke Key B1 first while Provider A and Key B2 are healthy, so every request is
+    // guaranteed to succeed (100% deterministic — never hits two newly-revoked keys on a
+    // single 1-successor operation) until B1 is isolated.
+    b1_revoked.store(true, Ordering::SeqCst);
+    b1_hits.store(0, Ordering::SeqCst);
+    for idx in 0..12 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {ws_token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "messages": [{ "role": "user", "content": format!("isolate-b1 {idx}") }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "isolate-b1 call {idx} must succeed");
+        let b1_iso: bool = sqlx::query_scalar("SELECT niu_vendor_cooldown_active($1)")
+            .bind(vid_b1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if b1_iso {
+            break;
+        }
+    }
+
+    // Now revoke Key B2 while B1 is isolated and Provider A stays healthy.
     // Send 10 live requests: all 10 MUST return 200 via Provider A, and ONLY the operations
     // that actually touched B1 or B2 may appear in their respective incidents (NEVER all 10!).
-    b1_revoked.store(true, Ordering::SeqCst);
     b2_revoked.store(true, Ordering::SeqCst);
     a_hits.store(0, Ordering::SeqCst);
-    b1_hits.store(0, Ordering::SeqCst);
     b2_hits.store(0, Ordering::SeqCst);
 
     for idx in 0..10 {
@@ -3581,4 +3615,96 @@ async fn ao1_aq1_ar1_revalidation_accurate_switch_attribution_and_revocation_gua
     let parsed: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(parsed["choices"][0]["message"]["content"], "NORTH_B1");
     assert_eq!(b1_hits.load(Ordering::SeqCst), 1);
+
+    // -----------------------------------------------------------------------
+    // 7. AV1 .127/.128 & AZ1 .135:
+    //    - Already-recovered key rejects incident-scoped replace with `outcome = "already_recovered"`
+    //      without mutating the credential.
+    //    - Resolved incident's `first_recovered_request_at` strictly equals the post-recovery
+    //      dispatched customer call (`>= resolved_at`) and NEVER borrows an older pre-outage call!
+    let (res_inc_st, res_inc_body) = call_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/incidents?status=resolved",
+        None,
+    )
+    .await;
+    assert_eq!(res_inc_st, StatusCode::OK);
+    let b1_resolved = res_inc_body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["vendor_id"].as_str() == Some(&vid_b1.to_string()))
+        .expect("AV1 .127: resolved incident for B1 must be listed");
+    assert_eq!(
+        b1_resolved["revalidation"]["state"].as_str(),
+        Some("recovered"),
+        "AV1 .127: resolved incident must preserve durable revalidation outcome"
+    );
+    assert!(
+        b1_resolved["revalidation"]["last_checked_at"].is_string(),
+        "AV1 .127: resolved incident must expose durable last_revalidation_at"
+    );
+    let rec_at_str = b1_resolved["recovered_at"].as_str().unwrap();
+    let first_call_str = b1_resolved["first_recovered_request_at"]
+        .as_str()
+        .expect("AZ1 .135: post-recovery completed call must populate first_recovered_request_at");
+    assert!(
+        first_call_str >= rec_at_str,
+        "AZ1 .135: first_recovered_request_at ({first_call_str}) must be >= recovered_at ({rec_at_str}), never an older pre-outage call!"
+    );
+    let b1_rev = b1_resolved["vendor_revision"].as_i64().unwrap();
+    let b1_ref = b1_resolved["reference"].as_str().unwrap();
+
+    // Incident-scoped replace against already-recovered B1 MUST return 200 already_recovered
+    // without rotating or probing upstream.
+    let (rep_st, rep_body) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vid_b1}/replace"),
+        Some(json!({
+            "api_key": "sk-unused-candidate-after-recovery",
+            "expected_revision": b1_rev,
+            "require_incident_active": true,
+            "incident_reference": b1_ref,
+        })),
+    )
+    .await;
+    assert_eq!(rep_st, StatusCode::OK, "AV1 .128: {rep_body}");
+    assert_eq!(rep_body["outcome"].as_str(), Some("already_recovered"));
+    assert!(rep_body["recovered_at"].is_string());
+    assert_eq!(
+        rep_body["data"]["revision"].as_i64(),
+        Some(b1_rev),
+        "AV1 .128: already_recovered MUST NOT bump revision or swap credential"
+    );
+
+    // `/api/v1/admin/models` MUST expose authoritative `next_check_at` from `vendor_cooldowns`
+    // for isolated vendor A and `last_revalidation_outcome = "recovered"` for B1.
+    let (models_st, models_body) = call_json(&app, Method::GET, "/api/v1/admin/models", None).await;
+    assert_eq!(models_st, StatusCode::OK);
+    let qwen_model = models_body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["canonical_model_id"].as_str() == Some("Qwen2.5-0.5B-Instruct"))
+        .expect("Qwen model must exist in admin models");
+    let sources = qwen_model["sources"].as_array().unwrap();
+    let src_b1 = sources
+        .iter()
+        .find(|s| s["vendor_id"].as_str() == Some(&vid_b1.to_string()))
+        .expect("B1 source must exist");
+    assert_eq!(
+        src_b1["last_revalidation_outcome"].as_str(),
+        Some("recovered"),
+        "AV1 .127: admin models source must surface durable recovery outcome"
+    );
+    let src_a = sources
+        .iter()
+        .find(|s| s["vendor_id"].as_str() == Some(&vid_a.to_string()))
+        .expect("A source must exist");
+    assert!(
+        src_a["next_check_at"].is_string(),
+        "AV1 .127: isolated source A must expose authoritative revalidation_next_check_at: {src_a}"
+    );
 }

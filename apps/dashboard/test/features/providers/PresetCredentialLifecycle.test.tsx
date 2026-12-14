@@ -246,6 +246,7 @@ describe('Key status, paused replacement copy, and idempotent outcome honesty', 
       },
       [base],
       'en-US',
+      { nowMs: Date.parse('2026-12-14T15:00:00Z') },
     );
     expect(cooling.primaryLine).toContain('Cooling down · next check');
     expect(cooling.primaryLine).not.toMatch(/recover/i);

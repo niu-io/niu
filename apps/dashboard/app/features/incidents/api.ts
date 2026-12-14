@@ -42,13 +42,15 @@ export type IncidentOperationImpact = {
 
 export type IncidentHealthySibling = {
   vendor_id: string;
+  provider_id?: string | null;
+  same_provider?: boolean;
   provider_name?: string | null;
   key_ordinal?: number | null;
   credential_hint?: string | null;
 };
 
 export type IncidentRevalidationState = {
-  state: 'scheduled' | 'checking' | 'none' | string;
+  state: 'scheduled' | 'checking' | 'recovered' | 'none' | string;
   next_check_at?: string | null;
   last_checked_at?: string | null;
   last_outcome?: string | null;
@@ -57,6 +59,7 @@ export type IncidentRevalidationState = {
 
 export type EnrichedConnectionIncident = PlatformConnectionIncident & {
   vendor_id?: string | null;
+  vendor_revision?: number | null;
   vendor_created_at?: string | null;
   canonical_model_id?: string | null;
   key_ordinal?: number | null;

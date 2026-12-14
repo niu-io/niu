@@ -63,6 +63,9 @@ export type AdminModelSource = {
   last_checked_at?: string | null;
   last_verified_at?: string | null;
   next_check_at?: string | null;
+  last_revalidation_at?: string | null;
+  last_revalidation_outcome?: string | null;
+  revalidation_checking?: boolean;
   selection_reason?: string | null;
   previous_attempts?: Array<{
     at?: string;
@@ -898,8 +901,12 @@ export default function AdminModelsPage() {
                                 1,
                               );
                               const verifiedAt = formatDiscoveryTimestamp(src.last_verified_at, locale, uiT);
+                              const revalPassedAt =
+                                src.last_revalidation_outcome === 'recovered'
+                                  ? formatDiscoveryTimestamp(src.last_revalidation_at, locale, uiT)
+                                  : null;
                               const checkedAt = formatDiscoveryTimestamp(src.last_checked_at, locale, uiT);
-                              const nextCheckDue = isScheduledTimeDue(src.next_check_at, nowMs);
+                              const nextCheckDue = Boolean(src.revalidation_checking) || isScheduledTimeDue(src.next_check_at, nowMs);
                               const nextCheckAt = nextCheckDue
                                 ? null
                                 : formatDiscoveryTimestamp(src.next_check_at, locale, uiT);
@@ -932,7 +939,7 @@ export default function AdminModelsPage() {
                                       {stageBadge}
                                     </Badge>
                                   </div>
-                                  {(reason || verifiedAt || (checkedAt && checkedAt !== verifiedAt) || nextCheckAt || nextCheckDue) && (
+                                  {(reason || revalPassedAt || verifiedAt || (checkedAt && checkedAt !== verifiedAt && checkedAt !== revalPassedAt) || nextCheckAt || nextCheckDue) && (
                                     <dl className="grid gap-0.5 pl-2 text-xs text-muted-foreground">
                                       {reason && (
                                         <div className="flex justify-between gap-3">
@@ -940,13 +947,19 @@ export default function AdminModelsPage() {
                                           <dd className="text-right text-foreground">{reason}</dd>
                                         </div>
                                       )}
-                                      {verifiedAt && (
+                                      {revalPassedAt && (
+                                        <div className="flex justify-between gap-3">
+                                          <dt>{uiT('Automatic re-check passed', '自动复查通过')}</dt>
+                                          <dd className="text-right text-foreground">{revalPassedAt}</dd>
+                                        </div>
+                                      )}
+                                      {verifiedAt && verifiedAt !== revalPassedAt && (
                                         <div className="flex justify-between gap-3">
                                           <dt>{uiT('Last verified', '最近验证')}</dt>
                                           <dd className="text-right text-foreground">{verifiedAt}</dd>
                                         </div>
                                       )}
-                                      {checkedAt && checkedAt !== verifiedAt && (
+                                      {checkedAt && checkedAt !== verifiedAt && checkedAt !== revalPassedAt && (
                                         <div className="flex justify-between gap-3">
                                           <dt>{uiT('Last checked', '最近核对')}</dt>
                                           <dd className="text-right text-foreground">{checkedAt}</dd>
@@ -954,9 +967,9 @@ export default function AdminModelsPage() {
                                       )}
                                       {(nextCheckAt || nextCheckDue) && (
                                         <div className="flex justify-between gap-3">
-                                          <dt>{uiT('Next automatic check', '下次自动查询')}</dt>
+                                          <dt>{uiT('Next automatic check', '下次自动复查')}</dt>
                                           <dd className="text-right text-foreground">
-                                            {nextCheckDue ? uiT('Checking for update', '等待更新') : nextCheckAt}
+                                            {nextCheckDue ? uiT('Re-checking automatically now', '正在自动复查') : nextCheckAt}
                                           </dd>
                                         </div>
                                       )}

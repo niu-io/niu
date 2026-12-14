@@ -152,8 +152,16 @@ export type PresetKeyConnectResponse = {
 };
 
 export type ReplaceKeyResponse = {
-  outcome: 'replaced' | 'duplicate' | 'idempotent' | 'in_progress' | 'pending_verification' | 'verification_uncertain';
+  outcome:
+    | 'replaced'
+    | 'duplicate'
+    | 'idempotent'
+    | 'in_progress'
+    | 'pending_verification'
+    | 'verification_uncertain'
+    | 'already_recovered';
   duplicate?: boolean;
+  recovered_at?: string | null;
   data?: ProviderConnection | null;
   job?: ProviderCredentialJobSummary | null;
   job_id?: string;
@@ -401,7 +409,12 @@ export function replaceVendorKey(
   connectionId: string,
   apiKey: string,
   expectedRevision: number,
-  options?: { idempotencyKey?: string; signal?: AbortSignal },
+  options?: {
+    idempotencyKey?: string;
+    signal?: AbortSignal;
+    requireIncidentActive?: boolean;
+    incidentReference?: string;
+  },
 ): Promise<ReplaceKeyResponse> {
   return request<ReplaceKeyResponse>(
     token,
@@ -410,6 +423,8 @@ export function replaceVendorKey(
     {
       api_key: apiKey,
       expected_revision: expectedRevision,
+      ...(options?.requireIncidentActive ? { require_incident_active: true } : {}),
+      ...(options?.incidentReference ? { incident_reference: options.incidentReference } : {}),
     },
     options?.signal,
     options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,

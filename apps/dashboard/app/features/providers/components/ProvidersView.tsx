@@ -89,6 +89,7 @@ export default function ProvidersView({
   fixedConnectionId,
   organizationId,
   discoveryReceipts,
+  nowMs,
   onOpenDiscoveryResult,
   embedded = false,
 }: {
@@ -97,6 +98,7 @@ export default function ProvidersView({
   fixedConnectionId?: string;
   organizationId?: string;
   discoveryReceipts?: ReadonlyArray<ProviderDiscoveryReceipt>;
+  nowMs?: number;
   onOpenDiscoveryResult?: (trigger: HTMLButtonElement | null) => void;
   providerId?: string;
   providerSlug?: string;
@@ -826,6 +828,7 @@ export default function ProvidersView({
                       (receipt?.awaiting_pricing_models ?? 0) > 0,
                   )}
                   discoveryReceipt={receipt}
+                  nowMs={nowMs}
                   onOpenDiscoveryResult={onOpenDiscoveryResult}
                   onAddPurchasePrice={
                     providerId
