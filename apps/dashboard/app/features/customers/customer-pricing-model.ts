@@ -10,6 +10,7 @@ export const ONGOING_UNTIL_EPOCH = 253_402_300_799;
 const ONGOING_THRESHOLD_EPOCH = 4_102_444_800; // >= 2100-01-01T00:00:00Z treated as ongoing
 
 export type CustomerActivePromotion = {
+  id?: string;
   revision: string;
   version: string;
   created_at: string;
@@ -19,7 +20,11 @@ export type CustomerActivePromotion = {
   effective_from: string;
   effective_until: string;
   eligibility_until: string;
+  priority?: number;
   state: 'scheduled' | 'within_period';
+  is_temporary_override?: boolean;
+  fallback_schedule?: RetailSchedule | null;
+  fallback_reason?: string | null;
 };
 
 export type CustomerModelPriceRow = {
@@ -33,6 +38,7 @@ export type CustomerModelPriceRow = {
   active_promotion: CustomerActivePromotion | null;
   upcoming_promotion?: CustomerActivePromotion | null;
   scheduled_promotions?: CustomerActivePromotion[];
+  agreements?: CustomerActivePromotion[];
 };
 
 export type CustomerPricingSnapshot = {
@@ -55,6 +61,7 @@ export type CustomerPricingUpdateItem = {
   expected_version?: number;
   cancel_promotion_id?: string;
   require_scheduled?: boolean;
+  replace_agreement_id?: string;
   reason?: string;
 };
 
@@ -217,6 +224,11 @@ export function isOngoingEpoch(epochSeconds: string | number | null | undefined)
   return Number.isFinite(num) && num >= ONGOING_THRESHOLD_EPOCH;
 }
 
+export function inclusiveEndForDisplay(epochSeconds: number): number {
+  if (!Number.isFinite(epochSeconds) || isOngoingEpoch(epochSeconds)) return epochSeconds;
+  return epochSeconds > 0 && epochSeconds % 86_400 === 0 ? epochSeconds - 1 : epochSeconds;
+}
+
 export function formatUtcMonthDay(epochSeconds: number, locale: Locale, now: Date = new Date()): string {
   const dt = new Date(epochSeconds * 1000);
   if (!Number.isFinite(dt.getTime())) return '';
@@ -235,9 +247,13 @@ export function formatUtcMonthDay(epochSeconds: number, locale: Locale, now: Dat
   }).format(dt);
 }
 
+export function formatUtcEndMonthDay(epochSeconds: number, locale: Locale, now: Date = new Date()): string {
+  return formatUtcMonthDay(inclusiveEndForDisplay(epochSeconds), locale, now);
+}
+
 export function formatUtcIntervalRange(startEpoch: number, endEpoch: number, locale: Locale): string {
   const s = new Date(startEpoch * 1000);
-  const e = new Date(endEpoch * 1000);
+  const e = new Date(inclusiveEndForDisplay(endEpoch) * 1000);
   if (!Number.isFinite(s.getTime()) || !Number.isFinite(e.getTime())) return '';
   if (locale === 'zh-CN') {
     const sameMonth =
@@ -250,6 +266,33 @@ export function formatUtcIntervalRange(startEpoch: number, endEpoch: number, loc
   const sLabel = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(s);
   const eLabel = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(e);
   return `${sLabel} – ${eLabel}`;
+}
+
+export function effectiveBaselineForWindow(
+  row: CustomerModelPriceRow,
+  windowFrom: number,
+  windowUntil: number,
+): CustomerActivePromotion | null {
+  const candidates: CustomerActivePromotion[] =
+    Array.isArray(row.agreements) && row.agreements.length > 0
+      ? row.agreements
+      : [
+          ...(row.active_promotion ? [row.active_promotion] : []),
+          ...(row.scheduled_promotions ?? (row.upcoming_promotion ? [row.upcoming_promotion] : [])),
+        ];
+  const covering = candidates.filter(a => {
+    const from = Number(a.effective_from);
+    const until = Number(a.effective_until);
+    return Number.isFinite(from) && Number.isFinite(until) && from < windowUntil && until > windowFrom;
+  });
+  if (covering.length === 0) return null;
+  covering.sort((a, b) => {
+    const aCovers = Number(a.effective_from) <= windowFrom && Number(a.effective_until) >= windowUntil ? 1 : 0;
+    const bCovers = Number(b.effective_from) <= windowFrom && Number(b.effective_until) >= windowUntil ? 1 : 0;
+    if (bCovers !== aCovers) return bCovers - aCovers;
+    return (b.priority ?? 0) - (a.priority ?? 0);
+  });
+  return covering[0] ?? null;
 }
 
 export function getRowScheduledPromotions(row: CustomerModelPriceRow): CustomerActivePromotion[] {
@@ -268,7 +311,7 @@ export function isCurrentUtcCalendarMonthPromo(
 ): boolean {
   const untilSec = Number(promo.effective_until);
   if (!Number.isFinite(untilSec) || isOngoingEpoch(untilSec)) return false;
-  const end = new Date(untilSec * 1000);
+  const end = new Date(inclusiveEndForDisplay(untilSec) * 1000);
   return (
     end.getUTCFullYear() === now.getUTCFullYear() &&
     end.getUTCMonth() === now.getUTCMonth()
@@ -288,7 +331,7 @@ export function isNextUtcCalendarMonthPromo(
   const targetYear = now.getUTCFullYear() + Math.floor(nextMonthIndex / 12);
   const targetMonth = nextMonthIndex % 12;
   const s = new Date(fromSec * 1000);
-  const e = new Date(untilSec * 1000);
+  const e = new Date(inclusiveEndForDisplay(untilSec) * 1000);
   return (
     s.getUTCFullYear() === targetYear &&
     s.getUTCMonth() === targetMonth &&
@@ -475,12 +518,14 @@ function startOfUtcMonth(year: number, month1: number): number {
   return Math.floor(Date.UTC(year, month1 - 1, 1, 0, 0, 0) / 1000);
 }
 
+// BD1 .139 (380): Half-open exclusive midnight UTC boundaries so a January-only override ends
+// at February 1 00:00:00 UTC with zero 1-second gap or early transition!
 function endOfUtcDay(year: number, month1: number, day: number): number {
-  return Math.floor(Date.UTC(year, month1 - 1, day, 23, 59, 59) / 1000);
+  return Math.floor(Date.UTC(year, month1 - 1, day + 1, 0, 0, 0) / 1000);
 }
 
 function endOfUtcMonth(year: number, month1: number): number {
-  return Math.floor(Date.UTC(year, month1, 0, 23, 59, 59) / 1000);
+  return Math.floor(Date.UTC(year, month1, 1, 0, 0, 0) / 1000);
 }
 
 type SegmentDiscountHit = {
@@ -1130,8 +1175,8 @@ export function parseCustomerPriceAgreement(
     const year = Number(explicitYmdMatch[1]);
     const month = Number(explicitYmdMatch[2]);
     const day = Number(explicitYmdMatch[3]);
+    const checkDate = new Date(Date.UTC(year, month - 1, day, 0, 0, 0));
     const candidate = endOfUtcDay(year, month, day);
-    const checkDate = new Date(candidate * 1000);
     if (
       month < 1 ||
       month > 12 ||
@@ -1360,8 +1405,8 @@ export function parseCustomerPriceAgreement(
     confirmLabelZh = '确认下月生效';
     confirmLabelEn = 'Confirm next month';
   } else if (periodKind === 'this_month') {
-    const endZh = formatUtcMonthDay(effectiveUntil, 'zh-CN', now);
-    const endEn = formatUtcMonthDay(effectiveUntil, 'en', now);
+    const endZh = formatUtcEndMonthDay(effectiveUntil, 'zh-CN', now);
+    const endEn = formatUtcEndMonthDay(effectiveUntil, 'en', now);
     summaryHeadlineZh = `本月${rateLabelZh} · ${endZh}结束`;
     summaryHeadlineEn = `${rateLabelEn} this month · ends ${endEn}`;
     footnoteZh = '从下一次调用起生效，按 UTC 计算。到期自动恢复标准价。';
@@ -1385,8 +1430,8 @@ export function parseCustomerPriceAgreement(
       ? 'Switches automatically in UTC and continues until changed.'
       : 'Applies from the next request and remains ongoing until changed.';
   } else {
-    const endZh = formatUtcMonthDay(effectiveUntil, 'zh-CN', now);
-    const endEn = formatUtcMonthDay(effectiveUntil, 'en', now);
+    const endZh = formatUtcEndMonthDay(effectiveUntil, 'zh-CN', now);
+    const endEn = formatUtcEndMonthDay(effectiveUntil, 'en', now);
     summaryHeadlineZh = `${rateLabelZh} · ${endZh}结束`;
     summaryHeadlineEn = `${rateLabelEn} · ends ${endEn}`;
     footnoteZh = '从下一次调用起生效，按 UTC 计算。到期自动恢复标准价。';
@@ -1448,7 +1493,7 @@ export function initialEditAgreementText(
       : 'ongoing'
     : Number.isFinite(untilNum)
       ? (() => {
-          const d = new Date(untilNum * 1000);
+          const d = new Date(inclusiveEndForDisplay(untilNum) * 1000);
           const iso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
           return locale === 'zh-CN' ? `至 ${iso}` : `until ${iso}`;
         })()

@@ -22,8 +22,10 @@ import {
   formatCurrencyName,
   formatDirectionalParts,
   formatPromotionRateLabel,
+  formatUtcEndMonthDay,
   formatUtcIntervalRange,
   formatUtcMonthDay,
+  formatUtcMonthLabel,
   formatZheOrPercent,
   getRowScheduledPromotions,
   isCurrentUtcCalendarMonthPromo,
@@ -239,6 +241,7 @@ export function CustomerPricingPanel({
       effectiveUntil,
       validSeconds,
       expectedVersion,
+      replaceAgreementId,
       reason,
     }: {
       schedule: RetailSchedule;
@@ -246,6 +249,7 @@ export function CustomerPricingPanel({
       effectiveUntil?: number | null;
       validSeconds?: number | null;
       expectedVersion?: number;
+      replaceAgreementId?: string;
       reason: string;
     },
   ) {
@@ -263,6 +267,7 @@ export function CustomerPricingPanel({
           ...(typeof effectiveUntil === 'number' ? { effective_until: effectiveUntil } : {}),
           ...(typeof validSeconds === 'number' ? { valid_seconds: validSeconds } : {}),
           expected_version: expectedVersion,
+          ...(replaceAgreementId ? { replace_agreement_id: replaceAgreementId } : {}),
           reason,
         },
       ]);
@@ -515,20 +520,24 @@ export function CustomerPricingPanel({
                 currentPromo && untilEpoch !== null
                   ? ongoing
                     ? uiT('Ongoing', '长期有效')
-                    : uiF('Ends {0}', [formatUtcMonthDay(untilEpoch, locale)])
+                    : uiF('Ends {0}', [formatUtcEndMonthDay(untilEpoch, locale)])
                   : '';
               const expirySub =
                 currentPromo && untilEpoch !== null
                   ? ongoing
-                    ? uiT('Continues until changed', '变更前持续生效')
+                    ? ''
                     : uiT('Returns to standard pricing after expiry', '到期后按标准价计费')
                   : '';
               const currentPeriodHeading = currentPromo
-                ? isCurrentUtcCalendarMonthPromo(currentPromo)
+                ? ongoing
                   ? locale === 'zh-CN'
-                    ? `本月${currentRateLabel}`
-                    : `${currentRateLabel} · ${uiT('This month', '本月')}`
-                  : currentRateLabel
+                    ? `长期${currentRateLabel}`
+                    : `${currentRateLabel} · ${uiT('Ongoing', '长期有效')}`
+                  : isCurrentUtcCalendarMonthPromo(currentPromo)
+                    ? locale === 'zh-CN'
+                      ? `本月${currentRateLabel}`
+                      : `${currentRateLabel} · ${uiT('This month', '本月')}`
+                    : currentRateLabel
                 : uiT('Current standard price', '当前标准价');
 
               const renderRatePair = (parts: { input: string; output: string } | { unit: string }) =>
@@ -566,13 +575,18 @@ export function CustomerPricingPanel({
                       : formatUtcIntervalRange(upcomingFrom, upcomingUntil, locale)
                     : '';
                 const isNextMonth = isNextUtcCalendarMonthPromo(upcoming);
+                const upcomingMonthLabel =
+                  upcomingFrom !== null ? formatUtcMonthLabel(upcomingFrom, locale) : '';
+                const isTempOverride = Boolean(upcoming.is_temporary_override);
                 const upcomingHeading =
-                  upcoming.reason?.trim() ||
-                  (isNextMonth
-                    ? locale === 'zh-CN'
-                      ? `下月${upcomingRateLabel}`
-                      : `${upcomingRateLabel} · ${uiT('Next month', '下月')}`
-                    : uiF('Upcoming {0}', [upcomingRateLabel]));
+                  isTempOverride && upcomingMonthLabel
+                    ? uiF('{0} only · {1}', [upcomingMonthLabel, upcomingRateLabel])
+                    : upcoming.reason?.trim() ||
+                      (isNextMonth
+                        ? locale === 'zh-CN'
+                          ? `下月${upcomingRateLabel}`
+                          : `${upcomingRateLabel} · ${uiT('Next month', '下月')}`
+                        : uiF('Upcoming {0}', [upcomingRateLabel]));
 
                 return (
                   <div
@@ -604,9 +618,11 @@ export function CustomerPricingPanel({
                         setCancelUpcomingTarget({ row, upcoming });
                       }}
                     >
-                      {isNextMonth
-                        ? uiT('Cancel next month promotion', '取消下月优惠')
-                        : uiT('Cancel scheduled promotion', '取消排期优惠')}
+                      {isTempOverride && upcomingMonthLabel
+                        ? uiF('Cancel {0} promotion', [upcomingMonthLabel])
+                        : isNextMonth
+                          ? uiT('Cancel next month promotion', '取消下月优惠')
+                          : uiT('Cancel scheduled promotion', '取消排期优惠')}
                     </Button>
                   </div>
                 );
@@ -640,7 +656,7 @@ export function CustomerPricingPanel({
                           {currentPeriodHeading}
                         </p>
                         <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
-                          {expiryTitle && (
+                          {expiryTitle && !ongoing && (
                             <>
                               <span className="whitespace-nowrap">{expiryTitle}</span>
                               <span aria-hidden="true">·</span>
@@ -748,7 +764,7 @@ export function CustomerPricingPanel({
                     <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-muted/20">
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-sm font-medium text-foreground">{expiryTitle}</p>
-                        <p className="text-xs text-muted-foreground">{expirySub}</p>
+                        {expirySub && <p className="text-xs text-muted-foreground">{expirySub}</p>}
                       </div>
                       <Button
                         type="button"

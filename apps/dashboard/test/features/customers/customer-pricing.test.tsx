@@ -159,7 +159,7 @@ describe('parseCustomerPriceAgreement (AU1 .123/.124)', () => {
       expect(nextMonth.discountPercent).toBe(80);
       expect(nextMonth.isFutureStart).toBe(true);
       expect(nextMonth.effectiveFrom).toBe(Math.floor(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000));
-      expect(nextMonth.effectiveUntil).toBe(Math.floor(Date.UTC(2027, 0, 31, 23, 59, 59) / 1000));
+      expect(nextMonth.effectiveUntil).toBe(Math.floor(Date.UTC(2027, 1, 1, 0, 0, 0) / 1000));
       expect(nextMonth.summaryHeadlineZh).toBe('1 月 1 日至 31 日八折 · 本月价格不变');
       expect(nextMonth.confirmLabelZh).toBe('确认下月生效');
     }
@@ -192,7 +192,7 @@ describe('parseCustomerPriceAgreement (AU1 .123/.124)', () => {
     expect(res.status).toBe('ready');
     if (res.status !== 'ready') return;
     expect(res.discountPercent).toBe(80);
-    expect(res.effectiveUntil).toBe(Math.floor(Date.UTC(2026, 11, 31, 23, 59, 59) / 1000));
+    expect(res.effectiveUntil).toBe(Math.floor(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000));
     expect(res.isOngoing).toBe(false);
     expect(res.schedule?.kind).toBe('text');
     if (res.schedule?.kind === 'text') {
@@ -787,5 +787,142 @@ describe('CustomerDetail', () => {
     expect(screen.getByText('七折')).toBeTruthy();
     expect(deleteUrls[0]).toContain('promotion_id=promo-jan-80');
     expect(deleteUrls[0]).toContain('require_scheduled=true');
+  });
+
+  it('layers a temporary override over an ongoing agreement, previews against underlying rate, restores underlying rate on cancel, and omits redundant ongoing subtitle (BD1 .139 / 380–383)', async () => {
+    saveLocale('zh-CN');
+    const orgId = '00000000-0000-4000-8000-000000000139';
+    const now = new Date();
+    const nextYear = now.getUTCFullYear() + Math.floor((now.getUTCMonth() + 1) / 12);
+    const nextMonth = (now.getUTCMonth() + 1) % 12;
+    const nextMonthStart = Math.floor(Date.UTC(nextYear, nextMonth, 1, 0, 0, 0) / 1000);
+    const nextMonthEndExclusive = Math.floor(Date.UTC(nextYear, nextMonth + 1, 1, 0, 0, 0) / 1000);
+    const ongoingUntil = 253402300799;
+    const qwenStd: RetailSchedule = {
+      kind: 'text',
+      prompt_rate: '1000000000',
+      completion_rate: '2000000000',
+      cached_prompt_rate: null,
+      cache_write_prompt_rate: null,
+      reasoning_completion_rate: null,
+      minimum_charge_nanos: '0',
+      request_fee_nanos: '0',
+      context_tiers: [],
+    };
+    const ongoingPromo: CustomerActivePromotion = {
+      id: 'agr-ongoing-90',
+      revision: 'agr-ongoing-90',
+      version: '8',
+      created_at: '2026-12-14T00:00:00Z',
+      reason: '长期九折',
+      baseline_revision: 'rev-qwen-1',
+      schedule: discountRetailSchedule(qwenStd, 90),
+      effective_from: String(Math.floor(now.getTime() / 1000) - 3600),
+      effective_until: String(ongoingUntil),
+      eligibility_until: String(ongoingUntil),
+      state: 'within_period',
+      is_temporary_override: false,
+    };
+    let tempOverride: CustomerActivePromotion | null = null;
+    const nextMonthLabel = `${nextMonth + 1} 月`;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (method === 'GET' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
+          return Response.json({
+            data: {
+              organization_id: orgId,
+              organization_name: '北辰工作室',
+              as_of: String(Math.floor(now.getTime() / 1000)),
+              items: [
+                {
+                  price_id: 'price-qwen',
+                  model_alias: 'qwen2.5-0.5b-instruct',
+                  currency: 'USD',
+                  version: tempOverride ? '9' : '8',
+                  revision: 'rev-qwen-1',
+                  published_at: '2026-12-01T00:00:00Z',
+                  standard_schedule: qwenStd,
+                  active_promotion: ongoingPromo,
+                  upcoming_promotion: tempOverride,
+                  scheduled_promotions: tempOverride ? [tempOverride] : [],
+                  agreements: tempOverride ? [ongoingPromo, tempOverride] : [ongoingPromo],
+                },
+              ],
+            },
+          });
+        }
+        if (method === 'PUT' && url === `/api/v1/admin/customers/${orgId}/pricing`) {
+          const parsedBody = JSON.parse(String(init?.body ?? '{}')) as {
+            items: Array<{ schedule: RetailSchedule; effective_from?: number; effective_until?: number; reason?: string }>;
+          };
+          expect(parsedBody.items[0].effective_from).toBe(nextMonthStart);
+          expect(parsedBody.items[0].effective_until).toBe(nextMonthEndExclusive);
+          tempOverride = {
+            id: 'agr-next-80',
+            revision: 'agr-next-80',
+            version: '9',
+            created_at: '2026-12-14T00:05:00Z',
+            reason: parsedBody.items[0].reason ?? '下月八折',
+            baseline_revision: 'rev-qwen-1',
+            schedule: parsedBody.items[0].schedule,
+            effective_from: String(nextMonthStart),
+            effective_until: String(nextMonthEndExclusive),
+            eligibility_until: String(nextMonthEndExclusive),
+            state: 'scheduled',
+            is_temporary_override: true,
+            fallback_schedule: ongoingPromo.schedule,
+            fallback_reason: ongoingPromo.reason,
+          };
+          return Response.json({ data: { organization_id: orgId, updated: [] } });
+        }
+        if (method === 'DELETE') {
+          tempOverride = null;
+          return Response.json({ data: { organization_id: orgId, updated: [] } });
+        }
+        return Response.json({ error: { message: `Unexpected ${method} ${url}` } }, { status: 404 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CustomerPricingPanel token="admin-token" organizationId={orgId} customerName="北辰工作室" />
+      </MemoryRouter>,
+    );
+
+    // 383 baseline: Ongoing agreement shown without redundant "变更前持续生效" subtitle
+    expect(await screen.findByText('长期有效')).toBeTruthy();
+    expect(screen.queryByText('变更前持续生效')).toBeNull();
+
+    // 380: Enter "下月八折" -> diffs from underlying 90% ($0.90 -> $0.80, NOT $1.00 -> $0.80)
+    await user.click(screen.getByRole('button', { name: '修改' }));
+    const editDialog = await screen.findByRole('dialog');
+    const textarea = within(editDialog).getByLabelText('约定价格与期限');
+    await user.clear(textarea);
+    await user.type(textarea, '下月八折');
+    expect(within(editDialog).getByText(/\$0\.90.*→.*\$0\.80/)).toBeTruthy();
+    expect(within(editDialog).getByText(/本月仍是九折。.*起自动恢复九折。/)).toBeTruthy();
+    await user.click(within(editDialog).getByRole('button', { name: `确认 ${nextMonthLabel} 生效` }));
+
+    // 381: Ongoing 90% + temporary next-month 80% ("仅 X 月八折"), NO split tail row!
+    expect(await screen.findByText('长期九折')).toBeTruthy();
+    expect(screen.getByText(`仅 ${nextMonthLabel}八折`)).toBeTruthy();
+
+    // 382: Cancel temporary override -> confirms returning to underlying 90% ($0.80 -> $0.90)
+    await user.click(screen.getByRole('button', { name: `取消 ${nextMonthLabel} 优惠` }));
+    const cancelDialog = await screen.findByRole('dialog');
+    expect(within(cancelDialog).getByText(`取消 ${nextMonthLabel} 优惠`)).toBeTruthy();
+    expect(within(cancelDialog).getByText(`取消后，${nextMonthLabel}也按长期约定的九折计费。`)).toBeTruthy();
+    expect(within(cancelDialog).getByText(/\$0\.80.*→.*\$0\.90/)).toBeTruthy();
+    await user.click(within(cancelDialog).getByRole('button', { name: '确认取消优惠' }));
+
+    // 383: After cancel, single ongoing 90% remains with no temporary override and no redundant subtitle
+    await waitFor(() => expect(screen.queryByText(`仅 ${nextMonthLabel}八折`)).toBeNull());
+    expect(screen.getByText('长期有效')).toBeTruthy();
+    expect(screen.queryByText('变更前持续生效')).toBeNull();
   });
 });

@@ -12,7 +12,6 @@ import { GenerationSessionBindings } from '@/features/generations/GenerationsLay
 import GenerationComposer, { GenerationComposerCover } from '@/features/generations/GenerationComposer';
 import { buildChatContextPanelData, openGenerationsContextRun } from '@/features/generations/GenerationsContextPanel';
 import VideoArchivedSessions from '@/features/generations/VideoArchivedSessions';
-import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -33,8 +32,8 @@ import {
   type SavedChatDraft,
   type ChatDraftListSnapshot,
 } from '../useChatDraft';
-import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconPlus as Plus, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
-import PlaygroundModelPickerDialog from './PlaygroundModelPickerDialog';
+import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
+import PlaygroundModelPickerDialog, { type ModelRateDetails } from './PlaygroundModelPickerDialog';
 import PlaygroundArtifactResponse from './WebArtifactPreview';
 import { extractPreviewableWebArtifact } from '../web-preview';
 import GenerationKeyPicker from '@/features/generations/GenerationKeyPicker';
@@ -523,12 +522,15 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     return modelAliases.filter(model => !unverifiedModels.includes(model)).slice(0, 1);
   });
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelDetailsOpen, setModelDetailsOpen] = useState(false);
+  const [modelPickerInitialMode, setModelPickerInitialMode] = useState<'switch' | 'compare'>('switch');
   const modelPickerOpener = useRef<HTMLButtonElement | null>(null);
   const modelPickerFallback = useRef<HTMLButtonElement | null>(null);
-  const openModelPicker = (event: { currentTarget: HTMLButtonElement }) => {
+  const openModelPicker = (
+    event: { currentTarget: HTMLButtonElement },
+    mode: 'switch' | 'compare' = 'switch',
+  ) => {
     modelPickerOpener.current = event.currentTarget;
-    setModelDetailsOpen(false);
+    setModelPickerInitialMode(mode);
     setModelQuery('');
     setModelPickerOpen(true);
   };
@@ -981,15 +983,21 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     session?.permissions.write !== false,
   );
   const videoKey = useWorkspaceVideo(dashboard.token ? dashboard : { ...dashboard, token }, managedKey?.id, workspaceKeysReady ? workspaceKeys : null);
-  function trialRate(alias: string) {
+  function rateDetailsForModel(alias: string): ModelRateDetails {
     const model = dashboard.models?.find(item => item.id === alias);
-    if ((!managedKey && !usingWorkspaceSession) || !model?.billing_source) return null;
-    if (model.billing_source === 'own_api_key') return uiT('No Niu charge');
+    if ((!managedKey && !usingWorkspaceSession) || !model?.billing_source) {
+      return { unitLabel: null, rateLine: null, fullLine: null };
+    }
+    if (model.billing_source === 'own_api_key') {
+      const text = uiT('No Niu charge');
+      return { unitLabel: null, rateLine: text, fullLine: text };
+    }
     const units = model.customer_unit_pricing;
     const price = model.customer_pricing;
     const tariff = units && (billingMode === 'credits' || !price) ? units : price;
     if (!tariff || tariff.prompt_rate == null || tariff.completion_rate == null) {
-      return uiT("Rate unavailable", "费率暂不可用");
+      const text = uiT("Rate unavailable", "费率暂不可用");
+      return { unitLabel: null, rateLine: text, fullLine: text };
     }
     const extraCharges = requestCharges(tariff);
     const isZeroTariff =
@@ -998,17 +1006,34 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       !tariff.context_tiers?.length &&
       extraCharges.length === 0;
     if (isZeroTariff) {
-      return uiT('No charge in this workspace', '本工作空间不扣款');
+      const text = uiT('No charge in this workspace', '本工作空间不扣款');
+      return { unitLabel: null, rateLine: text, fullLine: text };
     }
     const amount = (rate: string) => 'unit_name' in tariff
       ? formatExactUnitAtoms(rate, tariff.unit_name, tariff.display_precision)
       : money(rate, tariff.currency);
+    if (!tariff.context_tiers?.length && extraCharges.length === 0) {
+      const unitLabel = uiT('Per 1M tokens', '每百万 Token');
+      const rateLine = uiF('Input {0} · Output {1}', [
+        amount(tariff.prompt_rate),
+        amount(tariff.completion_rate),
+      ]);
+      return {
+        unitLabel,
+        rateLine,
+        fullLine: `${unitLabel} · ${rateLine}`,
+      };
+    }
     const parts = tariff.context_tiers?.length ? [uiT("Context tiers")] : [
       amount(tariff.prompt_rate) + uiT("/M input tokens"),
       amount(tariff.completion_rate) + uiT("/M output tokens"),
     ];
     for (const charge of extraCharges) parts.push(uiT(charge.label) + ' · ' + charge.amount);
-    return parts.join(' · ');
+    const fullLine = parts.join(' · ');
+    return { unitLabel: null, rateLine: fullLine, fullLine };
+  }
+  function trialRate(alias: string) {
+    return rateDetailsForModel(alias).fullLine;
   }
   const singleTrialRate = selectedModels.length === 1 ? trialRate(selectedModels[0]) : null;
   const billingSources = selectedModels.map(alias => dashboard.models?.find(model => model.id === alias)?.billing_source);
@@ -1099,6 +1124,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setError('');
     setActiveComparisonId(null);
     setRunning(false);
+    // BF1 (397–399): Never carry multi-model comparison into an unrelated new chat.
+    setSelectedModels(current => (current.length > 1 ? current.slice(0, 1) : current));
   }
 
   useEffect(() => {
@@ -1131,16 +1158,49 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setError('');
   }
 
-  function toggleModel(model: string) {
+  function selectSingleModel(model: string) {
+    if (!usableModels.includes(model)) return;
+    const changed = selectedModels.length !== 1 || selectedModels[0] !== model;
     customizedModels.current = true;
-    setSelectedModels(current => {
-      if (current.includes(model)) return current.filter(selected => selected !== model);
-      if (current.length >= maxComparisonModels) return current;
-      return [...current, model];
+    setSelectedModels([model]);
+    if (changed && (prompt.trim() || attachments.length > 0 || systemPrompt.trim())) {
+      draft.markEdited();
+    }
+    requestAnimationFrame(() => {
+      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+      if (textarea && !textarea.disabled) textarea.focus();
     });
+  }
+
+  function applyComparisonModels(nextModels: string[]) {
+    const clean = [...new Set(nextModels)]
+      .filter(model => usableModels.includes(model))
+      .slice(0, maxComparisonModels);
+    if (clean.length === 0) return;
+    const changed =
+      clean.length !== selectedModels.length ||
+      clean.some((model, idx) => selectedModels[idx] !== model);
+    customizedModels.current = true;
+    setSelectedModels(clean);
+    if (changed && (prompt.trim() || attachments.length > 0 || systemPrompt.trim())) {
+      draft.markEdited();
+    }
+    requestAnimationFrame(() => {
+      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+      if (textarea && !textarea.disabled) textarea.focus();
+    });
+  }
+
+  function exitComparison() {
+    customizedModels.current = true;
+    setSelectedModels(current => (current.length > 1 ? current.slice(0, 1) : current));
     if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) {
       draft.markEdited();
     }
+    requestAnimationFrame(() => {
+      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+      if (textarea && !textarea.disabled) textarea.focus();
+    });
   }
 
   async function loadCharges(attemptIds: string[], signal?: AbortSignal) {
@@ -1410,10 +1470,141 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     return () => cancelAnimationFrame(raf);
   }, [explicitModelParam, isFirstRunEmpty, draft.ready, hasUsableKey, modelsLoading, location.key]);
   const showComposer = Boolean(keyBlocked || (initialScope && modelAliases.length >= minComparisonModels));
-  // BC1 (374–375): On direct model entry, render ONE visible title ("新对话"), ONE full
-  // switchable model name, and ONE price line above the composer — never a second toolbar title
-  // or a truncated duplicate model pill inside the composer bar.
-  const useHeadingModelTrigger = Boolean(isFirstRunEmpty && explicitModelParam && selectedModels.length === 1);
+  // BF1 (.142 / 392–399): Distinguish 1 eligible model (plain name, no chevron/picker/+),
+  // >1 eligible models (atomic single-model switch via full readable name), and explicit
+  // multi-model comparison (full model card + per-model rates + Exit comparison + visible count CTA).
+  const hasAlternativeModels = usableModels.length > 1;
+  const isComparing = selectedModels.length >= 2;
+  const singleModelObj = selectedModels.length === 1
+    ? (dashboard.models?.find(item => item.id === selectedModels[0]) ?? { id: selectedModels[0] })
+    : null;
+  const singleModelTitle = singleModelObj
+    ? disambiguatedCatalogTitle(singleModelObj, dashboard.models ?? [])
+    : '';
+  const comparisonUniformUnit = useMemo(() => {
+    if (!isComparing) return null;
+    const priced = selectedModels
+      .map(model => rateDetailsForModel(model))
+      .filter(details => Boolean(details.fullLine));
+    if (priced.length === 0) return null;
+    const firstUnit = priced[0].unitLabel;
+    if (!firstUnit) return null;
+    return priced.every(details => details.unitLabel === firstUnit) ? firstUnit : null;
+  }, [isComparing, selectedModels, dashboard.models, billingMode, managedKey, usingWorkspaceSession]);
+
+  const activeComparisonCard = isComparing ? (
+    <div className="w-full max-w-[980px] mx-auto space-y-2.5 text-left">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-base font-medium text-foreground">
+            {selectedModels.length === 2
+              ? uiT('Comparing 2 models', '对比两个模型')
+              : uiF('Comparing {0} models', [selectedModels.length])}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {comparisonUniformUnit
+              ? `${comparisonUniformUnit} · ${uiT('Billed separately', '分别计费')}`
+              : uiT('Billed separately', '分别计费')}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {usableModels.length > 2 && (
+            <Button
+              ref={modelPickerFallback}
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!draft.ready || running || settingsSaving}
+              onClick={event => openModelPicker(event, 'compare')}
+            >
+              {uiT('Edit', '修改')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!draft.ready || running || settingsSaving}
+            onClick={exitComparison}
+          >
+            {uiT('Exit comparison', '结束对比')}
+          </Button>
+        </div>
+      </div>
+      <ul
+        aria-label={uiT('Comparison models')}
+        className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border"
+      >
+        {selectedModels.map(model => {
+          const modelObj = dashboard.models?.find(item => item.id === model) ?? { id: model };
+          const title = disambiguatedCatalogTitle(modelObj, dashboard.models ?? []);
+          const details = rateDetailsForModel(model);
+          const displayRate = comparisonUniformUnit ? details.rateLine : details.fullLine;
+          return (
+            <li key={model} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-sm font-medium text-foreground break-words">
+                  {title}
+                  {title !== model && <span className="sr-only"> {model}</span>}
+                </p>
+                {displayRate && (
+                  <p className="text-xs text-muted-foreground tabular-nums">{displayRate}</p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  ) : null;
+
+  const singleModelHeaderBlock = selectedModels.length === 1 ? (
+    <div className="space-y-0.5">
+      {hasAlternativeModels ? (
+        <Button
+          ref={modelPickerFallback}
+          type="button"
+          variant="ghost"
+          className="h-auto max-w-full justify-start gap-1.5 px-1.5 py-0.5 text-left text-base font-medium text-foreground whitespace-normal break-words"
+          disabled={!draft.ready || running || settingsSaving}
+          aria-label={uiF('Switch model ({0})', [singleModelTitle])}
+          onClick={event => openModelPicker(event, 'switch')}
+        >
+          <span className="break-words">{singleModelTitle}</span>
+          <ChevronDown size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+        </Button>
+      ) : (
+        <p className="text-base font-medium text-foreground break-words">
+          {singleModelTitle}
+          {singleModelObj && singleModelTitle !== singleModelObj.id && (
+            <span className="sr-only"> {singleModelObj.id}</span>
+          )}
+        </p>
+      )}
+      {singleTrialRate && (
+        <p className="text-xs text-muted-foreground tabular-nums">{singleTrialRate}</p>
+      )}
+    </div>
+  ) : selectedModels.length === 0 && !modelsLoading && !modelsError && usableModels.length > 0 ? (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status">
+      <span>
+        {uiT(
+          'The selected model is no longer available in this workspace. Choose an available model to continue.',
+          '当前所选模型在此工作空间已不可用，请选择其他可用模型后继续。',
+        )}
+      </span>
+      <Button
+        ref={modelPickerFallback}
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={!draft.ready || running || settingsSaving}
+        onClick={event => openModelPicker(event, 'switch')}
+      >
+        {uiT('Choose an available model', '选择可用模型')}
+      </Button>
+    </div>
+  ) : null;
 
   const composerElement = showComposer ? <Popover open={chatSettingsOpen} onOpenChange={open => {if (open) {setSettingsSaveError('');setChatSettingsOpen(true);} else void closeChatSettings();}}>
           <GenerationComposer formRef={composerRef} onSubmit={compare} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void addAttachments(event.dataTransfer.files); }} wrapSurface={surface => <PopoverAnchor asChild>{surface}</PopoverAnchor>}
@@ -1429,35 +1620,47 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             leadingActions={<>
               <Input ref={attachmentInput} type="file" className="hidden" aria-label={uiT("Upload chat attachments")} multiple accept="image/png,image/jpeg,image/webp,text/*,.md,.json,.csv,.py,.ts,.js" onChange={event => void addAttachments(event.target.files)} />
               <Button type="button" variant="ghost" size="icon" className="shrink-0" disabled={!hasUsableKey || !draft.ready || running || settingsSaving} aria-label={uiT("Attach files")} onClick={() => attachmentInput.current?.click()}><Paperclip size={18}/></Button>
-              {!useHeadingModelTrigger && (
-                <HoverCard open={modelDetailsOpen && !modelPickerOpen} onOpenChange={(open) => setModelDetailsOpen(open && !modelPickerOpen)} openDelay={150} closeDelay={250}>
-                  <HoverCardTrigger asChild>
-                    <Button type="button" variant="ghost" className="h-9 min-w-0 shrink justify-start gap-2 px-2" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Edit comparison models ({0} selected)", [selectedModels.length])} onClick={openModelPicker}>
-                      <span className="flex shrink-0 items-center -space-x-2" aria-hidden="true">{selectedModels.map(model => <span key={model} className="rounded-full border-2 border-background bg-background"><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === model) ?? { id: model })} size="small" /></span>)}</span>
-                      {selectedModels.length === 0
-                        ? <span className="truncate text-xs font-medium text-muted-foreground">{uiT("Choose model", "选择模型")}</span>
-                        : selectedModels.length === 1
-                          ? <span className="min-w-0 max-w-[11rem] sm:max-w-[14rem] truncate text-xs font-medium">{catalogTitle(dashboard.models?.find(item => item.id === selectedModels[0]) ?? { id: selectedModels[0] })}</span>
-                          : <span className="text-xs tabular-nums text-muted-foreground">{selectedModels.length}</span>}
-                    </Button>
-                  </HoverCardTrigger>
-                  <HoverCardContent side="top" align="start" sideOffset={12} collisionPadding={12} className="w-[min(24rem,calc(100vw-2rem))] space-y-3">
-                    <div className="flex items-center justify-between"><strong className="text-sm">{uiT("Comparison models")}</strong><Button type="button" variant="ghost" size="sm" disabled={!draft.ready || running || settingsSaving} onClick={openModelPicker}>{uiT("Edit")}</Button></div>
-                    <div className="space-y-2">{selectedModels.map(model => <div key={model} className="flex items-center gap-3">
-                      <ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === model) ?? { id: model })} size="small" />
-                      <div className="min-w-0 flex-1"><Link className="break-words text-sm hover:underline" to={`${workspaceRoot}/models/${model.split('/').map(encodeURIComponent).join('/')}`}>{catalogTitle(dashboard.models?.find(item => item.id === model) ?? { id: model })}</Link>{selectedModels.length > 1 && <p className="text-xs text-muted-foreground">{trialRate(model)}</p>}</div>
-                      <Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Remove {0}", [model])} onClick={() => toggleModel(model)}><X size={14} /></Button>
-                    </div>)}</div>
-                    <Button type="button" variant="outline" size="sm" disabled={!draft.ready || running || settingsSaving} onClick={openModelPicker}><Plus size={14} />{uiT("Add models")}</Button>
-                  </HoverCardContent>
-                </HoverCard>
+              {!isFirstRunEmpty && selectedModels.length === 1 && singleModelObj && (
+                hasAlternativeModels ? (
+                  <Button
+                    ref={modelPickerFallback}
+                    type="button"
+                    variant="ghost"
+                    className="h-9 min-w-0 shrink justify-start gap-1.5 px-2"
+                    disabled={!draft.ready || running || settingsSaving}
+                    aria-label={uiF('Switch model ({0})', [singleModelTitle])}
+                    onClick={event => openModelPicker(event, 'switch')}
+                  >
+                    <ProviderLogo provider={modelIdentity(singleModelObj)} size="small" />
+                    <span className="min-w-0 max-w-[14rem] truncate text-xs font-medium">{singleModelTitle}</span>
+                    <ChevronDown size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <span className="inline-flex h-9 min-w-0 items-center gap-1.5 px-2 text-xs font-medium text-foreground">
+                    <ProviderLogo provider={modelIdentity(singleModelObj)} size="small" />
+                    <span className="min-w-0 max-w-[14rem] truncate">{singleModelTitle}</span>
+                  </span>
+                )
               )}
-              <Button ref={modelPickerFallback} type="button" variant="ghost" size="icon" className="shrink-0" aria-label={uiT("Choose models")} title={uiT("Choose models")} onClick={openModelPicker} disabled={!draft.ready || running || modelAliases.length === 0}><Plus size={18} /></Button>
+              {!isFirstRunEmpty && selectedModels.length === 0 && usableModels.length > 0 && (
+                <Button
+                  ref={modelPickerFallback}
+                  type="button"
+                  variant="ghost"
+                  className="h-9 min-w-0 shrink justify-start gap-1.5 px-2 text-xs font-medium text-muted-foreground"
+                  disabled={!draft.ready || running || settingsSaving}
+                  onClick={event => openModelPicker(event, 'switch')}
+                >
+                  {uiT('Choose an available model', '选择可用模型')}
+                </Button>
+              )}
             </>}
             trailingActions={<PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiT("Chat settings")} title={uiT("Chat settings")}><Settings2 size={18} /></Button></PopoverTrigger>}
             submitAction={running
               ? <Button type="button" size="icon" className="generation-composer-submit rounded-full" aria-label={uiT("Stop generating")} onClick={cancelComparison}><Square size={14} /></Button>
-              : <Button type="submit" size="icon" className="generation-composer-submit rounded-full" aria-label={uiF("Send to {0} {1}", [selectedModels.length, selectedModels.length === 1 ? uiT("model") : uiT("models")])} disabled={!canSubmit || keyBlocked}><ArrowUp size={19} /></Button>}
+              : isComparing
+                ? <Button type="submit" size="sm" className="generation-composer-submit generation-composer-submit-labeled rounded-full px-4 text-xs font-medium" disabled={!canSubmit || keyBlocked}>{selectedModels.length === 2 ? uiT('Send to 2 models', '发送给两个模型') : uiF('Send to {0} models', [selectedModels.length])}</Button>
+                : <Button type="submit" size="icon" className="generation-composer-submit rounded-full" aria-label={uiF("Send to {0} {1}", [selectedModels.length, selectedModels.length === 1 ? uiT("model") : uiT("models")])} disabled={!canSubmit || keyBlocked}><ArrowUp size={19} /></Button>}
             blockedCover={keyBlocked ? <GenerationComposerCover icon={<KeyRound size={17} />}
               title={session?.permissions.write === false ? uiT("Ask a workspace administrator to replace this unavailable API key.", "此密钥已不可用，请联系工作空间管理员更换。") : uiT("This API key is invalid. Choose another or create a new one to continue.")}
               actions={session?.permissions.write !== false && <>{keyChoices.length > 0 && <Button type="button" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button>}<Button type="button" disabled={quickKey.busy} onClick={() => { quickKey.setError(''); setQuickKeyDialogOpen(true); }}>{uiT("Auto-create key", "自动创建试用密钥")}</Button></>} /> : null}
@@ -1671,38 +1874,22 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                     <Button variant="ghost" size="sm" asChild><Link to={`/generations?new=video${currentWorkspaceSegment ? `&workspace=${encodeURIComponent(currentWorkspaceSegment)}` : ''}&key=${encodeURIComponent(videoKey)}`}><Video size={16} />{uiT("Video", "视频")}</Link></Button>
                   </div>}
                   {explicitModelParam ? (
-                    <div className="playground-first-run-heading">
+                    <div className="playground-first-run-heading w-full max-w-[980px] mx-auto text-left">
                       <h1 className="text-2xl font-semibold tracking-tight text-foreground">{uiT("New chat", "新对话")}</h1>
-                      {selectedModels.length === 1 && (
-                        <div className="space-y-0.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            className="h-auto max-w-full justify-start gap-1.5 px-1.5 py-0.5 text-left text-base font-medium text-foreground whitespace-normal break-words"
-                            disabled={!draft.ready || running || settingsSaving}
-                            aria-label={uiF("Edit comparison models ({0} selected)", [selectedModels.length])}
-                            onClick={openModelPicker}
-                          >
-                            <span className="break-words">
-                              {catalogTitle(
-                                dashboard.models?.find(item => item.id === selectedModels[0]) ?? {
-                                  id: selectedModels[0],
-                                },
-                              )}
-                            </span>
-                            <ChevronDown size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                          </Button>
-                          {singleTrialRate && (
-                            <p className="text-xs text-muted-foreground tabular-nums">
-                              {singleTrialRate}
-                            </p>
-                          )}
-                        </div>
-                      )}
+                      {isComparing ? activeComparisonCard : singleModelHeaderBlock}
                       {modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}
                     </div>
                   ) : (
-                    <div className="playground-first-run-heading"><h2>{uiT("What would you like to create?")}</h2>{videoKey && <p>{uiT("Write, build, compare models or generate a video.")}</p>}{modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}</div>
+                    <div className={`playground-first-run-heading w-full max-w-[980px] mx-auto ${isComparing ? 'text-left' : ''}`}>
+                      <h2>{uiT("What would you like to create?")}</h2>
+                      {videoKey && <p>{uiT("Write, build, compare models or generate a video.")}</p>}
+                      {isComparing ? (
+                        <div className="pt-2">{activeComparisonCard}</div>
+                      ) : (
+                        singleModelHeaderBlock && <div className="flex flex-col items-center pt-1">{singleModelHeaderBlock}</div>
+                      )}
+                      {modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}
+                    </div>
                   )}
                   {composerElement}
                   {!explicitModelParam && !prompt.trim() && hasUsableKey && !modelsLoading && !modelsError && usableModels.length > 0 && <fieldset className="playground-starter-picker min-w-0" aria-label={uiT("Example tasks")}>
@@ -1790,7 +1977,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           </DialogContent>
         </Dialog>
 
-        {!isFirstRunEmpty && composerElement}
+        {!isFirstRunEmpty && (
+          <div className="w-full space-y-2">
+            {activeComparisonCard && <div className="px-4 sm:px-6">{activeComparisonCard}</div>}
+            {composerElement}
+          </div>
+        )}
       </section>
     </div>
 
@@ -1976,20 +2168,22 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     <PlaygroundModelPickerDialog
       open={modelPickerOpen}
       onOpenChange={setModelPickerOpen}
+      initialMode={modelPickerInitialMode}
       onCloseRestoreFocus={() => (modelPickerOpener.current?.isConnected ? modelPickerOpener.current : modelPickerFallback.current)?.focus()}
       usableModels={usableModels}
       selectedModels={selectedModels}
       maxModels={maxComparisonModels}
       unverifiedModels={unverifiedModels}
       catalogModels={dashboard.models}
-      rateForModel={trialRate}
+      rateDetailsForModel={rateDetailsForModel}
       modelsLoading={modelsLoading}
       modelsError={modelsError}
       query={modelQuery}
       onQueryChange={setModelQuery}
       category={modelCategory}
       onCategoryChange={setModelCategory}
-      onToggleModel={toggleModel}
+      onSelectSingleModel={selectSingleModel}
+      onApplyComparison={applyComparisonModels}
     />
   </div>;
 }

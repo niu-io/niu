@@ -57,11 +57,12 @@ async function setWorkspaceKey(_user: ReturnType<typeof userEvent.setup>) {
 }
 
 async function addComparisonModel(user: ReturnType<typeof userEvent.setup>, model = 'strong') {
-  await screen.findByRole('button', { name: 'Edit comparison models (1 selected)' });
-  await user.click(screen.getByRole('button', { name: 'Choose models', exact: true }));
-  await user.click(await screen.findByRole('button', { name: new RegExp(model) }));
-  await user.click(screen.getByRole('button', { name: 'Close dialog', exact: true }));
-  await screen.findByRole('button', { name: 'Edit comparison models (2 selected)' });
+  const trigger = await screen.findByRole('button', { name: /^Switch model \(/ });
+  await user.click(trigger);
+  await user.click(await screen.findByRole('button', { name: 'Compare models', exact: true }));
+  await user.click(await screen.findByRole('checkbox', { name: new RegExp(model) }));
+  await user.click(screen.getByRole('button', { name: 'Use these 2 models', exact: true }));
+  await screen.findByText('Comparing 2 models');
 }
 
 function renderPlayground(models = ['fast', 'strong', 'balanced', 'unused', 'spare']) {
@@ -294,36 +295,30 @@ describe('Global Chat', () => {
       <Link to="/chat?model=fast&new=1&settings=appearance">Open global Settings</Link>
       <PlaygroundView token="admin-session" models={['fast','other']} initialScope={scope}/>
     </MemoryRouter></SidebarProvider>);
-    await screen.findByRole('button',{name:'Edit comparison models (1 selected)'});
-    await user.click(screen.getByRole('button',{name:'Choose models',exact:true}));
-    await user.click(screen.getByRole('button',{name:'other',exact:true}));
-    await user.click(screen.getByRole('button',{name:'Close dialog',exact:true}));
-    expect(screen.getByRole('button',{name:'Edit comparison models (2 selected)'})).toBeTruthy();
+    await addComparisonModel(user, 'other');
+    expect(screen.getByText('Comparing 2 models')).toBeTruthy();
     await user.click(screen.getByRole('link',{name:'Open global Settings'}));
-    expect(screen.getByRole('button',{name:'Edit comparison models (2 selected)'})).toBeTruthy();
+    expect(screen.getByText('Comparing 2 models')).toBeTruthy();
   });
   it('caps comparison selection at four while allowing replacement of a selected model', async () => {
     stubFetch(vi.fn(async () => jsonResponse({data:[]})));
     const user = userEvent.setup();
     renderPlayground();
     await addComparisonModel(user);
-    await user.click(screen.getByRole('button', {name:'Choose models',exact:true}));
-    const dialog = screen.getByRole('dialog', {name:'Choose models'});
-    expect(within(dialog).getByText('2 of 4 selected')).toBeTruthy();
-    await user.click(within(dialog).getByRole('button', {name:'balanced',exact:true}));
-    await user.click(within(dialog).getByRole('button', {name:'unused',exact:true}));
-    expect(within(dialog).getByText('4 of 4 selected')).toBeTruthy();
-    expect((within(dialog).getByRole('button', {name:'spare',exact:true}) as HTMLButtonElement).disabled).toBe(true);
-    await user.click(within(dialog).getByRole('button', {name:'Remove strong',exact:true}));
-    expect(within(dialog).getByText('3 of 4 selected')).toBeTruthy();
-    expect((within(dialog).getByRole('button', {name:'spare',exact:true}) as HTMLButtonElement).disabled).toBe(false);
-    await user.click(within(dialog).getByRole('button', {name:'spare',exact:true}));
+    await user.click(screen.getByRole('button', {name:'Edit',exact:true}));
+    const dialog = screen.getByRole('dialog', {name:'Compare models'});
+    await user.click(within(dialog).getByRole('checkbox', {name:/balanced/}));
+    await user.click(within(dialog).getByRole('checkbox', {name:/unused/}));
+    expect((within(dialog).getByRole('checkbox', {name:/spare/}) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(within(dialog).getByRole('checkbox', {name:/strong/}));
+    expect((within(dialog).getByRole('checkbox', {name:/spare/}) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(within(dialog).getByRole('checkbox', {name:/spare/}));
     await user.type(within(dialog).getByLabelText('Search models'), 'spa');
-    expect(within(dialog).getByRole('button', {name:'spare',exact:true})).toBeTruthy();
+    expect(within(dialog).getByRole('checkbox', {name:/spare/})).toBeTruthy();
     await user.click(within(dialog).getByRole('button', {name:'Clear search',exact:true}));
-    await user.click(within(dialog).getByRole('button', {name:'Done',exact:true}));
-    expect(screen.queryByRole('dialog', {name:'Choose models'})).toBeNull();
-    expect(screen.getByRole('button', {name:'Edit comparison models (4 selected)'})).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', {name:'Use these 4 models',exact:true}));
+    expect(screen.queryByRole('dialog', {name:'Compare models'})).toBeNull();
+    expect(screen.getByText('Comparing 4 models')).toBeTruthy();
   });
   it('returns focus to the archive button after archived chats closes', async () => {
     stubFetch(vi.fn(async () => jsonResponse({ data: [] })));
@@ -441,15 +436,15 @@ describe('Global Chat', () => {
     const user = userEvent.setup();
     const rendered = render(view(['fast', 'strong'], false));
     await screen.findByRole('heading', { name: 'Saved selection', level: 1 });
-    await screen.findByRole('button', { name: 'Edit comparison models (1 selected)' });
+    await screen.findByRole('button', { name: 'Switch model (fast)' });
     rendered.rerender(view([], true));
     expect(screen.getByText('Saved answer')).toBeTruthy();
     rendered.rerender(view([], false, 'Could not load the model catalog.'));
     expect(screen.getByText('Saved answer')).toBeTruthy();
     expect(screen.queryByRole('link', {name:'Connect provider'})).toBeNull();
     rendered.rerender(view(['fast', 'strong'], false));
-    await user.click(await screen.findByRole('button', { name: 'Choose models', exact: true }));
-    const dialog = screen.getByRole('dialog', { name: 'Choose models' });
+    await user.click(await screen.findByRole('button', { name: 'Switch model (fast)' }));
+    const dialog = screen.getByRole('dialog', { name: 'Switch model' });
     expect(within(dialog).getByRole('button', { name: 'fast', exact: true }).getAttribute('aria-pressed')).toBe('true');
     expect(within(dialog).getByRole('button', { name: 'strong', exact: true }).getAttribute('aria-pressed')).toBe('false');
   });
@@ -593,9 +588,9 @@ describe('Global Chat', () => {
     stubFetch(vi.fn(async () => jsonResponse({data:[]})));
     render(<SidebarProvider><MemoryRouter initialEntries={['/chat?model=fast&new=1']}><PlaygroundView token="admin-session" models={['fast','other']} initialScope={scope}/></MemoryRouter></SidebarProvider>);
     await screen.findByRole('link',{name:'Earlier task',exact:true});
-    expect(screen.getByRole('heading',{name:'New generation',level:1})).toBeTruthy();
+    expect(screen.getByRole('heading',{name:'New chat',level:1})).toBeTruthy();
     expect(screen.queryByText('Earlier response')).toBeNull();
-    expect(screen.getByRole('button',{name:'Edit comparison models (1 selected)'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Switch model (fast)'})).toBeTruthy();
     expect(serverChats.size).toBe(1);
   });
   it.each(['one-key','one-model'])('starts a fresh single-model draft from key setup (%s) without replacing saved history', async (keyReference) => {
@@ -614,7 +609,7 @@ describe('Global Chat', () => {
     await screen.findByRole('link', { name: 'Earlier task', exact: true });
     await screen.findByRole('button', { name: 'API key: One model' });
     await waitFor(()=>expect(new URLSearchParams(screen.getByTestId('key-location').textContent ?? '').get('key')).toBe('one-model'));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit comparison models (1 selected)' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('fast')).toBeTruthy());
     expect(screen.queryByText('Earlier response')).toBeNull();
     await user.type(screen.getByLabelText('Prompt for all selected models'), 'New task');
     expect((screen.getByRole('button', { name: 'Send to 1 model' }) as HTMLButtonElement).disabled).toBe(false);
@@ -1141,7 +1136,7 @@ describe('Global Chat', () => {
     expect(screen.getByRole('button', { name: /API key: Choose API key/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Chat settings' })).toBeTruthy();
     expect(screen.queryByText('Parameters')).toBeNull();
-    const modelTrigger = screen.getByRole('button', {name:'Edit comparison models (1 selected)'});
+    const modelTrigger = screen.getByRole('button', {name:'Switch model (fast)'});
     expect(within(modelTrigger).getByText('fast')).toBeTruthy();
     await addComparisonModel(user);
     expect(screen.getByRole('button', { name: /Car wash/i })).toBeTruthy();
@@ -1150,9 +1145,9 @@ describe('Global Chat', () => {
     await user.click(screen.getByRole('tab',{name:'All tasks'}));
     expect(await screen.findByRole('link',{name:'Video',exact:true})).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: 'Choose models' }));
-    await user.click(screen.getByRole('button', { name: 'balanced' }));
-    await user.click(screen.getByRole('button', { name: 'Close dialog' }));
+    await user.click(screen.getByRole('button', { name: 'Edit', exact: true }));
+    await user.click(screen.getByRole('checkbox', { name: /balanced/ }));
+    await user.click(screen.getByRole('button', { name: 'Use these 3 models', exact: true }));
     await setWorkspaceKey(user);
     await user.click(screen.getByLabelText('Prompt for all selected models'));
     await user.paste('Compare this request across providers.');
@@ -1549,13 +1544,12 @@ it('keeps legacy unknown routes available without automatically recommending the
   render(<SidebarProvider><MemoryRouter initialEntries={['/generations?new=1']}>
     <PlaygroundView token="admin-session" models={['unknown','fast']} unverifiedModels={['unknown']} initialScope={scope}/>
   </MemoryRouter></SidebarProvider>);
-  const picker=await screen.findByRole('button',{name:'Edit comparison models (1 selected)'});
+  const picker=await screen.findByRole('button',{name:'Switch model (fast)'});
   await waitFor(()=>expect((picker as HTMLButtonElement).disabled).toBe(false));
-  await user.click(screen.getByRole('button',{name:'Choose models',exact:true}));
+  await user.click(picker);
   const legacy=await screen.findByRole('button',{name:/unknown.*Chat support unverified/});
   expect(legacy.getAttribute('aria-pressed')).toBe('false');
   await user.click(legacy);
-  expect(legacy.getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByText(/Chat support is unverified for unknown/)).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls.some(([path])=>String(path).includes('/v1/chat/completions'))).toBe(false);
 });

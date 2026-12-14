@@ -16,11 +16,12 @@ import { catalogTitle } from '@/lib/providers';
 import { useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
 import {
   discountRetailSchedule,
+  effectiveBaselineForWindow,
   formatCurrencyName,
   formatDirectionalParts,
   formatPromotionRateLabel,
+  formatUtcEndMonthDay,
   formatUtcIntervalRange,
-  formatUtcMonthDay,
   formatUtcMonthLabel,
   formatUtcNearDate,
   formatZheOrPercent,
@@ -42,6 +43,7 @@ function DirectionalPriceRows({
   locale,
   t,
   markUnchangedDirection = false,
+  headerPrefix,
 }: {
   fromSchedule: RetailSchedule;
   toSchedule: RetailSchedule;
@@ -49,13 +51,18 @@ function DirectionalPriceRows({
   locale: Locale;
   t: (en: string, zh?: string) => string;
   markUnchangedDirection?: boolean;
+  headerPrefix?: string;
 }) {
   const fromParts = formatDirectionalParts(fromSchedule, currency);
   const toParts = formatDirectionalParts(toSchedule, currency);
   const unitHeader =
     fromSchedule.kind === 'text'
-      ? `${t('Per 1M tokens', '每百万 Token')} · ${formatCurrencyName(currency, locale)}`
-      : `${t('Per unit', '按次计费')} · ${formatCurrencyName(currency, locale)}`;
+      ? headerPrefix
+        ? `${headerPrefix} · ${t('Per 1M tokens', '每百万 Token')}`
+        : `${t('Per 1M tokens', '每百万 Token')} · ${formatCurrencyName(currency, locale)}`
+      : headerPrefix
+        ? `${headerPrefix} · ${t('Per unit', '按次计费')}`
+        : `${t('Per unit', '按次计费')} · ${formatCurrencyName(currency, locale)}`;
   const anyChanged = !schedulesEqual(fromSchedule, toSchedule);
 
   return (
@@ -128,6 +135,7 @@ export function CustomerModelPriceDialog({
     effectiveUntil?: number | null;
     validSeconds?: number | null;
     expectedVersion?: number;
+    replaceAgreementId?: string;
     reason: string;
   }) => Promise<void>;
   onRestoreStandard?: (row: CustomerModelPriceRow) => Promise<void>;
@@ -157,6 +165,44 @@ export function CustomerModelPriceDialog({
       }),
     [agreementInput, row.standard_schedule, promo],
   );
+
+  // BD1 .139 (380): When previewing a future temporary override (e.g. "下月八折") on top of a
+  // continuing agreement (e.g. "长期九折"), use the real underlying schedule as the baseline
+  // ($0.90 -> $0.80, NEVER $1.00 -> $0.80) and show what resumes afterward.
+  const underlyingAgreement = useMemo(() => {
+    if (parsed.status !== 'ready' || !parsed.isFutureStart || parsed.effectiveFrom === null) {
+      return null;
+    }
+    return effectiveBaselineForWindow(row, parsed.effectiveFrom, parsed.effectiveUntil);
+  }, [parsed, row]);
+
+  const underlyingOverrideFootnote = useMemo(() => {
+    if (parsed.status !== 'ready' || !underlyingAgreement || parsed.effectiveFrom === null) {
+      return null;
+    }
+    const underUntil = Number(underlyingAgreement.effective_until);
+    if (!Number.isFinite(underUntil) || underUntil <= parsed.effectiveUntil) {
+      return null;
+    }
+    const underRate = formatPromotionRateLabel(row.standard_schedule, underlyingAgreement, locale);
+    const resumeDate = formatUtcNearDate(parsed.effectiveUntil, locale);
+    return uiF('This month stays at {0}. Automatically returns to {0} on {1}.', [
+      underRate,
+      resumeDate,
+    ]);
+  }, [parsed, underlyingAgreement, row.standard_schedule, locale, uiF]);
+
+  const previewRangePrefix = useMemo(() => {
+    if (
+      parsed.status === 'ready' &&
+      parsed.isFutureStart &&
+      parsed.effectiveFrom !== null &&
+      !parsed.isOngoing
+    ) {
+      return formatUtcIntervalRange(parsed.effectiveFrom, parsed.effectiveUntil, locale);
+    }
+    return undefined;
+  }, [parsed, locale]);
 
   // BB1 .137 (371): Identify scheduled future promotions strictly outside the edited interval
   // so the dialog transparently confirms what stays untouched next.
@@ -191,7 +237,7 @@ export function CustomerModelPriceDialog({
           : parsed.discountPercent !== null
             ? formatZheOrPercent(parsed.discountPercent, locale)
             : uiT('the new custom price', '新专属价');
-    const endLabel = formatUtcMonthDay(parsed.effectiveUntil, locale);
+    const endLabel = formatUtcEndMonthDay(parsed.effectiveUntil, locale);
     return uiF(
       'Applies at {0} from the next request until {1}. {2} stays at the agreed {3}.',
       [newRateLabel, endLabel, nextMonthLabel, nextRateLabel],
@@ -215,12 +261,19 @@ export function CustomerModelPriceDialog({
     }
     if (!canSubmit || parsed.status !== 'ready' || !parsed.schedule) return;
     const expectedVersion = /^\d+$/.test(row.version) ? Number(row.version) : undefined;
+    const shouldReplaceUnderlying = Boolean(
+      promo &&
+        !parsed.isFutureStart &&
+        parsed.isOngoing &&
+        scheduledPromos.some(s => s.is_temporary_override),
+    );
     await onSave({
       schedule: parsed.schedule,
       effectiveFrom: parsed.effectiveFrom,
       effectiveUntil: parsed.validSeconds !== null ? null : parsed.effectiveUntil,
       validSeconds: parsed.validSeconds,
       expectedVersion,
+      ...(shouldReplaceUnderlying ? { replaceAgreementId: promo?.id ?? promo?.revision } : {}),
       reason: parsed.reason,
     });
   }
@@ -284,19 +337,28 @@ export function CustomerModelPriceDialog({
 
           {parsed.status === 'ready' && parsed.schedule ? (
             <div className="space-y-3">
-              <p className="text-sm font-medium text-foreground">
-                {isZh ? parsed.summaryHeadlineZh : parsed.summaryHeadlineEn}
-              </p>
+              {!underlyingOverrideFootnote && (
+                <p className="text-sm font-medium text-foreground">
+                  {isZh ? parsed.summaryHeadlineZh : parsed.summaryHeadlineEn}
+                </p>
+              )}
               <DirectionalPriceRows
-                fromSchedule={parsed.isFutureStart ? row.standard_schedule : currentSchedule}
+                fromSchedule={
+                  parsed.isFutureStart
+                    ? underlyingAgreement?.schedule ?? row.standard_schedule
+                    : currentSchedule
+                }
                 toSchedule={parsed.schedule}
                 currency={row.currency}
                 locale={locale}
                 t={uiT}
                 markUnchangedDirection
+                headerPrefix={underlyingOverrideFootnote ? previewRangePrefix : undefined}
               />
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {preservedFootnote ?? (isZh ? parsed.footnoteZh : parsed.footnoteEn)}
+                {underlyingOverrideFootnote ??
+                  preservedFootnote ??
+                  (isZh ? parsed.footnoteZh : parsed.footnoteEn)}
               </p>
             </div>
           ) : parsed.status === 'restore_standard' ? (
@@ -376,17 +438,21 @@ export function CustomerModelPriceDialog({
                     ? uiT('Saving…', '保存中…')
                     : isRestoreState
                       ? uiT('Confirm restore standard price', '确认恢复标准价')
-                      : isEditingCurrentMonthWithScheduled &&
+                      : underlyingOverrideFootnote &&
                           parsed.status === 'ready' &&
-                          !parsed.isFutureStart
-                        ? uiT('Confirm current period edit', '确认修改本月价格')
-                        : parsed.status === 'ready'
-                          ? isZh
-                            ? parsed.confirmLabelZh
-                            : parsed.confirmLabelEn
-                          : isEditing
-                            ? uiT('Confirm edit', '确认修改')
-                            : uiT('Confirm price', '确认设价')}
+                          parsed.effectiveFrom !== null
+                        ? uiF('Confirm for {0}', [formatUtcMonthLabel(parsed.effectiveFrom, locale)])
+                        : isEditingCurrentMonthWithScheduled &&
+                            parsed.status === 'ready' &&
+                            !parsed.isFutureStart
+                          ? uiT('Confirm current period edit', '确认修改本月价格')
+                          : parsed.status === 'ready'
+                            ? isZh
+                              ? parsed.confirmLabelZh
+                              : parsed.confirmLabelEn
+                            : isEditing
+                              ? uiT('Confirm edit', '确认修改')
+                              : uiT('Confirm price', '确认设价')}
                 </Button>
               </>
             )}
@@ -552,6 +618,7 @@ export function CustomerCancelUpcomingDialog({
   const fromSec = Number(upcoming.effective_from);
   const untilSec = Number(upcoming.effective_until);
   const isNextMonth = isNextUtcCalendarMonthPromo(upcoming);
+  const monthLabel = Number.isFinite(fromSec) ? formatUtcMonthLabel(fromSec, locale) : '';
   const rangeText =
     Number.isFinite(fromSec) && Number.isFinite(untilSec)
       ? formatUtcIntervalRange(fromSec, untilSec, locale)
@@ -562,6 +629,21 @@ export function CustomerCancelUpcomingDialog({
       ? `${rangeText}${rateLabel}`
       : `${rateLabel} (${rangeText})`
     : rateLabel;
+
+  // BD1 .139 (382): When removing a temporary override layered on top of a continuing agreement
+  // (e.g. ongoing 90%), show the exact restored underlying rates ($0.80 -> $0.90), NEVER standard price!
+  const fallbackSchedule = upcoming.fallback_schedule ?? row.standard_schedule;
+  const hasUnderlyingFallback = Boolean(
+    upcoming.is_temporary_override ||
+      (upcoming.fallback_schedule && !schedulesEqual(upcoming.fallback_schedule, row.standard_schedule)),
+  );
+  const fallbackRateLabel = hasUnderlyingFallback
+    ? formatPromotionRateLabel(
+        row.standard_schedule,
+        { ...upcoming, schedule: fallbackSchedule },
+        locale,
+      )
+    : '';
 
   // BB1 .137 (373): State the exact remaining current-period rate (e.g. "七折，不变") and the
   // exact date when standard pricing resumes for the cancelled future period!
@@ -604,9 +686,11 @@ export function CustomerCancelUpcomingDialog({
       >
         <DialogHeader>
           <DialogTitle>
-            {isNextMonth
-              ? uiT('Cancel next month promotion', '取消下月优惠')
-              : uiT('Cancel scheduled promotion', '取消排期优惠')}
+            {hasUnderlyingFallback && monthLabel
+              ? uiF('Cancel {0} promotion', [monthLabel])
+              : isNextMonth
+                ? uiT('Cancel next month promotion', '取消下月优惠')
+                : uiT('Cancel scheduled promotion', '取消排期优惠')}
           </DialogTitle>
           <DialogDescription asChild>
             <div className="space-y-0.5 text-sm">
@@ -617,18 +701,39 @@ export function CustomerCancelUpcomingDialog({
         </DialogHeader>
 
         <div className="space-y-4">
-          <dl className="divide-y divide-border text-sm">
-            <div className="flex items-baseline justify-between gap-4 py-2.5">
-              <dt className="text-muted-foreground">{uiT('Scheduled promotion', '取消的优惠')}</dt>
-              <dd className="text-right font-medium text-foreground">{cancelledSummary}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-4 py-2.5">
-              <dt className="text-muted-foreground">{currentPriceRowLabel}</dt>
-              <dd className="text-right font-medium text-foreground">{currentPriceLabel}</dd>
-            </div>
-          </dl>
+          {hasUnderlyingFallback ? (
+            <>
+              <p className="text-sm text-foreground">
+                {uiF('After cancelling, {0} will be billed at the ongoing {1} rate.', [
+                  monthLabel || rangeText,
+                  fallbackRateLabel,
+                ])}
+              </p>
+              <DirectionalPriceRows
+                fromSchedule={upcoming.schedule}
+                toSchedule={fallbackSchedule}
+                currency={row.currency}
+                locale={locale}
+                t={uiT}
+                headerPrefix={rangeText || undefined}
+              />
+            </>
+          ) : (
+            <>
+              <dl className="divide-y divide-border text-sm">
+                <div className="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt className="text-muted-foreground">{uiT('Scheduled promotion', '取消的优惠')}</dt>
+                  <dd className="text-right font-medium text-foreground">{cancelledSummary}</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4 py-2.5">
+                  <dt className="text-muted-foreground">{currentPriceRowLabel}</dt>
+                  <dd className="text-right font-medium text-foreground">{currentPriceLabel}</dd>
+                </div>
+              </dl>
 
-          <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">{stdFootnote}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">{stdFootnote}</p>
+            </>
+          )}
 
           {error && (
             <Alert variant="destructive">

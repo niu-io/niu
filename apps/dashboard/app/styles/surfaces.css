@@ -276,7 +276,8 @@
 .playground-first-run-heading { text-align: center; }
 .playground-starter-tabs { align-items: center; }
 .playground-composer textarea { resize: vertical; overflow: auto; max-height: 40dvh; }
-.playground-composer-actions button[type="submit"] { width: 36px; height: 36px; padding: 0; flex: 0 0 36px; }
+.playground-composer-actions button[type="submit"]:not(.generation-composer-submit-labeled) { width: 36px; height: 36px; padding: 0; flex: 0 0 36px; }
+.playground-composer-actions button[type="submit"].generation-composer-submit-labeled { width: auto; height: 36px; flex: 0 0 auto; }
 
 /* Dialog content owns padding once; form compositions must not add a second inset. */
 .niu-modal .playground-model-picker { padding: 0; }

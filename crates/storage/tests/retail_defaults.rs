@@ -440,6 +440,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                     expected_version: None,
                     cancel_promotion_id: None,
                     require_scheduled: false,
+                    replace_agreement_id: None,
                     reason: Some("Missing duration".into()),
                 }],
                 OperatorAuditActor::Installation,
@@ -461,6 +462,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 expected_version: None,
                 cancel_promotion_id: None,
                 require_scheduled: false,
+                    replace_agreement_id: None,
                 reason: Some("VIP 85%".into()),
             }],
             OperatorAuditActor::Installation,
@@ -534,6 +536,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 expected_version: Some(first_version),
                 cancel_promotion_id: None,
                 require_scheduled: false,
+                    replace_agreement_id: None,
                 reason: None,
             }],
             OperatorAuditActor::Installation,
@@ -574,6 +577,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                     expected_version: None,
                     cancel_promotion_id: None,
                     require_scheduled: false,
+                    replace_agreement_id: None,
                     reason: None,
                 }],
                 OperatorAuditActor::Installation,
@@ -624,6 +628,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 expected_version: Some(third_version),
                 cancel_promotion_id: None,
                 require_scheduled: false,
+                    replace_agreement_id: None,
                 reason: Some("下月八折".into()),
             }],
             OperatorAuditActor::Installation,
@@ -708,6 +713,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 expected_version: None,
                 cancel_promotion_id: None,
                 require_scheduled: false,
+                    replace_agreement_id: None,
                 reason: Some("本月九折".into()),
             }],
             OperatorAuditActor::Installation,
@@ -727,6 +733,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 expected_version: None,
                 cancel_promotion_id: None,
                 require_scheduled: false,
+                    replace_agreement_id: None,
                 reason: Some("下月八折".into()),
             }],
             OperatorAuditActor::Installation,
@@ -767,6 +774,7 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 expected_version: None,
                 cancel_promotion_id: None,
                 require_scheduled: false,
+                    replace_agreement_id: None,
                 reason: Some("本月七折".into()),
             }],
             OperatorAuditActor::Installation,
@@ -838,10 +846,14 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
         0
     );
 
-    // 4. Bounded edit INSIDE a longer existing promotion preserves BOTH prefix and tail!
-    let long_end = now_epoch + 90 * 86_400;
-    let mid_start = now_epoch + 30 * 86_400;
-    let mid_end = now_epoch + 60 * 86_400;
+    // 4. BD1 .139 (380–383): Temporary override inside a continuing long-term agreement preserves
+    // the underlying agreement as ONE persisted contract (never presented as a split tail slice),
+    // materializes gap-free billing slices (`90% -> 80% -> 90%`), allows editing the underlying
+    // agreement independently (`90% -> 85%`), and cancelling the temporary override atomically
+    // restores the underlying rate across the override interval (never 100% standard price)!
+    let ongoing_until = 253_402_300_799i64;
+    let jan_start = now_epoch + 15 * 86_400;
+    let feb_start_exclusive = jan_start + 31 * 86_400;
     store
         .set_platform_customer_pricing(
             org_id,
@@ -850,17 +862,30 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 schedule: Some(text("1800000000")),
                 valid_seconds: None,
                 effective_from: None,
-                effective_until: Some(long_end),
+                effective_until: Some(ongoing_until),
                 expected_version: None,
                 cancel_promotion_id: None,
                 require_scheduled: false,
-                reason: Some("九折 90 天".into()),
+                replace_agreement_id: None,
+                reason: Some("长期九折".into()),
             }],
             OperatorAuditActor::Installation,
         )
         .await
         .unwrap()
         .unwrap();
+    let after_ongoing = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let ongoing_agreement_id: Uuid = after_ongoing["items"][0]["active_promotion"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Layer temporary January 80% override with exact Feb 1 midnight exclusive end.
     store
         .set_platform_customer_pricing(
             org_id,
@@ -868,67 +893,412 @@ async fn customer_account_and_pricing_endpoints_apply_replace_and_reset_atomical
                 price_id,
                 schedule: Some(text("1600000000")),
                 valid_seconds: None,
-                effective_from: Some(mid_start),
-                effective_until: Some(mid_end),
+                effective_from: Some(jan_start),
+                effective_until: Some(feb_start_exclusive),
                 expected_version: None,
                 cancel_promotion_id: None,
                 require_scheduled: false,
-                reason: Some("中段八折".into()),
+                replace_agreement_id: None,
+                reason: Some("下月八折".into()),
             }],
             OperatorAuditActor::Installation,
         )
         .await
         .unwrap()
         .unwrap();
-    let after_split = store
+
+    let after_overlay = store
         .platform_customer_pricing(org_id)
         .await
         .unwrap()
         .unwrap();
+    let agreements = after_overlay["items"][0]["agreements"].as_array().unwrap();
+    assert_eq!(agreements.len(), 2);
     assert_eq!(
-        after_split["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
-        "1800000000"
+        after_overlay["items"][0]["active_promotion"]["effective_until"],
+        ongoing_until.to_string(),
+        "Underlying ongoing agreement must remain intact with its original ongoing end"
     );
-    assert_eq!(
-        after_split["items"][0]["active_promotion"]["effective_until"],
-        mid_start.to_string(),
-        "Prefix of longer agreement must end cleanly at middle override start"
-    );
-    let scheduled = after_split["items"][0]["scheduled_promotions"]
+    let scheduled = after_overlay["items"][0]["scheduled_promotions"]
         .as_array()
         .unwrap();
-    assert_eq!(scheduled.len(), 2, "Both middle override and preserved tail must exist");
+    assert_eq!(
+        scheduled.len(),
+        1,
+        "Only the genuine temporary override appears as scheduled, not a synthetic continuation tail"
+    );
     assert_eq!(scheduled[0]["schedule"]["prompt_rate"], "1600000000");
-    assert_eq!(scheduled[0]["effective_from"], mid_start.to_string());
-    assert_eq!(scheduled[0]["effective_until"], mid_end.to_string());
-    assert_eq!(scheduled[1]["schedule"]["prompt_rate"], "1800000000");
-    assert_eq!(scheduled[1]["effective_from"], mid_end.to_string());
-    assert_eq!(scheduled[1]["effective_until"], long_end.to_string());
+    assert_eq!(scheduled[0]["is_temporary_override"], json!(true));
+    assert_eq!(
+        scheduled[0]["fallback_schedule"]["prompt_rate"], "1800000000",
+        "Fallback preview must show underlying 90%, NOT 100% standard price"
+    );
+    assert_eq!(scheduled[0]["fallback_reason"], "长期九折");
+    let temp_override_id: Uuid = scheduled[0]["revision"].as_str().unwrap().parse().unwrap();
 
-    // 5. Active restore removes ONLY active prefix; both scheduled periods survive!
+    // Verify materialized billing slices in `platform_retail_promotions` have ZERO gaps:
+    // `[now, jan_start) @ 90%`, `[jan_start, feb_start) @ 80%`, `[feb_start, 9999) @ 90%`.
+    let live_slices: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT p.effective_from, p.effective_until, p.schedule->>'prompt_rate'
+         FROM platform_retail_promotions p
+         LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+         WHERE p.head_id = $1
+           AND p.customer_organization_id = $2
+           AND r.promotion_id IS NULL
+           AND p.effective_until > $3
+         ORDER BY p.effective_from ASC",
+    )
+    .bind(price_id)
+    .bind(org_id)
+    .bind(now_epoch)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(live_slices.len(), 3);
+    assert_eq!(live_slices[0].1, jan_start);
+    assert_eq!(live_slices[0].2, "1800000000");
+    assert_eq!(live_slices[1].0, jan_start);
+    assert_eq!(live_slices[1].1, feb_start_exclusive);
+    assert_eq!(live_slices[1].2, "1600000000");
+    assert_eq!(live_slices[2].0, feb_start_exclusive);
+    assert_eq!(live_slices[2].1, ongoing_until);
+    assert_eq!(live_slices[2].2, "1800000000");
+
+    // 5. Independently revise underlying ongoing agreement from 90% -> 85% (`replace_agreement_id`)
+    // while temporary January 80% stays layered on top!
     store
-        .reset_platform_customer_model_pricing(
+        .set_platform_customer_pricing(
             org_id,
-            price_id,
-            None,
-            None,
-            false,
+            vec![CustomerPricingItemInput {
+                price_id,
+                schedule: Some(text("1700000000")),
+                valid_seconds: None,
+                effective_from: None,
+                effective_until: Some(ongoing_until),
+                expected_version: None,
+                cancel_promotion_id: None,
+                require_scheduled: false,
+                replace_agreement_id: Some(ongoing_agreement_id),
+                reason: Some("长期八五折".into()),
+            }],
             OperatorAuditActor::Installation,
         )
         .await
         .unwrap()
         .unwrap();
-    let after_active_reset = store
+    let after_underlying_edit = store
         .platform_customer_pricing(org_id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
-        after_active_reset["items"][0]["scheduled_promotions"]
+        after_underlying_edit["items"][0]["scheduled_promotions"][0]["fallback_schedule"]
+            ["prompt_rate"],
+        "1700000000",
+        "Temporary override fallback must immediately reflect revised underlying 85% agreement"
+    );
+
+    // 6. Cancel the temporary January 80% override -> January restores atomically to 85% (NEVER 100%)!
+    store
+        .reset_platform_customer_model_pricing(
+            org_id,
+            price_id,
+            None,
+            Some(temp_override_id),
+            true,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let after_cancel_override = store
+        .platform_customer_pricing(org_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_cancel_override["items"][0]["agreements"]
             .as_array()
             .unwrap()
             .len(),
-        2,
-        "Active standard-price restore must leave future scheduled agreements untouched"
+        1
     );
+    assert_eq!(
+        after_cancel_override["items"][0]["active_promotion"]["schedule"]["prompt_rate"],
+        "1700000000"
+    );
+    assert_eq!(
+        after_cancel_override["items"][0]["active_promotion"]["effective_until"],
+        ongoing_until.to_string()
+    );
+    assert!(after_cancel_override["items"][0]["upcoming_promotion"].is_null());
+
+    // Confirm billing table now has ONE continuous 85% slice covering January and onward with ZERO hole!
+    let restored_slices: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT p.effective_from, p.effective_until, p.schedule->>'prompt_rate'
+         FROM platform_retail_promotions p
+         LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+         WHERE p.head_id = $1
+           AND p.customer_organization_id = $2
+           AND r.promotion_id IS NULL
+           AND p.effective_until > $3
+         ORDER BY p.effective_from ASC",
+    )
+    .bind(price_id)
+    .bind(org_id)
+    .bind(now_epoch)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(restored_slices.len(), 1);
+    assert!(restored_slices[0].0 <= jan_start);
+    assert_eq!(restored_slices[0].1, ongoing_until);
+    assert_eq!(
+        restored_slices[0].2, "1700000000",
+        "BD1 .139: cancelling temporary Jan override must restore underlying 85% across January"
+    );
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn bd1_legacy_a494727d_upgrade_reconstructs_and_refuses_false_merges(pool: PgPool) {
+    let store = fixture(&pool).await;
+    store.configure_platform_currency("USD").await.unwrap();
+
+    let org_a = Uuid::new_v4();
+    let org_b = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations(id, name) VALUES($1, 'Legacy Split Org'), ($2, 'Unrelated Equal Rate Org')")
+        .bind(org_a)
+        .bind(org_b)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let published = publish(&store, "USD", "0", text("2000000000")).await;
+    let price_id: Uuid = serde_json::from_value(published["price_id"].clone()).unwrap();
+    let std_rev: Uuid = sqlx::query_scalar(
+        "SELECT current_revision FROM platform_retail_price_heads WHERE id = $1",
+    )
+    .bind(price_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let now_epoch: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let t0 = now_epoch - 3600;
+    let t1 = now_epoch - 1800;
+    let jan_start = now_epoch + 15 * 86_400;
+    let jan_end_legacy = jan_start + 31 * 86_400 - 1;
+    let ongoing_until = 253_402_300_799i64;
+    let sched_90 = serde_json::to_value(text("1800000000")).unwrap();
+    let sched_80 = serde_json::to_value(text("1600000000")).unwrap();
+
+    // Helper to insert legacy a494727d changes directly with controlled transaction timestamps.
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_legacy_promo(
+        pool: &PgPool,
+        head_id: Uuid,
+        std_rev: Uuid,
+        org: Uuid,
+        version: i64,
+        from: i64,
+        until: i64,
+        sched: &Value,
+        reason: &str,
+        tx_offset_secs: i64,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO platform_retail_price_changes(id,head_id,version,action,idempotency_key,intent,reason,actor_kind,actor_operator_id,created_at)
+             VALUES($1,$2,$3,'promotion_published',$4,$5,$6,'installation',NULL, now() + ($7 * interval '1 second'))",
+        )
+        .bind(id)
+        .bind(head_id)
+        .bind(version)
+        .bind(Uuid::new_v4())
+        .bind(json!({"action":"promotion_published"}))
+        .bind(reason)
+        .bind(tx_offset_secs as f64)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO platform_retail_promotions(id,head_id,baseline_revision,customer_organization_id,effective_from,effective_until,schedule)
+             VALUES($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(id)
+        .bind(head_id)
+        .bind(std_rev)
+        .bind(org)
+        .bind(from)
+        .bind(until)
+        .bind(sched)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE platform_retail_price_heads SET version = $2 WHERE id = $1")
+            .bind(head_id)
+            .bind(version)
+            .execute(pool)
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn insert_legacy_retire(
+        pool: &PgPool,
+        head_id: Uuid,
+        promo_id: Uuid,
+        version: i64,
+        cutoff: i64,
+        reason: &str,
+        tx_offset_secs: i64,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO platform_retail_price_changes(id,head_id,version,action,idempotency_key,intent,reason,actor_kind,actor_operator_id,created_at)
+             VALUES($1,$2,$3,'promotion_retired',$4,$5,$6,'installation',NULL, now() + ($7 * interval '1 second'))",
+        )
+        .bind(id)
+        .bind(head_id)
+        .bind(version)
+        .bind(Uuid::new_v4())
+        .bind(json!({"action":"promotion_retired","promotion_id":promo_id}))
+        .bind(reason)
+        .bind(tx_offset_secs as f64)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO platform_retail_promotion_retirements(id,head_id,promotion_id,effective_until)
+             VALUES($1,$2,$3,$4)",
+        )
+        .bind(id)
+        .bind(head_id)
+        .bind(promo_id)
+        .bind(cutoff)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE platform_retail_price_heads SET version = $2 WHERE id = $1")
+            .bind(head_id)
+            .bind(version)
+            .execute(pool)
+            .await
+            .unwrap();
+        id
+    }
+
+    // Org A: exact a494727d v2 (长期九折) -> v3..6 (same tx timestamp -1800s: retire v2, prefix, tail, override) -> v7 (cancel override)
+    let p_orig = insert_legacy_promo(&pool, price_id, std_rev, org_a, 2, t0, ongoing_until, &sched_90, "长期九折", -3600).await;
+    // Use an exact shared timestamptz via single transaction for v3..v6!
+    let mut tx = pool.begin().await.unwrap();
+    let v3_ret = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_retail_price_changes(id,head_id,version,action,idempotency_key,intent,reason,actor_kind,actor_operator_id)
+         VALUES($1,$2,3,'promotion_retired',$3,$4,'Replaced: 下月八折','installation',NULL)",
+    )
+    .bind(v3_ret).bind(price_id).bind(Uuid::new_v4()).bind(json!({"action":"promotion_retired","promotion_id":p_orig}))
+    .execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO platform_retail_promotion_retirements(id,head_id,promotion_id,effective_until) VALUES($1,$2,$3,$4)")
+        .bind(v3_ret).bind(price_id).bind(p_orig).bind(t1).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE platform_retail_price_heads SET version=3 WHERE id=$1").bind(price_id).execute(&mut *tx).await.unwrap();
+
+    let p_pref = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_retail_price_changes(id,head_id,version,action,idempotency_key,intent,reason,actor_kind,actor_operator_id)
+         VALUES($1,$2,4,'promotion_published',$3,$4,'长期九折','installation',NULL)",
+    ).bind(p_pref).bind(price_id).bind(Uuid::new_v4()).bind(json!({"action":"promotion_published"})).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO platform_retail_promotions(id,head_id,baseline_revision,customer_organization_id,effective_from,effective_until,schedule)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
+    ).bind(p_pref).bind(price_id).bind(std_rev).bind(org_a).bind(t1).bind(jan_start).bind(&sched_90).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE platform_retail_price_heads SET version=4 WHERE id=$1").bind(price_id).execute(&mut *tx).await.unwrap();
+
+    let p_tail = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_retail_price_changes(id,head_id,version,action,idempotency_key,intent,reason,actor_kind,actor_operator_id)
+         VALUES($1,$2,5,'promotion_published',$3,$4,'长期九折','installation',NULL)",
+    ).bind(p_tail).bind(price_id).bind(Uuid::new_v4()).bind(json!({"action":"promotion_published"})).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO platform_retail_promotions(id,head_id,baseline_revision,customer_organization_id,effective_from,effective_until,schedule)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
+    ).bind(p_tail).bind(price_id).bind(std_rev).bind(org_a).bind(jan_end_legacy).bind(ongoing_until).bind(&sched_90).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE platform_retail_price_heads SET version=5 WHERE id=$1").bind(price_id).execute(&mut *tx).await.unwrap();
+
+    let p_ov = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_retail_price_changes(id,head_id,version,action,idempotency_key,intent,reason,actor_kind,actor_operator_id)
+         VALUES($1,$2,6,'promotion_published',$3,$4,'下月八折','installation',NULL)",
+    ).bind(p_ov).bind(price_id).bind(Uuid::new_v4()).bind(json!({"action":"promotion_published"})).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO platform_retail_promotions(id,head_id,baseline_revision,customer_organization_id,effective_from,effective_until,schedule)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
+    ).bind(p_ov).bind(price_id).bind(std_rev).bind(org_a).bind(jan_start).bind(jan_end_legacy).bind(&sched_80).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE platform_retail_price_heads SET version=6 WHERE id=$1").bind(price_id).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // v7: explicit cancellation of the January override only
+    let _v7_cancel = insert_legacy_retire(&pool, price_id, p_ov, 7, jan_start, "Cancelled upcoming promotion", -600).await;
+
+    // Org B: two UNRELATED promotions with IDENTICAL 90% schedule and IDENTICAL text in separate txs
+    let _b_first = insert_legacy_promo(&pool, price_id, std_rev, org_b, 8, t0, jan_start, &sched_90, "长期九折", -500).await;
+    let _b_second = insert_legacy_promo(&pool, price_id, std_rev, org_b, 9, jan_end_legacy, ongoing_until, &sched_90, "长期九折", -400).await;
+
+    // Run ONLY the DO $$ ... $$ reconstruction block from 0488 against this exact legacy state!
+    sqlx::query("DELETE FROM platform_customer_pricing_agreements WHERE head_id = $1")
+        .bind(price_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let migration_sql = include_str!("../migrations/0488_customer_pricing_agreements.sql");
+    let do_start = migration_sql.find("DO $$").expect("0488 DO block");
+    sqlx::raw_sql(&migration_sql[do_start..])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Org A: single reconstructed 长期九折 agreement + gap-free continuous 90% slice across January!
+    let org_a_pricing = store.platform_customer_pricing(org_a).await.unwrap().unwrap();
+    let org_a_item = org_a_pricing["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["price_id"] == price_id.to_string())
+        .unwrap();
+    assert_eq!(org_a_item["agreements"].as_array().unwrap().len(), 1);
+    assert_eq!(org_a_item["active_promotion"]["schedule"]["prompt_rate"], "1800000000");
+    assert_eq!(org_a_item["active_promotion"]["effective_until"], ongoing_until.to_string());
+    assert!(org_a_item["upcoming_promotion"].is_null());
+    let org_a_live: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT p.effective_from, p.effective_until, p.schedule->>'prompt_rate'
+         FROM platform_retail_promotions p
+         LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id = p.id
+         WHERE p.head_id = $1 AND p.customer_organization_id = $2
+           AND r.promotion_id IS NULL AND p.effective_until > $3
+         ORDER BY p.effective_from ASC",
+    )
+    .bind(price_id).bind(org_a).bind(now_epoch)
+    .fetch_all(&pool).await.unwrap();
+    assert_eq!(org_a_live.len(), 1);
+    assert!(org_a_live[0].0 <= jan_start && org_a_live[0].1 == ongoing_until);
+    assert_eq!(org_a_live[0].2, "1800000000");
+
+    // Org B: NEVER merged merely by matching text/rate/dates!
+    let org_b_pricing = store.platform_customer_pricing(org_b).await.unwrap().unwrap();
+    let org_b_item = org_b_pricing["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["price_id"] == price_id.to_string())
+        .unwrap();
+    assert_eq!(
+        org_b_item["agreements"].as_array().unwrap().len(),
+        2,
+        "Unrelated equal-rate promotions must NEVER be merged without transactional provenance"
+    );
+    assert_eq!(org_b_item["scheduled_promotions"].as_array().unwrap().len(), 1);
 }
