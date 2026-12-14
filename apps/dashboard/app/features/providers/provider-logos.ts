@@ -11,6 +11,7 @@ import gemini from '@/assets/providers/gemini-color.svg';
 import qwen from '@/assets/providers/qwen-color.svg';
 import zai from '@/assets/providers/zai.svg';
 import volcengine from '@/assets/providers/volcengine-color.svg';
+import minimax from '@/assets/providers/minimax-color.svg';
 
 // Stable, versioned URLs fit the existing persisted logo_url contract. Recognized
 // presets render from bundled assets, without a third-party request in the UI.
@@ -23,6 +24,7 @@ export const providerLogoPresets = [
   { name: 'Qwen', file: 'qwen-color', src: qwen },
   { name: 'GLM (Z.ai)', file: 'zai', src: zai },
   { name: 'Volcengine', file: 'volcengine-color', src: volcengine },
+  { name: 'MiniMax', file: 'minimax-color', src: minimax },
   { name: 'DeepSeek', file: 'deepseek-color', src: deepseek },
   { name: 'Qiniu', file: 'qiniu-color', src: qiniu },
   { name: 'New API', file: 'newapi-color', src: newapi },

@@ -95,6 +95,8 @@ impl Store {
                         | "qwen"
                         | "glm"
                         | "volcengine"
+                        | "minimax"
+                        | "minimax-cn"
                 )
             })
         {

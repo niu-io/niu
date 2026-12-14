@@ -5,6 +5,7 @@ import { BatchOfficialPricingDialog } from '@/features/provider-business/BatchOf
 import { ModelDiscountDialog } from '@/features/provider-business/ModelDiscountDialog';
 import {
   convertCurrencyNanosToCreditAtoms,
+  isOfficialManualPricingProvider,
   matchOfficialReferencePrice,
   resolveOfficialProviderCatalog,
 } from '@/features/provider-business/official-reference-prices';
@@ -124,6 +125,14 @@ describe('official reference price matching & Credits conversion', () => {
 
     expect(resolveOfficialProviderCatalog({ providerSlug: 'glm' })?.defaultCurrency).toBe('CNY');
     expect(resolveOfficialProviderCatalog({ providerSlug: 'volcengine' })?.defaultCurrency).toBe('CNY');
+  });
+
+  it('treats MiniMax presets as official manual-pricing providers without a curated catalog', () => {
+    expect(isOfficialManualPricingProvider('minimax')).toBe(true);
+    expect(isOfficialManualPricingProvider('minimax-cn')).toBe(true);
+    expect(resolveOfficialProviderCatalog({ providerSlug: 'minimax' })).toBeNull();
+    expect(resolveOfficialProviderCatalog({ integrationType: 'minimax-cn' })).toBeNull();
+    expect(isOfficialManualPricingProvider('openrouter')).toBe(false);
   });
 
   it('converts currency nanounits to Credits atoms cleanly', () => {

@@ -338,10 +338,11 @@ export const OFFICIAL_PROVIDER_CATALOGS: Record<OfficialProviderId, OfficialRefe
 
 export const OFFICIAL_PROVIDER_IDS = new Set<string>(Object.keys(OFFICIAL_PROVIDER_CATALOGS));
 
-export function isOfficialManualPricingProvider(idOrSlug: string | null | undefined): idOrSlug is OfficialProviderId {
+const OFFICIAL_MANUAL_PRICING_IDS = new Set<string>([...OFFICIAL_PROVIDER_IDS, 'minimax', 'minimax-cn']);
+
+export function isOfficialManualPricingProvider(idOrSlug: string | null | undefined): boolean {
   if (!idOrSlug) return false;
-  const normalized = idOrSlug.trim().toLowerCase();
-  return OFFICIAL_PROVIDER_IDS.has(normalized);
+  return OFFICIAL_MANUAL_PRICING_IDS.has(idOrSlug.trim().toLowerCase());
 }
 
 /** Detect an official Provider catalog from provider slug, integration type, or API base URL. */
@@ -355,8 +356,9 @@ export function resolveOfficialProviderCatalog({
   apiBases?: string[];
 }): OfficialReferenceCatalog | null {
   for (const candidate of [integrationType, providerSlug]) {
-    if (isOfficialManualPricingProvider(candidate)) {
-      return OFFICIAL_PROVIDER_CATALOGS[candidate.trim().toLowerCase() as OfficialProviderId];
+    const normalized = candidate?.trim().toLowerCase();
+    if (normalized && isOfficialManualPricingProvider(normalized)) {
+      return OFFICIAL_PROVIDER_CATALOGS[normalized as OfficialProviderId] ?? null;
     }
   }
   for (const rawBase of apiBases) {

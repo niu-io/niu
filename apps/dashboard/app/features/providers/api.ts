@@ -1,6 +1,6 @@
 import type { VideoSchema } from './video-schema';
 import type { CatalogMetadata } from '@/shell/dashboard-context';
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
   effective_type: ProviderIntegrationType;
@@ -8,9 +8,9 @@ export type ProviderIntegration = {
   revision: number;
 };
 export const integrationLabels: Record<ProviderIntegrationType, string> = {
-  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark',
+  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark', minimax: 'MiniMax (minimax.io)', 'minimax-cn': 'MiniMax (minimax.cn)',
 };
-export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'babelark', 'fastrouter'] as const;
+export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'minimax', 'minimax-cn', 'babelark', 'fastrouter'] as const;
 export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[number];
 const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
   'google-ai-studio': 'google',
@@ -18,6 +18,8 @@ const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
   'qwen-alibaba-cloud-model-studio': 'qwen',
   'glm-zhipu-ai': 'glm',
   'volcengine-ark': 'volcengine',
+  'minimax-minimax-io': 'minimax',
+  'minimax-minimax-cn': 'minimax-cn',
 };
 export const gatewayIntegrationTypes: ProviderIntegrationType[] = ['custom', 'newapi', 'litellm'];
 export function resolveBuiltinBrandSlug(value: string | null | undefined): BuiltinBrandIntegrationType | null {
