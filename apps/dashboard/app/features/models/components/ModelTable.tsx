@@ -370,7 +370,11 @@ function ModelTableContent({ models: rawModels, header, publicMode = false }: { 
     return serialized ? `?${serialized}` : '';
   }, [query, sort, capabilities, providersSelected]);
   function generationHref(model: Model, kind: 'chat' | 'video', keyRef?: string) {
-    const query = new URLSearchParams({new: kind === 'video' ? 'video' : '1', model: model.id});
+    // BC1 (.138): Ordinary "Use" on a chat model preserves & restores the most recent compatible
+    // unsent draft instead of forcing `?new=1`. Explicit "New generation" still uses `?new=1`.
+    const query = new URLSearchParams(
+      kind === 'video' ? { new: 'video', model: model.id } : { model: model.id },
+    );
     if (!publicMode && workspace) query.set('workspace', workspacePathSegment(workspace, workspaces ?? [workspace]));
     if (keyRef) query.set('key', keyRef);
     const target = `/generations?${query}`;

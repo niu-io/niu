@@ -71,15 +71,72 @@ function renderPlayground(models = ['fast', 'strong', 'balanced', 'unused', 'spa
 }
 
 const serverChats = new Map<string, unknown>();
-const serverDrafts = new Map<string,{payload:unknown;revision:number}>();
+type MockUnsentDraft = {
+  id: string;
+  session_id: string | null;
+  payload: Record<string, unknown>;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+};
+const serverDrafts = new Map<string, MockUnsentDraft>();
+let mockDraftClock = 1_797_300_000_000;
+
+function makeMockDraft(id: string, payload: Record<string, unknown>, revision = 1): MockUnsentDraft {
+  mockDraftClock += 1000;
+  const iso = new Date(mockDraftClock).toISOString();
+  return {
+    id,
+    session_id: typeof payload.sessionId === 'string' ? payload.sessionId : null,
+    payload,
+    revision,
+    created_at: iso,
+    updated_at: iso,
+    expires_at: new Date(mockDraftClock + 30 * 86_400_000).toISOString(),
+  };
+}
+
 function stubChatFetch(fallback: ReturnType<typeof vi.fn>) {
-  vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL,init?:RequestInit)=>{
-    if(String(input).endsWith('/chats/draft')) {
-      const prior=serverDrafts.get(String(input))??{payload:null,revision:0};
-      if(init?.method==='PUT') {const body=JSON.parse(String(init.body));if(body.expected_revision!==prior.revision)return Promise.resolve(new Response(null,{status:409}));const saved={payload:body.payload,revision:prior.revision+1};serverDrafts.set(String(input),saved);return Promise.resolve(jsonResponse({data:saved}));}
-      return Promise.resolve(jsonResponse({data:prior}));
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.endsWith('/chats/drafts')) {
+      const drafts = [...serverDrafts.values()].sort(
+        (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at),
+      );
+      return Promise.resolve(jsonResponse({ data: { drafts } }));
     }
-    return fallback(input,init);
+    const itemMatch = /\/chats\/drafts\/([^?]+)(?:\?expected_revision=(\d+))?$/.exec(url);
+    if (itemMatch) {
+      const draftId = decodeURIComponent(itemMatch[1]);
+      const expectedQuery = itemMatch[2] ? Number(itemMatch[2]) : null;
+      if (method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          expected_revision: number;
+          payload: Record<string, unknown>;
+        };
+        const existing = serverDrafts.get(draftId);
+        if (body.expected_revision === 0 && existing) {
+          return Promise.resolve(new Response(null, { status: 409 }));
+        }
+        if (body.expected_revision > 0 && (!existing || existing.revision !== body.expected_revision)) {
+          return Promise.resolve(new Response(null, { status: 409 }));
+        }
+        const saved = makeMockDraft(draftId, body.payload, (existing?.revision ?? 0) + 1);
+        serverDrafts.set(draftId, saved);
+        return Promise.resolve(jsonResponse({ data: { draft: saved, draft_count: serverDrafts.size } }));
+      }
+      if (method === 'DELETE') {
+        const existing = serverDrafts.get(draftId);
+        if (existing && expectedQuery !== null && existing.revision !== expectedQuery) {
+          return Promise.resolve(new Response(null, { status: 409 }));
+        }
+        serverDrafts.delete(draftId);
+        return Promise.resolve(jsonResponse({ data: { deleted: true, draft_count: serverDrafts.size } }));
+      }
+    }
+    return fallback(input, init);
   }));
 }
 
@@ -282,10 +339,10 @@ describe('Global Chat', () => {
   it('waits for draft confirmation on load failure and unlocks after retrying', async () => {
     const fallback = vi.fn(async () => jsonResponse({data: []}));
     let failDraftRead = true;
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith('/chats/draft')
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).endsWith('/chats/drafts')
       ? (failDraftRead
         ? Promise.resolve(new Response(null, {status: 503}))
-        : Promise.resolve(jsonResponse({data: {revision: 0, payload: null}})))
+        : Promise.resolve(jsonResponse({data: {drafts: []}})))
       : fallback(input, init)));
     const user = userEvent.setup();
     renderPlayground(['fast']);
@@ -299,19 +356,21 @@ describe('Global Chat', () => {
     expect(prompt.value).toBe('Recovered after retry');
   });
 
-  it('lets settings close after a draft conflict without discarding local edits',async()=>{
+  it('preserves both competing tab drafts automatically without a conflict alert when editing composer and settings (BC1 376–378)',async()=>{
     stubFetch(vi.fn(async()=>jsonResponse({data:[]})));
     const user=userEvent.setup();renderPlayground(['fast','other']);
     await waitFor(()=>expect((screen.getByLabelText('Prompt for all selected models') as HTMLTextAreaElement).disabled).toBe(false));
-    serverDrafts.set('/api/v1/workspaces/workspace-a/chats/draft',{revision:1,payload:{sessionId:null,prompt:'Other tab',models:['fast'],attachments:[],settings:{systemPrompt:'Remote instructions',maxTokens:512,temperature:0.7,logPayloads:true}}});
+    const otherTabDraft = makeMockDraft('11111111-1111-4111-8111-111111111111', {sessionId:null,prompt:'Other tab',models:['fast'],attachments:[],settings:{systemPrompt:'Remote instructions',maxTokens:512,temperature:0.7,logPayloads:true}}, 1);
+    serverDrafts.set(otherTabDraft.id, otherTabDraft);
     await user.type(screen.getByLabelText('Prompt for all selected models'),'My local draft');
     await user.click(screen.getByRole('button',{name:'Chat settings',exact:true}));
     await user.type(screen.getByLabelText('System instructions'),'My local instructions');
-    await screen.findByText('This draft changed in another tab. Load the saved draft before continuing.');
     await user.click(screen.getByRole('button',{name:'Close chat settings'}));
     expect(screen.queryByRole('dialog',{name:'Chat settings'})).toBeNull();
     expect((screen.getByLabelText('Prompt for all selected models') as HTMLTextAreaElement).value).toBe('My local draft');
-    expect(screen.getByRole('button',{name:'Load saved draft'})).toBeTruthy();
+    // Both drafts coexist on the server with quiet Drafts (2) trigger and zero conflict banner!
+    expect(await screen.findByRole('button',{name:'Drafts (2)'})).toBeTruthy();
+    expect(serverDrafts.size).toBe(2);
     await user.click(screen.getByRole('button',{name:'Chat settings',exact:true}));
     expect((screen.getByLabelText('System instructions') as HTMLTextAreaElement).value).toBe('My local instructions');
   });
@@ -612,16 +671,18 @@ describe('Global Chat', () => {
     const dispatches: string[] = [];
     let releaseDraft!: (response: Response) => void;
     let draftWriteStarted = false;
-    let draftPayload: unknown;
+    let draftId = '';
+    let draftPayload: Record<string, unknown> = {};
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/chats/draft')) {
-        if (init?.method === 'PUT') {
-          draftWriteStarted = true;
-          draftPayload = JSON.parse(String(init.body)).payload;
-          return new Promise<Response>(resolve => { releaseDraft = resolve; });
-        }
-        return Promise.resolve(jsonResponse({data:{revision:0,payload:null}}));
+      if (url.endsWith('/chats/drafts')) {
+        return Promise.resolve(jsonResponse({ data: { drafts: [] } }));
+      }
+      if (url.includes('/chats/drafts/') && init?.method === 'PUT') {
+        draftWriteStarted = true;
+        draftId = url.split('/chats/drafts/')[1].split('?')[0];
+        draftPayload = JSON.parse(String(init.body)).payload as Record<string, unknown>;
+        return new Promise<Response>(resolve => { releaseDraft = resolve; });
       }
       if (url.includes('/chats/') && init?.method === 'PUT') {
         chatWrites.push({url,body:JSON.parse(String(init.body))});
@@ -644,7 +705,7 @@ describe('Global Chat', () => {
     // Stop is effective while the draft write is still in flight.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send to 1 model' })).toBeTruthy());
     await act(async () => {
-      releaseDraft(jsonResponse({data:{revision:1,payload:draftPayload}}));
+      releaseDraft(jsonResponse({data:{draft:makeMockDraft(draftId, draftPayload, 1), draft_count: 1}}));
     });
     await waitFor(() => expect(chatWrites).toHaveLength(0));
     expect(dispatches).toHaveLength(0);
@@ -659,9 +720,13 @@ describe('Global Chat', () => {
     let releaseFirstSave!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/chats/draft')) {
-        if (init?.method === 'PUT') return Promise.resolve(jsonResponse({data:{revision:1,payload:JSON.parse(String(init.body)).payload}}));
-        return Promise.resolve(jsonResponse({data:{revision:0,payload:null}}));
+      if (url.endsWith('/chats/drafts')) {
+        return Promise.resolve(jsonResponse({ data: { drafts: [] } }));
+      }
+      if (url.includes('/chats/drafts/')) {
+        const id = url.split('/chats/drafts/')[1].split('?')[0];
+        if (init?.method === 'PUT') return Promise.resolve(jsonResponse({data:{draft:makeMockDraft(id, JSON.parse(String(init.body)).payload, 1), draft_count: 1}}));
+        if (init?.method === 'DELETE') return Promise.resolve(jsonResponse({data:{deleted:true, draft_count: 0}}));
       }
       if (url.includes('/chats/') && init?.method === 'PUT') {
         chatWrites.push({url,body:JSON.parse(String(init.body))});
@@ -707,16 +772,19 @@ describe('Global Chat', () => {
     let clearedDraftStarted = false;
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/chats/draft')) {
+      if (url.endsWith('/chats/drafts')) {
+        return Promise.resolve(jsonResponse({ data: { drafts: [] } }));
+      }
+      if (url.includes('/chats/drafts/')) {
+        const id = url.split('/chats/drafts/')[1].split('?')[0];
+        if (init?.method === 'DELETE') {
+          clearedDraftStarted = true;
+          return new Promise<Response>(resolve => { releaseClearedDraft = resolve; });
+        }
         if (init?.method === 'PUT') {
           const body = JSON.parse(String(init.body));
-          if ((body.payload as {prompt?:string})?.prompt === '') {
-            clearedDraftStarted = true;
-            return new Promise<Response>(resolve => { releaseClearedDraft = resolve; });
-          }
-          return Promise.resolve(jsonResponse({data:{revision:1,payload:body.payload}}));
+          return Promise.resolve(jsonResponse({data:{draft:makeMockDraft(id, body.payload, 1), draft_count: 1}}));
         }
-        return Promise.resolve(jsonResponse({data:{revision:0,payload:null}}));
       }
       if (url.includes('/chats/') && init?.method === 'PUT') {
         chatWrites.push({url,body:JSON.parse(String(init.body))});
@@ -741,7 +809,7 @@ describe('Global Chat', () => {
     expect(chatWrites[1].body.id).toBe(chatWrites[0].body.id);
     expect(chatWrites[1].body.results.every(result => result.phase === 'cancelled')).toBe(true);
     expect(dispatches).toHaveLength(0);
-    await act(async () => { releaseClearedDraft(jsonResponse({data:{revision:2,payload:{sessionId:chatWrites[0].body.id,prompt:'',models:['fast'],attachments:[],settings:{systemPrompt:'',maxTokens:null,temperature:0.7,logPayloads:true}}}})); });
+    await act(async () => { releaseClearedDraft(jsonResponse({data:{deleted:true,draft_count:0}})); });
   });
 
   it('aborts the live dispatch and persists exactly one cancelled session on stop', async () => {
@@ -750,9 +818,13 @@ describe('Global Chat', () => {
     let releaseStream!: (error: unknown) => void;
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/chats/draft')) {
-        if (init?.method === 'PUT') return Promise.resolve(jsonResponse({data:{revision:1,payload:JSON.parse(String(init.body)).payload}}));
-        return Promise.resolve(jsonResponse({data:{revision:0,payload:null}}));
+      if (url.endsWith('/chats/drafts')) {
+        return Promise.resolve(jsonResponse({ data: { drafts: [] } }));
+      }
+      if (url.includes('/chats/drafts/')) {
+        const id = url.split('/chats/drafts/')[1].split('?')[0];
+        if (init?.method === 'PUT') return Promise.resolve(jsonResponse({data:{draft:makeMockDraft(id, JSON.parse(String(init.body)).payload, 1), draft_count: 1}}));
+        if (init?.method === 'DELETE') return Promise.resolve(jsonResponse({data:{deleted:true, draft_count: 0}}));
       }
       if (url.includes('/chats/') && init?.method === 'PUT') {
         chatWrites.push({url,body:JSON.parse(String(init.body))});
@@ -796,9 +868,13 @@ describe('Global Chat', () => {
     let releaseSave!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/chats/draft')) {
-        if (init?.method === 'PUT') return Promise.resolve(jsonResponse({data:{revision:1,payload:JSON.parse(String(init.body)).payload}}));
-        return Promise.resolve(jsonResponse({data:{revision:0,payload:null}}));
+      if (url.endsWith('/chats/drafts')) {
+        return Promise.resolve(jsonResponse({ data: { drafts: [] } }));
+      }
+      if (url.includes('/chats/drafts/')) {
+        const id = url.split('/chats/drafts/')[1].split('?')[0];
+        if (init?.method === 'PUT') return Promise.resolve(jsonResponse({data:{draft:makeMockDraft(id, JSON.parse(String(init.body)).payload, 1), draft_count: 1}}));
+        if (init?.method === 'DELETE') return Promise.resolve(jsonResponse({data:{deleted:true, draft_count: 0}}));
       }
       if (url.includes('/chats/') && init?.method === 'PUT') {
         chatWrites.push({url,body:JSON.parse(String(init.body))});
@@ -1590,11 +1666,10 @@ it('keeps a reloaded model trial on its matching empty draft when chat history e
   expect(screen.queryByText('Earlier answer')).toBeNull();
 });
 
-it('restores the latest or selected conversation without flickering the sidebar highlight when returning to Generations', async () => {
+it('restores the latest or selected conversation cleanly without writing an empty draft when switching chats', async () => {
   const base='/api/v1/workspaces/workspace-a';
   serverChats.set(`${base}/chats/latest`,{id:'latest',reference:'chat-1002',prompt:'Latest conversation',createdAt:200,results:[{model:'fast',content:'Latest answer',phase:'complete',elapsedMs:10,error:null}]});
   serverChats.set(`${base}/chats/older`,{id:'older',reference:'chat-1001',prompt:'Earlier conversation',createdAt:100,results:[{model:'fast',content:'Earlier answer',phase:'complete',elapsedMs:10,error:null}]});
-  serverDrafts.set(`${base}/chats/draft`,{revision:1,payload:{sessionId:null,prompt:'',models:['fast'],attachments:[],settings:{systemPrompt:'',maxTokens:512,temperature:0.7,logPayloads:true}}});
   stubFetch(vi.fn(async()=>jsonResponse({data:[]})));
   const user=userEvent.setup();
   const first=renderPlayground(['fast']);
@@ -1604,13 +1679,9 @@ it('restores the latest or selected conversation without flickering the sidebar 
   await user.click(screen.getByRole('link',{name:'Earlier conversation'}));
   expect(screen.getByRole('heading',{name:'Earlier conversation',level:1})).toBeTruthy();
   expect(screen.getByRole('link',{name:'Earlier conversation'}).getAttribute('data-active')).toBe('true');
+  // BC1 (.138): Switching between saved sessions must NEVER persist an empty draft!
+  expect(serverDrafts.size).toBe(0);
   first.unmount();
-  renderPlayground(['fast']);
-  expect(screen.getByRole('heading',{name:'Earlier conversation',level:1})).toBeTruthy();
-  expect(screen.getByRole('link',{name:'Earlier conversation'}).getAttribute('data-active')).toBe('true');
-  expect(screen.getByRole('link',{name:'Latest conversation'}).getAttribute('data-active')).toBe('false');
-  await waitFor(()=>expect(serverDrafts.get(`${base}/chats/draft`)?.payload).toMatchObject({sessionId:'older'}));
-  expect(screen.getByRole('link',{name:'Earlier conversation'}).getAttribute('data-active')).toBe('true');
 });
 
 it('keeps the unified API key picker stable while loading keys', async () => {
@@ -1663,9 +1734,11 @@ it('switches between saved Chat sessions immediately without showing a saving-dr
   let resolvePut: ((response: Response) => void) | null = null;
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith('/chats/draft')) {
-      if (init?.method === 'PUT') return new Promise<Response>(resolve => { resolvePut = resolve; });
-      return Promise.resolve(jsonResponse({ data: { payload: null, revision: 0 } }));
+    if (url.endsWith('/chats/drafts')) {
+      return Promise.resolve(jsonResponse({ data: { drafts: [] } }));
+    }
+    if (url.includes('/chats/drafts/') && init?.method === 'PUT') {
+      return new Promise<Response>(resolve => { resolvePut = resolve; });
     }
     if (url.includes('/chats')) {
       if (!url.endsWith('/chats')) {

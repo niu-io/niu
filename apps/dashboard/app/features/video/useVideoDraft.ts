@@ -76,13 +76,20 @@ export function useVideoDraft({client,scope,identity,enabled,canWrite,edited,pau
       confirmed=saved.payload===null?'':serialized(saved.payload);
       ready=true;setState({identity,ready:true,saving:false,error:'',conflict:false,confirmed,revision});
     }).catch(()=>{if(valid())setState({...initial,identity,error:'Could not load your saved Video draft. Your input is still here; generation can continue without a saved draft.'});});
-    return()=>{controller.abort();write.current?.abort();control.current=null;};
+    const handleOnline = () => {
+      if (!valid() || !ready || !failed) return;
+      failed = false;
+      void flush();
+    };
+    window.addEventListener('online', handleOnline);
+    return()=>{window.removeEventListener('online', handleOnline);controller.abort();write.current?.abort();control.current=null;};
   // Scope belongs to identity; value/restore are live refs, not load dependencies.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[client,scope?.organizationId,scope?.projectId,identity,enabled,canWrite,reload]);
   const own=state.identity===identity?state:initial;
   const body=serialized(value);
-  const dirty=enabled&&own.ready&&(edited||own.confirmed!=='')&&body!==own.confirmed;
+  // BC1 (.138) sibling invariant: never autosave on hydration or restore without a genuine user edit.
+  const dirty=enabled&&own.ready&&edited&&body!==own.confirmed;
   useEffect(()=>{
     if(!dirty||own.error||!canWrite||paused)return;
     const timer=setTimeout(()=>void control.current?.(),500);return()=>clearTimeout(timer);

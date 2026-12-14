@@ -40,6 +40,16 @@ pub(crate) fn spawn(
             if *cleanup_shutdown.borrow() {
                 break;
             }
+            if recovery_store
+                .purge_expired_chat_unsent_drafts()
+                .await
+                .is_err()
+            {
+                tracing::warn!("Expired chat unsent draft cleanup requires retry");
+            }
+            if *cleanup_shutdown.borrow() {
+                break;
+            }
             if recovery_store.purge_expired_video_intents().await.is_err() {
                 tracing::warn!("Expired video intent cleanup requires retry");
             }

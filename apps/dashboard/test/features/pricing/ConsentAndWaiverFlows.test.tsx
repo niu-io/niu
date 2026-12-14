@@ -237,7 +237,7 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
     expect(await screen.findByText('Beta Workspace · Active')).toBeTruthy();
     const useLink = screen.getByRole('link', { name: 'Use' });
     expect(useLink.getAttribute('href')).toBe(
-      '/generations?new=1&model=Qwen2.5-0.5B-Instruct&workspace=beta-workspace',
+      '/generations?model=Qwen2.5-0.5B-Instruct&workspace=beta-workspace',
     );
     expect(onStateChange).toHaveBeenCalledWith({
       hasActiveEntitlement: true,

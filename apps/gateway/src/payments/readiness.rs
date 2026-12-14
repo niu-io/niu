@@ -477,6 +477,8 @@ fn saved_history(path: &str, method: &axum::http::Method) -> bool {
     if matches!(
         path,
         "/api/v1/workspaces/{workspace}/chats/draft"
+            | "/api/v1/workspaces/{workspace}/chats/drafts"
+            | "/api/v1/workspaces/{workspace}/chats/drafts/{draft}"
             | "/api/v1/workspaces/{workspace}/chats/{id}"
             | "/api/v1/workspaces/{workspace}/chats/{id}/archive"
             | "/api/v1/workspaces/{workspace}/video/draft"
@@ -522,7 +524,12 @@ fn saved_history(path: &str, method: &axum::http::Method) -> bool {
         })
         || path
             .strip_prefix("/api/v1/workspaces/{workspace}/chats")
-            .is_some_and(|rest| matches!(rest, "" | "/draft" | "/{id}" | "/{id}/export"))
+            .is_some_and(|rest| {
+                matches!(
+                    rest,
+                    "" | "/draft" | "/drafts" | "/drafts/{draft}" | "/{id}" | "/{id}/export"
+                )
+            })
         || path
             .strip_prefix("/api/v1/workspaces/{workspace}/sessions")
             .is_some_and(|rest| matches!(rest, "" | "/{session}"))

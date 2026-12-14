@@ -358,7 +358,6 @@ export default function AdminModelsPage() {
   function buildWorkspaceUseHref(canonicalModelId: string): string | null {
     if (!authorizedWorkspaceSegment) return null;
     const sp = new URLSearchParams({
-      new: '1',
       model: canonicalModelId,
       workspace: authorizedWorkspaceSegment,
     });

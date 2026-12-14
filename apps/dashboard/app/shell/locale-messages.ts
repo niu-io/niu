@@ -5625,4 +5625,5 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "{0}, unchanged": "{0}，不变",
   "Standard pricing applies from {0}: {1} input, {2} output per 1M tokens.": "{0}起按标准价计费。每百万 Token 输入 {1}，输出 {2}。",
   "Standard pricing applies from {0}: {1} per unit.": "{0}起按标准价计费。单价 {1}。",
+  "Drafts ({0})": "草稿 ({0})",
 };

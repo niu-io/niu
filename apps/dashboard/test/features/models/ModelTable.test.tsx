@@ -33,7 +33,7 @@ it('searches and opens a model without losing the catalog filter on return', asy
   expect(screen.queryByRole('link', { name: 'Model 0', exact: true })).toBeNull();
   await user.click(screen.getByRole('link', { name: 'Model 24', exact: true }));
   expect(screen.getByRole('complementary', { name: 'openai/model-24 route details' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toBe('/generations?new=1&model=openai%2Fmodel-24');
+  expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toBe('/generations?model=openai%2Fmodel-24');
   expect(screen.getByRole('link', { name: 'Create an API key' }).getAttribute('href')).toBe('/workspaces/default/keys/new');
   await user.click(screen.getByRole('link', { name: 'All models' }));
   expect((screen.getByRole('textbox', { name: 'Search models by name or ID' }) as HTMLInputElement).value).toBe('model-24');
@@ -271,10 +271,14 @@ it.each([
   const model={id:'example/model', public_catalog:true, catalog:{output_modalities:outputs}};
   render(<MemoryRouter initialEntries={['/models/example/model']}><Routes><Route path="/models/*" element={<SidebarProvider><ModelTable models={[model]} /></SidebarProvider>} /></Routes></MemoryRouter>);
   if (chat && video) {
-    expect(screen.getByRole('link', { name: 'Use chat' }).getAttribute('href')).toContain('new=1');
+    const chatHref = screen.getByRole('link', { name: 'Use chat' }).getAttribute('href');
+    expect(chatHref).toContain('model=example%2Fmodel');
+    expect(chatHref).not.toContain('new=1');
     expect(screen.getByRole('link', { name: 'Use video' }).getAttribute('href')).toContain('new=video');
   } else if (chat) {
-    expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toContain('new=1');
+    const chatHref = screen.getByRole('link', { name: 'Use' }).getAttribute('href');
+    expect(chatHref).toContain('model=example%2Fmodel');
+    expect(chatHref).not.toContain('new=1');
   } else if (video) {
     expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toContain('new=video');
   } else {
@@ -440,7 +444,7 @@ it('opens chat Use directly without creating an API key when an entitled workspa
     </MemoryRouter>,
   );
   expect(screen.queryByText(/No active API key/)).toBeNull();
-  expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toContain('/generations?new=1&model=deepseek%2Fdeepseek-v3');
+  expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toContain('/generations?model=deepseek%2Fdeepseek-v3');
 });
 
 it('surfaces credential_cooling_down and zero_price_on_paid_route readiness states with targeted admin links', () => {

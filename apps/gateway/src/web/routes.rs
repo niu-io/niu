@@ -164,6 +164,18 @@ fn workspace_and_generation_routes(app: Router<AppState>) -> Router<AppState> {
             .layer(middleware::from_fn(password_response_headers)),
     )
     .route(
+        "/api/v1/workspaces/{workspace}/chats/drafts",
+        get(crate::admin::chat_sessions::list_drafts)
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
+        "/api/v1/workspaces/{workspace}/chats/drafts/{draft}",
+        axum::routing::put(crate::admin::chat_sessions::save_unsent_draft)
+            .delete(crate::admin::chat_sessions::delete_unsent_draft)
+            .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
+            .layer(middleware::from_fn(password_response_headers)),
+    )
+    .route(
         "/api/v1/workspaces/{workspace}/chats",
         get(crate::admin::chat_sessions::list),
     )

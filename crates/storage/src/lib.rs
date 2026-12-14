@@ -379,6 +379,7 @@ mod media_query_reports;
 mod media_results;
 mod video_composer_drafts;
 mod video_intents;
+pub use chat_sessions::{ChatDraftDeleteOutcome, ChatUnsentDraft};
 pub use media_jobs::{
     MediaJobStatus, MediaQueryLease, MediaRecoveryCandidate, MediaRecoveryRoute,
     MediaTransportDiagnostic, MediaTransportTiming,
@@ -1161,7 +1162,10 @@ impl Store {
         if project.is_none() {
             return Ok(false);
         }
-        let retained: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM video_composer_drafts WHERE organization_id=$1 AND project_id=$2 AND payload IS NOT NULL AND expires_at>clock_timestamp())")
+        let retained: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM video_composer_drafts WHERE organization_id=$1 AND project_id=$2 AND payload IS NOT NULL AND expires_at>clock_timestamp())
+                 OR EXISTS(SELECT 1 FROM chat_unsent_drafts WHERE organization_id=$1 AND project_id=$2 AND expires_at>clock_timestamp())",
+        )
             .bind(scope.organization_id).bind(scope.project_id).fetch_one(&mut *tx).await?;
         if retained {
             return Err(StoreError::WorkspaceNotEmpty);

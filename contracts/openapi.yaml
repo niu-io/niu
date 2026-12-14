@@ -173,6 +173,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1video~1draft'
   /api/v1/workspaces/{workspace}/chats/draft:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1chats~1draft'
+  /api/v1/workspaces/{workspace}/chats/drafts:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1chats~1drafts'
+  /api/v1/workspaces/{workspace}/chats/drafts/{draft}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1chats~1drafts~1{draft}'
   /api/v1/workspaces/{workspace}/chats:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1chats'
   /api/v1/workspaces/{workspace}/chats/{id}/archive:

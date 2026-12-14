@@ -1249,6 +1249,231 @@
         }
       }
     },
+    "/api/v1/workspaces/{workspace}/chats/drafts": {
+      "get": {
+        "operationId": "listChatUnsentDrafts",
+        "x-niu-implementation": "implemented",
+        "summary": "List persistent personal unsent Chat drafts",
+        "description": "Returns all non-expired unsent composer drafts scoped to the authenticated owner and workspace, ordered most-recently-updated first. Read authorization and workspace scope are required. Viewing or recovering drafts never charges the workspace.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner-scoped non-expired unsent drafts ordered by recency.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatUnsentDraftListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication."
+          },
+          "403": {
+            "description": "Insufficient permission or workspace scope."
+          },
+          "500": {
+            "description": "Internal storage failure."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        },
+        "tags": [
+          "Chat sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "console",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "workspace"
+        }
+      }
+    },
+    "/api/v1/workspaces/{workspace}/chats/drafts/{draft}": {
+      "put": {
+        "operationId": "saveChatUnsentDraft",
+        "x-niu-implementation": "implemented",
+        "summary": "Create or update one distinct personal unsent Chat draft",
+        "description": "Persists a non-empty unsent composer draft scoped to the authenticated owner and workspace. Distinct draft IDs allow concurrent windows to coexist without destructive overwrites. Rejects empty payloads and stale expected revisions with 400/409. Never invokes a model or charges the workspace.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "draft",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatUnsentDraftUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved unsent draft and current owner draft count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatUnsentDraftSaveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or empty draft payload."
+          },
+          "401": {
+            "description": "Missing or invalid authentication."
+          },
+          "403": {
+            "description": "Insufficient permission, workspace scope, or Origin validation failure."
+          },
+          "409": {
+            "description": "Stale expected revision or duplicate draft ID on creation."
+          },
+          "500": {
+            "description": "Internal storage failure."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        },
+        "tags": [
+          "Chat sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "console",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
+      },
+      "delete": {
+        "operationId": "deleteChatUnsentDraft",
+        "x-niu-implementation": "implemented",
+        "summary": "Clear or discard one exact personal unsent Chat draft",
+        "description": "Deletes one owner-scoped unsent draft. When expected_revision is provided (such as clearing a draft consumed by a sent message), refuses deletion with 409 if a newer revision already exists so newer edits are never lost.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "draft",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Draft removed (or already absent) and remaining draft count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatUnsentDraftDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid authentication."
+          },
+          "403": {
+            "description": "Insufficient permission, workspace scope, or Origin validation failure."
+          },
+          "409": {
+            "description": "A newer draft revision exists; deletion refused to protect unsent edits."
+          },
+          "500": {
+            "description": "Internal storage failure."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        },
+        "tags": [
+          "Chat sessions"
+        ],
+        "x-niu-authority": {
+          "audience": "console",
+          "principals": [
+            "operator_session",
+            "installation_admin"
+          ],
+          "required_capability": "write",
+          "scope": "workspace"
+        }
+      }
+    },
     "/api/v1/workspaces/{workspace}/sessions": {
       "get": {
         "operationId": "generationsSessionList",
@@ -4297,6 +4522,141 @@
           }
         },
         "description": "An omitted or null payload clears the draft while retaining its revision."
+      },
+      "ChatUnsentDraftListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "drafts"
+            ],
+            "properties": {
+              "drafts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ChatUnsentDraft"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ChatUnsentDraft": {
+        "type": "object",
+        "required": [
+          "id",
+          "session_id",
+          "payload",
+          "revision",
+          "created_at",
+          "updated_at",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ChatDraftPayload"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ChatUnsentDraftUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_revision",
+          "payload"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Use 0 to create a new distinct draft, or the exact last confirmed revision to update it."
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ChatDraftPayload"
+          }
+        }
+      },
+      "ChatUnsentDraftSaveResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "draft",
+              "draft_count"
+            ],
+            "properties": {
+              "draft": {
+                "$ref": "#/components/schemas/ChatUnsentDraft"
+              },
+              "draft_count": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      },
+      "ChatUnsentDraftDeleteResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "deleted",
+              "draft_count"
+            ],
+            "properties": {
+              "deleted": {
+                "type": "boolean"
+              },
+              "draft_count": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          }
+        }
       },
       "GenerationsVideoSessionSummary": {
         "type": "object",

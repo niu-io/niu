@@ -4,6 +4,25 @@ use uuid::Uuid;
 
 // Bound saved JSON materialization before payloads cross the database connection.
 const CHAT_HISTORY_PAYLOAD_BYTES: i64 = 32 * 1024 * 1024;
+const MAX_CHAT_UNSENT_DRAFTS_PER_OWNER: i64 = 50;
+
+/// One server-backed unsent composer draft scoped to a single workspace and owner (BC1 .138).
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct ChatUnsentDraft {
+    pub id: Uuid,
+    pub session_id: Option<Uuid>,
+    pub payload: Value,
+    pub revision: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatDraftDeleteOutcome {
+    Deleted,
+    RevisionMismatch,
+}
 
 /// Compatibility writes require an unguarded record; guarded clients require creation
 /// or the exact revision returned by a direct read. Revisions are never reused.
@@ -40,6 +59,247 @@ impl Store {
         Ok(sqlx::query_as("SELECT payload,revision FROM chat_drafts WHERE organization_id=$1 AND project_id=$2 AND owner=$3")
             .bind(scope.organization_id).bind(scope.project_id).bind(owner)
             .fetch_optional(&self.pool).await?.unwrap_or((None,0)))
+    }
+
+    /// List all non-expired unsent composer drafts for this authorized workspace and owner,
+    /// ordered most-recently-updated first (BC1 .138).
+    pub async fn list_chat_unsent_drafts(
+        &self,
+        scope: TenantScope,
+        owner: &str,
+    ) -> Result<Vec<ChatUnsentDraft>, StoreError> {
+        let mut snapshot = self.begin_bounded_read_snapshot().await?;
+        let rows: Vec<ChatUnsentDraft> = sqlx::query_as(
+            "SELECT id,
+                    session_id,
+                    payload,
+                    revision,
+                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at,
+                    to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at,
+                    to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS expires_at
+             FROM chat_unsent_drafts
+             WHERE organization_id = $1
+               AND project_id = $2
+               AND owner = $3
+               AND expires_at > statement_timestamp()
+             ORDER BY updated_at DESC, id DESC
+             LIMIT $4",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(owner)
+        .bind(MAX_CHAT_UNSENT_DRAFTS_PER_OWNER)
+        .fetch_all(&mut *snapshot)
+        .await?;
+        crate::commit_tx(snapshot).await?;
+        Ok(rows)
+    }
+
+    /// Create (`expected_revision == 0`) or compare-and-swap update (`expected_revision > 0`)
+    /// one distinct unsent composer draft scoped to this workspace and owner (BC1 .138).
+    pub async fn save_chat_unsent_draft(
+        &self,
+        scope: TenantScope,
+        owner: &str,
+        draft_id: Uuid,
+        session_id: Option<Uuid>,
+        payload: &Value,
+        expected_revision: i64,
+    ) -> Result<ChatUnsentDraft, StoreError> {
+        if expected_revision < 0 {
+            return Err(StoreError::Conflict);
+        }
+        if !crate::agent_traces::serialized_within_limit(
+            payload,
+            CHAT_HISTORY_PAYLOAD_BYTES as usize,
+        )? {
+            return Err(StoreError::ChatHistoryCapacityExceeded);
+        }
+        let mut tx = self.begin_bounded_recording().await?;
+        // Purge any expired draft belonging to this owner so expired slots never block active work.
+        sqlx::query(
+            "DELETE FROM chat_unsent_drafts
+             WHERE organization_id = $1
+               AND project_id = $2
+               AND owner = $3
+               AND expires_at <= clock_timestamp()",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+
+        let saved: Option<ChatUnsentDraft> = if expected_revision == 0 {
+            let active_count: i64 = sqlx::query_scalar(
+                "SELECT count(*)
+                 FROM chat_unsent_drafts
+                 WHERE organization_id = $1
+                   AND project_id = $2
+                   AND owner = $3",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
+            if active_count >= MAX_CHAT_UNSENT_DRAFTS_PER_OWNER {
+                return Err(StoreError::ChatHistoryCapacityExceeded);
+            }
+            sqlx::query_as(
+                "INSERT INTO chat_unsent_drafts (
+                    id, organization_id, project_id, owner, session_id, payload, revision,
+                    created_at, updated_at, expires_at
+                 )
+                 VALUES (
+                    $1, $2, $3, $4, $5, $6, 1,
+                    clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '30 days'
+                 )
+                 ON CONFLICT (id) DO NOTHING
+                 RETURNING id,
+                           session_id,
+                           payload,
+                           revision,
+                           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at,
+                           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at,
+                           to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS expires_at",
+            )
+            .bind(draft_id)
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(owner)
+            .bind(session_id)
+            .bind(payload)
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            sqlx::query_as(
+                "UPDATE chat_unsent_drafts
+                 SET session_id = $5,
+                     payload = $6,
+                     revision = revision + 1,
+                     updated_at = clock_timestamp(),
+                     expires_at = clock_timestamp() + interval '30 days'
+                 WHERE organization_id = $1
+                   AND project_id = $2
+                   AND owner = $3
+                   AND id = $4
+                   AND revision = $7
+                 RETURNING id,
+                           session_id,
+                           payload,
+                           revision,
+                           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at,
+                           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at,
+                           to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS expires_at",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(owner)
+            .bind(draft_id)
+            .bind(session_id)
+            .bind(payload)
+            .bind(expected_revision)
+            .fetch_optional(&mut *tx)
+            .await?
+        };
+        let Some(saved) = saved else {
+            return Err(StoreError::Conflict);
+        };
+        crate::commit_tx(tx).await?;
+        Ok(saved)
+    }
+
+    /// Delete one exact unsent draft. When `expected_revision` is supplied (such as clearing
+    /// a draft consumed by an explicitly sent message), refuses deletion if a newer revision
+    /// already exists so concurrent/post-send typing is never erased (BC1 .138).
+    pub async fn delete_chat_unsent_draft(
+        &self,
+        scope: TenantScope,
+        owner: &str,
+        draft_id: Uuid,
+        expected_revision: Option<i64>,
+    ) -> Result<ChatDraftDeleteOutcome, StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        if let Some(expected) = expected_revision {
+            if expected <= 0 {
+                return Err(StoreError::Conflict);
+            }
+            let current_rev: Option<i64> = sqlx::query_scalar(
+                "SELECT revision
+                 FROM chat_unsent_drafts
+                 WHERE organization_id = $1
+                   AND project_id = $2
+                   AND owner = $3
+                   AND id = $4
+                 FOR UPDATE",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(owner)
+            .bind(draft_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match current_rev {
+                None => {
+                    crate::commit_tx(tx).await?;
+                    return Ok(ChatDraftDeleteOutcome::Deleted);
+                }
+                Some(rev) if rev != expected => {
+                    crate::commit_tx(tx).await?;
+                    return Ok(ChatDraftDeleteOutcome::RevisionMismatch);
+                }
+                Some(_) => {
+                    sqlx::query(
+                        "DELETE FROM chat_unsent_drafts
+                         WHERE organization_id = $1
+                           AND project_id = $2
+                           AND owner = $3
+                           AND id = $4
+                           AND revision = $5",
+                    )
+                    .bind(scope.organization_id)
+                    .bind(scope.project_id)
+                    .bind(owner)
+                    .bind(draft_id)
+                    .bind(expected)
+                    .execute(&mut *tx)
+                    .await?;
+                    crate::commit_tx(tx).await?;
+                    return Ok(ChatDraftDeleteOutcome::Deleted);
+                }
+            }
+        }
+        sqlx::query(
+            "DELETE FROM chat_unsent_drafts
+             WHERE organization_id = $1
+               AND project_id = $2
+               AND owner = $3
+               AND id = $4",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(owner)
+        .bind(draft_id)
+        .execute(&mut *tx)
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(ChatDraftDeleteOutcome::Deleted)
+    }
+
+    pub async fn purge_expired_chat_unsent_drafts(&self) -> Result<u64, StoreError> {
+        self.execute_content_retention(
+            "DELETE FROM chat_unsent_drafts
+             WHERE id IN (
+                 SELECT id
+                 FROM chat_unsent_drafts
+                 WHERE expires_at <= clock_timestamp()
+                 ORDER BY expires_at ASC, id ASC
+                 LIMIT 500
+                 FOR UPDATE SKIP LOCKED
+             )",
+        )
+        .await
     }
 
     /// Compare-and-swap prevents another tab from silently replacing a newer draft.
@@ -161,9 +421,21 @@ impl Store {
         owner: &str,
         id: Uuid,
     ) -> Result<(), StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        sqlx::query(
+            "DELETE FROM chat_unsent_drafts
+             WHERE organization_id=$1 AND project_id=$2 AND owner=$3 AND session_id=$4",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(owner)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM chat_sessions WHERE organization_id=$1 AND project_id=$2 AND owner=$3 AND id=$4")
             .bind(scope.organization_id).bind(scope.project_id).bind(owner).bind(id)
-            .execute(&self.pool).await?;
+            .execute(&mut *tx).await?;
+        crate::commit_tx(tx).await?;
         Ok(())
     }
     /// Archive state is separate from client payload and survives later saves.

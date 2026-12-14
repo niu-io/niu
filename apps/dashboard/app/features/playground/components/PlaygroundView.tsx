@@ -23,7 +23,16 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNewChatAction } from '../useNewChatAction';
 import { useDraftNavigation } from '../useDraftNavigation';
-import { useChatDraft, prefetchChatDraft, clearPrefetchedChatDraft, type ChatDraft, type ChatDraftSnapshot } from '../useChatDraft';
+import {
+  useChatDraft,
+  prefetchChatDrafts,
+  clearPrefetchedChatDrafts,
+  peekCachedDraftList,
+  hasMeaningfulChatDraft,
+  type ChatDraft,
+  type SavedChatDraft,
+  type ChatDraftListSnapshot,
+} from '../useChatDraft';
 import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconPlus as Plus, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
 import PlaygroundModelPickerDialog from './PlaygroundModelPickerDialog';
 import PlaygroundArtifactResponse from './WebArtifactPreview';
@@ -375,9 +384,58 @@ async function runModel(
   }
 }
 
+function pickCompatibleDraft(
+  drafts: SavedChatDraft[],
+  options: {
+    requestedSession: string | null;
+    startWithNewChat: boolean;
+    trialModel: string | null;
+    history: SavedComparison[];
+  },
+): SavedChatDraft | null {
+  if (!drafts.length || options.startWithNewChat) return null;
+  if (options.requestedSession) {
+    const matchedSession = options.history.find(
+      item => item.id === options.requestedSession || item.reference === options.requestedSession,
+    );
+    if (!matchedSession) return null;
+    return drafts.find(d => d.session_id === matchedSession.id) ?? null;
+  }
+  if (options.trialModel) {
+    return (
+      drafts.find(
+        d =>
+          d.session_id === null &&
+          (d.payload.models.includes(options.trialModel!) || d.payload.models.length === 0),
+      ) ?? null
+    );
+  }
+  return drafts[0] ?? null;
+}
+
+function formatDraftClockTime(iso: string, locale: string): string {
+  const dt = new Date(iso);
+  if (!Number.isFinite(dt.getTime())) return '';
+  return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(dt);
+}
+
+function draftPreviewLine(draft: SavedChatDraft): string {
+  const text = draft.payload.prompt.trim().replace(/\s+/g, ' ');
+  if (text) return text;
+  if (draft.payload.attachments.length > 0) {
+    return draft.payload.attachments.map(a => a.name).join(', ');
+  }
+  const sys = draft.payload.settings.systemPrompt.trim().replace(/\s+/g, ' ');
+  return sys;
+}
+
 function selectInitialComparison(
   items: SavedComparison[],
-  draftSnapshot: ChatDraftSnapshot | undefined,
+  draftList: ChatDraftListSnapshot | undefined,
   requestedSession: string | null,
   skipHistoryFallback: boolean,
 ): SavedComparison | null {
@@ -385,32 +443,16 @@ function selectInitialComparison(
   if (requestedSession) {
     return items.find(item => item.id === requestedSession || item.reference === requestedSession) ?? null;
   }
-  if (!draftSnapshot) return null;
-  const saved = draftSnapshot.payload;
-  if (saved) {
-    if (saved.sessionId) {
-      const matched = items.find(item => item.id === saved.sessionId || item.reference === saved.sessionId);
+  if (!draftList) return null;
+  const latest = draftList.drafts[0];
+  if (latest) {
+    if (latest.session_id) {
+      const matched = items.find(item => item.id === latest.session_id || item.reference === latest.session_id);
       if (matched) return matched;
     }
-    if (saved.prompt.trim() || saved.attachments.length > 0) return null;
+    if (hasMeaningfulChatDraft(latest.payload)) return null;
   }
   return items[0] ?? null;
-}
-
-function comparisonDraft(item: SavedComparison, keyId?: string): ChatDraft {
-  return {
-    ...(keyId ? {keyId}:{}),
-    sessionId: item.id,
-    prompt: '',
-    models: item.results.map(result => result.model),
-    attachments: [],
-    settings: {
-      systemPrompt: item.settings?.systemPrompt ?? '',
-      maxTokens: item.settings?.maxTokens ?? null,
-      temperature: item.settings?.temperature ?? 0.7,
-      logPayloads: item.settings?.logPayloads ?? true,
-    },
-  };
 }
 
 export default function PlaygroundView({ token, models, unverifiedModels = [], modelsLoading = false, modelsError = '', onRetryModels, initialScope }: {
@@ -457,16 +499,22 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const selectionLocationKey = useRef(location.key);
   selectionLocationKey.current = location.key;
   const historyEndpoint = `/api/v1/workspaces/${workspaceId}/chats`;
-  const draftEndpoint = `/api/v1/workspaces/${workspaceId}/chats/draft`;
+  const draftEndpoint = `/api/v1/workspaces/${workspaceId}/chats/drafts`;
   const cachedHistory = token ? peekQuery<{data:SavedComparison[]}>(token,historyEndpoint,{persist:true})?.data : undefined;
-  const cachedDraft = token ? peekQuery<ChatDraftSnapshot>(token,draftEndpoint) : undefined;
+  const cachedDraftList = peekCachedDraftList(token, draftEndpoint);
   const initialSelection = cachedHistory
-    ? selectInitialComparison(cachedHistory, cachedDraft, requestedSession, skipHistoryFallback)
+    ? selectInitialComparison(cachedHistory, cachedDraftList, requestedSession, skipHistoryFallback)
     : null;
-  const initialDraftPayload = !requestedSession && !startWithNewChat && cachedDraft?.payload && cachedDraft.payload.sessionId === (initialSelection?.id ?? null) && (!trialModel || cachedDraft.payload.models.includes(trialModel))
-    ? cachedDraft.payload
+  const initialSavedDraft = cachedDraftList
+    ? pickCompatibleDraft(cachedDraftList.drafts, {
+        requestedSession,
+        startWithNewChat,
+        trialModel,
+        history: cachedHistory ?? [],
+      })
     : null;
-  const customizedModels = useRef(Boolean(initialSelection || initialDraftPayload));
+  const initialDraftPayload = initialSavedDraft?.payload ?? null;
+  const customizedModels = useRef(Boolean(initialSelection || initialDraftPayload || trialModel));
   const modelSignature = models.join('\u0000');
   const modelAliases = useMemo(() => [...new Set(models)], [modelSignature]);
   const [selectedModels, setSelectedModels] = useState<string[]>(() => {
@@ -514,6 +562,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       const content = image ? await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(file); }) : await file.text();
       if (generation !== attachmentGeneration.current) return;
       setAttachments(current => [...current, {name: file.name, type: image ? 'image' : 'text', content}].slice(0, 4));
+      draft.markEdited();
       } catch { if (generation !== attachmentGeneration.current) return; setError(uiF('Could not read {0}. Try attaching it again.', [file.name])); }
     }
     if (attachmentInput.current) attachmentInput.current.value = '';
@@ -525,7 +574,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     return initial !== undefined && initial !== defaultTemperature;
   });
   const [logPayloads, setLogPayloads] = useState(() => initialDraftPayload?.settings.logPayloads ?? initialSelection?.settings?.logPayloads ?? true);
-  const [selectedKeyId, setSelectedKeyId] = useState(() => cachedDraft?.payload?.keyId ?? '');
+  const [selectedKeyId, setSelectedKeyId] = useState(() => initialDraftPayload?.keyId ?? '');
+  const [draftsDialogOpen, setDraftsDialogOpen] = useState(false);
+  const draftsDialogOpener = useRef<HTMLButtonElement | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -638,74 +689,123 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
   const [historyRevision, setHistoryRevision] = useState(0);
-  const draft=useChatDraft({token,endpoint:draftEndpoint,modelsCustomized:customizedModels,
-    identity:JSON.stringify([token,organization,workspaceId,session?.operator?.id]),
-    enabled:Boolean(token&&organization&&workspaceId&&!historyLoading&&!historyError),
-    value:{...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:activeComparisonId,prompt,models:selectedModels,attachments,settings:{systemPrompt,maxTokens,temperature,logPayloads}},
-    restore:saved=>{
-      const requestedKey=new URLSearchParams(location.search).get('key');
-      const restoredKey=workspaceKeys.find(key=>key.id===requestedKey||key.slug===requestedKey)?.id ?? saved.keyId;
-      setSelectedKeyId(restoredKey ?? '');
-      if(requestedSession){
-        const item=history.find(item=>(item.id===requestedSession||item.reference===requestedSession));
-        if(item){openComparison(item);return comparisonDraft(item,restoredKey);}
-        startNewComparison();setError('This session is unavailable or you no longer have access.');
-        return;
-      }
-      if (startWithNewChat || (trialModel && (saved.sessionId || !saved.models.includes(trialModel)))) {
-        startNewComparison();
-        return;
-      }
-      if(!saved){
-        if(!trialModel && history[0]){openComparison(history[0]);return comparisonDraft(history[0],restoredKey);}
-        return;
-      }
-      const matched = saved.sessionId
-        ? history.find(item => item.id === saved.sessionId || item.reference === saved.sessionId)
-        : undefined;
-      if (matched) {
-        openComparison(matched);
-        customizedModels.current=true;
-        setSelectedModels(saved.models);setPrompt(saved.prompt);setAttachments(saved.attachments);
-        setSystemPrompt(saved.settings.systemPrompt);setMaxTokens(saved.settings.maxTokens);
-        setTemperature(saved.settings.temperature);setTemperatureEnabled(saved.settings.temperature !== defaultTemperature);setLogPayloads(saved.settings.logPayloads);
-        return { ...saved, sessionId: matched.id };
-      }
-      const hasUnsentDraft = Boolean(saved.prompt.trim() || saved.attachments.length > 0);
-      if (!trialModel && !hasUnsentDraft && history[0]) {
-        const fallback = history[0];
-        openComparison(fallback);
-        return comparisonDraft(fallback,restoredKey);
-      }
+  function applySavedDraftToComposer(savedItem: SavedChatDraft): ChatDraft {
+    const saved = savedItem.payload;
+    const requestedKey = new URLSearchParams(location.search).get('key');
+    const restoredKey =
+      workspaceKeys.find(key => key.id === requestedKey || key.slug === requestedKey)?.id ?? saved.keyId;
+    setSelectedKeyId(restoredKey ?? '');
+    const matched = savedItem.session_id
+      ? history.find(item => item.id === savedItem.session_id || item.reference === savedItem.session_id)
+      : undefined;
+    if (matched) {
+      openComparison(matched);
+    } else {
       startNewComparison();
-      customizedModels.current=true;
-      setSelectedModels(saved.models);setPrompt(saved.prompt);setAttachments(saved.attachments);
-      setSystemPrompt(saved.settings.systemPrompt);setMaxTokens(saved.settings.maxTokens);
-      setTemperature(saved.settings.temperature);setTemperatureEnabled(saved.settings.temperature !== defaultTemperature);setLogPayloads(saved.settings.logPayloads);
-    }});
+    }
+    const nextModels = saved.models.length > 0 ? saved.models : trialModel ? [trialModel] : selectedModels;
+    customizedModels.current = true;
+    setSelectedModels(nextModels);
+    setPrompt(saved.prompt);
+    setAttachments(saved.attachments);
+    setSystemPrompt(saved.settings.systemPrompt);
+    setMaxTokens(saved.settings.maxTokens);
+    setTemperature(saved.settings.temperature);
+    setTemperatureEnabled(saved.settings.temperature !== defaultTemperature);
+    setLogPayloads(saved.settings.logPayloads);
+    return {
+      ...(restoredKey ? { keyId: restoredKey } : {}),
+      sessionId: matched?.id ?? null,
+      prompt: saved.prompt,
+      models: nextModels,
+      attachments: saved.attachments,
+      settings: saved.settings,
+    };
+  }
+
+  const draft = useChatDraft({
+    token,
+    endpoint: draftEndpoint,
+    identity: JSON.stringify([token, organization, workspaceId, session?.operator?.id]),
+    enabled: Boolean(token && organization && workspaceId && !historyLoading && !historyError),
+    value: {
+      ...(selectedKeyId ? { keyId: selectedKeyId } : {}),
+      sessionId: activeComparisonId,
+      prompt,
+      models: selectedModels,
+      attachments,
+      settings: { systemPrompt, maxTokens, temperature, logPayloads },
+    },
+    restore: (drafts, options) => {
+      if (options?.explicit && drafts[0]) {
+        const chosen = drafts[0];
+        const normalized = applySavedDraftToComposer(chosen);
+        return { draft: chosen, normalizedPayload: normalized };
+      }
+      if (requestedSession) {
+        const item = history.find(
+          entry => entry.id === requestedSession || entry.reference === requestedSession,
+        );
+        if (!item) {
+          startNewComparison();
+          setError('This session is unavailable or you no longer have access.');
+          return null;
+        }
+        const sessionDraft = drafts.find(d => d.session_id === item.id) ?? null;
+        if (sessionDraft) {
+          const normalized = applySavedDraftToComposer(sessionDraft);
+          return { draft: sessionDraft, normalizedPayload: normalized };
+        }
+        openComparison(item);
+        return null;
+      }
+      if (startWithNewChat) {
+        // Explicit New opens an empty editor and preserves all prior unsent drafts on the server.
+        startNewComparison();
+        return null;
+      }
+      const compatible = pickCompatibleDraft(drafts, {
+        requestedSession: null,
+        startWithNewChat: false,
+        trialModel,
+        history,
+      });
+      if (compatible) {
+        const normalized = applySavedDraftToComposer(compatible);
+        return { draft: compatible, normalizedPayload: normalized };
+      }
+      if (!trialModel && history[0]) {
+        openComparison(history[0]);
+      }
+      return null;
+    },
+  });
   useEffect(() => {
     const controller = new AbortController();
     const restoringLocationKey = location.key;
     const cached=token ? peekQuery<{data:SavedComparison[]}>(token,historyEndpoint,{persist:true})?.data : undefined;
-    const cachedDraftSnapshot=token ? peekQuery<ChatDraftSnapshot>(token,draftEndpoint) : undefined;
+    const cachedDrafts=peekCachedDraftList(token, draftEndpoint);
     setHistory(cached??[]);
     setHistoryLoading(!cached);
     setHistoryError('');setSettingsSaving(false);setSettingsSaveError('');
-    const cachedSelection=cached ? selectInitialComparison(cached,cachedDraftSnapshot,requestedSession,skipHistoryFallback) : null;
+    const cachedSelection=cached ? selectInitialComparison(cached,cachedDrafts,requestedSession,skipHistoryFallback) : null;
     if(cachedSelection){
       openComparison(cachedSelection);
-      if(!requestedSession&&!startWithNewChat&&cachedDraftSnapshot?.payload&&cachedDraftSnapshot.payload.sessionId===cachedSelection.id){
+      const matchedDraft = !requestedSession && !startWithNewChat
+        ? cachedDrafts?.drafts.find(d => d.session_id === cachedSelection.id)
+        : undefined;
+      if(matchedDraft){
         customizedModels.current=true;
-        setSelectedModels(cachedDraftSnapshot.payload.models);setPrompt(cachedDraftSnapshot.payload.prompt);setAttachments(cachedDraftSnapshot.payload.attachments);
-        setSystemPrompt(cachedDraftSnapshot.payload.settings.systemPrompt);setMaxTokens(cachedDraftSnapshot.payload.settings.maxTokens);
-        setTemperature(cachedDraftSnapshot.payload.settings.temperature);setTemperatureEnabled(cachedDraftSnapshot.payload.settings.temperature !== defaultTemperature);setLogPayloads(cachedDraftSnapshot.payload.settings.logPayloads);
+        setSelectedModels(matchedDraft.payload.models);setPrompt(matchedDraft.payload.prompt);setAttachments(matchedDraft.payload.attachments);
+        setSystemPrompt(matchedDraft.payload.settings.systemPrompt);setMaxTokens(matchedDraft.payload.settings.maxTokens);
+        setTemperature(matchedDraft.payload.settings.temperature);setTemperatureEnabled(matchedDraft.payload.settings.temperature !== defaultTemperature);setLogPayloads(matchedDraft.payload.settings.logPayloads);
       }
     } else {
       setResults(null);
       setActiveComparisonId(null);
     }
     if (!token || !organization || !workspaceId) return;
-    const draftPromise = prefetchChatDraft(token, draftEndpoint, controller.signal).catch(() => undefined);
+    const draftPromise = prefetchChatDrafts(token, draftEndpoint, controller.signal).catch(() => undefined);
     cachedKeyGet<{data:SavedComparison[]}>(token,historyEndpoint,{signal:controller.signal,persist:true,force:true})
       .then(response => response.data)
       .then(async items => {
@@ -754,15 +854,18 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         setHistory(restored);
         // History may finish after the user has selected another session or a new chat.
         if (selectionLocationKey.current !== restoringLocationKey) return;
-        const latestDraftSnapshot=token ? peekQuery<ChatDraftSnapshot>(token,draftEndpoint) : undefined;
-        const initial=selectInitialComparison(restored,latestDraftSnapshot,requestedSession,skipHistoryFallback);
+        const latestDraftList=peekCachedDraftList(token, draftEndpoint);
+        const initial=selectInitialComparison(restored,latestDraftList,requestedSession,skipHistoryFallback);
         if(initial) {
           openComparison(initial);
-          if(!requestedSession&&!startWithNewChat&&latestDraftSnapshot?.payload&&latestDraftSnapshot.payload.sessionId===initial.id){
+          const matchedDraft = !requestedSession && !startWithNewChat
+            ? latestDraftList?.drafts.find(d => d.session_id === initial.id)
+            : undefined;
+          if(matchedDraft){
             customizedModels.current=true;
-            setSelectedModels(latestDraftSnapshot.payload.models);setPrompt(latestDraftSnapshot.payload.prompt);setAttachments(latestDraftSnapshot.payload.attachments);
-            setSystemPrompt(latestDraftSnapshot.payload.settings.systemPrompt);setMaxTokens(latestDraftSnapshot.payload.settings.maxTokens);
-            setTemperature(latestDraftSnapshot.payload.settings.temperature);setTemperatureEnabled(latestDraftSnapshot.payload.settings.temperature !== defaultTemperature);setLogPayloads(latestDraftSnapshot.payload.settings.logPayloads);
+            setSelectedModels(matchedDraft.payload.models);setPrompt(matchedDraft.payload.prompt);setAttachments(matchedDraft.payload.attachments);
+            setSystemPrompt(matchedDraft.payload.settings.systemPrompt);setMaxTokens(matchedDraft.payload.settings.maxTokens);
+            setTemperature(matchedDraft.payload.settings.temperature);setTemperatureEnabled(matchedDraft.payload.settings.temperature !== defaultTemperature);setLogPayloads(matchedDraft.payload.settings.logPayloads);
           }
           const isGenerationsRoute = location.pathname === '/generations' || location.pathname.startsWith('/generations/');
           const canonicalSession = initial.reference ?? (requestedSession ? initial.id : null);
@@ -786,7 +889,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         }
         else if(requestedSession&&!startWithNewChat){startNewComparison();setError('This session is unavailable or you no longer have access.');}
       })
-      .catch(() => { clearPrefetchedChatDraft(token, draftEndpoint); if (!controller.signal.aborted) setHistoryError('Could not load chat history.'); })
+      .catch(() => { clearPrefetchedChatDrafts(token, draftEndpoint); if (!controller.signal.aborted) setHistoryError('Could not load chat history.'); })
       .finally(() => { if (!controller.signal.aborted) setHistoryLoading(false); });
     return () => controller.abort();
   }, [token, historyEndpoint, session?.operator?.id, historyRevision]);
@@ -794,9 +897,11 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   async function closeChatSettings() {
     if (settingsSaving) return;
-    if (draft.error) {setChatSettingsOpen(false);return;}
+    if (draft.loadFailed) {setChatSettingsOpen(false);return;}
     if (!validMaxTokens(maxTokens) || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return;
-    if (!await draft.flush()) return;
+    if (draft.hasUnsavedChanges()) {
+      await draft.flush();
+    }
     const existing = history.find(item => item.id === activeComparisonId);
     const settings = {systemPrompt, maxTokens, temperature, logPayloads};
     if (!existing || JSON.stringify(existing.settings) === JSON.stringify(settings)) {setChatSettingsOpen(false);return;}
@@ -1033,6 +1138,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       if (current.length >= maxComparisonModels) return current;
       return [...current, model];
     });
+    if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) {
+      draft.markEdited();
+    }
   }
 
   async function loadCharges(attemptIds: string[], signal?: AbortSignal) {
@@ -1103,6 +1211,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     const controller = new AbortController();
     comparisonController.current = controller;
     let persistenceStarted = false;
+    let draftConsumed = false;
+    let consumedDraftTicket: { id: string; revision: number } | null = null;
     let pendingSnapshot: SavedComparison | null = null;
     let checkpoint: Promise<void> | null = null;
     let checkpointError: unknown;
@@ -1121,9 +1231,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       // Stop must take effect while the composer draft is still saving, and a
       // stopped submission must not create a saved conversation for a prompt
       // that was never dispatched.
-      await Promise.race([draft.flush(), abortSignalPromise(controller.signal)]);
+      if (draft.hasUnsavedChanges()) {
+        await Promise.race([draft.flush(), abortSignalPromise(controller.signal)]);
+      }
       if (generation !== comparisonGeneration.current) return;
       if (controller.signal.aborted) return;
+      consumedDraftTicket = draft.captureTicket();
       // Keep one identity through startup, cancellation and final persistence.
       // Aborting a save itself would leave its commit outcome unknown.
       persistenceStarted = true;
@@ -1133,6 +1246,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       if (attachmentInput.current) attachmentInput.current.value = '';
       setPrompt('');
       setAttachments([]);
+      draftConsumed = true;
       setActiveComparisonId(comparisonId);
       setResults(initialResults);
       const initialSnapshot = { ...saved };
@@ -1144,11 +1258,16 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           navigate(`${targetPath}${query.size ? `?${query}`:''}`, { replace: true });
         }
       }
-      const effectiveKeyId = selectedKeyId;
-      await Promise.race([
-        draft.flush({...(effectiveKeyId ? {keyId:effectiveKeyId}:{}),sessionId:comparisonId,prompt:'',models:selectedModels,attachments:[],settings:{systemPrompt,maxTokens,temperature,logPayloads}}),
-        abortSignalPromise(controller.signal),
-      ]);
+      // BC1 (.138 / 378): Clear ONLY the exact draft and revision consumed by this explicit send.
+      // Never write an empty draft, never delete other unsent drafts, and never erase newer edits.
+      if (consumedDraftTicket) {
+        await Promise.race([
+          draft.consumeSentDraft(consumedDraftTicket),
+          abortSignalPromise(controller.signal),
+        ]);
+      } else {
+        draft.startFreshDraft();
+      }
       if (generation !== comparisonGeneration.current || controller.signal.aborted) return;
       const updateResult = (next: ComparisonResult) => {
         saved.results = saved.results.map(result => result.model === next.model ? next : result);
@@ -1220,9 +1339,15 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             setActiveComparisonId(comparisonId);
             setResults(saved.results);
             setHistory(current => [saved, ...current.filter(item => item.id !== comparisonId)]);
-            setPrompt('');
-            setAttachments([]);
-            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:'',models:selectedModels,attachments:[],settings:{systemPrompt,maxTokens,temperature,logPayloads}});
+            if (!draftConsumed) {
+              setPrompt(currentPrompt => (currentPrompt === submittedPrompt ? '' : currentPrompt));
+              setAttachments([]);
+              if (consumedDraftTicket) {
+                void draft.consumeSentDraft(consumedDraftTicket);
+              } else {
+                draft.startFreshDraft();
+              }
+            }
           }
         }
       }
@@ -1285,6 +1410,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     return () => cancelAnimationFrame(raf);
   }, [explicitModelParam, isFirstRunEmpty, draft.ready, hasUsableKey, modelsLoading, location.key]);
   const showComposer = Boolean(keyBlocked || (initialScope && modelAliases.length >= minComparisonModels));
+  // BC1 (374–375): On direct model entry, render ONE visible title ("新对话"), ONE full
+  // switchable model name, and ONE price line above the composer — never a second toolbar title
+  // or a truncated duplicate model pill inside the composer bar.
+  const useHeadingModelTrigger = Boolean(isFirstRunEmpty && explicitModelParam && selectedModels.length === 1);
 
   const composerElement = showComposer ? <Popover open={chatSettingsOpen} onOpenChange={open => {if (open) {setSettingsSaveError('');setChatSettingsOpen(true);} else void closeChatSettings();}}>
           <GenerationComposer formRef={composerRef} onSubmit={compare} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void addAttachments(event.dataTransfer.files); }} wrapSurface={surface => <PopoverAnchor asChild>{surface}</PopoverAnchor>}
@@ -1295,32 +1424,34 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                   ? <div className="composer-key-banner" role="status"><div className="composer-key-banner-copy"><KeyRound size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>{uiT("Select an API key to send messages in this workspace.")}</span></div><Button type="button" size="sm" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button></div>
                   : null
             }
-            prompt={{ id: 'playground-user-prompt', label: uiT("Prompt for all selected models"), placeholder: uiT("Message models…"), value: prompt, maxLength: 12000, required: true, disabled: !hasUsableKey || !draft.ready || running || settingsSaving, onChange: value => { setPrompt(value); setNotice(''); setError(''); }, onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (canSubmit) event.currentTarget.form?.requestSubmit(); } } }}
-            attachments={attachments.length > 0 ? <div className="flex flex-wrap gap-2 py-1">{attachments.map((file, index) => <div key={index} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">{file.type === 'image' && <img src={file.content} alt="" className="size-8 rounded object-cover" />}<span>{file.name}</span><Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Remove {0}", [file.name])} onClick={() => setAttachments(current => current.filter((_, i) => i !== index))}><X size={14}/></Button></div>)}</div> : null}
+            prompt={{ id: 'playground-user-prompt', label: uiT("Prompt for all selected models"), placeholder: uiT("Message models…"), value: prompt, maxLength: 12000, required: true, disabled: !hasUsableKey || !draft.ready || running || settingsSaving, onChange: value => { setPrompt(value); draft.markEdited(); setNotice(''); setError(''); }, onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (canSubmit) event.currentTarget.form?.requestSubmit(); } } }}
+            attachments={attachments.length > 0 ? <div className="flex flex-wrap gap-2 py-1">{attachments.map((file, index) => <div key={index} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">{file.type === 'image' && <img src={file.content} alt="" className="size-8 rounded object-cover" />}<span>{file.name}</span><Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Remove {0}", [file.name])} onClick={() => { setAttachments(current => current.filter((_, i) => i !== index)); draft.markEdited(); }}><X size={14}/></Button></div>)}</div> : null}
             leadingActions={<>
               <Input ref={attachmentInput} type="file" className="hidden" aria-label={uiT("Upload chat attachments")} multiple accept="image/png,image/jpeg,image/webp,text/*,.md,.json,.csv,.py,.ts,.js" onChange={event => void addAttachments(event.target.files)} />
               <Button type="button" variant="ghost" size="icon" className="shrink-0" disabled={!hasUsableKey || !draft.ready || running || settingsSaving} aria-label={uiT("Attach files")} onClick={() => attachmentInput.current?.click()}><Paperclip size={18}/></Button>
-              <HoverCard open={modelDetailsOpen && !modelPickerOpen} onOpenChange={(open) => setModelDetailsOpen(open && !modelPickerOpen)} openDelay={150} closeDelay={250}>
-                <HoverCardTrigger asChild>
-                  <Button type="button" variant="ghost" className="h-9 min-w-0 shrink justify-start gap-2 px-2" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Edit comparison models ({0} selected)", [selectedModels.length])} onClick={openModelPicker}>
-                    <span className="flex shrink-0 items-center -space-x-2" aria-hidden="true">{selectedModels.map(model => <span key={model} className="rounded-full border-2 border-background bg-background"><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === model) ?? { id: model })} size="small" /></span>)}</span>
-                    {selectedModels.length === 0
-                      ? <span className="truncate text-xs font-medium text-muted-foreground">{uiT("Choose model", "选择模型")}</span>
-                      : selectedModels.length === 1
-                        ? <span className="min-w-0 max-w-[11rem] sm:max-w-[14rem] truncate text-xs font-medium">{catalogTitle(dashboard.models?.find(item => item.id === selectedModels[0]) ?? { id: selectedModels[0] })}</span>
-                        : <span className="text-xs tabular-nums text-muted-foreground">{selectedModels.length}</span>}
-                  </Button>
-                </HoverCardTrigger>
-                <HoverCardContent side="top" align="start" sideOffset={12} collisionPadding={12} className="w-[min(24rem,calc(100vw-2rem))] space-y-3">
-                  <div className="flex items-center justify-between"><strong className="text-sm">{uiT("Comparison models")}</strong><Button type="button" variant="ghost" size="sm" disabled={!draft.ready || running || settingsSaving} onClick={openModelPicker}>{uiT("Edit")}</Button></div>
-                  <div className="space-y-2">{selectedModels.map(model => <div key={model} className="flex items-center gap-3">
-                    <ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === model) ?? { id: model })} size="small" />
-                    <div className="min-w-0 flex-1"><Link className="break-words text-sm hover:underline" to={`${workspaceRoot}/models/${model.split('/').map(encodeURIComponent).join('/')}`}>{catalogTitle(dashboard.models?.find(item => item.id === model) ?? { id: model })}</Link>{selectedModels.length > 1 && <p className="text-xs text-muted-foreground">{trialRate(model)}</p>}</div>
-                    <Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Remove {0}", [model])} onClick={() => toggleModel(model)}><X size={14} /></Button>
-                  </div>)}</div>
-                  <Button type="button" variant="outline" size="sm" disabled={!draft.ready || running || settingsSaving} onClick={openModelPicker}><Plus size={14} />{uiT("Add models")}</Button>
-                </HoverCardContent>
-              </HoverCard>
+              {!useHeadingModelTrigger && (
+                <HoverCard open={modelDetailsOpen && !modelPickerOpen} onOpenChange={(open) => setModelDetailsOpen(open && !modelPickerOpen)} openDelay={150} closeDelay={250}>
+                  <HoverCardTrigger asChild>
+                    <Button type="button" variant="ghost" className="h-9 min-w-0 shrink justify-start gap-2 px-2" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Edit comparison models ({0} selected)", [selectedModels.length])} onClick={openModelPicker}>
+                      <span className="flex shrink-0 items-center -space-x-2" aria-hidden="true">{selectedModels.map(model => <span key={model} className="rounded-full border-2 border-background bg-background"><ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === model) ?? { id: model })} size="small" /></span>)}</span>
+                      {selectedModels.length === 0
+                        ? <span className="truncate text-xs font-medium text-muted-foreground">{uiT("Choose model", "选择模型")}</span>
+                        : selectedModels.length === 1
+                          ? <span className="min-w-0 max-w-[11rem] sm:max-w-[14rem] truncate text-xs font-medium">{catalogTitle(dashboard.models?.find(item => item.id === selectedModels[0]) ?? { id: selectedModels[0] })}</span>
+                          : <span className="text-xs tabular-nums text-muted-foreground">{selectedModels.length}</span>}
+                    </Button>
+                  </HoverCardTrigger>
+                  <HoverCardContent side="top" align="start" sideOffset={12} collisionPadding={12} className="w-[min(24rem,calc(100vw-2rem))] space-y-3">
+                    <div className="flex items-center justify-between"><strong className="text-sm">{uiT("Comparison models")}</strong><Button type="button" variant="ghost" size="sm" disabled={!draft.ready || running || settingsSaving} onClick={openModelPicker}>{uiT("Edit")}</Button></div>
+                    <div className="space-y-2">{selectedModels.map(model => <div key={model} className="flex items-center gap-3">
+                      <ProviderLogo provider={modelIdentity(dashboard.models?.find(item => item.id === model) ?? { id: model })} size="small" />
+                      <div className="min-w-0 flex-1"><Link className="break-words text-sm hover:underline" to={`${workspaceRoot}/models/${model.split('/').map(encodeURIComponent).join('/')}`}>{catalogTitle(dashboard.models?.find(item => item.id === model) ?? { id: model })}</Link>{selectedModels.length > 1 && <p className="text-xs text-muted-foreground">{trialRate(model)}</p>}</div>
+                      <Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Remove {0}", [model])} onClick={() => toggleModel(model)}><X size={14} /></Button>
+                    </div>)}</div>
+                    <Button type="button" variant="outline" size="sm" disabled={!draft.ready || running || settingsSaving} onClick={openModelPicker}><Plus size={14} />{uiT("Add models")}</Button>
+                  </HoverCardContent>
+                </HoverCard>
+              )}
               <Button ref={modelPickerFallback} type="button" variant="ghost" size="icon" className="shrink-0" aria-label={uiT("Choose models")} title={uiT("Choose models")} onClick={openModelPicker} disabled={!draft.ready || running || modelAliases.length === 0}><Plus size={18} /></Button>
             </>}
             trailingActions={<PopoverTrigger asChild><Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiT("Chat settings")} title={uiT("Chat settings")}><Settings2 size={18} /></Button></PopoverTrigger>}
@@ -1332,13 +1463,81 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               actions={session?.permissions.write !== false && <>{keyChoices.length > 0 && <Button type="button" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button>}<Button type="button" disabled={quickKey.busy} onClick={() => { quickKey.setError(''); setQuickKeyDialogOpen(true); }}>{uiT("Auto-create key", "自动创建试用密钥")}</Button></>} /> : null}
           />
           <p role="note" aria-label={uiT("Usage billing")} className="sr-only">{billingSummary}</p>
-          {singleTrialRate && <Link className="block text-center text-xs text-muted-foreground hover:underline" to={`${workspaceRoot}/models/${selectedModels[0].split('/').map(encodeURIComponent).join('/')}`}>{singleTrialRate}</Link>}
+          {/* BC1 (.138 / 374–379): Quiet composer draft status & multi-draft switcher */}
+          {draft.offlinePending ? (
+            <p role="status" className="mt-2 text-xs text-muted-foreground">
+              {uiT(
+                'Connection interrupted. Draft not saved yet — will save automatically when reconnected.',
+                '网络中断，草稿尚未保存。恢复连接后会自动保存。',
+              )}
+            </p>
+          ) : (draft.draftCount >= 2 ||
+              (draft.draftCount >= 1 && !draft.activeDraftId) ||
+              draft.saving ||
+              (draft.saved &&
+                hasMeaningfulChatDraft({
+                  sessionId: activeComparisonId,
+                  prompt,
+                  models: selectedModels,
+                  attachments,
+                  settings: { systemPrompt, maxTokens, temperature, logPayloads },
+                }))) ? (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-2">
+                {(draft.draftCount >= 2 || (draft.draftCount >= 1 && !draft.activeDraftId)) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    disabled={running || settingsSaving}
+                    onClick={event => {
+                      draftsDialogOpener.current = event.currentTarget;
+                      void draft.refreshDrafts();
+                      setDraftsDialogOpen(true);
+                    }}
+                  >
+                    {uiF('Drafts ({0})', [draft.draftCount])}
+                  </Button>
+                )}
+                {draft.saving ? (
+                  <span role="status">{uiT('Saving draft…', '正在保存草稿…')}</span>
+                ) : draft.saved &&
+                  draft.draftCount <= 1 &&
+                  Boolean(draft.activeDraftId) &&
+                  hasMeaningfulChatDraft({
+                    sessionId: activeComparisonId,
+                    prompt,
+                    models: selectedModels,
+                    attachments,
+                    settings: { systemPrompt, maxTokens, temperature, logPayloads },
+                  }) ? (
+                  <span role="status">{uiT('Draft saved', '已保存草稿')}</span>
+                ) : null}
+              </div>
+              {singleTrialRate && !explicitModelParam && (
+                <Link
+                  className="text-xs text-muted-foreground hover:underline"
+                  to={`${workspaceRoot}/models/${selectedModels[0].split('/').map(encodeURIComponent).join('/')}`}
+                >
+                  {singleTrialRate}
+                </Link>
+              )}
+            </div>
+          ) : singleTrialRate && !explicitModelParam ? (
+            <Link
+              className="block text-center text-xs text-muted-foreground hover:underline"
+              to={`${workspaceRoot}/models/${selectedModels[0].split('/').map(encodeURIComponent).join('/')}`}
+            >
+              {singleTrialRate}
+            </Link>
+          ) : null}
 
                 <PopoverContent side="top" align="end" sideOffset={12} collisionPadding={12} aria-labelledby="chat-settings-title" className="w-[min(24rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto space-y-4">
                   {settingsSaving && <p role="status" className="text-sm text-muted-foreground">{uiT("Saving settings…")}</p>}
                   {settingsSaveError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{uiT(settingsSaveError)}</p><Button type="button" variant="secondary" disabled={settingsSaving} onClick={() => void closeChatSettings()}>{uiT("Retry saving settings")}</Button></div>}
                   <div className="flex items-center justify-between gap-3"><h2 id="chat-settings-title" className="text-sm font-semibold">{uiT("Chat settings")}</h2><Button type="button" variant="ghost" size="icon" aria-label={uiT("Close chat settings")} disabled={settingsSaving} onClick={() => void closeChatSettings()}><X size={16} /></Button></div>
-        <div className="flex items-start gap-3"><Checkbox id="chat-log-payloads" checked={logPayloads} disabled={!draft.ready || running || settingsSaving} onCheckedChange={value => setLogPayloads(value === true)} /><div className="space-y-1"><Label htmlFor="chat-log-payloads">{uiT("Save payloads in Logs")}</Label><p className="text-sm text-muted-foreground">{uiT("Keep request and response content in this workspace for 24 hours. Applies to new requests only.")}</p></div></div>
+        <div className="flex items-start gap-3"><Checkbox id="chat-log-payloads" checked={logPayloads} disabled={!draft.ready || running || settingsSaving} onCheckedChange={value => { setLogPayloads(value === true); if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) draft.markEdited(); }} /><div className="space-y-1"><Label htmlFor="chat-log-payloads">{uiT("Save payloads in Logs")}</Label><p className="text-sm text-muted-foreground">{uiT("Keep request and response content in this workspace for 24 hours. Applies to new requests only.")}</p></div></div>
       <div className="grid grid-cols-1 gap-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -1351,7 +1550,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 className="h-auto shrink-0 whitespace-nowrap px-1.5 py-0 text-xs text-muted-foreground"
                 aria-label={uiT("Use default max output tokens", "恢复默认最大输出 Token")}
                 disabled={!draft.ready || running || settingsSaving}
-                onClick={() => setMaxTokens(null)}
+                onClick={() => { setMaxTokens(null); if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) draft.markEdited(); }}
               >
                 {uiT("Use default", "恢复默认")}
               </Button>
@@ -1372,6 +1571,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             onChange={event => {
               const raw = event.target.value.trim();
               setMaxTokens(raw === '' ? null : Number(raw));
+              if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) draft.markEdited();
             }}
           />
           <p id="playground-max-tokens-help" className="text-sm text-muted-foreground">{uiT("Leave blank to use the model’s own output limit (recommended for reasoning and code).", "留空将沿用模型自身输出上限（推理与代码生成推荐）。")}</p>
@@ -1388,7 +1588,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 className="h-auto shrink-0 whitespace-nowrap px-1.5 py-0 text-xs text-muted-foreground"
                 aria-label={uiT("Use default temperature", "恢复默认温度")}
                 disabled={!draft.ready || running || settingsSaving}
-                onClick={() => { setTemperature(defaultTemperature); setTemperatureEnabled(false); }}
+                onClick={() => { setTemperature(defaultTemperature); setTemperatureEnabled(false); if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) draft.markEdited(); }}
               >
                 {uiT("Use default", "恢复默认")}
               </Button>
@@ -1409,12 +1609,13 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             onChange={event => {
               setTemperatureEnabled(true);
               setTemperature(event.target.value === '' ? NaN : Number(event.target.value));
+              if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) draft.markEdited();
             }}
           />
           <p id="playground-temperature-help" className="text-sm text-muted-foreground">{uiT("Leave untouched to use the model default (recommended for reasoning models). Editing sends this value.", "保持默认将不发送 temperature（推理模型推荐）；修改后将随请求发送。")}</p>
           {(!Number.isFinite(temperature) || temperature < 0 || temperature > 2) && <p role="alert" className="text-sm text-destructive">{uiT("Enter a temperature from 0 to 2.")}</p>}
         </div>
-        <div className="space-y-2"><Label htmlFor="playground-system-prompt">{uiT("System instructions")}</Label><Textarea id="playground-system-prompt" rows={3} maxLength={12000} disabled={!draft.ready || running || settingsSaving} value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} placeholder={uiT("Optional")} /></div>
+        <div className="space-y-2"><Label htmlFor="playground-system-prompt">{uiT("System instructions")}</Label><Textarea id="playground-system-prompt" rows={3} maxLength={12000} disabled={!draft.ready || running || settingsSaving} value={systemPrompt} onChange={event => { setSystemPrompt(event.target.value); draft.markEdited(); }} placeholder={uiT("Optional")} /></div>
 
       </div>
                 </PopoverContent>
@@ -1422,7 +1623,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   return <div className="playground-view">
     <div className="playground-chat-layout">
-      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : uiT("New generation")} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
+      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : explicitModelParam ? uiT("New chat", "新对话") : uiT("New generation")} hideToolbarTitle={Boolean(isFirstRunEmpty && explicitModelParam)} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
             <GenerationKeyPicker
               triggerRef={apiKeyTriggerRef}
               open={apiSettingsOpen}
@@ -1450,7 +1651,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 setSelectedKeyId(value); setResults(null); setError('');
               }}
             />
-          </div>} onNewSession={startWithNewChat ? startNewComparison : undefined} notice={historyError && <div className="grid justify-items-start gap-2 p-3"><p role="alert" className="text-sm text-destructive">{uiT(historyError)}</p><Button variant="ghost" onClick={()=>setHistoryRevision(value=>value+1)}>{uiT("Retry chat history")}</Button></div>} history={{context: (dashboard), currentKeys: (workspaceKeys), pending: ((historyLoading || !draft.ready) && history.length === 0), failed: (Boolean(historyError)), chats: (history), activeChat: (activeComparisonId ?? (requestedSession && !startWithNewChat ? requestedSession : null)), disabled: (running || settingsSaving || !draft.ready), onChat: (id=>{const item=history.find(item=>item.id===id);if(item){openComparison(item);void draft.flush(comparisonDraft(item,selectedKeyId));navigate(`/generations/${encodeURIComponent(item.reference??id)}`);if(isMobile)setOpenMobile(false);}}), chatActions: (id=>{const item=history.find(item=>item.id===id);if(!item)return null;return (
+          </div>} onNewSession={() => { if (draft.hasUnsavedChanges()) void draft.flush(); startNewComparison(); draft.startFreshDraft(); }} notice={historyError && <div className="grid justify-items-start gap-2 p-3"><p role="alert" className="text-sm text-destructive">{uiT(historyError)}</p><Button variant="ghost" onClick={()=>setHistoryRevision(value=>value+1)}>{uiT("Retry chat history")}</Button></div>} history={{context: (dashboard), currentKeys: (workspaceKeys), pending: ((historyLoading || !draft.ready) && history.length === 0), failed: (Boolean(historyError)), chats: (history), activeChat: (activeComparisonId ?? (requestedSession && !startWithNewChat ? requestedSession : null)), disabled: (running || settingsSaving || !draft.ready), onChat: (id=>{const item=history.find(item=>item.id===id);if(item){void (async()=>{if(draft.hasUnsavedChanges()) await draft.flush();const sessionDraft=draft.drafts.find(d=>d.session_id===item.id);if(sessionDraft){await draft.selectDraft(sessionDraft);}else{openComparison(item);draft.startFreshDraft();}navigate(`/generations/${encodeURIComponent(item.reference??id)}`);if(isMobile)setOpenMobile(false);})();}}), chatActions: (id=>{const item=history.find(item=>item.id===id);if(!item)return null;return (
               <DropdownMenu><DropdownMenuTrigger asChild><SidebarMenuAction ref={element => { if (element) historyActionButtons.current.set(item.id, element); else historyActionButtons.current.delete(item.id); }} showOnHover disabled={running || settingsSaving} aria-label={uiF("Actions for {0}", [sessionTitle(item)])}><MoreHorizontal /></SidebarMenuAction></DropdownMenuTrigger>
                 <DropdownMenuContent side="right" align="start"><DropdownMenuItem onSelect={() => { historyDialogOpener.current = historyActionButtons.current.get(item.id) ?? null; setRenamingChat(item); setChatTitle(sessionTitle(item)); setRenameError(''); if (isMobile) setOpenMobile(false); }}><Pencil size={14} />{uiT("Rename")}</DropdownMenuItem><DropdownMenuItem disabled={exporting} onSelect={() => { void exportComparison(item); if (isMobile) setOpenMobile(false); }}><Download size={14} />{exporting ? uiT("Exporting…") : uiT("Export")}</DropdownMenuItem><DropdownMenuItem disabled={archiveBusy || running} onSelect={() => { void changeArchive(item, true); if (isMobile) setOpenMobile(false); }}><Archive size={14} />{uiT("Archive")}</DropdownMenuItem><DropdownMenuItem onSelect={() => { historyDialogOpener.current = historyActionButtons.current.get(item.id) ?? null; setDeletingChat(item); setDeleteError(''); if (isMobile) setOpenMobile(false); }}><Trash size={14} />{uiT("Delete")}</DropdownMenuItem></DropdownMenuContent>
               </DropdownMenu>);})}} onArchive={trigger => { historyDialogOpener.current = trigger; archiveFromMobileHistory.current = isMobile; setArchiveOpen(true); }} />
@@ -1471,7 +1672,33 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                   </div>}
                   {explicitModelParam ? (
                     <div className="playground-first-run-heading">
-                      <h2>{uiT("New chat", "新对话")}</h2>
+                      <h1 className="text-2xl font-semibold tracking-tight text-foreground">{uiT("New chat", "新对话")}</h1>
+                      {selectedModels.length === 1 && (
+                        <div className="space-y-0.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            className="h-auto max-w-full justify-start gap-1.5 px-1.5 py-0.5 text-left text-base font-medium text-foreground whitespace-normal break-words"
+                            disabled={!draft.ready || running || settingsSaving}
+                            aria-label={uiF("Edit comparison models ({0} selected)", [selectedModels.length])}
+                            onClick={openModelPicker}
+                          >
+                            <span className="break-words">
+                              {catalogTitle(
+                                dashboard.models?.find(item => item.id === selectedModels[0]) ?? {
+                                  id: selectedModels[0],
+                                },
+                              )}
+                            </span>
+                            <ChevronDown size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                          </Button>
+                          {singleTrialRate && (
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              {singleTrialRate}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}
                     </div>
                   ) : (
@@ -1487,7 +1714,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                       </Tabs>
                     </div>
                     <div className="playground-starters" aria-label={uiT("Example prompts")}>
-                      {visiblePromptExamples.map(item => <Button key={item.id} type="button" variant="ghost" className="playground-starter" disabled={!hasUsableKey || running || settingsSaving || !draft.ready || Boolean(modelsError) || (modelsLoading || modelAliases.length === 0)} onClick={() => {setPrompt(item.text); setError(''); setNotice(''); requestAnimationFrame(() => composerRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()); }}><strong>{uiT(item.title)}</strong><span>{uiT(item.summary)}</span><ArrowRight size={16} aria-hidden="true" /></Button>)}
+                      {visiblePromptExamples.map(item => <Button key={item.id} type="button" variant="ghost" className="playground-starter" disabled={!hasUsableKey || running || settingsSaving || !draft.ready || Boolean(modelsError) || (modelsLoading || modelAliases.length === 0)} onClick={() => {setPrompt(item.text); draft.markEdited(); setError(''); setNotice(''); requestAnimationFrame(() => composerRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()); }}><strong>{uiT(item.title)}</strong><span>{uiT(item.summary)}</span><ArrowRight size={16} aria-hidden="true" /></Button>)}
                     </div>
                   </fieldset>}
                 </div>
@@ -1549,7 +1776,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 </div>)}</>}
           {notice && <p className="playground-result-notice" role="status">{uiT(notice)}</p>}
           {draftNavigation.pending && <p className="playground-result-notice" role="status">{uiT("Saving draft before leaving…")}</p>}
-          {draft.error && <div role="alert" className="playground-chat-error">{uiT(draft.error)}<Button type="button" variant="ghost" onClick={draft.retry}>{draft.conflict?uiT("Load saved draft"):draft.ready?uiT("Retry saving draft"):uiT("Retry loading draft")}</Button></div>}
+          {draft.loadFailed && draft.error && <div role="alert" className="playground-chat-error">{uiT(draft.error)}<Button type="button" variant="ghost" onClick={draft.retry}>{uiT("Retry loading draft")}</Button></div>}
         </div>
 
         <Dialog open={draftNavigation.failed} onOpenChange={open => {if (!open) draftNavigation.stay();}}>
@@ -1645,6 +1872,107 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         navigate(`${workspaceRoot}/keys`, { state: { createKey: true, returnTo: `${location.pathname}${location.search}${location.hash}` } });
       })()}
     />
+    <Dialog
+      open={draftsDialogOpen}
+      onOpenChange={open => {
+        setDraftsDialogOpen(open);
+      }}
+    >
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+          if (textarea && !textarea.disabled) {
+            textarea.focus();
+          } else if (draftsDialogOpener.current?.isConnected) {
+            draftsDialogOpener.current.focus();
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{uiT('Unsent drafts', '未发送的草稿')}</DialogTitle>
+          <DialogDescription className="sr-only">
+            {uiT('Choose an unsent draft to continue editing without sending.', '选择一份未发送草稿继续编辑，不会自动发送。')}
+          </DialogDescription>
+        </DialogHeader>
+        {draft.drafts.length === 0 ? (
+          <p className="py-4 text-sm text-muted-foreground">
+            {uiT('No unsent drafts saved.', '当前没有未发送的草稿。')}
+          </p>
+        ) : (
+          <ul className="max-h-[55dvh] space-y-2 overflow-y-auto" aria-label={uiT('Unsent drafts', '未发送的草稿')}>
+            {draft.drafts.map(item => {
+              const preview = draftPreviewLine(item);
+              const modelLabels = item.payload.models
+                .map(m =>
+                  catalogTitle(
+                    dashboard.models?.find(entry => entry.id === m) ?? { id: m },
+                  ),
+                )
+                .join(', ');
+              const timeLabel = formatDraftClockTime(item.updated_at, readUILocale());
+              const metaText = [timeLabel, modelLabels].filter(Boolean).join(' · ');
+              const isCurrent = draft.activeDraftId === item.id;
+              return (
+                <li key={item.id} className="flex items-start gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={`h-auto min-w-0 flex-1 flex-col items-start gap-1 px-3.5 py-2.5 text-left font-normal whitespace-normal ${isCurrent ? 'border-foreground/40 bg-muted/30' : ''}`}
+                    onClick={() =>
+                      void (async () => {
+                        await draft.selectDraft(item);
+                        setDraftsDialogOpen(false);
+                      })()
+                    }
+                  >
+                    <span className="line-clamp-2 w-full text-sm text-foreground break-words">
+                      {preview || uiT('Untitled draft', '未命名草稿')}
+                    </span>
+                    {metaText && (
+                      <span className="w-full text-xs text-muted-foreground tabular-nums break-words">
+                        {metaText}
+                      </span>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="mt-1 shrink-0 text-muted-foreground hover:text-destructive"
+                    aria-label={uiT('Discard draft', '删除草稿')}
+                    onClick={() =>
+                      void (async () => {
+                        const wasActive = draft.activeDraftId === item.id;
+                        const ok = await draft.discardDraft(item.id);
+                        if (ok && wasActive) {
+                          setPrompt('');
+                          setAttachments([]);
+                          setSystemPrompt('');
+                        }
+                      })()
+                    }
+                  >
+                    <Trash size={15} aria-hidden="true" />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setDraftsDialogOpen(false)}
+          >
+            {uiT('Close', '关闭')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <PlaygroundModelPickerDialog
       open={modelPickerOpen}
       onOpenChange={setModelPickerOpen}

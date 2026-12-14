@@ -1104,6 +1104,205 @@ HTTP 400: Malformed or unknown JSON fields, invalid payload limits, or unavailab
 
 HTTP 409: Negative, stale or unavailable expected revision; no draft overwrite.
 
+## List persistent personal unsent Chat drafts
+
+`GET /api/v1/workspaces/{workspace}/chats/drafts`
+
+Returns all non-expired unsent composer drafts scoped to the authenticated owner and workspace, ordered most-recently-updated first. Read authorization and workspace scope are required. Viewing or recovering drafts never charges the workspace.
+
+Implementation: `implemented`. Operation: `listChatUnsentDrafts`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Owner-scoped non-expired unsent drafts ordered by recency.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ChatUnsentDraftListResponse"
+}
+```
+
+HTTP 401: Missing or invalid authentication.
+
+HTTP 403: Insufficient permission or workspace scope.
+
+HTTP 500: Internal storage failure.
+
+HTTP 503: Storage unavailable.
+
+## Create or update one distinct personal unsent Chat draft
+
+`PUT /api/v1/workspaces/{workspace}/chats/drafts/{draft}`
+
+Persists a non-empty unsent composer draft scoped to the authenticated owner and workspace. Distinct draft IDs allow concurrent windows to coexist without destructive overwrites. Rejects empty payloads and stale expected revisions with 400/409. Never invokes a model or charges the workspace.
+
+Implementation: `implemented`. Operation: `saveChatUnsentDraft`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`draft` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ChatUnsentDraftUpdate"
+}
+```
+
+### Responses
+
+HTTP 200: Saved unsent draft and current owner draft count.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ChatUnsentDraftSaveResponse"
+}
+```
+
+HTTP 400: Invalid or empty draft payload.
+
+HTTP 401: Missing or invalid authentication.
+
+HTTP 403: Insufficient permission, workspace scope, or Origin validation failure.
+
+HTTP 409: Stale expected revision or duplicate draft ID on creation.
+
+HTTP 500: Internal storage failure.
+
+HTTP 503: Storage unavailable.
+
+## Clear or discard one exact personal unsent Chat draft
+
+`DELETE /api/v1/workspaces/{workspace}/chats/drafts/{draft}`
+
+Deletes one owner-scoped unsent draft. When expected_revision is provided (such as clearing a draft consumed by a sent message), refuses deletion with 409 if a newer revision already exists so newer edits are never lost.
+
+Implementation: `implemented`. Operation: `deleteChatUnsentDraft`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`workspace` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`draft` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`expected_revision` (query, optional)
+
+```json
+{
+  "type": "integer",
+  "format": "int64",
+  "minimum": 1
+}
+```
+
+### Responses
+
+HTTP 200: Draft removed (or already absent) and remaining draft count.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/ChatUnsentDraftDeleteResponse"
+}
+```
+
+HTTP 401: Missing or invalid authentication.
+
+HTTP 403: Insufficient permission, workspace scope, or Origin validation failure.
+
+HTTP 409: A newer draft revision exists; deletion refused to protect unsent edits.
+
+HTTP 500: Internal storage failure.
+
+HTTP 503: Storage unavailable.
+
 ## Archive or restore the authenticated owner's Chat session
 
 `PUT /api/v1/workspaces/{workspace}/chats/{id}/archive`
@@ -53000,6 +53199,166 @@ Local `#/components/schemas/…` references resolve to these definitions.
     }
   },
   "description": "An omitted or null payload clears the draft while retaining its revision."
+}
+```
+
+### ChatUnsentDraft
+
+```json
+{
+  "type": "object",
+  "required": [
+    "id",
+    "session_id",
+    "payload",
+    "revision",
+    "created_at",
+    "updated_at",
+    "expires_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "payload": {
+      "$ref": "#/components/schemas/ChatDraftPayload"
+    },
+    "revision": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
+```
+
+### ChatUnsentDraftDeleteResponse
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "deleted",
+        "draft_count"
+      ],
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "draft_count": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
+```
+
+### ChatUnsentDraftListResponse
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "drafts"
+      ],
+      "properties": {
+        "drafts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ChatUnsentDraft"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### ChatUnsentDraftSaveResponse
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "draft",
+        "draft_count"
+      ],
+      "properties": {
+        "draft": {
+          "$ref": "#/components/schemas/ChatUnsentDraft"
+        },
+        "draft_count": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
+```
+
+### ChatUnsentDraftUpdate
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision",
+    "payload"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Use 0 to create a new distinct draft, or the exact last confirmed revision to update it."
+    },
+    "payload": {
+      "$ref": "#/components/schemas/ChatDraftPayload"
+    }
+  }
 }
 ```
 

@@ -313,7 +313,7 @@ describe('J1 / L1 discovery receipts, /admin/models, and .55/.56 regressions', (
     await screen.findByText('Gemini 3.8 Flash');
     expect(screen.getAllByRole('button', { name: 'All models' })).toHaveLength(1);
     const useLink = screen.getByRole('link', { name: 'Use' });
-    expect(useLink.getAttribute('href')).toBe('/generations?new=1&model=google%2Fgemini-3.8-flash&workspace=default');
+    expect(useLink.getAttribute('href')).toBe('/generations?model=google%2Fgemini-3.8-flash&workspace=default');
     expect(screen.getByText(/Available via another provider/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'View progress' }));

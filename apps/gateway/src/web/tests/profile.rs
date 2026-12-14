@@ -282,6 +282,171 @@ async fn chat_drafts_are_durable_private_and_revision_checked(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 #[ignore = "requires PostgreSQL"]
+async fn bc1_unsent_chat_drafts_coexist_reject_empty_isolate_owners_and_guard_revision_deletes(
+    pool: PgPool,
+) {
+    let state = test_state(None, pool);
+    let store = state.store.clone();
+    let workspace = store.default_workspace().await.unwrap();
+    let scope = OperatorScope {
+        organization_id: workspace.organization_id,
+        project_id: Some(workspace.project_id),
+    };
+    let alice = store
+        .create_operator(
+            scope,
+            "Alice BC1",
+            OperatorRole::Admin,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let bob = store
+        .create_operator(
+            scope,
+            "Bob BC1",
+            OperatorRole::Admin,
+            3600,
+            OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let app = router(state);
+    let list_path = format!("/api/v1/workspaces/{}/chats/drafts", workspace.project_id);
+    let draft_a = Uuid::new_v4();
+    let draft_b = Uuid::new_v4();
+    let path_a = format!("{list_path}/{draft_a}");
+    let path_b = format!("{list_path}/{draft_b}");
+
+    // 1. Empty payload is rejected (400) so open/hydration/restore can NEVER persist an empty draft.
+    let empty_payload = json!({
+        "sessionId": null,
+        "prompt": "   ",
+        "models": ["qwen2.5-0.5b-instruct"],
+        "attachments": [],
+        "settings": {"systemPrompt": "", "maxTokens": null, "temperature": 0.7, "logPayloads": true}
+    });
+    assert_eq!(
+        call_path(
+            &app,
+            Method::PUT,
+            Some(&alice.token),
+            json!({"expected_revision": 0, "payload": empty_payload}),
+            &path_a
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // 2. Two concurrent tabs persist two distinct unsent drafts without conflict.
+    let payload_a = json!({
+        "sessionId": null,
+        "prompt": "帮我总结今天的进展。",
+        "models": ["qwen2.5-0.5b-instruct"],
+        "attachments": [],
+        "settings": {"systemPrompt": "", "maxTokens": null, "temperature": 0.7, "logPayloads": true}
+    });
+    let payload_b = json!({
+        "sessionId": null,
+        "prompt": "整理会议记录，列出下一步行动。",
+        "models": ["qwen2.5-0.5b-instruct"],
+        "attachments": [],
+        "settings": {"systemPrompt": "", "maxTokens": null, "temperature": 0.7, "logPayloads": true}
+    });
+    let (status_a, saved_a) = call_path(
+        &app,
+        Method::PUT,
+        Some(&alice.token),
+        json!({"expected_revision": 0, "payload": payload_a}),
+        &path_a,
+    )
+    .await;
+    assert_eq!(status_a, StatusCode::OK);
+    assert_eq!(saved_a["data"]["draft"]["revision"], 1);
+    assert_eq!(saved_a["data"]["draft_count"], 1);
+
+    let (status_b, saved_b) = call_path(
+        &app,
+        Method::PUT,
+        Some(&alice.token),
+        json!({"expected_revision": 0, "payload": payload_b}),
+        &path_b,
+    )
+    .await;
+    assert_eq!(status_b, StatusCode::OK);
+    assert_eq!(saved_b["data"]["draft"]["revision"], 1);
+    assert_eq!(saved_b["data"]["draft_count"], 2);
+
+    // 3. List returns both drafts sorted most-recently-updated first with no-store cache header.
+    let (list_status, listed) =
+        call_path(&app, Method::GET, Some(&alice.token), Value::Null, &list_path).await;
+    assert_eq!(list_status, StatusCode::OK);
+    let drafts = listed["data"]["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(drafts[0]["id"], draft_b.to_string());
+    assert_eq!(drafts[1]["id"], draft_a.to_string());
+
+    // 4. Owner isolation: Bob in the same workspace sees zero drafts and cannot delete Alice's.
+    let (_, bob_list) =
+        call_path(&app, Method::GET, Some(&bob.token), Value::Null, &list_path).await;
+    assert_eq!(bob_list["data"]["drafts"].as_array().unwrap().len(), 0);
+    let _ = call_path(&app, Method::DELETE, Some(&bob.token), Value::Null, &path_a).await;
+    let (_, alice_still) =
+        call_path(&app, Method::GET, Some(&alice.token), Value::Null, &list_path).await;
+    assert_eq!(alice_still["data"]["drafts"].as_array().unwrap().len(), 2);
+
+    // 5. Updating draft A advances revision 1 -> 2; stale delete ?expected_revision=1 returns 409!
+    let mut payload_a2 = payload_a.clone();
+    payload_a2["prompt"] = json!("帮我总结今天的进展，附带明天的计划。");
+    let (upd_status, upd_body) = call_path(
+        &app,
+        Method::PUT,
+        Some(&alice.token),
+        json!({"expected_revision": 1, "payload": payload_a2}),
+        &path_a,
+    )
+    .await;
+    assert_eq!(upd_status, StatusCode::OK);
+    assert_eq!(upd_body["data"]["draft"]["revision"], 2);
+
+    assert_eq!(
+        call_path(
+            &app,
+            Method::DELETE,
+            Some(&alice.token),
+            Value::Null,
+            &format!("{path_a}?expected_revision=1"),
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "Stale clear must never delete a newer draft revision"
+    );
+
+    // 6. Exact revision delete ?expected_revision=2 clears ONLY draft A, preserving draft B!
+    let (del_status, del_body) = call_path(
+        &app,
+        Method::DELETE,
+        Some(&alice.token),
+        Value::Null,
+        &format!("{path_a}?expected_revision=2"),
+    )
+    .await;
+    assert_eq!(del_status, StatusCode::OK);
+    assert_eq!(del_body["data"]["deleted"], true);
+    assert_eq!(del_body["data"]["draft_count"], 1);
+
+    let (_, after_del) =
+        call_path(&app, Method::GET, Some(&alice.token), Value::Null, &list_path).await;
+    let remaining = after_del["data"]["drafts"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], draft_b.to_string());
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
 async fn migration_0471_upgrades_legacy_4096_chat_drafts_to_model_default_null(pool: PgPool) {
     let state = test_state(None, pool.clone());
     let workspace = state.store.default_workspace().await.unwrap();

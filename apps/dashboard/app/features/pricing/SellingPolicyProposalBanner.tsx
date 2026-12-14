@@ -272,7 +272,6 @@ export default function SellingPolicyProposalBanner({
       const wsSeg =
         authorizedWs?.slug || policy.project_slug || policy.project_id;
       const sp = new URLSearchParams({
-        new: '1',
         model: callable[0],
         workspace: wsSeg,
       });

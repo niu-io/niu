@@ -1,9 +1,10 @@
 use super::{
-    AdminPermission, ApiError, AppState, HeaderMap, Json, State, TenantScope, Uuid, Value,
+    AdminPermission, ApiError, AppState, HeaderMap, Json, Query, State, TenantScope, Uuid, Value,
     authorize, json,
 };
 use crate::state::AdminAuthorization;
 use crate::web::workspace_path::WorkspacePath as Path;
+use niu_storage::ChatDraftDeleteOutcome;
 
 fn safe_nonnegative_integer(value: &Value) -> bool {
     value.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
@@ -170,6 +171,103 @@ pub struct DraftPayload {
 pub struct DraftInput {
     expected_revision: i64,
     payload: Option<DraftPayload>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnsentDraftInput {
+    expected_revision: i64,
+    payload: DraftPayload,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteUnsentDraftQuery {
+    expected_revision: Option<i64>,
+}
+
+fn check_draft_origin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if let Some(runtime) = state.password_auth.as_ref() {
+        let browser = !headers.contains_key("authorization")
+            || headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some("Bearer niu-browser-member-session");
+        if browser {
+            runtime.require_origin(headers)?;
+        } else {
+            runtime.check_origin(headers)?;
+        }
+    }
+    Ok(())
+}
+
+async fn validate_draft_payload(
+    state: &AppState,
+    scope: TenantScope,
+    owner: &str,
+    payload: DraftPayload,
+    require_non_empty: bool,
+) -> Result<(Option<Uuid>, Value), ApiError> {
+    let settings = &payload.settings;
+    let mut models = std::collections::HashSet::new();
+    if payload.prompt.chars().count() > 12000
+        || settings.system_prompt.chars().count() > 12000
+        || settings
+            .max_tokens
+            .is_some_and(|n| n == 0 || n > 9_007_199_254_740_991)
+        || !settings.temperature.is_finite()
+        || !(0.0..=2.0).contains(&settings.temperature)
+        || payload.models.len() > 4
+        || payload
+            .models
+            .iter()
+            .any(|model| model.trim().is_empty() || model.len() > 512 || !models.insert(model))
+        || payload.attachments.len() > 4
+        || payload.attachments.iter().any(|file| {
+            file.name.is_empty()
+                || file.name.len() > 1024
+                || !["image", "text"].contains(&file.kind.as_str())
+                || file.content.len() > 6 * 1024 * 1024
+        })
+    {
+        return Err(ApiError::invalid_request("Invalid chat draft"));
+    }
+    if require_non_empty
+        && payload.prompt.trim().is_empty()
+        && payload.attachments.is_empty()
+        && settings.system_prompt.trim().is_empty()
+    {
+        return Err(ApiError::invalid_request(
+            "Empty unsent drafts are not saved; delete an existing draft to clear it",
+        ));
+    }
+    if let Some(key) = payload.key_id
+        && !state
+            .store
+            .key_spending_scope_exists(scope, key)
+            .await
+            .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::invalid_request(
+            "The selected API key is unavailable in this workspace",
+        ));
+    }
+    if let Some(id) = payload.session_id
+        && !state
+            .store
+            .chat_session_exists(scope, owner, id)
+            .await
+            .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::invalid_request(
+            "The draft conversation is unavailable",
+        ));
+    }
+    let session_id = payload.session_id;
+    let value = serde_json::to_value(payload)
+        .map_err(|_| ApiError::invalid_request("Invalid chat draft"))?;
+    Ok((session_id, value))
 }
 
 /// ```openapi
@@ -501,70 +599,12 @@ pub async fn save_draft(
         project_id,
     };
     let owner = owner(&state, &headers, scope, AdminPermission::Write).await?;
-    if let Some(runtime) = state.password_auth.as_ref() {
-        let browser = !headers.contains_key("authorization")
-            || headers
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                == Some("Bearer niu-browser-member-session");
-        if browser {
-            runtime.require_origin(&headers)?;
-        } else {
-            runtime.check_origin(&headers)?;
-        }
-    }
+    check_draft_origin(&state, &headers)?;
     let Json(input) = input.map_err(|_| ApiError::invalid_request("Invalid chat draft update"))?;
     let payload = if let Some(payload) = input.payload {
-        let settings = &payload.settings;
-        let mut models = std::collections::HashSet::new();
-        if payload.prompt.chars().count() > 12000
-            || settings.system_prompt.chars().count() > 12000
-            || settings
-                .max_tokens
-                .is_some_and(|n| n == 0 || n > 9_007_199_254_740_991)
-            || !settings.temperature.is_finite()
-            || !(0.0..=2.0).contains(&settings.temperature)
-            || payload.models.len() > 4
-            || payload
-                .models
-                .iter()
-                .any(|model| model.trim().is_empty() || model.len() > 512 || !models.insert(model))
-            || payload.attachments.len() > 4
-            || payload.attachments.iter().any(|file| {
-                file.name.is_empty()
-                    || file.name.len() > 1024
-                    || !["image", "text"].contains(&file.kind.as_str())
-                    || file.content.len() > 6 * 1024 * 1024
-            })
-        {
-            return Err(ApiError::invalid_request("Invalid chat draft"));
-        }
-        if let Some(key) = payload.key_id
-            && !state
-                .store
-                .key_spending_scope_exists(scope, key)
-                .await
-                .map_err(ApiError::from_store)?
-        {
-            return Err(ApiError::invalid_request(
-                "The selected API key is unavailable in this workspace",
-            ));
-        }
-        if let Some(id) = payload.session_id
-            && !state
-                .store
-                .chat_session_exists(scope, &owner, id)
-                .await
-                .map_err(ApiError::from_store)?
-        {
-            return Err(ApiError::invalid_request(
-                "The draft conversation is unavailable",
-            ));
-        }
-        Some(
-            serde_json::to_value(payload)
-                .map_err(|_| ApiError::invalid_request("Invalid chat draft"))?,
-        )
+        let (_session_id, value) =
+            validate_draft_payload(&state, scope, &owner, payload, false).await?;
+        Some(value)
     } else {
         None
     };
@@ -575,6 +615,415 @@ pub async fn save_draft(
         .map_err(ApiError::from_store)?;
     Ok(Json(
         json!({"data":{"payload":payload,"revision":revision}}),
+    ))
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/chats/drafts",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "listChatUnsentDrafts",
+///     "x-niu-implementation": "implemented",
+///     "summary": "List persistent personal unsent Chat drafts",
+///     "description": "Returns all non-expired unsent composer drafts scoped to the authenticated owner and workspace, ordered most-recently-updated first. Read authorization and workspace scope are required. Viewing or recovering drafts never charges the workspace.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Owner-scoped non-expired unsent drafts ordered by recency.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ChatUnsentDraftListResponse"
+///             }
+///           }
+///         }
+///       },
+///       "401": {
+///         "description": "Missing or invalid authentication."
+///       },
+///       "403": {
+///         "description": "Insufficient permission or workspace scope."
+///       },
+///       "500": {
+///         "description": "Internal storage failure."
+///       },
+///       "503": {
+///         "description": "Storage unavailable."
+///       }
+///     }
+///   },
+///   "schemas": {
+///     "ChatUnsentDraft": {
+///       "type": "object",
+///       "required": [
+///         "id",
+///         "session_id",
+///         "payload",
+///         "revision",
+///         "created_at",
+///         "updated_at",
+///         "expires_at"
+///       ],
+///       "properties": {
+///         "id": {
+///           "type": "string",
+///           "format": "uuid"
+///         },
+///         "session_id": {
+///           "type": ["string", "null"],
+///           "format": "uuid"
+///         },
+///         "payload": {
+///           "$ref": "#/components/schemas/ChatDraftPayload"
+///         },
+///         "revision": {
+///           "type": "integer",
+///           "format": "int64",
+///           "minimum": 1
+///         },
+///         "created_at": {
+///           "type": "string",
+///           "format": "date-time"
+///         },
+///         "updated_at": {
+///           "type": "string",
+///           "format": "date-time"
+///         },
+///         "expires_at": {
+///           "type": "string",
+///           "format": "date-time"
+///         }
+///       }
+///     },
+///     "ChatUnsentDraftListResponse": {
+///       "type": "object",
+///       "required": ["data"],
+///       "properties": {
+///         "data": {
+///           "type": "object",
+///           "required": ["drafts"],
+///           "properties": {
+///             "drafts": {
+///               "type": "array",
+///               "items": {
+///                 "$ref": "#/components/schemas/ChatUnsentDraft"
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "ChatUnsentDraftUpdate": {
+///       "type": "object",
+///       "additionalProperties": false,
+///       "required": ["expected_revision", "payload"],
+///       "properties": {
+///         "expected_revision": {
+///           "type": "integer",
+///           "format": "int64",
+///           "description": "Use 0 to create a new distinct draft, or the exact last confirmed revision to update it."
+///         },
+///         "payload": {
+///           "$ref": "#/components/schemas/ChatDraftPayload"
+///         }
+///       }
+///     },
+///     "ChatUnsentDraftSaveResponse": {
+///       "type": "object",
+///       "required": ["data"],
+///       "properties": {
+///         "data": {
+///           "type": "object",
+///           "required": ["draft", "draft_count"],
+///           "properties": {
+///             "draft": {
+///               "$ref": "#/components/schemas/ChatUnsentDraft"
+///             },
+///             "draft_count": {
+///               "type": "integer",
+///               "format": "int64",
+///               "minimum": 1
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "ChatUnsentDraftDeleteResponse": {
+///       "type": "object",
+///       "required": ["data"],
+///       "properties": {
+///         "data": {
+///           "type": "object",
+///           "required": ["deleted", "draft_count"],
+///           "properties": {
+///             "deleted": {
+///               "type": "boolean"
+///             },
+///             "draft_count": {
+///               "type": "integer",
+///               "format": "int64",
+///               "minimum": 0
+///             }
+///           }
+///         }
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn list_drafts(
+    State(state): State<AppState>,
+    Path((organization_id, project_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let scope = TenantScope {
+        organization_id,
+        project_id,
+    };
+    let owner = owner(&state, &headers, scope, AdminPermission::Read).await?;
+    let drafts = state
+        .store
+        .list_chat_unsent_drafts(scope, &owner)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({ "data": { "drafts": drafts } })))
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/chats/drafts/{draft}",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "saveChatUnsentDraft",
+///     "x-niu-implementation": "implemented",
+///     "summary": "Create or update one distinct personal unsent Chat draft",
+///     "description": "Persists a non-empty unsent composer draft scoped to the authenticated owner and workspace. Distinct draft IDs allow concurrent windows to coexist without destructive overwrites. Rejects empty payloads and stale expected revisions with 400/409. Never invokes a model or charges the workspace.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       },
+///       {
+///         "name": "draft",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "$ref": "#/components/schemas/ChatUnsentDraftUpdate"
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Saved unsent draft and current owner draft count.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ChatUnsentDraftSaveResponse"
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid or empty draft payload."
+///       },
+///       "401": {
+///         "description": "Missing or invalid authentication."
+///       },
+///       "403": {
+///         "description": "Insufficient permission, workspace scope, or Origin validation failure."
+///       },
+///       "409": {
+///         "description": "Stale expected revision or duplicate draft ID on creation."
+///       },
+///       "500": {
+///         "description": "Internal storage failure."
+///       },
+///       "503": {
+///         "description": "Storage unavailable."
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn save_unsent_draft(
+    State(state): State<AppState>,
+    Path((organization_id, project_id, draft_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    input: Result<Json<UnsentDraftInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = TenantScope {
+        organization_id,
+        project_id,
+    };
+    let owner = owner(&state, &headers, scope, AdminPermission::Write).await?;
+    check_draft_origin(&state, &headers)?;
+    let Json(input) = input.map_err(|_| ApiError::invalid_request("Invalid chat draft update"))?;
+    let (session_id, value) =
+        validate_draft_payload(&state, scope, &owner, input.payload, true).await?;
+    let saved = state
+        .store
+        .save_chat_unsent_draft(
+            scope,
+            &owner,
+            draft_id,
+            session_id,
+            &value,
+            input.expected_revision,
+        )
+        .await
+        .map_err(ApiError::from_store)?;
+    let count = state
+        .store
+        .list_chat_unsent_drafts(scope, &owner)
+        .await
+        .map_err(ApiError::from_store)?
+        .len();
+    Ok(Json(
+        json!({ "data": { "draft": saved, "draft_count": count } }),
+    ))
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/workspaces/{workspace}/chats/drafts/{draft}",
+///   "method": "delete",
+///   "operation": {
+///     "operationId": "deleteChatUnsentDraft",
+///     "x-niu-implementation": "implemented",
+///     "summary": "Clear or discard one exact personal unsent Chat draft",
+///     "description": "Deletes one owner-scoped unsent draft. When expected_revision is provided (such as clearing a draft consumed by a sent message), refuses deletion with 409 if a newer revision already exists so newer edits are never lost.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "workspace",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       },
+///       {
+///         "name": "draft",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       },
+///       {
+///         "name": "expected_revision",
+///         "in": "query",
+///         "required": false,
+///         "schema": {
+///           "type": "integer",
+///           "format": "int64",
+///           "minimum": 1
+///         }
+///       }
+///     ],
+///     "responses": {
+///       "200": {
+///         "description": "Draft removed (or already absent) and remaining draft count.",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "$ref": "#/components/schemas/ChatUnsentDraftDeleteResponse"
+///             }
+///           }
+///         }
+///       },
+///       "401": {
+///         "description": "Missing or invalid authentication."
+///       },
+///       "403": {
+///         "description": "Insufficient permission, workspace scope, or Origin validation failure."
+///       },
+///       "409": {
+///         "description": "A newer draft revision exists; deletion refused to protect unsent edits."
+///       },
+///       "500": {
+///         "description": "Internal storage failure."
+///       },
+///       "503": {
+///         "description": "Storage unavailable."
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn delete_unsent_draft(
+    State(state): State<AppState>,
+    Path((organization_id, project_id, draft_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Query(query): Query<DeleteUnsentDraftQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = TenantScope {
+        organization_id,
+        project_id,
+    };
+    let owner = owner(&state, &headers, scope, AdminPermission::Write).await?;
+    check_draft_origin(&state, &headers)?;
+    let outcome = state
+        .store
+        .delete_chat_unsent_draft(scope, &owner, draft_id, query.expected_revision)
+        .await
+        .map_err(ApiError::from_store)?;
+    if outcome == ChatDraftDeleteOutcome::RevisionMismatch {
+        return Err(ApiError::conflict_message(
+            "A newer revision of this draft already exists",
+        ));
+    }
+    let count = state
+        .store
+        .list_chat_unsent_drafts(scope, &owner)
+        .await
+        .map_err(ApiError::from_store)?
+        .len();
+    Ok(Json(
+        json!({ "data": { "deleted": true, "draft_count": count } }),
     ))
 }
 
