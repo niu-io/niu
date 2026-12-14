@@ -197,24 +197,31 @@ describe('BF1 .142 model switching vs explicit comparison (392–399)', () => {
     await user.type(promptBox, '把这份会议记录整理成待办事项。');
     expect(screen.queryByRole('button', { name: /选择模型|Choose models/ })).toBeNull();
 
-    // Open switch dialog, verify search no-match + Escape preserves current selection
+    // 395: Open switch dialog, verify no-match preserves current model name, offers "显示全部模型", and Escape restores focus to textarea at original caret!
+    promptBox.setSelectionRange(4, 4);
     await user.click(screen.getByRole('button', { name: '切换模型（Qwen2.5 0.5B Instruct）' }));
     const dialog = await screen.findByRole('dialog', { name: '切换模型' });
     expect(within(dialog).getByText('每百万 Token')).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: /移除|Remove/ })).toBeNull();
     const searchInput = within(dialog).getByLabelText('搜索模型');
-    await user.type(searchInput, '不存在的模型');
-    expect(within(dialog).getByText('无匹配模型')).toBeTruthy();
+    await user.type(searchInput, 'DeepSeek');
+    expect(within(dialog).getByText('没有找到这个模型')).toBeTruthy();
+    expect(within(dialog).getByText('仍使用 Qwen2.5 0.5B Instruct')).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: '显示全部模型' }));
+    expect(within(dialog).getByRole('button', { name: /Gemini 3\.8 Flash/ })).toBeTruthy();
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(promptBox));
+    expect(promptBox.selectionStart).toBe(4);
     expect(screen.getByRole('button', { name: '切换模型（Qwen2.5 0.5B Instruct）' })).toBeTruthy();
     expect(promptBox.value).toBe('把这份会议记录整理成待办事项。');
 
-    // Open switch dialog again and click Model B -> atomically switches to Model B (NOT 2 models!)
+    // Open switch dialog again and click Model B -> atomically switches to Model B (NOT 2 models!) and returns focus to prompt textarea
     await user.click(screen.getByRole('button', { name: '切换模型（Qwen2.5 0.5B Instruct）' }));
     const switchDialog = await screen.findByRole('dialog', { name: '切换模型' });
     await user.click(within(switchDialog).getByRole('button', { name: /Gemini 3\.8 Flash/ }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(promptBox));
 
     expect(screen.getByRole('button', { name: '切换模型（Gemini 3.8 Flash）' })).toBeTruthy();
     expect(screen.getByText('每百万 Token · 输入 $0.75 · 输出 $3.75')).toBeTruthy();
@@ -279,11 +286,14 @@ describe('BF1 .142 model switching vs explicit comparison (392–399)', () => {
     expect(within(list).getByText('输入 $1.00 · 输出 $2.00')).toBeTruthy();
     expect(within(list).getByText('Gemini 3.8 Flash')).toBeTruthy();
     expect(within(list).getByText('输入 $0.75 · 输出 $3.75')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '发送给两个模型' })).toBeTruthy();
+    const multiSubmit = screen.getByRole('button', { name: '发送给两个模型' });
+    expect(multiSubmit.className).toContain('generation-composer-submit-labeled');
+    await waitFor(() => expect(document.activeElement).toBe(promptBox));
     expect(promptBox.value).toBe('把这份会议记录整理成待办事项。');
 
-    // Exit comparison -> restores original first model & preserves prompt
+    // Exit comparison -> restores original first model, preserves prompt, and returns focus to prompt textarea
     await user.click(screen.getByRole('button', { name: '结束对比' }));
+    await waitFor(() => expect(document.activeElement).toBe(promptBox));
     expect(screen.getByRole('button', { name: '切换模型（Qwen2.5 0.5B Instruct）' })).toBeTruthy();
     expect(screen.queryByText('对比两个模型')).toBeNull();
     expect(screen.queryByRole('button', { name: '发送给两个模型' })).toBeNull();

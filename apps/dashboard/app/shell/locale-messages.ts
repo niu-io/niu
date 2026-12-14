@@ -5646,4 +5646,7 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Choose an available model": "选择可用模型",
   "The selected model is no longer available in this workspace. Choose an available model to continue.": "当前所选模型在此工作空间已不可用，请选择其他可用模型后继续。",
   "Per 1M tokens": "每百万 Token",
+  "No matching model found": "没有找到这个模型",
+  "Still using {0}": "仍使用 {0}",
+  "Show all models": "显示全部模型",
 };

@@ -63,11 +63,16 @@
 .generations-layout .generation-composer-attachments,
 .generations-layout .generation-composer-status { display:flex; flex-direction:column; gap:6px; min-width:0; }
 .generations-layout .generation-composer-status .video-error { margin:0; padding:0; }
-.generations-layout .generation-composer-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:36px; min-width:0; }
+.generations-layout .generation-composer-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; min-height:36px; min-width:0; }
 .generations-layout .generation-composer-leading { display:flex; flex:1 1 auto; align-items:center; flex-wrap:nowrap; gap:4px; min-width:0; overflow:hidden; }
-.generations-layout .generation-composer-trailing { display:flex; flex:0 0 auto; align-items:center; gap:6px; }
-.generations-layout .generation-composer-trailing button[type="submit"],
-.generations-layout .generation-composer-trailing .generation-composer-submit { width:36px; height:36px; padding:0; flex:0 0 36px; border-radius:999px; }
+.generations-layout .generation-composer-trailing { display:flex; flex:0 0 auto; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:8px; max-width:100%; }
+.generations-layout .generation-composer-trailing button[type="submit"]:not(.generation-composer-submit-labeled),
+.generations-layout .generation-composer-trailing .generation-composer-submit:not(.generation-composer-submit-labeled) { width:36px; height:36px; padding:0; flex:0 0 36px; border-radius:999px; }
+.generations-layout .generation-composer-trailing button[type="submit"].generation-composer-submit-labeled,
+.generations-layout .generation-composer-trailing .generation-composer-submit-labeled { width:auto; max-width:100%; min-height:36px; height:auto; padding:6px 16px; flex:0 0 auto; border-radius:999px; white-space:nowrap; }
+@media (max-width: 480px) {
+  .generations-layout .generation-composer-bar:has(.generation-composer-submit-labeled) .generation-composer-trailing { flex:1 0 auto; }
+}
 .composer-key-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; margin:-14px -16px 2px; padding:10px 16px; border-bottom:1px solid var(--border); background:color-mix(in srgb, var(--muted) 72%, var(--popover)); font-size:13px; line-height:1.45; color:var(--foreground); }
 .composer-key-banner-copy { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 220px; }
 .playground-composer-surface.is-blocked { display:flex; flex-direction:row; align-items:center; gap:0; min-height:0; padding:0; }

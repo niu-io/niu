@@ -1,3 +1,4 @@
+import { applyFocusReturnOnClose, scheduleSafeFocusReturn } from '@/lib/focus-return';
 import { promptCategories, promptExamples } from '../starter-prompts';
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { Empty, EmptyHeader, EmptyDescription, EmptyMedia, EmptyTitle, EmptyContent } from '@/components/ui/empty';
@@ -525,11 +526,43 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const [modelPickerInitialMode, setModelPickerInitialMode] = useState<'switch' | 'compare'>('switch');
   const modelPickerOpener = useRef<HTMLButtonElement | null>(null);
   const modelPickerFallback = useRef<HTMLButtonElement | null>(null);
+  const savedPromptCaretRef = useRef<{ start: number; end: number } | null>(null);
+  const restoreTextareaOnCloseRef = useRef(false);
+
+  const capturePromptCaret = () => {
+    const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+    if (textarea) {
+      savedPromptCaretRef.current = {
+        start: textarea.selectionStart ?? textarea.value.length,
+        end: textarea.selectionEnd ?? textarea.value.length,
+      };
+    }
+  };
+
+  const focusPromptAtSavedCaret = () => {
+    const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea || textarea.disabled) return null;
+    textarea.focus({ preventScroll: true });
+    const caret = savedPromptCaretRef.current;
+    if (caret && typeof textarea.setSelectionRange === 'function') {
+      const len = textarea.value.length;
+      const start = Math.max(0, Math.min(caret.start, len));
+      const end = Math.max(start, Math.min(caret.end, len));
+      textarea.setSelectionRange(start, end);
+    }
+    return textarea;
+  };
+
   const openModelPicker = (
-    event: { currentTarget: HTMLButtonElement },
+    event: { currentTarget: HTMLButtonElement; detail?: number },
     mode: 'switch' | 'compare' = 'switch',
   ) => {
+    capturePromptCaret();
     modelPickerOpener.current = event.currentTarget;
+    const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+    // Returning to the prompt editor at its original caret avoids trapping pointer users on BUTTON
+    // after Esc/Cancel while keeping pure keyboard trigger return (detail === 0) accessible.
+    restoreTextareaOnCloseRef.current = Boolean(textarea && !textarea.disabled && (event.detail ?? 1) > 0);
     setModelPickerInitialMode(mode);
     setModelQuery('');
     setModelPickerOpen(true);
@@ -1162,14 +1195,11 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     if (!usableModels.includes(model)) return;
     const changed = selectedModels.length !== 1 || selectedModels[0] !== model;
     customizedModels.current = true;
+    restoreTextareaOnCloseRef.current = true;
     setSelectedModels([model]);
     if (changed && (prompt.trim() || attachments.length > 0 || systemPrompt.trim())) {
       draft.markEdited();
     }
-    requestAnimationFrame(() => {
-      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
-      if (textarea && !textarea.disabled) textarea.focus();
-    });
   }
 
   function applyComparisonModels(nextModels: string[]) {
@@ -1181,26 +1211,21 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       clean.length !== selectedModels.length ||
       clean.some((model, idx) => selectedModels[idx] !== model);
     customizedModels.current = true;
+    restoreTextareaOnCloseRef.current = true;
     setSelectedModels(clean);
     if (changed && (prompt.trim() || attachments.length > 0 || systemPrompt.trim())) {
       draft.markEdited();
     }
-    requestAnimationFrame(() => {
-      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
-      if (textarea && !textarea.disabled) textarea.focus();
-    });
   }
 
   function exitComparison() {
+    capturePromptCaret();
     customizedModels.current = true;
     setSelectedModels(current => (current.length > 1 ? current.slice(0, 1) : current));
     if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) {
       draft.markEdited();
     }
-    requestAnimationFrame(() => {
-      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
-      if (textarea && !textarea.disabled) textarea.focus();
-    });
+    scheduleSafeFocusReturn(() => focusPromptAtSavedCaret());
   }
 
   async function loadCharges(attemptIds: string[], signal?: AbortSignal) {
@@ -1874,13 +1899,13 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                     <Button variant="ghost" size="sm" asChild><Link to={`/generations?new=video${currentWorkspaceSegment ? `&workspace=${encodeURIComponent(currentWorkspaceSegment)}` : ''}&key=${encodeURIComponent(videoKey)}`}><Video size={16} />{uiT("Video", "视频")}</Link></Button>
                   </div>}
                   {explicitModelParam ? (
-                    <div className="playground-first-run-heading w-full max-w-[980px] mx-auto text-left">
+                    <div className="playground-first-run-heading is-left-aligned w-full max-w-[980px] mx-auto text-left">
                       <h1 className="text-2xl font-semibold tracking-tight text-foreground">{uiT("New chat", "新对话")}</h1>
                       {isComparing ? activeComparisonCard : singleModelHeaderBlock}
                       {modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}
                     </div>
                   ) : (
-                    <div className={`playground-first-run-heading w-full max-w-[980px] mx-auto ${isComparing ? 'text-left' : ''}`}>
+                    <div className={`playground-first-run-heading w-full max-w-[980px] mx-auto ${isComparing ? 'is-left-aligned text-left' : ''}`}>
                       <h2>{uiT("What would you like to create?")}</h2>
                       {videoKey && <p>{uiT("Write, build, compare models or generate a video.")}</p>}
                       {isComparing ? (
@@ -2169,7 +2194,21 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       open={modelPickerOpen}
       onOpenChange={setModelPickerOpen}
       initialMode={modelPickerInitialMode}
-      onCloseRestoreFocus={() => (modelPickerOpener.current?.isConnected ? modelPickerOpener.current : modelPickerFallback.current)?.focus()}
+      onCloseRestoreFocus={event => {
+        const shouldFocusTextarea = restoreTextareaOnCloseRef.current;
+        restoreTextareaOnCloseRef.current = false;
+        if (shouldFocusTextarea) {
+          event.preventDefault();
+          focusPromptAtSavedCaret();
+          scheduleSafeFocusReturn(() => focusPromptAtSavedCaret());
+          return;
+        }
+        applyFocusReturnOnClose(event, () =>
+          modelPickerOpener.current?.isConnected
+            ? modelPickerOpener.current
+            : focusPromptAtSavedCaret() ?? modelPickerFallback.current,
+        );
+      }}
       usableModels={usableModels}
       selectedModels={selectedModels}
       maxModels={maxComparisonModels}

@@ -22,7 +22,7 @@ type PlaygroundModelPickerDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialMode: 'switch' | 'compare';
-  onCloseRestoreFocus: () => void;
+  onCloseRestoreFocus: (event: Event) => void;
   usableModels: string[];
   selectedModels: string[];
   maxModels: number;
@@ -110,6 +110,17 @@ export default function PlaygroundModelPickerDialog({
   }, [matchedModels, rateDetailsForModel]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const currentSelectionLabel = useMemo(() => {
+    const names = selectedModels
+      .map(model => {
+        const modelObj = catalogModels?.find(item => item.id === model) ?? { id: model };
+        return disambiguatedCatalogTitle(modelObj, catalogModels ?? []);
+      })
+      .filter(Boolean);
+    return names.join(' · ');
+  }, [selectedModels, catalogModels]);
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
@@ -150,8 +161,7 @@ export default function PlaygroundModelPickerDialog({
         className="niu-modal playground-model-dialog"
         showCloseButton={false}
         onCloseAutoFocus={event => {
-          event.preventDefault();
-          onCloseRestoreFocus();
+          onCloseRestoreFocus(event);
         }}
       >
         <DialogHeader className="niu-modal-heading flex-row text-left playground-model-dialog-header">
@@ -189,6 +199,7 @@ export default function PlaygroundModelPickerDialog({
                     {uiT('Search models')}
                   </Label>
                   <Input
+                    ref={searchInputRef}
                     id="playground-model-search-input"
                     autoFocus
                     value={query}
@@ -230,7 +241,7 @@ export default function PlaygroundModelPickerDialog({
                 </Tabs>
               )}
 
-              {uniformUnitLabel && (
+              {uniformUnitLabel && matchedModels.length > 0 && (
                 <p className="text-xs text-muted-foreground">{uniformUnitLabel}</p>
               )}
             </div>
@@ -328,22 +339,46 @@ export default function PlaygroundModelPickerDialog({
             {matchedModels.length === 0 &&
               (modelsLoading ? (
                 <p className="model-no-results">{uiT('Loading models…')}</p>
-              ) : (
+              ) : modelsError ? (
                 <Empty className="model-no-results min-h-32 border-0 bg-transparent">
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
                       <FlaskConical size={18} aria-hidden="true" />
                     </EmptyMedia>
-                    <EmptyDescription>
-                      {modelsError ? uiT('Model catalog unavailable.') : uiT('No matching models')}
-                    </EmptyDescription>
+                    <EmptyDescription>{uiT('Model catalog unavailable.')}</EmptyDescription>
                   </EmptyHeader>
                 </Empty>
+              ) : (
+                <div className="space-y-3 px-2 py-4 text-left" role="status">
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-foreground">
+                      {uiT('No matching model found', '没有找到这个模型')}
+                    </p>
+                    {currentSelectionLabel && (
+                      <p className="text-xs text-muted-foreground">
+                        {uiF('Still using {0}', [currentSelectionLabel])}
+                      </p>
+                    )}
+                  </div>
+                  {query.trim() && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        onQueryChange('');
+                        requestAnimationFrame(() => searchInputRef.current?.focus());
+                      }}
+                    >
+                      {uiT('Show all models', '显示全部模型')}
+                    </Button>
+                  )}
+                </div>
               ))}
           </div>
 
           {mode === 'switch' ? (
-            canCompare && (
+            canCompare && !(matchedModels.length === 0 && query.trim()) && (
               <div className="playground-model-dialog-footer">
                 <Button type="button" variant="ghost" size="sm" onClick={enterCompareMode}>
                   {uiT('Compare models', '对比模型')}

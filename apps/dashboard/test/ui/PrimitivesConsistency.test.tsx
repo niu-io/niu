@@ -896,3 +896,18 @@ describe('Provider setup and shared pricing', () => {
     expect(providersView).not.toMatch(/requestAnimationFrame\(\(\)\s*=>\s*\{\s*apply\(\);\s*requestAnimationFrame\(apply\)/);
     expect(unitAccounts).not.toMatch(/setTimeout\(\(\)\s*=>\s*\{\s*if\s*\(opener\.isConnected\)\s*opener\.focus/);
   });
+
+  it('keeps labeled multi-model composer submit buttons auto-sized instead of crushed into a 36px icon circle (BF1 .142)', () => {
+    const generationsCss = readFileSync(
+      resolve(process.cwd(), 'app/features/generations/generations.css'),
+      'utf8',
+    );
+    const surfacesCss = readFileSync(
+      resolve(process.cwd(), 'app/styles/surfaces.css'),
+      'utf8',
+    );
+    expect(generationsCss).toContain('.generation-composer-submit:not(.generation-composer-submit-labeled)');
+    expect(generationsCss).toContain('.generation-composer-submit-labeled');
+    expect(surfacesCss).toContain('button[type="submit"]:not(.generation-composer-submit-labeled)');
+    expect(surfacesCss).toContain('.generation-composer-submit-labeled');
+  });
