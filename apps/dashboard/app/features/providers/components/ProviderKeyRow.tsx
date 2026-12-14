@@ -11,6 +11,7 @@ import {
 import { isBuiltinPresetConnection, type ProviderConnection } from '../api';
 import {
   describeKeyStatus,
+  formatCreatedStamp,
   formatKeyIdentity,
   isKeyVerifying,
   optionalOperationalNote,
@@ -28,9 +29,11 @@ export type ProviderKeyRowProps = {
   fallbackOrdinal?: number;
   highlighted?: boolean;
   busy?: boolean;
+  awaitingPricing?: boolean;
   discoveryReceipt?: ProviderDiscoveryReceipt | null;
   rowRef?: Ref<HTMLLIElement>;
   onOpenDiscoveryResult?: (trigger: HTMLButtonElement | null) => void;
+  onAddPurchasePrice?: (connection: ProviderConnection, trigger: HTMLButtonElement | null) => void;
   onReplace: (connection: ProviderConnection, trigger: HTMLButtonElement | null) => void;
   onPause: (connection: ProviderConnection, trigger: HTMLButtonElement | null) => void;
   onResume: (connection: ProviderConnection, trigger: HTMLButtonElement | null) => void;
@@ -47,9 +50,11 @@ export default function ProviderKeyRow({
   fallbackOrdinal = 1,
   highlighted = false,
   busy = false,
+  awaitingPricing = false,
   discoveryReceipt = null,
   rowRef,
   onOpenDiscoveryResult,
+  onAddPurchasePrice,
   onReplace,
   onPause,
   onResume,
@@ -60,7 +65,16 @@ export default function ProviderKeyRow({
   const { locale, t, format } = useLocale();
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const identity = formatKeyIdentity(connection, locale, fallbackOrdinal);
-  const status = describeKeyStatus(connection, siblings, locale);
+  // Z1 227/230 / AC1 243 / .94: Show creation timestamp ONCE on its own line when
+  // multiple keys exist (including identical masked suffixes), and suppress duplicate
+  // "Added ..." repetition inside `describeKeyStatus`.
+  const addedTimestamp =
+    siblings.length > 1 && connection.created_at
+      ? formatCreatedStamp(connection.created_at, locale)
+      : '';
+  const status = describeKeyStatus(connection, siblings, locale, {
+    omitAddedTimestamp: Boolean(addedTimestamp),
+  });
   const note = optionalOperationalNote(connection, providerName);
   const verifying = isKeyVerifying(connection);
   const isPaused =
@@ -132,16 +146,32 @@ export default function ProviderKeyRow({
         }
         return null;
       default:
+        // AF1 / Z1 231: Verified does NOT mean serving — when models on this key still
+        // lack procurement terms, state that explicitly on THIS key row!
+        if (awaitingPricing && !connection.last_used_at && status.tone === 'default') {
+          return {
+            text: t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价'),
+            clickable: false,
+            replacesPrimary: true,
+          };
+        }
         return null;
     }
   })();
+  const showAwaitingPricingFallback =
+    !discoveryStatus &&
+    awaitingPricing &&
+    connection.enabled &&
+    !verifying &&
+    !connection.last_used_at &&
+    status.tone === 'default';
 
   return (
     <li
       ref={rowRef}
       tabIndex={-1}
       data-connection-id={connection.id}
-      className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5 transition-colors focus:outline-none ${
+      className={`flex flex-col gap-3 px-4 py-3.5 transition-colors focus:outline-none sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
         highlighted ? 'ring-2 ring-inset ring-primary bg-primary/[0.04]' : ''
       }`}
     >
@@ -163,6 +193,11 @@ export default function ProviderKeyRow({
               </span>
             )}
           </div>
+          {addedTimestamp && (
+            <p className="text-xs text-muted-foreground break-words">
+              {format('Added {0}', [addedTimestamp])}
+            </p>
+          )}
           {discoveryStatus?.replacesPrimary ? (
             discoveryStatus.clickable && onOpenDiscoveryResult ? (
               <p className="text-xs leading-relaxed">
@@ -180,6 +215,10 @@ export default function ProviderKeyRow({
                 {discoveryStatus.text}
               </p>
             )
+          ) : showAwaitingPricingFallback ? (
+            <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 break-words">
+              {t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价')}
+            </p>
           ) : (
             <p className={`text-xs leading-relaxed break-words ${primaryStatusClass}`}>
               {status.primaryLine}
@@ -194,6 +233,17 @@ export default function ProviderKeyRow({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {awaitingPricing && !isPaused && onAddPurchasePrice && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={event => onAddPurchasePrice(connection, event.currentTarget)}
+          >
+            {t('Add purchase price', '补充采购价')}
+          </Button>
+        )}
         {isPaused ? (
           <Button
             type="button"

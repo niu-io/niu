@@ -438,6 +438,105 @@ Content type: `application/json`.
           "upstream_cost_recorded_attempts"
         ]
       }
+    },
+    "cost_reconciliations": {
+      "type": "array",
+      "description": "Read-only historical cross-key supplier cost attribution items currently pending reconciliation within the selected currency and interval. Excludes unexecuted attempts with zero cost.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "provider_slug": {
+            "type": "string"
+          },
+          "canonical_model_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "actual_vendor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actual_key_ordinal": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "actual_credential_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actual_created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributed_vendor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attributed_key_ordinal": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "attributed_credential_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributed_created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "affected_requests": {
+            "type": "integer"
+          },
+          "total_customer_charge_nanos": {
+            "type": "string"
+          },
+          "customer_charge_currency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customer_charge_unchanged": {
+            "type": "boolean"
+          },
+          "latest_detected_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_completed_requests": {
+            "type": "integer"
+          }
+        }
+      }
     }
   }
 }

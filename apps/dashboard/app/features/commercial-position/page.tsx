@@ -12,8 +12,17 @@ import { Link, useSearchParams } from 'react-router';
 import { IconCoin, IconArrowDownRight, IconArrowUpRight, IconCalendarStats, IconChevronDown, IconFileTypePdf, IconMinus, IconRefresh } from '@tabler/icons-react';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useBranding } from '@/shell/branding';
-import { request, VendorRequestError } from '@/features/providers/api';
+import { request, VendorRequestError, type ProviderCostReconciliation } from '@/features/providers/api';
+import { formatKeyIdentity } from '@/features/providers/components/key-display';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge'; import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
@@ -612,6 +621,19 @@ function CommercialStatement({ token }: { token: string }) {
     ? section : inspectedModel ? 'unit-economics' : 'operations';
   const economicsHeading = useRef<HTMLHeadingElement>(null);
   const focusEconomics = useRef(false);
+  const [costReconcileOpen, setCostReconcileOpen] = useState(false);
+  const costReconcileTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const costReconciliations = useMemo<ProviderCostReconciliation[]>(() => {
+    const raw = (
+      position as (CommercialPosition & { cost_reconciliations?: ProviderCostReconciliation[] }) | null
+    )?.cost_reconciliations;
+    return Array.isArray(raw) ? raw : [];
+  }, [position]);
+  const pendingCostReconciliationCount = useMemo(
+    () => costReconciliations.reduce((sum, item) => sum + (item.affected_requests || 0), 0),
+    [costReconciliations],
+  );
+  const hasPendingCostReconciliations = pendingCostReconciliationCount > 0;
   useEffect(() => {
     if (focusEconomics.current && selectedSection === 'unit-economics' && economicsHeading.current) {
       focusEconomics.current = false;
@@ -934,39 +956,82 @@ function CommercialStatement({ token }: { token: string }) {
             <article className="min-w-0 rounded-xl bg-card p-5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{uiT("Cost of supply (Provider payable)")}</span>
-                <Badge variant="outline">{uiT("COGS")}</Badge>
+                {hasPendingCostReconciliations ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="commercial-print-hide h-6 px-2 text-xs"
+                    onClick={event => {
+                      costReconcileTriggerRef.current = event.currentTarget;
+                      setCostReconcileOpen(true);
+                    }}
+                  >
+                    {uiT("View details", "查看明细")}
+                  </Button>
+                ) : (
+                  <Badge variant="outline">{uiT("COGS")}</Badge>
+                )}
               </div>
               <div className="text-xl xl:text-[22px] font-semibold tracking-tight tabular-nums">
-                <StatementMoney amount={currentCohort.providerPayable} currency={currency} />
-              </div>
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 pt-0.5">
-                {formatDeltaBadge(uiT,
-                  currentCohort.providerPayable,
-                  priorCohort?.providerPayable ?? null,
-                  currency,
-                  true,
+                {hasPendingCostReconciliations ? (
+                  <span>{uiT("Pending review", "待核对")}</span>
+                ) : (
+                  <StatementMoney amount={currentCohort.providerPayable} currency={currency} />
                 )}
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{uiT("vs")}{" "}{interval.comparisonLabel}</span>
               </div>
-              <p className="text-xs text-muted-foreground pt-1 tabular-nums">
-                {uiT("Settled")}{" "}{formatStatementMoney(currentCohort.settledPayable, currency)}{" "}{uiT("· Unpaid")}{' '}
-                {formatStatementMoney(currentCohort.unpaidPayable, currency)}
-              </p>
+              {hasPendingCostReconciliations ? (
+                <p className="text-xs text-muted-foreground pt-1 tabular-nums">
+                  {uiF("Reconciled {0}, pending review {1}.", [
+                    currentCohort.matchedAttempts.toString(),
+                    pendingCostReconciliationCount.toString(),
+                  ])}
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 pt-0.5">
+                    {formatDeltaBadge(uiT,
+                      currentCohort.providerPayable,
+                      priorCohort?.providerPayable ?? null,
+                      currency,
+                      true,
+                    )}
+                    <span className="whitespace-nowrap text-xs text-muted-foreground">{uiT("vs")}{" "}{interval.comparisonLabel}</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground pt-1 tabular-nums">
+                    {uiT("Settled")}{" "}{formatStatementMoney(currentCohort.settledPayable, currency)}{" "}{uiT("· Unpaid")}{' '}
+                    {formatStatementMoney(currentCohort.unpaidPayable, currency)}
+                  </p>
+                </>
+              )}
             </article>
 
             <article className="min-w-0 rounded-xl bg-card p-5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{uiT("Request contribution", "请求净贡献")}</span>
-                <Badge variant="secondary">
-                  {formatMarginPercent(netContribution, currentCohort.netRevenue)}{" "}{uiT("margin")}</Badge>
+                {netContribution !== null && !hasPendingCostReconciliations ? (
+                  <Badge variant="secondary">
+                    {formatMarginPercent(netContribution, currentCohort.netRevenue)}{" "}{uiT("margin")}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline">{uiT("Pending review", "待核对")}</Badge>
+                )}
               </div>
               <div className="text-xl xl:text-[22px] font-semibold tracking-tight tabular-nums">
-                {netContribution === null ? uiT("Pending reconciliation", "待核定") : <StatementMoney amount={netContribution} currency={currency} />}
+                {netContribution === null || hasPendingCostReconciliations
+                  ? uiT("Pending review", "待核对")
+                  : <StatementMoney amount={netContribution} currency={currency} />}
               </div>
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 pt-0.5">
-                {formatDeltaBadge(uiT, netContribution, priorNetContribution, currency)}
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{uiT("vs")}{" "}{interval.comparisonLabel}</span>
-              </div>
+              {netContribution === null || hasPendingCostReconciliations ? (
+                <p className="text-xs text-muted-foreground pt-1">
+                  {uiT("Calculated automatically after reconciliation.", "核对完成后自动计算。")}
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 pt-0.5">
+                  {formatDeltaBadge(uiT, netContribution, priorNetContribution, currency)}
+                  <span className="whitespace-nowrap text-xs text-muted-foreground">{uiT("vs")}{" "}{interval.comparisonLabel}</span>
+                </div>
+              )}
               <p className="text-xs text-muted-foreground pt-1 tabular-nums">
                 {currentCohort.unresolvedAttempts > 0n && <><Button variant="link" size="sm" className="h-auto p-0 text-xs underline" onClick={() => {
                   focusEconomics.current = true;
@@ -1062,7 +1127,11 @@ function CommercialStatement({ token }: { token: string }) {
                     currency={currency}
                   />
                   <StatementRow
-                    label={uiT("Less: Provider payable (Cost of model supply)")}
+                    label={
+                      hasPendingCostReconciliations
+                        ? `${uiT("Less: Provider payable (Cost of model supply)")} · ${uiF("Confirmed subtotal ({0} reconciled, {1} pending)", [currentCohort.matchedAttempts.toString(), pendingCostReconciliationCount.toString()])}`
+                        : uiT("Less: Provider payable (Cost of model supply)")
+                    }
                     current={currentCohort.providerPayable}
                     prior={priorCohort?.providerPayable ?? null}
                     currency={currency}
@@ -1080,7 +1149,7 @@ function CommercialStatement({ token }: { token: string }) {
                   />
                   <StatementRow
                     label={uiT("Request contribution", "请求净贡献")}
-                    current={netContribution}
+                    current={hasPendingCostReconciliations ? null : netContribution}
                     prior={priorNetContribution}
                     currency={currency}
                     strong
@@ -1088,15 +1157,22 @@ function CommercialStatement({ token }: { token: string }) {
                   <TableRow className="bg-muted/30 font-medium">
                     <TableCell>{uiT("Effective gross margin (%)")}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatMarginPercent(netContribution, currentCohort.netRevenue)}
+                      {hasPendingCostReconciliations || netContribution === null
+                        ? uiT("Pending review", "待核对")
+                        : formatMarginPercent(netContribution, currentCohort.netRevenue)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums hidden sm:table-cell text-muted-foreground">
                       {formatMarginPercent(priorNetContribution, priorCohort?.netRevenue ?? null)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums text-xs text-muted-foreground">
-                      {currentCohort.unresolvedAttempts > 0n
-                        ? uiF("{0} unresolved", [currentCohort.unresolvedAttempts.toString()])
-                        : netContribution === null ? uiT("Pending reconciliation", "待核定") : uiT("Fully resolved")}
+                      {hasPendingCostReconciliations
+                        ? uiF("Reconciled {0}, pending review {1}.", [
+                            currentCohort.matchedAttempts.toString(),
+                            pendingCostReconciliationCount.toString(),
+                          ])
+                        : currentCohort.unresolvedAttempts > 0n
+                          ? uiF("{0} unresolved", [currentCohort.unresolvedAttempts.toString()])
+                          : netContribution === null ? uiT("Pending reconciliation", "待核定") : uiT("Fully resolved")}
                     </TableCell>
                   </TableRow>
                 </TableBody>
@@ -1363,6 +1439,103 @@ function CommercialStatement({ token }: { token: string }) {
           </div>
             </TabsContent>
           </Tabs>
+
+          {/* AD1 248: Read-only cost reconciliation evidence dialog (admin only) */}
+          <Dialog open={costReconcileOpen} onOpenChange={setCostReconcileOpen}>
+            <DialogContent
+              className="sm:max-w-md"
+              onCloseAutoFocus={event => {
+                if (!costReconcileTriggerRef.current?.isConnected) return;
+                event.preventDefault();
+                costReconcileTriggerRef.current.focus();
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>
+                  {uiF("{0} costs pending reconciliation", [pendingCostReconciliationCount])}
+                </DialogTitle>
+                <DialogDescription className="sr-only">
+                  {uiT("Read-only evidence for charges with unresolved supplier costs.", "待核对采购成本的只读明细。")}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4">
+                {costReconciliations.map(item => {
+                  const loc = readLocale();
+                  const actualKey =
+                    typeof item.actual_key_ordinal === 'number' && item.actual_key_ordinal > 0
+                      ? formatKeyIdentity(
+                          {
+                            has_credential: true,
+                            key_ordinal: item.actual_key_ordinal,
+                            credential_hint: item.actual_credential_hint,
+                          },
+                          loc,
+                          item.actual_key_ordinal,
+                        )
+                      : item.actual_credential_hint || uiT("API key", "API 密钥");
+                  const attrKey =
+                    typeof item.attributed_key_ordinal === 'number' && item.attributed_key_ordinal > 0
+                      ? formatKeyIdentity(
+                          {
+                            has_credential: true,
+                            key_ordinal: item.attributed_key_ordinal,
+                            credential_hint: item.attributed_credential_hint,
+                          },
+                          loc,
+                          item.attributed_key_ordinal,
+                        )
+                      : item.attributed_credential_hint || uiT("API key", "API 密钥");
+                  return (
+                    <dl
+                      key={`${item.provider_id}:${item.canonical_model_id}:${item.actual_vendor_id}:${item.attributed_vendor_id}`}
+                      className="divide-y divide-border text-sm"
+                    >
+                      <div className="flex items-baseline justify-between gap-4 py-2.5">
+                        <dt className="text-muted-foreground">{uiT("Model", "模型")}</dt>
+                        <dd className="text-right font-medium text-foreground break-words">
+                          {item.display_name || item.canonical_model_id}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 py-2.5">
+                        <dt className="text-muted-foreground">{uiT("Actual key used", "实际使用")}</dt>
+                        <dd className="text-right font-medium text-foreground">{actualKey}</dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 py-2.5">
+                        <dt className="text-muted-foreground">{uiT("Quoted from key", "原报价来自")}</dt>
+                        <dd className="text-right font-medium text-foreground">{attrKey}</dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 py-2.5">
+                        <dt className="text-muted-foreground">{uiT("Corresponding customer charges", "对应客户扣款")}</dt>
+                        <dd className="text-right font-medium tabular-nums text-foreground">
+                          {formatFinancialMoney(
+                            item.total_customer_charge_nanos,
+                            item.customer_charge_currency || currency,
+                          )}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 py-2.5">
+                        <dt className="text-muted-foreground">{uiT("Purchase cost", "采购成本")}</dt>
+                        <dd className="text-right font-medium text-foreground">
+                          {uiT("Pending review", "待核对")}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 py-2.5">
+                        <dt className="text-muted-foreground">{uiT("Customer bill", "客户账单")}</dt>
+                        <dd className="text-right font-medium text-foreground">
+                          {uiT("Unchanged", "保持不变")}
+                        </dd>
+                      </div>
+                    </dl>
+                  );
+                })}
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setCostReconcileOpen(false)}>
+                  {uiT("Close", "关闭")}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           {/* Print-only formal document footer */}
           <footer className="commercial-print-only commercial-print-footer hidden">

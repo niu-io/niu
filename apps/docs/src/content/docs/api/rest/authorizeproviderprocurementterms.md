@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/{provider}/terms"
 
 `POST /api/v1/admin/providers/{provider}/terms`
 
-Platform administration only. Persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices without silently modifying them, and triggers automatic route materialization, bounded live verification, and routing registry publication.
+Platform administration only. Re-validates the clause with exact preview semantics, verifies optional credential revision, prior agreement version, and SHA-256 preview digest guards against stale writes, persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices, and queues background readiness reconciliation.
 
 Operation: `authorizeProviderProcurementTerms`.
 
@@ -69,14 +69,14 @@ Terms authorized and automatic readiness reconciliation initiated.
 
 ### HTTP 400
 
-Incomplete or ambiguous pricing terms.
+Incomplete, ambiguous, or unsupported pricing terms.
 
 ### HTTP 409
 
-Effective window overlaps an existing scheduled future contract.
+Stale preview digest, rotated/paused credential, concurrent agreement update, or overlapping effective window.
 
 ## Behavior and supported scope
 
-Platform administration only. Persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices without silently modifying them, and triggers automatic route materialization, bounded live verification, and routing registry publication.
+Platform administration only. Re-validates the clause with exact preview semantics, verifies optional credential revision, prior agreement version, and SHA-256 preview digest guards against stale writes, persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices, and queues background readiness reconciliation.
 
 **Supported scope:** implemented

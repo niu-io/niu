@@ -671,13 +671,17 @@ impl Store {
                     ROUND(AVG(t.total_ms::numeric) FILTER (WHERE t.complete))::bigint AS avg_latency_ms, \
                     percentile_disc(0.95) WITHIN GROUP (ORDER BY t.total_ms) FILTER (WHERE t.complete)::bigint AS p95_latency_ms, \
                     COALESCE(SUM(cc.amount_nanos), 0)::bigint AS customer_revenue_nanos, \
-                    COALESCE(SUM(COALESCE(pe.amount_nanos, ce.cash_nanos)), 0)::bigint AS upstream_cost_nanos \
+                    COALESCE(SUM(CASE WHEN pcr.attempt_id IS NOT NULL THEN 0 ELSE COALESCE(pe.amount_nanos, ce.cash_nanos) END), 0)::bigint AS upstream_cost_nanos, \
+                    COUNT(*) FILTER (WHERE pcr.attempt_id IS NOT NULL)::bigint AS pending_reconciliation_count \
              FROM managed_attempt_routes mar \
              JOIN attempts a ON a.id = mar.attempt_id \
              LEFT JOIN request_timings t ON t.attempt_id = a.id \
              LEFT JOIN customer_charges cc ON cc.attempt_id = a.id \
              LEFT JOIN provider_earnings pe ON pe.attempt_id = a.id \
              LEFT JOIN cost_entries ce ON ce.attempt_id = a.id \
+             LEFT JOIN provider_cost_reconciliations pcr \
+               ON pcr.attempt_id = a.id \
+              AND pcr.status = 'pending_reconciliation' \
              WHERE mar.pool_alias = $1 \
                AND a.created_at >= statement_timestamp() - make_interval(days => $2) \
              GROUP BY mar.model_alias",
@@ -695,6 +699,7 @@ impl Store {
         let mut total_completion_tokens: i64 = 0;
         let mut total_revenue_nanos: i64 = 0;
         let mut total_cost_nanos: i64 = 0;
+        let mut total_pending_reconciliation: i64 = 0;
 
         for row in traffic_rows {
             let model_alias: String = row.get("model_alias");
@@ -707,6 +712,7 @@ impl Store {
             let p95_latency_ms: Option<i64> = row.get("p95_latency_ms");
             let revenue_nanos: i64 = row.get("customer_revenue_nanos");
             let cost_nanos: i64 = row.get("upstream_cost_nanos");
+            let pending_reconciliation: i64 = row.get("pending_reconciliation_count");
 
             total_requests += observed;
             total_completed += completed;
@@ -715,6 +721,7 @@ impl Store {
             total_completion_tokens += completion_tokens;
             total_revenue_nanos += revenue_nanos;
             total_cost_nanos += cost_nanos;
+            total_pending_reconciliation += pending_reconciliation;
 
             traffic_by_alias.insert(
                 model_alias,
@@ -728,6 +735,7 @@ impl Store {
                     p95_latency_ms,
                     revenue_nanos,
                     cost_nanos,
+                    pending_reconciliation,
                 ),
             );
         }
@@ -843,10 +851,11 @@ impl Store {
                 p95_latency_ms,
                 revenue_nanos,
                 cost_nanos,
+                pending_reconciliation,
             ) = traffic_by_alias
                 .get(&c.alias)
                 .copied()
-                .unwrap_or((0, 0, 0, 0, 0, None, None, 0, 0));
+                .unwrap_or((0, 0, 0, 0, 0, None, None, 0, 0, 0));
 
             let observed_share_percent = if total_requests > 0 {
                 ((observed_requests as f64 * 10000.0) / (total_requests as f64)).round() / 100.0
@@ -900,9 +909,11 @@ impl Store {
                 "p95_duration_ms": p95_latency_ms,
                 "customer_revenue_nanos": revenue_nanos.to_string(),
                 "customer_charge_nanos": revenue_nanos.to_string(),
-                "upstream_cost_nanos": cost_nanos.to_string(),
-                "supplier_cost_nanos": cost_nanos.to_string(),
-                "net_margin_nanos": (revenue_nanos - cost_nanos).to_string(),
+                "upstream_cost_nanos": if pending_reconciliation > 0 { serde_json::Value::Null } else { json!(cost_nanos.to_string()) },
+                "supplier_cost_nanos": if pending_reconciliation > 0 { serde_json::Value::Null } else { json!(cost_nanos.to_string()) },
+                "confirmed_upstream_cost_nanos": cost_nanos.to_string(),
+                "net_margin_nanos": if pending_reconciliation > 0 { serde_json::Value::Null } else { json!((revenue_nanos - cost_nanos).to_string()) },
+                "pending_reconciliation_count": pending_reconciliation,
             }));
         }
 
@@ -957,8 +968,10 @@ impl Store {
                 "completed_attempts": total_completed,
                 "failed_attempts": total_failed,
                 "customer_charge_nanos": total_revenue_nanos.to_string(),
-                "supplier_cost_nanos": total_cost_nanos.to_string(),
-                "net_margin_nanos": (total_revenue_nanos - total_cost_nanos).to_string(),
+                "supplier_cost_nanos": if total_pending_reconciliation > 0 { serde_json::Value::Null } else { json!(total_cost_nanos.to_string()) },
+                "confirmed_supplier_cost_nanos": total_cost_nanos.to_string(),
+                "net_margin_nanos": if total_pending_reconciliation > 0 { serde_json::Value::Null } else { json!((total_revenue_nanos - total_cost_nanos).to_string()) },
+                "pending_reconciliation_count": total_pending_reconciliation,
             },
             "summary": {
                 "total_requests": total_requests,
@@ -967,8 +980,10 @@ impl Store {
                 "prompt_tokens": total_prompt_tokens,
                 "completion_tokens": total_completion_tokens,
                 "customer_revenue_nanos": total_revenue_nanos,
-                "upstream_cost_nanos": total_cost_nanos,
-                "net_margin_nanos": total_revenue_nanos - total_cost_nanos,
+                "upstream_cost_nanos": if total_pending_reconciliation > 0 { serde_json::Value::Null } else { json!(total_cost_nanos) },
+                "confirmed_upstream_cost_nanos": total_cost_nanos,
+                "net_margin_nanos": if total_pending_reconciliation > 0 { serde_json::Value::Null } else { json!(total_revenue_nanos - total_cost_nanos) },
+                "pending_reconciliation_count": total_pending_reconciliation,
             },
             "findings": findings,
             "candidates": candidate_audits,

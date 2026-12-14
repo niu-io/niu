@@ -19,8 +19,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { formatKeyIdentity } from '@/features/providers/components/key-display';
+import { useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
+import { formatCreatedStamp, formatKeyIdentity } from '@/features/providers/components/key-display';
 import {
   authorizeProviderProcurementTerms,
   createCommercialSellingPolicy,
@@ -29,17 +29,74 @@ import {
   listProviderProcurementTerms,
   previewProviderProcurementTerms,
   ProviderRequestError,
+  type ProviderKeyAccount,
   type ProviderProcurementTermsListResponse,
   type ProviderProcurementTermsPreviewResponse,
   type SellingAuthorizationInput,
   type WorkspaceSellingTarget,
 } from '@/features/providers/api';
 
+function formatCalendarDateLabel(yyyyMmDd: string, locale: string): string {
+  const parts = yyyyMmDd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return yyyyMmDd;
+  const [y, m, d] = parts;
+  if (locale === 'zh-CN') return `${y} 年 ${m} 月 ${d} 日`;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(dt);
+}
+
+function formatAddonBreakdownExample(
+  currency: string,
+  breakdown: NonNullable<
+    NonNullable<ProviderProcurementTermsPreviewResponse['data']['readback']>['addon_fee_breakdown']
+  >,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): string {
+  const basePct = Number((breakdown.base_bps / 100).toFixed(2));
+  const feeAmt = breakdown.fee_example_amount;
+  const unit = currency === 'USD' ? '$' : `${currency} `;
+  return breakdown.fee_base === 'discounted'
+    ? format('List {0}100, discounted {0}{1}, plus {0}{2} fee on discounted price.', [
+        unit,
+        basePct,
+        feeAmt,
+      ])
+    : format('List {0}100, discounted {0}{1}, plus {0}{2} fee on list price.', [
+        unit,
+        basePct,
+        feeAmt,
+      ]);
+}
+
+function formatRatioExample(
+  currency: string,
+  examplePayable: string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): string {
+  const unit = currency === 'USD' ? '$' : `${currency} `;
+  return format('At {0}100 official list, purchase cost is {0}{1}.', [unit, examplePayable]);
+}
+
 function formatPreviewCost(
   preview: ProviderProcurementTermsPreviewResponse['data'],
+  locale: string,
   t: (en: string, zh?: string) => string,
   format: (en: string, values: ReadonlyArray<string | number>) => string,
 ): string {
+  const rb = preview.readback;
+  if (rb && rb.payable_bps != null && rb.payable_percent != null) {
+    if (locale === 'zh-CN') {
+      return rb.zhe_label_zh
+        ? `官方价的 ${rb.payable_percent}%（${rb.zhe_label_zh}）`
+        : `官方价的 ${rb.payable_percent}%`;
+    }
+    return format('{0}% of official list', [rb.payable_percent]);
+  }
   if (preview.basis_kind === 'discount_off_official' && preview.discount_bps != null) {
     const pct = Number((preview.discount_bps / 100).toFixed(2));
     return format('{0}% of official list', [pct]);
@@ -63,26 +120,65 @@ function formatPreviewCost(
   return t('Needs details', '需补充说明');
 }
 
+function formatPersistedKeyLabel(
+  key: {
+    key_ordinal?: number | null;
+    credential_hint?: string | null;
+    created_at?: string | null;
+  },
+  locale: Locale,
+  t: (en: string, zh?: string) => string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): { title: string; addedLine: string | null } {
+  const title =
+    typeof key.key_ordinal === 'number' && key.key_ordinal > 0
+      ? formatKeyIdentity(
+          {
+            has_credential: true,
+            key_ordinal: key.key_ordinal,
+            credential_hint: key.credential_hint,
+          },
+          locale,
+          key.key_ordinal,
+        )
+      : key.credential_hint
+        ? key.credential_hint
+        : t('API key', 'API 密钥');
+  const added = formatCreatedStamp(key.created_at ?? null, locale);
+  return {
+    title,
+    addedLine: added ? format('Added {0}', [added]) : null,
+  };
+}
+
 /**
- * Reusable single-level in-place dialog for adding account purchase terms
- * (W1 208–210 / P0 .77 / P0 .78 / N1 151 / Q1 164–167).
+ * Reusable single-level in-place dialog for adding or updating account purchase terms
+ * (AB1 .89 / AC1 .90 246 / Z1 231 / W1 208–210 / P0 .77 / P0 .78 / N1 151 / Q1 164–167).
  *
- * Hard commercial-consent invariants:
+ * Hard commercial & identity invariants:
+ * - Target key identity ALWAYS uses persisted `key_ordinal` and `created_at` from the
+ *   server — NEVER derived from filtered/enabled list index position.
+ * - When opened for a specific key (`targetVendorId`), target is locked and the manual
+ *   key picker is hidden; `expected_preview_digest`, `expected_credential_version`, and
+ *   `expected_prior_term_version` are enforced on commit so stale writes fail safely
+ *   without reassigning the draft.
+ * - Plain-language read-back (AB1 239–242) shows exact ratio & per-100 currency example
+ *   before saving, preserves partial input on ambiguity/range/add-on fees, and never
+ *   coerces surcharges above official list price into smaller discounts.
  * - Saving purchase terms NEVER creates or extends a customer selling policy or
  *   workspace waiver by default (`includeSellingAuth` ALWAYS starts `false`).
- * - Any edit to the agreement statement, selected key, or selected workspace
- *   immediately revokes pending consent (`setIncludeSellingAuth(false)`).
- * - Optional selling consent appears ONLY for an authorized operator when the
- *   preview identifies concrete uncovered models and an eligible workspace,
- *   always explicitly names the target workspace, exact model(s), exact charge,
- *   and future-model boundary ("not including future additions"), and sends
- *   strict `scope_kind: 'models'` with exact model IDs (never `standard_text`).
  */
 export function ProcurementTermsDialog({
   open,
   token,
   providerId,
   providerName,
+  targetVendorId = null,
+  targetKeyOrdinal = null,
+  targetKeyHint = null,
+  targetKeyCreatedAt = null,
+  targetCredentialVersion = null,
+  existingAgreementLabel = null,
   onClose,
   onCloseAutoFocus,
   onSaved,
@@ -91,6 +187,12 @@ export function ProcurementTermsDialog({
   token: string;
   providerId: string;
   providerName: string;
+  targetVendorId?: string | null;
+  targetKeyOrdinal?: number | null;
+  targetKeyHint?: string | null;
+  targetKeyCreatedAt?: string | null;
+  targetCredentialVersion?: number | null;
+  existingAgreementLabel?: string | null;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
   onSaved?: (outcome: { authorizedWaiver: boolean; workspaceName?: string }) => void;
@@ -98,7 +200,7 @@ export function ProcurementTermsDialog({
   const { locale, t: uiT, format: uiF } = useUILocale();
   const [termsInfo, setTermsInfo] = useState<ProviderProcurementTermsListResponse | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSellingTarget[]>([]);
-  const [selectedVendorId, setSelectedVendorId] = useState('');
+  const [selectedVendorId, setSelectedVendorId] = useState(targetVendorId ?? '');
   const [clauseText, setClauseText] = useState('');
   const [preview, setPreview] = useState<ProviderProcurementTermsPreviewResponse['data'] | null>(null);
   // P0 .78 / W1 209: NEVER pre-check selling authorization or workspace waiver!
@@ -110,6 +212,7 @@ export function ProcurementTermsDialog({
   const idemKeyRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewSeqRef = useRef(0);
+  const isTargetLocked = Boolean(targetVendorId);
 
   // Load current provider keys, discovered models, and eligible workspaces when opened.
   useEffect(() => {
@@ -119,6 +222,7 @@ export function ProcurementTermsDialog({
     setClauseText('');
     setPreview(null);
     setIncludeSellingAuth(false);
+    setSelectedVendorId(targetVendorId ?? '');
     idemKeyRef.current = null;
     previewSeqRef.current += 1;
 
@@ -130,7 +234,11 @@ export function ProcurementTermsDialog({
         if (controller.signal.aborted) return;
         setTermsInfo(tRes);
         const enabledKeys = Array.isArray(tRes?.enabled_keys) ? tRes.enabled_keys : [];
-        setSelectedVendorId(enabledKeys.length === 1 ? enabledKeys[0].vendor_id : '');
+        if (targetVendorId) {
+          setSelectedVendorId(targetVendorId);
+        } else {
+          setSelectedVendorId(enabledKeys.length === 1 ? enabledKeys[0].vendor_id : '');
+        }
         const ws = Array.isArray(pRes?.workspaces) ? pRes.workspaces : [];
         setWorkspaces(ws);
         // Never silently pick first workspace when multiple workspaces exist!
@@ -146,7 +254,7 @@ export function ProcurementTermsDialog({
       controller.abort();
       cancelAnimationFrame(raf);
     };
-  }, [open, token, providerId, uiT]);
+  }, [open, token, providerId, targetVendorId, uiT]);
 
   // Debounced live local-server preview (W1 208–209) so typing a pricing clause
   // automatically displays the parsed purchase cost and (when applicable) the
@@ -209,25 +317,47 @@ export function ProcurementTermsDialog({
     return () => window.clearTimeout(timer);
   }, [open, clauseText, selectedVendorId, runPreview]);
 
-  const enabledKeys = Array.isArray(termsInfo?.enabled_keys) ? termsInfo.enabled_keys : [];
+  const allKeys: ProviderKeyAccount[] = Array.isArray(termsInfo?.keys)
+    ? termsInfo.keys
+    : Array.isArray(termsInfo?.enabled_keys)
+      ? termsInfo.enabled_keys
+      : [];
+  const enabledKeys: ProviderKeyAccount[] = Array.isArray(termsInfo?.enabled_keys)
+    ? termsInfo.enabled_keys
+    : [];
   const discoveredModels = Array.isArray(termsInfo?.discovered_models)
     ? termsInfo.discovered_models
     : [];
+  const effectiveVendorId = targetVendorId ?? selectedVendorId;
   const primaryKey =
-    enabledKeys.find(k => k.vendor_id === selectedVendorId) ??
-    (enabledKeys.length === 1 ? enabledKeys[0] : null);
-  const keyIdentityText = primaryKey
-    ? formatKeyIdentity(
-        {
-          has_credential: true,
-          key_ordinal:
-            enabledKeys.findIndex(k => k.vendor_id === primaryKey.vendor_id) + 1,
-          credential_hint: primaryKey.credential_hint,
-        },
-        locale,
-        1,
-      )
-    : null;
+    preview?.target_key ??
+    allKeys.find(k => k.vendor_id === effectiveVendorId) ??
+    (enabledKeys.length === 1 && !targetVendorId ? enabledKeys[0] : null);
+  // AC1 .90 (243/246): Strictly use persisted `key_ordinal` and `created_at` from server or row —
+  // NEVER derive ordinals from filtered/enabled array positions!
+  const resolvedKeyOrdinal = primaryKey?.key_ordinal ?? targetKeyOrdinal ?? null;
+  const resolvedKeyHint = primaryKey?.credential_hint ?? targetKeyHint ?? null;
+  const resolvedKeyCreatedAt = primaryKey?.created_at ?? targetKeyCreatedAt ?? null;
+  const resolvedCredentialVersion =
+    preview?.target_key?.credential_version ??
+    primaryKey?.credential_version ??
+    targetCredentialVersion ??
+    null;
+  const persistedKeyInfo =
+    resolvedKeyOrdinal != null || resolvedKeyHint
+      ? formatPersistedKeyLabel(
+          {
+            key_ordinal: resolvedKeyOrdinal,
+            credential_hint: resolvedKeyHint,
+            created_at: resolvedKeyCreatedAt,
+          },
+          locale,
+          uiT,
+          uiF,
+        )
+      : null;
+  const keyIdentityText = persistedKeyInfo?.title ?? null;
+  const keyAddedLine = persistedKeyInfo?.addedLine ?? null;
 
   const proposal = preview?.selling_authorization_proposal ?? null;
   const exactUncoveredModels = useMemo(
@@ -314,7 +444,18 @@ export function ProcurementTermsDialog({
         providerId,
         {
           clause_text: clauseText.trim(),
-          ...(selectedVendorId ? { vendor_id: selectedVendorId } : {}),
+          ...(effectiveVendorId ? { vendor_id: effectiveVendorId } : {}),
+          ...(activePreview.effective_from ? { effective_from: activePreview.effective_from } : {}),
+          ...(activePreview.effective_until ? { effective_until: activePreview.effective_until } : {}),
+          ...(activePreview.preview_digest
+            ? { expected_preview_digest: activePreview.preview_digest }
+            : {}),
+          ...(resolvedCredentialVersion != null
+            ? { expected_credential_version: resolvedCredentialVersion }
+            : {}),
+          ...(activePreview.prior_active_term_version != null
+            ? { expected_prior_term_version: activePreview.prior_active_term_version }
+            : {}),
           ...(sellingAuth ? { selling_authorization: sellingAuth } : {}),
         },
         { idempotencyKey: idemKeyRef.current },
@@ -328,12 +469,14 @@ export function ProcurementTermsDialog({
       onClose();
     } catch (err) {
       if (err instanceof ProviderRequestError && err.status === 409) {
+        // AC1 246 / AB1: Keep the user's draft intact without reassigning the target!
         setDialogError(
           uiT(
-            'This effective window or model scope changed. Review and confirm again.',
-            '生效时间或当前模型范围已发生变化，请核对后重新确认。',
+            'The target key, effective window, or agreement version changed since preview. Your draft was preserved; review the latest read-back before confirming.',
+            '目标密钥、生效区间或原有约定已在预览后发生变化。已保留您的草稿且未切换对象，请重新核对后再确认。',
           ),
         );
+        void runPreview(clauseText, effectiveVendorId);
       } else {
         setDialogError(
           err instanceof Error
@@ -384,29 +527,41 @@ export function ProcurementTermsDialog({
         onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader className="shrink-0">
-          <DialogTitle>{uiT('Add purchase price', '补充采购价')}</DialogTitle>
+          <DialogTitle>
+            {existingAgreementLabel
+              ? uiT('Update purchase agreement', '更新采购约定')
+              : uiT('Add purchase price', '补充采购价')}
+          </DialogTitle>
           <DialogDescription className="sr-only">
             {uiF('Enter the purchase agreement for {0}.', [providerName])}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-          <div className="space-y-0.5 text-sm">
+          <div className="space-y-1 text-sm">
             <p className="font-semibold text-foreground break-words">
               {keyIdentityText ? `${providerName} · ${keyIdentityText}` : providerName}
             </p>
+            {keyAddedLine && (
+              <p className="text-xs text-muted-foreground break-words">{keyAddedLine}</p>
+            )}
+            {existingAgreementLabel && (
+              <p className="text-xs text-muted-foreground break-words">
+                {uiF('Current agreement: {0}', [existingAgreementLabel])}
+              </p>
+            )}
             {modelHeadline && (
               <p className="text-xs text-muted-foreground break-all">{modelHeadline}</p>
             )}
           </div>
 
-          {enabledKeys.length > 1 && (
+          {!isTargetLocked && enabledKeys.length > 1 && (
             <div className="space-y-2">
               <Label>{uiT('Account key', '适用密钥')}</Label>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button type="button" variant="outline" className="w-full justify-between font-normal">
-                    <span>
+                    <span className="truncate">
                       {keyIdentityText ?? uiT('Select API key', '选择密钥')}
                     </span>
                     <IconChevronDown size={15} aria-hidden="true" />
@@ -421,13 +576,14 @@ export function ProcurementTermsDialog({
                       idemKeyRef.current = null;
                     }}
                   >
-                    {enabledKeys.map((k, i) => (
-                      <DropdownMenuRadioItem key={k.vendor_id} value={k.vendor_id}>
-                        {k.credential_hint
-                          ? uiF('Key {0} · {1}', [i + 1, k.credential_hint])
-                          : uiF('Key {0}', [i + 1])}
-                      </DropdownMenuRadioItem>
-                    ))}
+                    {enabledKeys.map(k => {
+                      const lbl = formatPersistedKeyLabel(k, locale, uiT, uiF);
+                      return (
+                        <DropdownMenuRadioItem key={k.vendor_id} value={k.vendor_id}>
+                          {lbl.addedLine ? `${lbl.title} · ${lbl.addedLine}` : lbl.title}
+                        </DropdownMenuRadioItem>
+                      );
+                    })}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -460,19 +616,110 @@ export function ProcurementTermsDialog({
 
           {preview && (
             <div className="space-y-3 border-t border-border pt-3 text-sm">
-              <div className="flex items-baseline justify-between gap-4">
-                <span className="text-muted-foreground">{uiT('Purchase cost', '采购费用')}</span>
-                <span className="font-semibold tabular-nums text-foreground">
-                  {formatPreviewCost(preview, uiT, uiF)}
-                </span>
-              </div>
+              {/* AF1 253: Show resolved calendar start date for future scheduled agreements */}
+              {preview.effective_local_date && preview.effective_from_is_future && (
+                <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
+                  <span className="text-muted-foreground">{uiT('Effective date', '生效日期')}</span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {formatCalendarDateLabel(preview.effective_local_date, locale)}
+                  </span>
+                </div>
+              )}
 
+              {/* AF1 End dates: Show inclusive end date ("适用至 2027 年 1 月 31 日（含）") */}
+              {preview.effective_until_inclusive_local_date && (
+                <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
+                  <span className="text-muted-foreground">{uiT('Applicable period', '适用期限')}</span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {uiF('Applies through {0} (inclusive)', [
+                      formatCalendarDateLabel(preview.effective_until_inclusive_local_date, locale),
+                    ])}
+                  </span>
+                </div>
+              )}
+
+              {/* AF1 255: Show detected capped/limited tier separately without applying unrestricted */}
+              {preview.readback?.limited_tier_label ? (
+                <div className="flex items-baseline justify-between gap-4">
+                  <span className="text-muted-foreground">{preview.readback.limited_tier_label}</span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {preview.readback.zhe_label_zh && locale === 'zh-CN'
+                      ? preview.readback.zhe_label_zh
+                      : formatPreviewCost(preview, locale, uiT, uiF)}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-baseline justify-between gap-4">
+                  <span className="text-muted-foreground">
+                    {preview.readback?.addon_fee_breakdown
+                      ? uiT('Purchase price with fee', '含手续费采购价')
+                      : uiT('Purchase cost', '采购费用')}
+                  </span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {formatPreviewCost(preview, locale, uiT, uiF)}
+                  </span>
+                </div>
+              )}
+
+              {/* AF1 256: Explicit add-on fee math breakdown */}
+              {preview.readback?.addon_fee_breakdown ? (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {formatAddonBreakdownExample(
+                    preview.readback.currency || preview.currency,
+                    preview.readback.addon_fee_breakdown,
+                    uiF,
+                  )}
+                </p>
+              ) : (
+                /* AB1 239: Plain-language ratio example in the known currency before saving */
+                preview.readback?.payable_bps != null &&
+                preview.readback.example_payable != null &&
+                !preview.readback.limited_tier_label && (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {formatRatioExample(
+                      preview.readback.currency || preview.currency,
+                      preview.readback.example_payable,
+                      uiF,
+                    )}
+                  </p>
+                )
+              )}
+
+              {/* AF1 253: Only mention current terms stay active when a prior agreement exists */}
+              {preview.ready_to_authorize &&
+                preview.effective_from_is_future &&
+                preview.readback?.has_prior_active_agreement && (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {uiT(
+                      'Current agreement remains in effect until then.',
+                      '本月仍按原约定结算。',
+                    )}
+                  </p>
+                )}
+
+              {/* AB1 240: Honest background official-price lookup status */}
+              {preview.ready_to_authorize &&
+                !preview.effective_from_is_future &&
+                preview.reference_status === 'official_reference_pending_background' && (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {uiT(
+                      'Official list prices will be looked up automatically after saving; existing available models remain unaffected.',
+                      '保存后将自动查询官方价并核算，不影响已有可用模型。',
+                    )}
+                  </p>
+                )}
+
+              {/* AB1 241–242 / AF1 255: Single concise clarifying prompt while preserving partial input */}
               {preview.missing_facts.length > 0 && (
-                <ul className="space-y-1 text-xs text-destructive">
-                  {preview.missing_facts.map(fact => (
-                    <li key={`${fact.field}:${fact.code}`}>{uiT(fact.message)}</li>
+                <div role="status" className="space-y-1 text-xs leading-relaxed text-destructive">
+                  {preview.missing_facts.slice(0, 1).map(fact => (
+                    <p key={`${fact.field}:${fact.code}`}>
+                      {locale === 'zh-CN'
+                        ? fact.message_zh || uiT(fact.message)
+                        : fact.message_en || uiT(fact.message)}
+                    </p>
                   ))}
-                </ul>
+                </div>
               )}
 
               {/* W1 209–210 / P0 .78: Strictly opt-in (NEVER default-checked), explicit workspace, model, charge, and future boundary */}

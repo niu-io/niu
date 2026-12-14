@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog';
 import ProviderMark from './ProviderMark';
 import {
+  connectCustomEndpoint,
   connectPresetKey,
   createIdempotencyKey,
   isBuiltinPresetConnection,
@@ -42,6 +43,18 @@ type ConnectProps = {
   onComplete: (result: PresetKeyConnectResponse) => void;
 };
 
+type AddCustomProps = {
+  mode: 'add-custom';
+  providerId: string;
+  providerName: string;
+  apiBase: string;
+  logoUrl?: string;
+  token: string;
+  onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  onComplete: (result: PresetKeyConnectResponse) => void;
+};
+
 type ReplaceProps = {
   mode: 'replace';
   providerName: string;
@@ -55,7 +68,7 @@ type ReplaceProps = {
   onComplete: (result: ReplaceKeyResponse) => void;
 };
 
-export type PresetKeyDialogProps = ConnectProps | ReplaceProps;
+export type PresetKeyDialogProps = ConnectProps | AddCustomProps | ReplaceProps;
 
 function safeExternalUrl(url: string | undefined): string | null {
   if (!url) return null;
@@ -78,7 +91,13 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const idempotencyKeyRef = useRef<string>(
-    createIdempotencyKey(props.mode === 'connect' ? 'preset-connect' : 'key-replace'),
+    createIdempotencyKey(
+      props.mode === 'connect'
+        ? 'preset-connect'
+        : props.mode === 'add-custom'
+          ? 'custom-add-key'
+          : 'key-replace',
+    ),
   );
 
   // Sync target connection when prop changes.
@@ -104,7 +123,8 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
   const verifiedPresetForHelp =
     props.mode === 'connect'
       ? props.preset
-      : props.preset &&
+      : props.mode === 'replace' &&
+          props.preset &&
           targetConn &&
           isBuiltinPresetConnection(targetConn, props.preset.id, props.preset.apiBase)
         ? props.preset
@@ -133,7 +153,11 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
     if (conflictRefreshFailed) setConflictRefreshFailed(false);
     // Rotate operation idempotency key on new key input without storing plaintext.
     idempotencyKeyRef.current = createIdempotencyKey(
-      props.mode === 'connect' ? 'preset-connect' : 'key-replace',
+      props.mode === 'connect'
+        ? 'preset-connect'
+        : props.mode === 'add-custom'
+          ? 'custom-add-key'
+          : 'key-replace',
     );
   }
 
@@ -167,11 +191,13 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
           props.token,
           props.mode === 'connect'
             ? { operation: 'connect', idempotencyKey: idemKey, preset: props.preset.id }
-            : {
-                operation: 'replace',
-                idempotencyKey: idemKey,
-                connectionId: targetConn?.id ?? props.connection.id,
-              },
+            : props.mode === 'add-custom'
+              ? { operation: 'connect', idempotencyKey: idemKey }
+              : {
+                  operation: 'replace',
+                  idempotencyKey: idemKey,
+                  connectionId: targetConn?.id ?? props.connection.id,
+                },
           controller.signal,
         );
         const job = result.data;
@@ -180,7 +206,7 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
         if (job.status === 'succeeded') {
           setReconciling(false);
           setReconcileNotice('');
-          if (props.mode === 'connect') {
+          if (props.mode === 'connect' || props.mode === 'add-custom') {
             props.onComplete({
               outcome: 'created',
               data: vendor,
@@ -197,7 +223,7 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
         if (job.status === 'queued' || job.status === 'running' || job.status === 'transient_error') {
           setReconciling(false);
           setReconcileNotice('');
-          if (props.mode === 'connect') {
+          if (props.mode === 'connect' || props.mode === 'add-custom') {
             props.onComplete({
               outcome: 'pending_verification',
               data: vendor,
@@ -224,10 +250,14 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
           setReconciling(false);
           setReconcileNotice('');
           idempotencyKeyRef.current = createIdempotencyKey(
-            props.mode === 'connect' ? 'preset-connect' : 'key-replace',
+            props.mode === 'connect'
+              ? 'preset-connect'
+              : props.mode === 'add-custom'
+                ? 'custom-add-key'
+                : 'key-replace',
           );
           const localized = localizeCredentialErrorCode(job.last_error_code, locale, {
-            operation: props.mode,
+            operation: props.mode === 'replace' ? 'replace' : 'connect',
             paused: pausedNow,
           });
           setError(
@@ -255,7 +285,11 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
           setReconciling(false);
           setReconcileNotice('');
           idempotencyKeyRef.current = createIdempotencyKey(
-            props.mode === 'connect' ? 'preset-connect' : 'key-replace',
+            props.mode === 'connect'
+              ? 'preset-connect'
+              : props.mode === 'add-custom'
+                ? 'custom-add-key'
+                : 'key-replace',
           );
           setError(
             t(
@@ -272,7 +306,11 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
             setReconciling(false);
             setReconcileNotice('');
             idempotencyKeyRef.current = createIdempotencyKey(
-              props.mode === 'connect' ? 'preset-connect' : 'key-replace',
+              props.mode === 'connect'
+                ? 'preset-connect'
+                : props.mode === 'add-custom'
+                  ? 'custom-add-key'
+                  : 'key-replace',
             );
             setError(
               t(
@@ -393,6 +431,55 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
         }
         setApiKey('');
         props.onComplete(result);
+      } else if (props.mode === 'add-custom') {
+        // Z1 .84 / .85 (227–230): Single-field API key addition to a saved custom endpoint.
+        // Server deduplicates by normalized credential equality and returns `duplicate` cleanly
+        // without raw 409 or extra probes.
+        const raw = await connectCustomEndpoint(
+          props.token,
+          {
+            api_base: props.apiBase,
+            api_key: trimmed,
+            provider_id: props.providerId,
+          },
+          { idempotencyKey: idemKey },
+        );
+        if (raw.outcome === 'idempotent' && raw.job?.status === 'failed') {
+          const errCode = raw.job.last_error_code;
+          if (errCode !== 'region_or_access_restricted') {
+            setApiKey('');
+          }
+          idempotencyKeyRef.current = createIdempotencyKey('custom-add-key');
+          setError(
+            localizeCredentialErrorCode(errCode, locale, { operation: 'connect' }) ??
+              t(
+                'The provider rejected this API key; no record was created. Check the key and paste again.',
+              ),
+          );
+          if (isExplicitInvalidKeyCode(errCode) || !errCode) {
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }
+          return;
+        }
+        if (raw.outcome === 'idempotent' && raw.job?.status === 'canceled') {
+          setApiKey('');
+          idempotencyKeyRef.current = createIdempotencyKey('custom-add-key');
+          setError(
+            t(
+              'This submission was superseded by a newer change. Review the latest state before submitting again.',
+            ),
+          );
+          return;
+        }
+        setApiKey('');
+        const adapted: PresetKeyConnectResponse = {
+          outcome: raw.outcome === 'connected' ? 'created' : raw.outcome,
+          duplicate: raw.duplicate,
+          data: raw.data ?? null,
+          job: raw.job ?? null,
+          provider_id: raw.provider?.id ?? props.providerId,
+        };
+        props.onComplete(adapted);
       } else if (targetConn) {
         const result = await replaceVendorKey(
           props.token,
@@ -446,7 +533,7 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
         if (errCode === 'region_or_access_restricted') {
           setError(
             localizeCredentialErrorCode(errCode, locale, {
-              operation: props.mode,
+              operation: props.mode === 'replace' ? 'replace' : 'connect',
               paused: targetIsPaused,
             }) ??
               t(
@@ -456,10 +543,14 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
         } else {
           setApiKey('');
           idempotencyKeyRef.current = createIdempotencyKey(
-            props.mode === 'connect' ? 'preset-connect' : 'key-replace',
+            props.mode === 'connect'
+              ? 'preset-connect'
+              : props.mode === 'add-custom'
+                ? 'custom-add-key'
+                : 'key-replace',
           );
           const localized = localizeCredentialErrorCode(errCode, locale, {
-            operation: props.mode,
+            operation: props.mode === 'replace' ? 'replace' : 'connect',
             paused: targetIsPaused,
           });
           setError(
@@ -487,7 +578,11 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
       } else {
         setApiKey('');
         idempotencyKeyRef.current = createIdempotencyKey(
-          props.mode === 'connect' ? 'preset-connect' : 'key-replace',
+          props.mode === 'connect'
+            ? 'preset-connect'
+            : props.mode === 'add-custom'
+              ? 'custom-add-key'
+              : 'key-replace',
         );
         setError(
           reason instanceof Error ? t(reason.message) : t('The request could not be completed.'),
@@ -500,12 +595,24 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
     }
   }
 
-  const title = props.mode === 'connect' ? props.preset.name : t('Replace key');
-  const inputId = props.mode === 'connect' ? 'preset-api-key-input' : 'replace-api-key-input';
+  const title =
+    props.mode === 'connect'
+      ? props.preset.name
+      : props.mode === 'add-custom'
+        ? t('Add key')
+        : t('Replace key');
+  const inputId =
+    props.mode === 'connect'
+      ? 'preset-api-key-input'
+      : props.mode === 'add-custom'
+        ? 'custom-add-api-key-input'
+        : 'replace-api-key-input';
   const dialogDescription =
     props.mode === 'connect'
       ? format('Paste an API key to verify and connect {0}.', [props.preset.name])
-      : format('Verify a new API key before replacing {0} · {1}.', [props.providerName, keyIdentity]);
+      : props.mode === 'add-custom'
+        ? format('Paste an API key to add to {0}.', [props.providerName])
+        : format('Verify a new API key before replacing {0} · {1}.', [props.providerName, keyIdentity]);
 
   return (
     <Dialog open onOpenChange={open => { if (!open) handleClose(); }}>
@@ -523,6 +630,8 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
           <DialogTitle className="flex items-center gap-2.5 text-base font-semibold">
             {props.mode === 'connect' ? (
               <ProviderMark preset={props.preset} />
+            ) : props.mode === 'add-custom' ? (
+              <ProviderMark url={props.logoUrl} />
             ) : (
               <ProviderMark preset={props.preset ?? undefined} url={props.logoUrl} />
             )}
@@ -532,6 +641,15 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
         </DialogHeader>
 
         <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
+          {props.mode === 'add-custom' && (
+            <div className="rounded-lg bg-muted/60 px-3.5 py-2.5 text-sm">
+              <p className="font-medium text-foreground break-words">{props.providerName}</p>
+              <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                {props.apiBase}
+              </p>
+            </div>
+          )}
+
           {props.mode === 'replace' && targetConn && (
             <div className="rounded-lg bg-muted/60 px-3.5 py-3 text-sm">
               <p className="font-medium text-foreground break-words">
@@ -557,7 +675,7 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor={inputId} className="leading-snug">
-                  {props.mode === 'connect' ? t('API key') : t('New API key')}
+                  {props.mode === 'replace' ? t('New API key') : t('API key')}
                 </Label>
                 {keyHelpUrl && keyHelpKind && (
                   <a

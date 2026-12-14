@@ -499,7 +499,7 @@ export type CustomEndpointConnectResponse = {
 
 export function connectCustomEndpoint(
   token: string,
-  input: { api_base: string; api_key?: string },
+  input: { api_base: string; api_key?: string; provider_id?: string },
   options?: { idempotencyKey?: string; signal?: AbortSignal },
 ): Promise<CustomEndpointConnectResponse> {
   return request<CustomEndpointConnectResponse>(
@@ -508,12 +508,72 @@ export function connectCustomEndpoint(
     'POST',
     {
       api_base: input.api_base,
+      ...(input.provider_id ? { provider_id: input.provider_id } : {}),
       ...(input.api_key !== undefined && input.api_key !== '' ? { api_key: input.api_key } : {}),
     },
     options?.signal,
     options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
   );
 }
+
+export type ProviderCostReconciliation = {
+  provider_id: string;
+  provider_name: string;
+  provider_slug: string;
+  canonical_model_id: string;
+  display_name?: string;
+  actual_vendor_id: string;
+  actual_key_ordinal?: number | null;
+  actual_credential_hint?: string | null;
+  actual_created_at?: string | null;
+  attributed_vendor_id: string;
+  attributed_key_ordinal?: number | null;
+  attributed_credential_hint?: string | null;
+  attributed_created_at?: string | null;
+  status: string;
+  reason: string;
+  affected_requests: number;
+  total_customer_charge_nanos: string;
+  customer_charge_currency?: string | null;
+  customer_charge_unchanged: boolean;
+  latest_detected_at?: string | null;
+  provider_completed_requests?: number;
+};
+
+export type ProviderKeyAccount = {
+  vendor_id: string;
+  key_ordinal?: number | null;
+  credential_version: number;
+  credential_hint?: string | null;
+  enabled?: boolean;
+  created_at?: string | null;
+};
+
+export type ProviderProcurementReadback = {
+  payable_bps: number | null;
+  payable_percent: string | null;
+  zhe_label_zh: string | null;
+  example_base: string;
+  example_payable: string | null;
+  currency: string;
+  reference_lookup_status: string;
+  effective_from?: string | null;
+  effective_local_date?: string | null;
+  effective_from_is_future?: boolean;
+  effective_until?: string | null;
+  effective_until_inclusive_local_date?: string | null;
+  has_prior_active_agreement?: boolean;
+  limited_tier_label?: string | null;
+  addon_fee_breakdown?: {
+    base_bps: number;
+    fee_bps: number;
+    fee_base: 'official' | 'discounted';
+    combined_bps: number;
+    fee_example_amount: string;
+  } | null;
+  clarification_en: string | null;
+  clarification_zh: string | null;
+};
 
 export type WorkspaceSellingTarget = {
   organization_id: string;
@@ -596,11 +656,8 @@ export type ProviderProcurementTermsListResponse = {
     existing_retail_prompt_rate?: number | null;
     existing_retail_completion_rate?: number | null;
   }>;
-  enabled_keys: Array<{
-    vendor_id: string;
-    credential_version: number;
-    credential_hint?: string | null;
-  }>;
+  keys?: ProviderKeyAccount[];
+  enabled_keys: ProviderKeyAccount[];
   platform_currency: string;
 };
 
@@ -608,6 +665,9 @@ export type ProviderProcurementTermsPreviewResponse = {
   data: {
     ready_to_authorize: boolean;
     reference_status: string;
+    preview_digest?: string;
+    target_key?: ProviderKeyAccount | null;
+    prior_active_term_version?: number | null;
     account_scope_key: string;
     account_verified: boolean;
     scope_key: string;
@@ -615,13 +675,26 @@ export type ProviderProcurementTermsPreviewResponse = {
     basis_kind: string | null;
     currency: string;
     discount_bps: number | null;
+    payable_bps_preview?: number | null;
     fixed_prompt_rate_nanos: string | null;
     fixed_completion_rate_nanos: string | null;
     fixed_prompt_per_million: string | null;
     fixed_completion_per_million: string | null;
     pricing_mode: string;
     source_timezone: string;
-    missing_facts: Array<{ field: string; code: string; message: string }>;
+    effective_from?: string | null;
+    effective_local_date?: string | null;
+    effective_from_is_future?: boolean;
+    effective_until?: string | null;
+    effective_until_inclusive_local_date?: string | null;
+    readback?: ProviderProcurementReadback | null;
+    missing_facts: Array<{
+      field: string;
+      code: string;
+      message: string;
+      message_en?: string;
+      message_zh?: string;
+    }>;
     covered_models: Array<{
       canonical_model_id: string;
       upstream_model: string;
@@ -646,6 +719,9 @@ export type ProviderProcurementTermsInput = {
   effective_from?: string;
   effective_until?: string;
   source_timezone?: string;
+  expected_preview_digest?: string;
+  expected_credential_version?: number;
+  expected_prior_term_version?: number;
   selling_authorization?: SellingAuthorizationInput;
 };
 

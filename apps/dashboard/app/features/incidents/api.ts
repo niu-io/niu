@@ -1,7 +1,13 @@
 import type { PlatformConnectionIncident } from '@niu-io/sdk/admin';
+import type { ProviderCostReconciliation } from '@/features/providers/api';
 import { request } from '@/lib/api-client';
 
-export type IncidentPage = { data: PlatformConnectionIncident[]; next_before: string | null; coverage: { request_observed: true; proactive_probe: 'not_configured' } };
+export type IncidentPage = {
+  data: PlatformConnectionIncident[];
+  next_before: string | null;
+  coverage: { request_observed: true; proactive_probe: 'not_configured' };
+  cost_reconciliations?: ProviderCostReconciliation[];
+};
 
 export async function loadIncidents(token: string, status: 'active' | 'resolved', signal: AbortSignal, before?: string): Promise<IncidentPage> {
   const query = new URLSearchParams({ status });

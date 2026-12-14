@@ -36,6 +36,7 @@ export type ProviderDiscoveryReceipt = {
   verification_status: string;
   last_verified_at?: string | null;
   ready_models?: number;
+  awaiting_pricing_models?: number;
   status: string;
   discovered_count: number | null;
   error_code: string | null;

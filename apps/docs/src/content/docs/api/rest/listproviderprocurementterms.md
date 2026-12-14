@@ -7,7 +7,7 @@ description: "GET /api/v1/admin/providers/{provider}/terms"
 
 `GET /api/v1/admin/providers/{provider}/terms`
 
-Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical) and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
+Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical), persisted key identities (`key_ordinal`, `created_at`, `enabled`), and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
 
 Operation: `listProviderProcurementTerms`.
 
@@ -65,6 +65,6 @@ Platform administration required.
 
 ## Behavior and supported scope
 
-Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical) and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
+Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical), persisted key identities (`key_ordinal`, `created_at`, `enabled`), and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
 
 **Supported scope:** implemented

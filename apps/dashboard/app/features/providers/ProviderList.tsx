@@ -180,6 +180,12 @@ export default function ProviderList() {
     preset: ProviderPreset;
     providerId?: string;
   } | null>(null);
+  const [addCustomTarget, setAddCustomTarget] = useState<{
+    providerId: string;
+    providerName: string;
+    apiBase: string;
+    logoUrl?: string;
+  } | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<{
     provider: ProviderSummary;
     preset: ProviderPreset | null;
@@ -193,7 +199,15 @@ export default function ProviderList() {
   } | null>(null);
   const [resumingId, setResumingId] = useState<string | null>(null);
   const [discoveryTargetId, setDiscoveryTargetId] = useState<string | null>(null);
-  const [termsTarget, setTermsTarget] = useState<{ id: string; name: string } | null>(null);
+  const [termsTarget, setTermsTarget] = useState<{
+    id: string;
+    name: string;
+    targetVendorId?: string;
+    targetKeyOrdinal?: number | null;
+    targetKeyHint?: string | null;
+    targetKeyCreatedAt?: string | null;
+    targetCredentialVersion?: number | null;
+  } | null>(null);
   const [proposalTarget, setProposalTarget] = useState<{ id: string; name: string } | null>(null);
   const [billingEventTarget, setBillingEventTarget] = useState<{
     providerName: string;
@@ -435,6 +449,20 @@ export default function ProviderList() {
     duplicateHighlightIdRef.current = dupId;
     if (dupId) dialogTrigger.current = null;
     setConnectTarget(null);
+    setBanner(feedback.banner ?? '');
+    setActionError(feedback.error ?? '');
+    setHighlightedConnectionId(dupId);
+    refreshAll();
+    void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
+    scheduleFocusReturn(dupId);
+  }
+
+  function handleAddCustomComplete(providerName: string, result: PresetKeyConnectResponse) {
+    const feedback = resolveConnectFeedback(providerName, result, locale);
+    const dupId = feedback.highlightConnectionId ?? null;
+    duplicateHighlightIdRef.current = dupId;
+    if (dupId) dialogTrigger.current = null;
+    setAddCustomTarget(null);
     setBanner(feedback.banner ?? '');
     setActionError(feedback.error ?? '');
     setHighlightedConnectionId(dupId);
@@ -694,6 +722,11 @@ export default function ProviderList() {
           token={token}
           providerId={termsTarget.id}
           providerName={termsTarget.name}
+          targetVendorId={termsTarget.targetVendorId ?? null}
+          targetKeyOrdinal={termsTarget.targetKeyOrdinal ?? null}
+          targetKeyHint={termsTarget.targetKeyHint ?? null}
+          targetKeyCreatedAt={termsTarget.targetKeyCreatedAt ?? null}
+          targetCredentialVersion={termsTarget.targetCredentialVersion ?? null}
           onClose={() => {
             setTermsTarget(null);
             scheduleFocusReturn(null);
@@ -762,6 +795,28 @@ export default function ProviderList() {
             scheduleFocusReturn();
           }}
           onComplete={result => handleConnectComplete(connectTarget.preset, result)}
+        />
+      )}
+
+      {addCustomTarget && (
+        <PresetKeyDialog
+          key={`add-custom:${addCustomTarget.providerId}:${addCustomTarget.apiBase}`}
+          mode="add-custom"
+          providerId={addCustomTarget.providerId}
+          providerName={addCustomTarget.providerName}
+          apiBase={addCustomTarget.apiBase}
+          logoUrl={addCustomTarget.logoUrl}
+          token={token}
+          onClose={() => {
+            duplicateHighlightIdRef.current = null;
+            setAddCustomTarget(null);
+            scheduleFocusReturn(null);
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            scheduleFocusReturn();
+          }}
+          onComplete={result => handleAddCustomComplete(addCustomTarget.providerName, result)}
         />
       )}
 
@@ -1123,6 +1178,32 @@ export default function ProviderList() {
                                 setDiscoveryTargetId(provider.id);
                                 refreshIfStale();
                               }}
+                              awaitingPricing={(() => {
+                                const receipt = provider.discovery?.receipts?.find(
+                                  r => r.vendor_id === conn.id,
+                                );
+                                if (!conn.enabled) return false;
+                                if (typeof receipt?.awaiting_pricing_models === 'number') {
+                                  return receipt.awaiting_pricing_models > 0;
+                                }
+                                return (
+                                  providerKeys.length === 1 &&
+                                  (provider.discovery?.awaiting_pricing_models ?? 0) > 0
+                                );
+                              })()}
+                              onAddPurchasePrice={(target, trigger) => {
+                                dialogTrigger.current = trigger;
+                                setTermsTarget({
+                                  id: provider.id,
+                                  name: provider.name,
+                                  targetVendorId: target.id,
+                                  targetKeyOrdinal: target.key_ordinal ?? null,
+                                  targetKeyHint: target.credential_hint ?? null,
+                                  targetKeyCreatedAt: target.created_at ?? null,
+                                  targetCredentialVersion:
+                                    target.credential_effective_revision ?? null,
+                                });
+                              }}
                               rowRef={node => {
                                 if (node) rowRefs.current.set(conn.id, node);
                                 else rowRefs.current.delete(conn.id);
@@ -1191,6 +1272,24 @@ export default function ProviderList() {
                           onClick={event => {
                             dialogTrigger.current = event.currentTarget;
                             setConnectTarget({ preset: matchedPreset, providerId: provider.id });
+                          }}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          <span>{uiT('Add key')}</span>
+                        </Button>
+                      ) : providerKeys[0]?.api_base ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="h-auto w-full justify-start rounded-none px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/50"
+                          onClick={event => {
+                            dialogTrigger.current = event.currentTarget;
+                            setAddCustomTarget({
+                              providerId: provider.id,
+                              providerName: provider.name,
+                              apiBase: providerKeys[0].api_base,
+                              logoUrl: provider.logo_url,
+                            });
                           }}
                         >
                           <Plus size={15} aria-hidden="true" />

@@ -3,7 +3,7 @@
 use crate::{Store, StoreError};
 use serde_json::Value;
 
-pub(crate) fn parse_rfc3339_ms(input: &str) -> Option<i64> {
+pub fn parse_rfc3339_ms(input: &str) -> Option<i64> {
     let bytes = input.as_bytes();
     if bytes.len() < 20 {
         return None;
@@ -155,7 +155,7 @@ impl Store {
         // Trigger provenance helpers are VOLATILE; a repeatable read keeps
         // their account/source reads consistent with all cohort aggregates.
         let mut tx = self.begin_bounded_financial_snapshot().await?;
-        let (known_currency, position): (bool, Value) =
+        let (known_currency, mut position): (bool, Value) =
             sqlx::query_as(include_str!("commercial_position.sql"))
                 .bind(currency)
                 .bind(days_param)
@@ -169,6 +169,28 @@ impl Store {
                 .await?;
         if !known_currency {
             return Err(StoreError::InvalidPrice);
+        }
+        let snap_from = position
+            .get("from")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let snap_until = position
+            .get("until")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let cost_reconciliations = Self::list_provider_cost_reconciliations_in_tx(
+            &mut tx,
+            pending.map(|p| p.0),
+            Some(currency),
+            snap_from.as_deref(),
+            snap_until.as_deref(),
+        )
+        .await?;
+        if let Some(obj) = position.as_object_mut() {
+            obj.insert(
+                "cost_reconciliations".to_owned(),
+                serde_json::json!(cost_reconciliations),
+            );
         }
         crate::commit_tx(tx).await?;
         Ok(position)

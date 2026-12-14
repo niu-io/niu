@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/{provider}/terms/preview"
 
 `POST /api/v1/admin/providers/{provider}/terms/preview`
 
-Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server without external parser calls. Saves valid discount agreements independently without requiring manual per-model conversion, preserves existing customer retail prices, never invents a default markup, and reports only specific missing or ambiguous clause facts.
+Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server using exact basis-point arithmetic without external parser calls. Returns plain-language read-back, ratio examples, target persisted key identity, and a SHA-256 preview digest enforced on commit.
 
 Operation: `previewProviderProcurementTerms`.
 
@@ -65,10 +65,10 @@ Location: **path**. **Required.**
 
 ### HTTP 200
 
-Read-only preview of parsed scope, basis, and missing facts.
+Read-only preview of parsed scope, basis, read-back, digest, and missing facts.
 
 ## Behavior and supported scope
 
-Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server without external parser calls. Saves valid discount agreements independently without requiring manual per-model conversion, preserves existing customer retail prices, never invents a default markup, and reports only specific missing or ambiguous clause facts.
+Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server using exact basis-point arithmetic without external parser calls. Returns plain-language read-back, ratio examples, target persisted key identity, and a SHA-256 preview digest enforced on commit.
 
 **Supported scope:** implemented

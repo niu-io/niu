@@ -4,13 +4,25 @@ import { IconCheck, IconFileText } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { useLocale as useUILocale } from '@/shell/ui-locale';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
+import { formatCreatedStamp, formatKeyIdentity } from '@/features/providers/components/key-display';
 import { formatDiscoveryTimestamp } from '@/features/providers/components/ProviderDiscoveryDialog';
 import { useScheduledDueRefresh } from '@/features/providers/useScheduledDueRefresh';
+import { formatFinancialMoney } from '@/lib/money';
 import {
   listCommercialSellingPolicies,
   listProviderProcurementTerms,
   type CommercialSellingPolicyRecord,
+  type ProviderCostReconciliation,
+  type ProviderKeyAccount,
   type ProviderProcurementTermsListResponse,
   type ProviderProcurementTermsRecord,
 } from '@/features/providers/api';
@@ -65,17 +77,51 @@ function formatScopeLabel(
   return t('Covered account models', '当前账户覆盖模型');
 }
 
+function matchesKeyAccount(term: ProviderProcurementTermsRecord, key: ProviderKeyAccount): boolean {
+  const exactPrefix = `vendor:${key.vendor_id}:`;
+  return term.account_scope_key.startsWith(exactPrefix);
+}
+
+function formatKeyRowParts(
+  key: ProviderKeyAccount,
+  locale: Locale,
+  t: (en: string, zh?: string) => string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): { title: string; addedLine: string | null } {
+  const title =
+    typeof key.key_ordinal === 'number' && key.key_ordinal > 0
+      ? formatKeyIdentity(
+          {
+            has_credential: true,
+            key_ordinal: key.key_ordinal,
+            credential_hint: key.credential_hint,
+          },
+          locale,
+          key.key_ordinal,
+        )
+      : key.credential_hint || t('API key', 'API 密钥');
+  const added = formatCreatedStamp(key.created_at ?? null, locale);
+  return {
+    title,
+    addedLine: added ? format('Added {0}', [added]) : null,
+  };
+}
+
 export default function AccountProcurementTermsSection({
   token,
   providerId,
   providerSlugOrId,
   providerName,
+  costReconciliations = [],
+  sectionPart = 'all',
   onReconcileQueued,
 }: {
   token: string;
   providerId: string;
   providerSlugOrId: string;
   providerName: string;
+  costReconciliations?: ProviderCostReconciliation[];
+  sectionPart?: 'all' | 'alerts' | 'agreements';
   onReconcileQueued?: () => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
@@ -86,6 +132,15 @@ export default function AccountProcurementTermsSection({
   const [banner, setBanner] = useState('');
 
   const [termsDialogOpen, setTermsDialogOpen] = useState(false);
+  const [termsTargetKey, setTermsTargetKey] = useState<{
+    key: ProviderKeyAccount;
+    existingLabel: string | null;
+  } | null>(null);
+  const [inspectTerm, setInspectTerm] = useState<{
+    title: string;
+    term: ProviderProcurementTermsRecord;
+  } | null>(null);
+  const [reconcileDetailOpen, setReconcileDetailOpen] = useState(false);
   const termsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [sellingDialogOpen, setSellingDialogOpen] = useState(false);
   const sellingTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -129,6 +184,7 @@ export default function AccountProcurementTermsSection({
   const openParam = searchParams.get('open');
   useEffect(() => {
     if (openParam === 'terms') {
+      setTermsTargetKey(null);
       setTermsDialogOpen(true);
       const next = new URLSearchParams(searchParams);
       next.delete('open');
@@ -172,17 +228,47 @@ export default function AccountProcurementTermsSection({
     }, [loadData]),
   });
 
-  const savedTerms = Array.isArray(termsPayload?.data) ? termsPayload.data : [];
+  const savedTerms = useMemo(
+    () => (Array.isArray(termsPayload?.data) ? termsPayload.data : []),
+    [termsPayload?.data],
+  );
+  const allKeys = useMemo(
+    () =>
+      Array.isArray(termsPayload?.keys)
+        ? termsPayload.keys
+        : Array.isArray(termsPayload?.enabled_keys)
+          ? termsPayload.enabled_keys
+          : [],
+    [termsPayload?.enabled_keys, termsPayload?.keys],
+  );
   const awaitingNames = awaitingPricingModels.map(m => m.canonical_model_id);
   const pricingReqNames = pricingRequiredModels.map(m => m.canonical_model_id);
   const preparingNames = preparingModels.map(m => m.canonical_model_id);
+  const pendingReconciliationTotal = costReconciliations.reduce(
+    (sum, item) => sum + (item.affected_requests || 0),
+    0,
+  );
+
+  // Separate currently active terms vs scheduled future terms (AF1 254).
+  const nowMs = Date.now();
+  const scheduledFutureTerms = useMemo(
+    () =>
+      savedTerms.filter(
+        t => t.status === 'active' && Date.parse(t.effective_from) > nowMs,
+      ),
+    [nowMs, savedTerms],
+  );
+
+  const showAlerts = sectionPart === 'all' || sectionPart === 'alerts';
+  const showAgreements = sectionPart === 'all' || sectionPart === 'agreements';
 
   const showSection =
-    awaitingPricingModels.length > 0 ||
-    pricingRequiredModels.length > 0 ||
-    preparingModels.length > 0 ||
-    savedTerms.length > 0 ||
-    policies.length > 0 ||
+    (showAlerts &&
+      (awaitingPricingModels.length > 0 ||
+        pricingRequiredModels.length > 0 ||
+        preparingModels.length > 0 ||
+        costReconciliations.length > 0)) ||
+    (showAgreements && (savedTerms.length > 0 || allKeys.length > 0 || policies.length > 0)) ||
     termsDialogOpen ||
     sellingDialogOpen;
 
@@ -191,7 +277,11 @@ export default function AccountProcurementTermsSection({
   return (
     <section
       className="space-y-4"
-      aria-label={uiT('Account procurement terms', '账户采购条款')}
+      aria-label={
+        sectionPart === 'alerts'
+          ? uiT('Purchase cost status', '采购成本状态')
+          : uiT('Account procurement terms', '账户采购条款')
+      }
     >
       {banner && (
         <div role="status" className="flex items-center gap-2 text-sm text-foreground">
@@ -205,15 +295,44 @@ export default function AccountProcurementTermsSection({
         </div>
       )}
 
-      {loadError && (
+      {loadError && showAlerts && (
         <Alert variant="destructive">
           <AlertDescription>{loadError}</AlertDescription>
         </Alert>
       )}
 
+      {/* Z1 .86 / AD1 247–248: Historical cross-key cost reconciliation notice (read-only) */}
+      {showAlerts && costReconciliations.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-sm font-medium text-foreground">
+              {uiF('{0} purchase costs pending review', [pendingReconciliationTotal])}
+            </p>
+            <p className="text-xs text-muted-foreground break-words">
+              {uiT(
+                'Excluded from confirmed payable totals and margin until reconciled. Customer bills remain unchanged.',
+                '核对完成前暂不计入已确认应付和毛利，客户账单保持不变。',
+              )}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="self-start sm:self-center"
+            onClick={event => {
+              termsTriggerRef.current = event.currentTarget;
+              setReconcileDetailOpen(true);
+            }}
+          >
+            {uiT('View details', '查看明细')}
+          </Button>
+        </div>
+      )}
+
       {/* W1 207 / N1 150: Models needing purchase price agreement */}
-      {awaitingPricingModels.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
+      {showAlerts && awaitingPricingModels.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-sm font-medium text-foreground">
               {uiT('Purchase price needed', '缺少采购价')}
@@ -233,8 +352,17 @@ export default function AccountProcurementTermsSection({
             type="button"
             variant="outline"
             size="sm"
+            className="self-start sm:self-center"
             onClick={event => {
               termsTriggerRef.current = event.currentTarget;
+              const awaitingVendorIds = Array.from(
+                new Set(awaitingPricingModels.map(m => m.vendor_id)),
+              );
+              const matchedKey =
+                awaitingVendorIds.length === 1
+                  ? allKeys.find(k => k.vendor_id === awaitingVendorIds[0]) ?? null
+                  : null;
+              setTermsTargetKey(matchedKey ? { key: matchedKey, existingLabel: null } : null);
               setTermsDialogOpen(true);
             }}
           >
@@ -244,8 +372,8 @@ export default function AccountProcurementTermsSection({
       )}
 
       {/* W1 212 / R1 172–179: Purchase price saved, selling authorization needed */}
-      {pricingRequiredModels.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
+      {showAlerts && pricingRequiredModels.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-sm font-medium text-foreground">
               {uiT('Purchase price saved · Authorization needed', '采购价已保存 · 待授权使用')}
@@ -264,6 +392,7 @@ export default function AccountProcurementTermsSection({
             type="button"
             variant="outline"
             size="sm"
+            className="self-start sm:self-center"
             onClick={event => {
               sellingTriggerRef.current = event.currentTarget;
               setSellingDialogOpen(true);
@@ -275,8 +404,8 @@ export default function AccountProcurementTermsSection({
       )}
 
       {/* Q1 168–171: In-place reconciliation progress */}
-      {preparingModels.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
+      {showAlerts && preparingModels.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-sm font-medium text-foreground">
               {readyModels.length > 0
@@ -295,7 +424,7 @@ export default function AccountProcurementTermsSection({
               )}
             </p>
           </div>
-          <Button asChild variant="outline" size="sm">
+          <Button asChild variant="outline" size="sm" className="self-start sm:self-center">
             <Link to={`/admin/models?provider=${encodeURIComponent(providerSlugOrId)}`}>
               {uiT('View models', '查看模型')}
             </Link>
@@ -303,51 +432,104 @@ export default function AccountProcurementTermsSection({
         </div>
       )}
 
-      {/* P1 158–163: Read-only per-account active & scheduled procurement agreements */}
-      {savedTerms.length > 0 && (
+      {/* AC1 .90/.94 (243–246) + AF1 254: Per-key persisted-ordinal procurement agreements */}
+      {showAgreements && allKeys.length > 0 && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-foreground">
-              {uiT('Procurement agreements', '采购条款')}
+              {uiT('Purchase agreements', '采购约定')}
             </h3>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={event => {
-                termsTriggerRef.current = event.currentTarget;
-                setTermsDialogOpen(true);
-              }}
-            >
-              {uiT('Add purchase price', '补充采购价')}
-            </Button>
           </div>
           <ul className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border">
-            {savedTerms.map(term => {
-              const effFrom = formatDiscoveryTimestamp(term.effective_from, locale, uiT);
-              const effUntil = formatDiscoveryTimestamp(term.effective_until, locale, uiT);
-              const isFuture = Date.parse(term.effective_from) > Date.now();
+            {allKeys.map(key => {
+              const keyTerms = savedTerms.filter(t => matchesKeyAccount(t, key));
+              const currentTerm =
+                keyTerms.find(
+                  t => t.status === 'active' && Date.parse(t.effective_from) <= nowMs,
+                ) ?? null;
+              const futureTerms = keyTerms.filter(
+                t => t.status === 'active' && Date.parse(t.effective_from) > nowMs,
+              );
+              const basisLabel = currentTerm ? formatTermBasis(currentTerm, uiT, uiF) : null;
+              const { title: rowTitle, addedLine } = formatKeyRowParts(key, locale, uiT, uiF);
+              const isPaused = key.enabled === false;
+              const refStatus =
+                typeof currentTerm?.parsed_summary?.reference_status === 'string'
+                  ? currentTerm.parsed_summary.reference_status
+                  : null;
               return (
-                <li key={term.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-sm">
-                  <div className="min-w-0 flex-1 space-y-0.5">
+                <li
+                  key={key.vendor_id}
+                  className="flex flex-col gap-3 px-4 py-3.5 text-sm sm:flex-row sm:items-start sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <IconFileText size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <span className="font-medium text-foreground">
-                        {formatTermBasis(term, uiT, uiF)}
-                      </span>
-                      <Badge variant={term.status === 'active' && !isFuture ? 'secondary' : 'outline'}>
-                        {term.status !== 'active'
-                          ? uiT('Historical', '历史版本')
-                          : isFuture
-                            ? uiT('Scheduled', '待生效')
-                            : uiT('Active', '生效中')}
-                      </Badge>
+                      <IconFileText
+                        size={15}
+                        className="shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium text-foreground break-words">{rowTitle}</span>
+                      {isPaused && (
+                        <Badge variant="outline">{uiT('Paused', '已暂停')}</Badge>
+                      )}
                     </div>
+                    {addedLine && (
+                      <p className="text-xs text-muted-foreground break-words">{addedLine}</p>
+                    )}
                     <p className="text-xs text-muted-foreground break-words">
-                      {formatScopeLabel(term.model_scope, uiT, uiF)}
-                      {effFrom ? ` · ${effFrom}` : ''}
-                      {effUntil ? ` – ${effUntil}` : ''}
+                      {basisLabel
+                        ? refStatus === 'official_reference_pending_background'
+                          ? `${basisLabel} · ${uiT('Looking up official price automatically', '正在查询官方价，查到后自动核算。')}`
+                          : basisLabel
+                        : uiT('No purchase agreement yet', '暂未设置采购约定')}
                     </p>
+                    {futureTerms.map(ft => {
+                      const startLabel = formatCreatedStamp(ft.effective_from, locale);
+                      return (
+                        <p key={ft.id} className="text-xs text-muted-foreground break-words">
+                          {uiF('{0} starting {1} · Switches automatically', [
+                            formatTermBasis(ft, uiT, uiF),
+                            startLabel || ft.effective_from,
+                          ])}
+                        </p>
+                      );
+                    })}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isPaused ? (
+                      currentTerm ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={event => {
+                            termsTriggerRef.current = event.currentTarget;
+                            setInspectTerm({
+                              title: addedLine ? `${rowTitle} · ${addedLine}` : rowTitle,
+                              term: currentTerm,
+                            });
+                          }}
+                        >
+                          {uiT('View agreement', '查看约定')}
+                        </Button>
+                      ) : null
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={event => {
+                          termsTriggerRef.current = event.currentTarget;
+                          setTermsTargetKey({ key, existingLabel: basisLabel });
+                          setTermsDialogOpen(true);
+                        }}
+                      >
+                        {currentTerm
+                          ? uiT('Update agreement', '更新约定')
+                          : uiT('Add purchase price', '补充采购价')}
+                      </Button>
+                    )}
                   </div>
                 </li>
               );
@@ -356,12 +538,50 @@ export default function AccountProcurementTermsSection({
         </div>
       )}
 
+      {/* Scheduled future agreements not matched to a single listed key (AF1 254) */}
+      {showAgreements && scheduledFutureTerms.length > 0 && allKeys.length === 0 && (
+        <ul className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border">
+          {scheduledFutureTerms.map(term => {
+            const effFrom = formatDiscoveryTimestamp(term.effective_from, locale, uiT);
+            return (
+              <li
+                key={term.id}
+                className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-sm"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">
+                      {formatTermBasis(term, uiT, uiF)}
+                    </span>
+                    <Badge variant="outline">{uiT('Scheduled', '待生效')}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {formatScopeLabel(term.model_scope, uiT, uiF)}
+                    {effFrom ? ` · ${effFrom}` : ''} ·{' '}
+                    {uiT('Switches automatically on the effective date.', '届时自动切换。')}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
       <ProcurementTermsDialog
         open={termsDialogOpen}
         token={token}
         providerId={providerId}
         providerName={providerName}
-        onClose={() => setTermsDialogOpen(false)}
+        targetVendorId={termsTargetKey?.key.vendor_id ?? null}
+        targetKeyOrdinal={termsTargetKey?.key.key_ordinal ?? null}
+        targetKeyHint={termsTargetKey?.key.credential_hint ?? null}
+        targetKeyCreatedAt={termsTargetKey?.key.created_at ?? null}
+        targetCredentialVersion={termsTargetKey?.key.credential_version ?? null}
+        existingAgreementLabel={termsTargetKey?.existingLabel ?? null}
+        onClose={() => {
+          setTermsDialogOpen(false);
+          setTermsTargetKey(null);
+        }}
         onCloseAutoFocus={event => {
           if (!termsTriggerRef.current?.isConnected) return;
           event.preventDefault();
@@ -384,6 +604,158 @@ export default function AccountProcurementTermsSection({
         }}
       />
 
+      {/* Read-only agreement viewer for paused keys (AC1 244) */}
+      <Dialog open={Boolean(inspectTerm)} onOpenChange={open => { if (!open) setInspectTerm(null); }}>
+        <DialogContent
+          className="sm:max-w-md"
+          onCloseAutoFocus={event => {
+            if (!termsTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            termsTriggerRef.current.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{uiT('Purchase agreement', '采购约定')}</DialogTitle>
+            <DialogDescription>{inspectTerm?.title ?? providerName}</DialogDescription>
+          </DialogHeader>
+          {inspectTerm && (
+            <dl className="divide-y divide-border text-sm">
+              <div className="flex items-baseline justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{uiT('Agreement', '当前约定')}</dt>
+                <dd className="text-right font-medium text-foreground">
+                  {formatTermBasis(inspectTerm.term, uiT, uiF)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{uiT('Scope', '适用范围')}</dt>
+                <dd className="text-right font-medium text-foreground">
+                  {formatScopeLabel(inspectTerm.term.model_scope, uiT, uiF)}
+                </dd>
+              </div>
+              {inspectTerm.term.clause_text && (
+                <div className="space-y-1 py-2.5">
+                  <dt className="text-muted-foreground">{uiT('Original statement', '原始条款')}</dt>
+                  <dd className="text-xs leading-relaxed text-foreground break-words">
+                    {inspectTerm.term.clause_text}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setInspectTerm(null)}>
+              {uiT('Close', '关闭')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Read-only pending cost reconciliation detail dialog (Z1 .86 / AD1 248) */}
+      <Dialog open={reconcileDetailOpen} onOpenChange={setReconcileDetailOpen}>
+        <DialogContent
+          className="sm:max-w-md"
+          onCloseAutoFocus={event => {
+            if (!termsTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            termsTriggerRef.current.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {uiF('{0} costs pending reconciliation', [pendingReconciliationTotal])}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {uiT('Details of supplier costs currently under reconciliation.', '待核对采购成本明细。')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            {costReconciliations.map(item => {
+              const actualParts = formatKeyRowParts(
+                {
+                  vendor_id: item.actual_vendor_id,
+                  key_ordinal: item.actual_key_ordinal,
+                  credential_version: 1,
+                  credential_hint: item.actual_credential_hint,
+                  created_at: item.actual_created_at,
+                },
+                locale,
+                uiT,
+                uiF,
+              );
+              const attrParts = formatKeyRowParts(
+                {
+                  vendor_id: item.attributed_vendor_id,
+                  key_ordinal: item.attributed_key_ordinal,
+                  credential_version: 1,
+                  credential_hint: item.attributed_credential_hint,
+                  created_at: item.attributed_created_at,
+                },
+                locale,
+                uiT,
+                uiF,
+              );
+              const actualLabel = actualParts.addedLine
+                ? `${actualParts.title} · ${actualParts.addedLine}`
+                : actualParts.title;
+              const attrLabel = attrParts.addedLine
+                ? `${attrParts.title} · ${attrParts.addedLine}`
+                : attrParts.title;
+              return (
+                <dl
+                  key={`${item.canonical_model_id}:${item.actual_vendor_id}:${item.attributed_vendor_id}`}
+                  className="divide-y divide-border text-sm"
+                >
+                  <div className="flex items-baseline justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT('Model', '模型')}</dt>
+                    <dd className="text-right font-medium text-foreground break-words">
+                      {item.display_name || item.canonical_model_id}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT('Actual key used', '实际使用')}</dt>
+                    <dd className="text-right font-medium text-foreground">{actualLabel}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT('Quoted from key', '原报价来自')}</dt>
+                    <dd className="text-right font-medium text-foreground">{attrLabel}</dd>
+                  </div>
+                  {item.customer_charge_currency && (
+                    <div className="flex items-baseline justify-between gap-4 py-2.5">
+                      <dt className="text-muted-foreground">
+                        {uiT('Corresponding customer charges', '对应客户扣款')}
+                      </dt>
+                      <dd className="text-right font-medium tabular-nums text-foreground">
+                        {formatFinancialMoney(
+                          item.total_customer_charge_nanos,
+                          item.customer_charge_currency,
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                  <div className="flex items-baseline justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT('Purchase cost', '采购成本')}</dt>
+                    <dd className="text-right font-medium text-foreground">
+                      {uiT('Pending review', '待核对')}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT('Customer bill', '客户账单')}</dt>
+                    <dd className="text-right font-medium text-foreground">
+                      {uiT('Unchanged', '保持不变')}
+                    </dd>
+                  </div>
+                </dl>
+              );
+            })}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setReconcileDetailOpen(false)}>
+              {uiT('Close', '关闭')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <StandaloneSellingAuthorizationDialog
         open={sellingDialogOpen}
         token={token}
@@ -398,8 +770,8 @@ export default function AccountProcurementTermsSection({
         onAuthorized={() => {
           setBanner(
             uiT(
-              'Selling authorization saved. Covered models are being verified and published automatically.',
-              '售价授权已保存，覆盖模型正在后台自动完成实测与发布。',
+              'Authorization saved. Covered models are being verified automatically in the background.',
+              '授权已保存，覆盖模型正在后台自动核验并发布。',
             ),
           );
           void loadData();

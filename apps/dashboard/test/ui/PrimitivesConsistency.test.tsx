@@ -659,7 +659,7 @@ describe('Shared UI primitives layout safeguards', () => {
 it('requires complete empty usage and ledger lists for the shared provider placeholder', () => {
   const source = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
   expect(source).toContain('data?.balances?.length === 0 && data?.settlements?.length === 0');
-  expect(source).toMatch(/data\?\.consumption\?\.length === 0 &&\s*data\?\.media_consumption\?\.length === 0 && \(internal \|\| emptyLedger\)/);
+  expect(source).toMatch(/data\?\.consumption\?\.length === 0 &&\s*\(data\?\.canonical_model_usage\?\.length \?\? 0\) === 0 &&\s*data\?\.media_consumption\?\.length === 0 &&\s*\(internal \|\| emptyLedger\)/);
 });
 
 it('keeps model mapping actions outside the scrollable advanced settings', () => {
@@ -847,11 +847,24 @@ describe('Provider setup and shared pricing', () => {
   });
 });
 
-it('keeps wide tables inside the dialog grid on mobile', () => {
-  const dialog = readFileSync(resolve(process.cwd(), 'app/components/ui/dialog.tsx'), 'utf8');
-  expect(dialog).toContain('grid grid-cols-1');
-  for (const file of ['branding/page.tsx', 'account/AccountProfile.tsx']) {
-    const page = readFileSync(resolve(process.cwd(), 'app/features', file), 'utf8');
-    expect(page).not.toMatch(/type="file"[^>]*className="sr-only"/);
-  }
-});
+  it('keeps wide tables inside the dialog grid on mobile', () => {
+    const dialog = readFileSync(resolve(process.cwd(), 'app/components/ui/dialog.tsx'), 'utf8');
+    expect(dialog).toContain('grid grid-cols-1');
+    for (const file of ['branding/page.tsx', 'account/AccountProfile.tsx']) {
+      const page = readFileSync(resolve(process.cwd(), 'app/features', file), 'utf8');
+      expect(page).not.toMatch(/type="file"[^>]*className="sr-only"/);
+    }
+  });
+
+  it('never derives provider key ordinals from filtered or enabled list positions (AC1 .90)', () => {
+    const termsDialog = readFileSync(
+      resolve(process.cwd(), 'app/features/provider-business/ProcurementTermsDialog.tsx'),
+      'utf8',
+    );
+    const providersView = readFileSync(
+      resolve(process.cwd(), 'app/features/providers/components/ProvidersView.tsx'),
+      'utf8',
+    );
+    expect(termsDialog).not.toMatch(/enabledKeys\.findIndex\(/);
+    expect(providersView).not.toMatch(/connections\.findIndex\([^)]*\)\s*\+\s*1/);
+  });

@@ -60,6 +60,7 @@ import CredentialCooldown from './CredentialCooldown';
 import ConnectionModelHealth from './ConnectionModelHealth';
 import PresetKeyDialog from './PresetKeyDialog';
 import PauseKeyDialog from './PauseKeyDialog';
+import { ProcurementTermsDialog } from '@/features/provider-business/ProcurementTermsDialog';
 import type { ProviderDiscoveryReceipt } from './ProviderDiscoveryDialog';
 import ProviderKeyRow from './ProviderKeyRow';
 import {
@@ -136,6 +137,7 @@ export default function ProvidersView({
 
   // Dialog states
   const [addingCustom, setAddingCustom] = useState(false);
+  const [addingCustomSingleKey, setAddingCustomSingleKey] = useState(false);
   const [connectingPreset, setConnectingPreset] = useState<ProviderPreset | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<{
     connection: ProviderConnection;
@@ -149,6 +151,7 @@ export default function ProvidersView({
   const [editEndpointBase, setEditEndpointBase] = useState('');
   const [disconnectTarget, setDisconnectTarget] = useState<ProviderConnection | null>(null);
   const [rateLimitTarget, setRateLimitTarget] = useState<ProviderConnection | null>(null);
+  const [termsKeyTarget, setTermsKeyTarget] = useState<ProviderConnection | null>(null);
 
   const credentialTrigger = useRef<HTMLButtonElement | null>(null);
   const rateLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -390,6 +393,9 @@ export default function ProvidersView({
     setNotice('');
     if (matchedPreset) {
       setConnectingPreset(matchedPreset);
+    } else if (providerId && connections.length > 0 && connections[0]?.api_base) {
+      // Z1 .84 / .85 (227–230): Known saved custom endpoint — single-field API key dialog!
+      setAddingCustomSingleKey(true);
     } else {
       setAddingCustom(true);
     }
@@ -401,6 +407,21 @@ export default function ProvidersView({
     duplicateHighlightIdRef.current = dupId;
     if (dupId) credentialTrigger.current = null;
     setConnectingPreset(null);
+    setNotice(feedback.banner ?? '');
+    setError(feedback.error ?? '');
+    setHighlightedConnectionId(dupId);
+    notifyProviderUpdated();
+    void reloadConnections(undefined, true).catch(() => { /* List refresh surfaces errors on manual reload. */ });
+    void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
+    scheduleFocusReturn(dupId);
+  }
+
+  function handleCustomAddComplete(result: PresetKeyConnectResponse) {
+    const feedback = resolveConnectFeedback(effectiveProviderName, result, locale);
+    const dupId = feedback.highlightConnectionId ?? null;
+    duplicateHighlightIdRef.current = dupId;
+    if (dupId) credentialTrigger.current = null;
+    setAddingCustomSingleKey(false);
     setNotice(feedback.banner ?? '');
     setError(feedback.error ?? '');
     setHighlightedConnectionId(dupId);
@@ -750,6 +771,8 @@ export default function ProvidersView({
                 connection,
                 matchedPreset?.id ?? resolvedBrand ?? providerSlug,
               );
+              const receipt =
+                discoveryReceipts?.find(r => r.vendor_id === connection.id) ?? null;
               return (
                 <ProviderKeyRow
                   key={connection.id}
@@ -760,10 +783,20 @@ export default function ProvidersView({
                   fallbackOrdinal={idx + 1}
                   highlighted={highlightedConnectionId === connection.id}
                   busy={busy || resumingId === connection.id}
-                  discoveryReceipt={
-                    discoveryReceipts?.find(r => r.vendor_id === connection.id) ?? null
-                  }
+                  awaitingPricing={Boolean(
+                    connection.enabled && (receipt?.awaiting_pricing_models ?? 0) > 0,
+                  )}
+                  discoveryReceipt={receipt}
                   onOpenDiscoveryResult={onOpenDiscoveryResult}
+                  onAddPurchasePrice={
+                    providerId
+                      ? (target, trigger) => {
+                          credentialTrigger.current = trigger;
+                          setError('');
+                          setTermsKeyTarget(target);
+                        }
+                      : undefined
+                  }
                   rowRef={node => {
                     if (node) rowRefs.current.set(connection.id, node);
                     else rowRefs.current.delete(connection.id);
@@ -838,6 +871,61 @@ export default function ProvidersView({
         />
       )}
 
+      {/* Known Custom Endpoint Add Key Dialog (key-only, Z1 .84/.85 227–230) */}
+      {addingCustomSingleKey && providerId && connections[0]?.api_base && (
+        <PresetKeyDialog
+          key={`detail-add-custom:${providerId}:${connections[0].api_base}`}
+          mode="add-custom"
+          providerId={providerId}
+          providerName={effectiveProviderName}
+          apiBase={connections[0].api_base}
+          logoUrl={providerLogoUrl}
+          token={token}
+          onClose={() => {
+            duplicateHighlightIdRef.current = null;
+            setAddingCustomSingleKey(false);
+            scheduleFocusReturn(null);
+          }}
+          onCloseAutoFocus={restoreCredentialFocus}
+          onComplete={handleCustomAddComplete}
+        />
+      )}
+
+      {/* Per-key locked Purchase Terms Dialog (Z1 231 / AC1 246 / AB1) */}
+      {termsKeyTarget && providerId && (
+        <ProcurementTermsDialog
+          open
+          token={token}
+          providerId={providerId}
+          providerName={effectiveProviderName}
+          targetVendorId={termsKeyTarget.id}
+          targetKeyOrdinal={termsKeyTarget.key_ordinal ?? null}
+          targetKeyHint={termsKeyTarget.credential_hint ?? null}
+          targetKeyCreatedAt={termsKeyTarget.created_at ?? null}
+          targetCredentialVersion={termsKeyTarget.credential_effective_revision ?? null}
+          onClose={() => {
+            setTermsKeyTarget(null);
+            scheduleFocusReturn(null);
+          }}
+          onCloseAutoFocus={restoreCredentialFocus}
+          onSaved={outcome => {
+            setNotice(
+              outcome.authorizedWaiver
+                ? uiT(
+                    'Agreement and authorization saved. Covered models are being verified automatically in the background.',
+                    '采购价与授权已保存，覆盖模型正在后台自动核验并发布。',
+                  )
+                : uiT(
+                    'Purchase price saved. Existing customer prices remain unchanged.',
+                    '采购价已保存，已有客户售价保持不变。',
+                  ),
+            );
+            notifyProviderUpdated();
+            void reloadConnections(undefined, true).catch(() => { /* ignore */ });
+          }}
+        />
+      )}
+
       {/* Safe Replace Key Dialog (verifies before swapping, never leaks official links to custom endpoints) */}
       {replaceTarget && (
         <PresetKeyDialog
@@ -902,7 +990,7 @@ export default function ProvidersView({
                 ? formatKeyIdentity(
                     rateLimitTarget,
                     locale,
-                    Math.max(1, connections.findIndex(c => c.id === rateLimitTarget.id) + 1),
+                    rateLimitTarget.key_ordinal ?? 1,
                   )
                 : ''}
             </DialogDescription>

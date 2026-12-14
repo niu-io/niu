@@ -231,9 +231,10 @@ pub use asset_management::AssetManagementCredentialRevision;
 mod vendor_credentials;
 mod vendor_discovery;
 mod procurement_terms;
+pub use commercial_position::parse_rfc3339_ms as parse_rfc3339_ms_public;
 pub use procurement_terms::{
-    NewProviderProcurementTerms, ProviderDiscoveredModelForTerms, ProviderProcurementTerms,
-    term_scope_match_rank, vendor_account_scope_key,
+    NewProviderProcurementTerms, ProviderDiscoveredModelForTerms, ProviderKeyAccountRow,
+    ProviderProcurementTerms, term_scope_match_rank, vendor_account_scope_key,
 };
 mod selling_policies;
 pub use selling_policies::{

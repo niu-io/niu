@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { IconAlertTriangle, IconRefresh } from '@tabler/icons-react';
 import type { PlatformConnectionIncident } from '@niu-io/sdk/admin';
@@ -7,12 +7,23 @@ import { TableSkeleton } from '@/components/PageSkeletons';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import type { ProviderCostReconciliation } from '@/features/providers/api';
+import { formatCreatedStamp, formatKeyIdentity } from '@/features/providers/components/key-display';
+import { formatFinancialMoney } from '@/lib/money';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { catalogTitle } from '@/lib/providers';
-import { readLocale, useLocale } from '@/shell/ui-locale';
+import { readLocale, useLocale, type Locale } from '@/shell/ui-locale';
 import { loadIncidents } from './api';
 import IncidentConnection from './IncidentConnection';
 
@@ -26,9 +37,33 @@ function notificationLabel(t: (english: string, chinese?: string) => string, val
   return `${t('Incomplete', '不完整')} · ${missing} ${t('not notified', '未通知')}`;
 }
 
+function formatReconciliationKey(
+  ordinal: number | null | undefined,
+  hint: string | null | undefined,
+  createdAt: string | null | undefined,
+  locale: Locale,
+  t: (en: string, zh?: string) => string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
+): string {
+  const base =
+    typeof ordinal === 'number' && ordinal > 0
+      ? formatKeyIdentity(
+          { has_credential: true, key_ordinal: ordinal, credential_hint: hint },
+          locale,
+          ordinal,
+        )
+      : hint || t('API key', 'API 密钥');
+  const added = formatCreatedStamp(createdAt ?? null, locale);
+  if (!added) return base;
+  return `${base} · ${format('Added {0}', [added])}`;
+}
+
 function IncidentList({ token, status }: { token: string; status: 'active' | 'resolved' }) {
-  const { t } = useLocale();
+  const { locale, t, format } = useLocale();
   const [rows, setRows] = useState<PlatformConnectionIncident[]>([]);
+  const [reconciliations, setReconciliations] = useState<ProviderCostReconciliation[]>([]);
+  const [detailTarget, setDetailTarget] = useState<ProviderCostReconciliation | null>(null);
+  const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [cursor, setCursor] = useState<string>();
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,6 +76,9 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
       .then(page => {
         if (controller.signal.aborted) return;
         setRows(previous => cursor ? [...previous, ...page.data] : page.data);
+        if (!cursor) {
+          setReconciliations(Array.isArray(page.cost_reconciliations) ? page.cost_reconciliations : []);
+        }
         setNext(page.next_before);
       })
       .catch(() => { if (!controller.signal.aborted) setError(true); })
@@ -48,9 +86,52 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
     return () => controller.abort();
   }, [token, status, cursor, retry]);
   const date = (value: string) => new Intl.DateTimeFormat(readLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+  const hasAnyItem = rows.length > 0 || (status === 'active' && reconciliations.length > 0);
   return <section className="space-y-4" aria-label={status === 'active' ? t('Active incidents', '待处理事故') : t('Resolved incidents', '已恢复事故')}>
     {error && <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><p>{t('Could not load connection incidents. The current state is unknown.', '无法读取连接事故，当前状态未知。')}</p><Button variant="outline" onClick={() => setRetry(value => value + 1)}>{t('Try again', '重试')}</Button></AlertDescription></Alert>}
-    {loading && !rows.length ? <TableSkeleton label={t('Loading incidents…', '正在加载事故…')} rows={4} columns={4} /> : rows.length ? <Table className="block sm:table">
+
+    {/* Z1 .86 (233–234): Historical cross-key supplier cost reconciliation items */}
+    {status === 'active' && reconciliations.length > 0 && (
+      <ul className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border" aria-label={t('Purchase cost reconciliations', '采购成本核对')}>
+        {reconciliations.map(item => {
+          const chargeText =
+            item.customer_charge_currency
+              ? formatFinancialMoney(item.total_customer_charge_nanos, item.customer_charge_currency)
+              : null;
+          return (
+            <li
+              key={`${item.provider_id}:${item.canonical_model_id}:${item.actual_vendor_id}:${item.attributed_vendor_id}`}
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground break-words">
+                  {format('{0} purchase costs pending review', [item.affected_requests])}
+                </p>
+                <p className="text-xs text-muted-foreground break-words">
+                  {item.provider_name} · {item.display_name || item.canonical_model_id}
+                  {chargeText
+                    ? ` · ${format('Customer charges {0} (unchanged)', [chargeText])}`
+                    : ` · ${t('Customer bills remain unchanged', '客户账单保持不变')}`}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={event => {
+                  detailTriggerRef.current = event.currentTarget;
+                  setDetailTarget(item);
+                }}
+              >
+                {t('View details', '查看明细')}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    )}
+
+    {loading && !hasAnyItem ? <TableSkeleton label={t('Loading incidents…', '正在加载事故…')} rows={4} columns={4} /> : rows.length ? <Table className="block sm:table">
       <TableHeader className="hidden sm:table-header-group"><TableRow><TableHead>{t('Connection and model', '连接与模型')}</TableHead><TableHead>{t('Issue', '问题')}</TableHead><TableHead>{t('Status', '状态')}</TableHead><TableHead>{t('Observed', '观察时间')}</TableHead><TableHead className="text-right">{t('Recorded failures', '记录的失败次数')}</TableHead><TableHead>{t('Notifications', '通知')}</TableHead><TableHead>{t('Action', '操作')}</TableHead></TableRow></TableHeader>
       <TableBody className="block sm:table-row-group">{rows.map(incident => <TableRow className="block py-3 sm:table-row sm:py-0" key={incident.reference}>
         <TableCell className="block whitespace-normal align-top sm:table-cell"><p className="font-medium">{incident.connection_name}</p><p className="text-sm text-muted-foreground break-words">{catalogTitle(incident.model)}{catalogTitle(incident.model) !== incident.model && <span className="sr-only"> {incident.model}</span>}</p></TableCell>
@@ -59,8 +140,97 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
         <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{notificationLabel(t, incident.notifications)}</p><p className="mt-1 text-xs text-muted-foreground">{incident.notifications.workspaces === 1 ? t('1 affected workspace', '1 个受影响工作空间') : `${incident.notifications.workspaces} ${t('affected workspaces', '个受影响工作空间')}`}</p></TableCell>
         <TableCell className="block align-top sm:table-cell"><Button asChild variant="outline" size="sm"><Link to={incident.provider ? `/admin/providers/${encodeURIComponent(incident.provider.slug)}` : `/admin/incidents?connection=${encodeURIComponent(incident.reference)}`}>{t('Manage connection', '管理连接')}</Link></Button></TableCell>
       </TableRow>)}</TableBody>
-    </Table> : !error && <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><IconAlertTriangle size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{status === 'active' ? t('No active incidents recorded', '暂无待处理事故记录') : t('No recovered incidents recorded', '暂无已恢复事故记录')}</EmptyTitle><EmptyDescription>{t('This view covers recognized account restrictions, authentication refusals and repeated upstream failures. Other failures remain in request logs.', '此处显示已识别的账户限制、认证拒绝及上游连续故障，其他失败请查看请求日志。')}</EmptyDescription></EmptyHeader></Empty>}
+    </Table> : !error && !hasAnyItem && <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><IconAlertTriangle size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{status === 'active' ? t('No active incidents recorded', '暂无待处理事故记录') : t('No recovered incidents recorded', '暂无已恢复事故记录')}</EmptyTitle><EmptyDescription>{t('This view covers recognized account restrictions, authentication refusals and repeated upstream failures. Other failures remain in request logs.', '此处显示已识别的账户限制、认证拒绝及上游连续故障，其他失败请查看请求日志。')}</EmptyDescription></EmptyHeader></Empty>}
     {next && !error && <div className="flex justify-end"><Button variant="outline" disabled={loading} onClick={() => setCursor(next)}>{loading ? t('Loading…', '加载中…') : t('Load more', '加载更多')}</Button></div>}
+
+    {/* Z1 .86 (234): Single-level read-only cost reconciliation detail dialog */}
+    <Dialog open={Boolean(detailTarget)} onOpenChange={open => { if (!open) setDetailTarget(null); }}>
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={event => {
+          if (!detailTriggerRef.current?.isConnected) return;
+          event.preventDefault();
+          detailTriggerRef.current.focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {detailTarget
+              ? format('{0} costs pending reconciliation', [detailTarget.affected_requests])
+              : t('Purchase cost reconciliation', '采购成本核对')}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            {t('Details of supplier costs currently under reconciliation.', '待核对采购成本明细。')}
+          </DialogDescription>
+        </DialogHeader>
+        {detailTarget && (
+          <dl className="divide-y divide-border text-sm">
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Model', '模型')}</dt>
+              <dd className="text-right font-medium text-foreground break-words">
+                {detailTarget.display_name || detailTarget.canonical_model_id}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Actual key used', '实际使用')}</dt>
+              <dd className="text-right font-medium text-foreground">
+                {formatReconciliationKey(
+                  detailTarget.actual_key_ordinal,
+                  detailTarget.actual_credential_hint,
+                  detailTarget.actual_created_at,
+                  locale,
+                  t,
+                  format,
+                )}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Quoted from key', '原报价来自')}</dt>
+              <dd className="text-right font-medium text-foreground">
+                {formatReconciliationKey(
+                  detailTarget.attributed_key_ordinal,
+                  detailTarget.attributed_credential_hint,
+                  detailTarget.attributed_created_at,
+                  locale,
+                  t,
+                  format,
+                )}
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Affected requests', '受影响的请求')}</dt>
+              <dd className="text-right font-medium tabular-nums text-foreground">
+                {format('{0} calls', [detailTarget.affected_requests.toLocaleString(readLocale())])}
+              </dd>
+            </div>
+            {detailTarget.customer_charge_currency && (
+              <div className="flex items-baseline justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{t('Corresponding customer charges', '对应客户扣款')}</dt>
+                <dd className="text-right font-medium tabular-nums text-foreground">
+                  {formatFinancialMoney(
+                    detailTarget.total_customer_charge_nanos,
+                    detailTarget.customer_charge_currency,
+                  )}
+                </dd>
+              </div>
+            )}
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Purchase cost', '采购成本')}</dt>
+              <dd className="text-right font-medium text-foreground">{t('Pending review', '待核对')}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4 py-2.5">
+              <dt className="text-muted-foreground">{t('Customer bill', '客户账单')}</dt>
+              <dd className="text-right font-medium text-foreground">{t('Unchanged', '保持不变')}</dd>
+            </div>
+          </dl>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => setDetailTarget(null)}>
+            {t('Close', '关闭')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </section>;
 }
 

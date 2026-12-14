@@ -262,4 +262,162 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
       rule_kind: 'workspace_waiver',
     });
   });
+
+  it('AC1 .90 / AB1 .89 / AF1 .93: preserves persisted key_ordinal 2 after Key #1 is paused, shows inclusive end date, and sends guarded commit fields', async () => {
+    const committed: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/v1/admin/providers/prov-ac1/terms' && method === 'GET') {
+          return jsonRes({
+            data: [],
+            discovered_models: [
+              {
+                vendor_id: 'ven-k2',
+                credential_version: 4,
+                upstream_model: 'Qwen2.5-0.5B-Instruct',
+                canonical_model_id: 'Qwen2.5-0.5B-Instruct',
+                display_name: 'Qwen2.5 0.5B Instruct',
+                stage: 'ready',
+                pricing_status: 'verified',
+              },
+            ],
+            keys: [
+              {
+                vendor_id: 'ven-k1',
+                key_ordinal: 1,
+                credential_version: 2,
+                credential_hint: '•••• 7K2P',
+                enabled: false,
+                created_at: '2026-12-15T02:00:00.000Z',
+              },
+              {
+                vendor_id: 'ven-k2',
+                key_ordinal: 2,
+                credential_version: 4,
+                credential_hint: '•••• 7K2P',
+                enabled: true,
+                created_at: '2026-12-15T02:35:00.000Z',
+              },
+            ],
+            enabled_keys: [
+              {
+                vendor_id: 'ven-k2',
+                key_ordinal: 2,
+                credential_version: 4,
+                credential_hint: '•••• 7K2P',
+                enabled: true,
+                created_at: '2026-12-15T02:35:00.000Z',
+              },
+            ],
+            platform_currency: 'USD',
+          });
+        }
+        if (url === '/api/v1/admin/pricing/policies' && method === 'GET') {
+          return jsonRes({ data: [], proposals: [], workspaces: [] });
+        }
+        if (url === '/api/v1/admin/providers/prov-ac1/terms/preview' && method === 'POST') {
+          return jsonRes({
+            data: {
+              ready_to_authorize: true,
+              reference_status: 'official_reference_pending_background',
+              preview_digest: 'digest-abc-123',
+              target_key: {
+                vendor_id: 'ven-k2',
+                key_ordinal: 2,
+                credential_version: 4,
+                credential_hint: '•••• 7K2P',
+                enabled: true,
+                created_at: '2026-12-15T02:35:00.000Z',
+              },
+              prior_active_term_version: 3,
+              account_scope_key: 'vendor:ven-k2:rev:4',
+              account_verified: false,
+              scope_key: 'model:Qwen2.5-0.5B-Instruct',
+              model_scope: { kind: 'models', models: ['Qwen2.5-0.5B-Instruct'] },
+              basis_kind: 'discount_off_official',
+              currency: 'USD',
+              discount_bps: 8000,
+              payable_bps_preview: 8000,
+              fixed_prompt_rate_nanos: null,
+              fixed_completion_rate_nanos: null,
+              fixed_prompt_per_million: null,
+              fixed_completion_per_million: null,
+              pricing_mode: 'unspecified',
+              source_timezone: 'UTC',
+              effective_from: null,
+              effective_local_date: null,
+              effective_from_is_future: false,
+              effective_until: '2027-02-01T00:00:00Z',
+              effective_until_inclusive_local_date: '2027-01-31',
+              readback: {
+                payable_bps: 8000,
+                payable_percent: '80',
+                zhe_label_zh: '八折',
+                example_base: '100',
+                example_payable: '80',
+                currency: 'USD',
+                reference_lookup_status: 'official_reference_pending_background',
+                effective_until: '2027-02-01T00:00:00Z',
+                effective_until_inclusive_local_date: '2027-01-31',
+                clarification_en: null,
+                clarification_zh: null,
+              },
+              missing_facts: [],
+              covered_models: [],
+              selling_authorization_proposal: null,
+            },
+          });
+        }
+        if (url === '/api/v1/admin/providers/prov-ac1/terms' && method === 'POST') {
+          const payload = JSON.parse(String(init?.body));
+          committed.push(payload);
+          return jsonRes({ data: { id: 'term-new' }, reconcile_queued: true }, 201);
+        }
+        return jsonRes({ data: [] });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <ProcurementTermsDialog
+          open
+          token="admin-token"
+          providerId="prov-ac1"
+          providerName="Local Qwen"
+          targetVendorId="ven-k2"
+          targetKeyOrdinal={2}
+          targetKeyHint="•••• 7K2P"
+          targetKeyCreatedAt="2026-12-15T02:35:00.000Z"
+          targetCredentialVersion={4}
+          existingAgreementLabel="Zero upstream fee"
+          onClose={() => {}}
+        />
+      </MemoryRouter>,
+    );
+
+    // Persisted Key 2 MUST be shown (NEVER positional "Key 1" even though Key 1 is paused!)
+    const heading = await screen.findByText(/Local Qwen · Key 2 · •••• 7K2P/);
+    expect(heading).toBeTruthy();
+    expect(screen.queryByText(/Key 1/)).toBeNull();
+
+    const textarea = screen.getByLabelText('Purchase agreement');
+    await user.type(textarea, '20% off official list through the end of next month');
+
+    expect(await screen.findByText(/Applies through .*2027 \(inclusive\)/)).toBeTruthy();
+    expect(screen.getByText(/At \$100 official list, purchase cost is \$80\./)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Save purchase price' }));
+    await waitFor(() => expect(committed).toHaveLength(1));
+    expect(committed[0]).toMatchObject({
+      vendor_id: 'ven-k2',
+      effective_until: '2027-02-01T00:00:00Z',
+      expected_preview_digest: 'digest-abc-123',
+      expected_credential_version: 4,
+      expected_prior_term_version: 3,
+    });
+  });
 });

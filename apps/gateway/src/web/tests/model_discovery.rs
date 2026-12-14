@@ -1848,3 +1848,221 @@ async fn same_endpoint_unpriced_second_key_never_borrows_first_key_offer_p0_86(p
     .unwrap();
     assert_eq!(mismatched_after, 0);
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
+async fn ab1_af1_ac1_ad1_agreements_schedules_ordinals_and_reconciliations(pool: PgPool) {
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    let key1_secret = "sk-ab1-key1-7K2P";
+    let key2_secret = "sk-ab1-key2-7K2P";
+    let upstream = Router::new().route(
+        "/v1/models",
+        get(move |headers: HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != format!("Bearer {key1_secret}") && auth != format!("Bearer {key2_secret}") {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    [("content-type", "application/json")],
+                    r#"{"error":{"message":"invalid"}}"#,
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                [("content-type", "application/json")],
+                r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+            )
+                .into_response()
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    // Connect Key #1 and Key #2 to the same custom endpoint (same suffix 7K2P).
+    let (st, conn1) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key1_secret })),
+    )
+    .await;
+    assert!(st.is_success(), "{conn1}");
+    let prov_id: Uuid = conn1["provider_id"].as_str().unwrap().parse().unwrap();
+    let key1_id: Uuid = conn1["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let (st, conn2) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key2_secret, "provider_id": prov_id })),
+    )
+    .await;
+    assert!(st.is_success(), "{conn2}");
+    let key2_id: Uuid = conn2["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Pause Key #1 -> verify `/terms` preserves persisted `key_ordinal = 2` on Key #2 (AC1 .90)!
+    let (st, impact1) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{key1_id}/impact"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{impact1}");
+    let rev1 = impact1["data"]["revision"].as_i64().unwrap();
+    let (st, _) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{key1_id}/pause"),
+        Some(json!({ "expected_revision": rev1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, terms_list) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{terms_list}");
+    let enabled_keys = terms_list["enabled_keys"].as_array().unwrap();
+    assert_eq!(enabled_keys.len(), 1);
+    assert_eq!(enabled_keys[0]["vendor_id"], key2_id.to_string());
+    assert_eq!(
+        enabled_keys[0]["key_ordinal"], 2,
+        "AC1 .90: Key #2 MUST retain persisted key_ordinal = 2 after Key #1 is paused"
+    );
+
+    // AB1 .89: `下浮20%` -> 8000 bps; `上浮20%` -> blocked 400 with 12000 preview; `七到八折` -> blocked 400; `另收5%手续费` -> blocked 400; `另收原价5%手续费` -> 8500 bps; `只对前100万Token` -> blocked 400!
+    let (st, p_down) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key2_id, "clause_text": "按官方价下浮20%" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_down}");
+    assert_eq!(p_down["data"]["ready_to_authorize"], true);
+    assert_eq!(p_down["data"]["discount_bps"], 8000);
+    assert_eq!(p_down["data"]["readback"]["example_payable"], "80");
+
+    let (st, p_up) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key2_id, "clause_text": "按官方价上浮20%" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_up}");
+    assert_eq!(p_up["data"]["ready_to_authorize"], false);
+    assert_eq!(p_up["data"]["payable_bps_preview"], 12000);
+    assert!(p_up["data"]["discount_bps"].is_null());
+
+    for blocked_clause in [
+        "按官方价上浮20%",
+        "按官方价打七到八折",
+        "按官方价打八折，另收5%手续费",
+        "只对前100万Token按官方价八折",
+    ] {
+        let (st, resp) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/terms"),
+            Some(json!({ "vendor_id": key2_id, "clause_text": blocked_clause })),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "Direct write MUST reject '{blocked_clause}': {resp}"
+        );
+    }
+
+    // AF1 256: explicit fee base "官方价打八折，另收原价5%手续费" -> 8500 bps (85%)!
+    let (st, p_addon) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key2_id, "clause_text": "官方价打八折，另收原价5%手续费" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_addon}");
+    assert_eq!(p_addon["data"]["ready_to_authorize"], true);
+    assert_eq!(p_addon["data"]["discount_bps"], 8500);
+
+    // AF1 End dates: "按官方价打八折，下月底结束" MUST NOT invent a future start date, and MUST store exclusive end!
+    let (st, p_end) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key2_id, "clause_text": "按官方价打八折，下月底结束" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_end}");
+    assert_eq!(p_end["data"]["ready_to_authorize"], true);
+    assert_eq!(p_end["data"]["discount_bps"], 8000);
+    assert_eq!(p_end["data"]["effective_from_is_future"], false);
+    assert!(p_end["data"]["effective_from"].is_null(), "Must not invent a future start: {p_end}");
+    assert!(p_end["data"]["effective_until"].as_str().is_some());
+    assert!(p_end["data"]["effective_until_inclusive_local_date"].as_str().is_some());
+
+    // Stale preview digest MUST be rejected with 409 Conflict!
+    let (st, stale_resp) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": key2_id,
+            "clause_text": "按官方价打八折，下月底结束",
+            "expected_preview_digest": "deadbeef-stale"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{stale_resp}");
+
+    // AF1 253: "下个月起按官方价打八折" resolves a future start date and saves as scheduled (not effective today)!
+    let (st, p_next) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+        Some(json!({ "vendor_id": key2_id, "clause_text": "下个月起按官方价打八折" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_next}");
+    assert_eq!(p_next["data"]["ready_to_authorize"], true);
+    assert_eq!(p_next["data"]["effective_from_is_future"], true);
+    let next_start = p_next["data"]["effective_from"].as_str().unwrap().to_owned();
+    let next_digest = p_next["data"]["preview_digest"].as_str().unwrap().to_owned();
+
+    let (st, saved_next) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": key2_id,
+            "clause_text": "下个月起按官方价打八折",
+            "effective_from": next_start,
+            "expected_preview_digest": next_digest
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{saved_next}");
+    let saved_from = saved_next["data"]["effective_from"].as_str().unwrap();
+    assert_eq!(&saved_from[..10], &next_start[..10]);
+}

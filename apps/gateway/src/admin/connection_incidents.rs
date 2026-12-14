@@ -155,14 +155,22 @@ pub async fn platform_list(
         ));
     }
     let before = incident_cursor(query.before)?;
-    let mut response = Json(
-        state
+    let mut payload = state
+        .store
+        .platform_connection_incidents(None, query.status.as_deref(), before)
+        .await
+        .map_err(ApiError::from_store)?;
+    if query.status.as_deref() != Some("resolved")
+        && let Some(obj) = payload.as_object_mut()
+    {
+        let reconciliations = state
             .store
-            .platform_connection_incidents(None, query.status.as_deref(), before)
+            .list_provider_cost_reconciliations(None)
             .await
-            .map_err(ApiError::from_store)?,
-    )
-    .into_response();
+            .unwrap_or_default();
+        obj.insert("cost_reconciliations".to_owned(), serde_json::json!(reconciliations));
+    }
+    let mut response = Json(payload).into_response();
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),

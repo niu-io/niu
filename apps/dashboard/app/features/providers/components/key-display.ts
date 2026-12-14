@@ -233,11 +233,15 @@ export function describeKeyStatus(
   connection: ProviderConnection,
   siblings: ReadonlyArray<ProviderConnection>,
   locale: Locale,
+  options: { omitAddedTimestamp?: boolean } = {},
 ): KeyStatusPresentation {
   const colliding = hasDuplicateSuffix(connection, siblings);
   const missingHint = connection.has_credential && !connection.credential_hint;
   const createdStamp = formatCreatedStamp(connection.created_at, locale);
-  const createdLabel = createdStamp ? formatLocalizedMessage('Added {0}', [createdStamp], locale) : '';
+  const createdLabel =
+    !options.omitAddedTimestamp && createdStamp
+      ? formatLocalizedMessage('Added {0}', [createdStamp], locale)
+      : '';
   const scheduledIso =
     connection.pending_next_check_at ||
     connection.next_verification_at ||

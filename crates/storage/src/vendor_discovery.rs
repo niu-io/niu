@@ -1193,6 +1193,7 @@ impl Store {
             BTreeMap::new();
         let mut by_provider_models: BTreeMap<Uuid, BTreeMap<String, Value>> = BTreeMap::new();
         let mut ready_by_vendor: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+        let mut awaiting_pricing_by_vendor: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
         for src in &model_rows {
             let entry = by_provider_canonical
                 .entry(src.provider_id)
@@ -1222,6 +1223,11 @@ impl Store {
                 });
             if src.effective_stage == ModelReadinessStage::Ready {
                 ready_by_vendor
+                    .entry(src.vendor_id)
+                    .or_default()
+                    .insert(src.canonical_model_id.clone());
+            } else if src.effective_stage == ModelReadinessStage::AwaitingPricing {
+                awaiting_pricing_by_vendor
                     .entry(src.vendor_id)
                     .or_default()
                     .insert(src.canonical_model_id.clone());
@@ -1488,6 +1494,9 @@ impl Store {
                     let key_ready_models = ready_by_vendor
                         .get(&k.vendor_id)
                         .map_or(0usize, BTreeSet::len);
+                    let key_awaiting_pricing_models = awaiting_pricing_by_vendor
+                        .get(&k.vendor_id)
+                        .map_or(0usize, BTreeSet::len);
                     json!({
                         "vendor_id": k.vendor_id,
                         "key_ordinal": k.key_ordinal,
@@ -1497,6 +1506,7 @@ impl Store {
                         "verification_status": k.verification_status,
                         "last_verified_at": k.key_last_verified_at,
                         "ready_models": key_ready_models,
+                        "awaiting_pricing_models": key_awaiting_pricing_models,
                         "status": k.receipt_status.as_str(),
                         "discovered_count": k.discovered_count,
                         "error_code": k.error_code,

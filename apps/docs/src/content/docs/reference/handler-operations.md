@@ -11783,6 +11783,105 @@ Content type: `application/json`.
           "upstream_cost_recorded_attempts"
         ]
       }
+    },
+    "cost_reconciliations": {
+      "type": "array",
+      "description": "Read-only historical cross-key supplier cost attribution items currently pending reconciliation within the selected currency and interval. Excludes unexecuted attempts with zero cost.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "provider_slug": {
+            "type": "string"
+          },
+          "canonical_model_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "actual_vendor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actual_key_ordinal": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "actual_credential_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actual_created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributed_vendor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attributed_key_ordinal": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "attributed_credential_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributed_created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "affected_requests": {
+            "type": "integer"
+          },
+          "total_customer_charge_nanos": {
+            "type": "string"
+          },
+          "customer_charge_currency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customer_charge_unchanged": {
+            "type": "boolean"
+          },
+          "latest_detected_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_completed_requests": {
+            "type": "integer"
+          }
+        }
+      }
     }
   }
 }
@@ -27257,7 +27356,7 @@ HTTP 503: Storage unavailable
 
 `GET /api/v1/admin/providers/{provider}/terms`
 
-Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical) and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
+Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical), persisted key identities (`key_ordinal`, `created_at`, `enabled`), and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
 
 Implementation: `implemented`. Operation: `listProviderProcurementTerms`.
 
@@ -27296,7 +27395,7 @@ HTTP 403: Platform administration required.
 
 `POST /api/v1/admin/providers/{provider}/terms/preview`
 
-Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server without external parser calls. Saves valid discount agreements independently without requiring manual per-model conversion, preserves existing customer retail prices, never invents a default markup, and reports only specific missing or ambiguous clause facts.
+Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server using exact basis-point arithmetic without external parser calls. Returns plain-language read-back, ratio examples, target persisted key identity, and a SHA-256 preview digest enforced on commit.
 
 Implementation: `implemented`. Operation: `previewProviderProcurementTerms`.
 
@@ -27337,13 +27436,13 @@ Content type: `application/json`.
 
 ### Responses
 
-HTTP 200: Read-only preview of parsed scope, basis, and missing facts.
+HTTP 200: Read-only preview of parsed scope, basis, read-back, digest, and missing facts.
 
 ## Authorize account-level procurement terms and automatically reconcile covered models
 
 `POST /api/v1/admin/providers/{provider}/terms`
 
-Platform administration only. Persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices without silently modifying them, and triggers automatic route materialization, bounded live verification, and routing registry publication.
+Platform administration only. Re-validates the clause with exact preview semantics, verifies optional credential revision, prior agreement version, and SHA-256 preview digest guards against stale writes, persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices, and queues background readiness reconciliation.
 
 Implementation: `implemented`. Operation: `authorizeProviderProcurementTerms`.
 
@@ -27386,9 +27485,9 @@ Content type: `application/json`.
 
 HTTP 201: Terms authorized and automatic readiness reconciliation initiated.
 
-HTTP 400: Incomplete or ambiguous pricing terms.
+HTTP 400: Incomplete, ambiguous, or unsupported pricing terms.
 
-HTTP 409: Effective window overlaps an existing scheduled future contract.
+HTTP 409: Stale preview digest, rotated/paused credential, concurrent agreement update, or overlapping effective window.
 
 ## Read the retired Provider portal membership directory
 

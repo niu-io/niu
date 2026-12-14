@@ -38,7 +38,8 @@ WITH raw_bounds AS MATERIALIZED (
 ), raw_traffic AS MATERIALIZED (
     SELECT a.id, a.project_id, a.public_reference, b.provider_id, a.resource_id AS model_alias,
            a.execution, a.usage_confidence, c.amount_nanos AS charge,
-           e.amount_nanos AS earning, cost.cash_nanos AS cost,
+           CASE WHEN pcr.attempt_id IS NOT NULL THEN NULL ELSE e.amount_nanos END AS earning,
+           CASE WHEN pcr.attempt_id IS NOT NULL THEN NULL ELSE cost.cash_nanos END AS cost,
            debit.id AS debit_id, debit.account_id AS debit_account_id,
            allocation.source_coverage AS allocation_source_coverage,
            allocation.nongift_nanos AS allocation_nongift_nanos,
@@ -99,6 +100,14 @@ WITH raw_bounds AS MATERIALIZED (
     ) late_gifts ON true
     LEFT JOIN provider_earnings e ON e.attempt_id=a.id AND e.currency=$1
     LEFT JOIN cost_entries cost ON cost.attempt_id=a.id AND cost.currency=$1
+    LEFT JOIN provider_cost_reconciliations pcr ON pcr.attempt_id=a.id
+        AND pcr.status='pending_reconciliation'
+        AND (
+            a.execution NOT IN ('not_sent', 'confirmed_not_executed')
+            OR e.attempt_id IS NOT NULL
+            OR cost.attempt_id IS NOT NULL
+            OR c.attempt_id IS NOT NULL
+        )
     LEFT JOIN provider_settlement_entries settled ON settled.attempt_id=e.attempt_id
     WHERE (COALESCE(rate.currency,media.snapshot->'tariff'->>'currency')=$1
         OR c.attempt_id IS NOT NULL OR e.attempt_id IS NOT NULL OR cost.attempt_id IS NOT NULL)

@@ -20,6 +20,21 @@ use uuid::Uuid;
 
 use crate::{Store, StoreError};
 
+/// Stable persisted credential identity for a provider key (AC1 243/246).
+/// Always carries the database-persisted `key_ordinal` and `created_at` so UI and
+/// preview/commit flows NEVER derive ordinals from filtered list positions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderKeyAccountRow {
+    pub vendor_id: Uuid,
+    pub key_ordinal: Option<i32>,
+    pub credential_version: i64,
+    pub credential_hint: Option<String>,
+    pub enabled: bool,
+    pub created_at: String,
+    pub adapter: String,
+    pub api_base: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderProcurementTerms {
     pub id: Uuid,
@@ -248,22 +263,26 @@ pub fn term_scope_match_rank(
 }
 
 impl Store {
-    /// List enabled saved vendor connections owned by `provider_id` so the server can
-    /// derive verified account scope without guessing from `discovered.first()` or key hints.
-    pub async fn provider_enabled_vendor_accounts(
+    /// List ALL saved vendor connections owned by `provider_id` (both enabled and paused)
+    /// with persisted `key_ordinal` and `created_at` (AC1 243/246).
+    pub async fn provider_vendor_accounts(
         &self,
         provider_id: Uuid,
-    ) -> Result<Vec<(Uuid, i64, Option<String>)>, StoreError> {
+    ) -> Result<Vec<ProviderKeyAccountRow>, StoreError> {
         let rows = sqlx::query(
             r#"
             SELECT
                 v.id,
+                v.key_ordinal,
                 v.credential_effective_revision,
-                v.credential_hint
+                v.credential_hint,
+                v.enabled,
+                to_char(v.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+                v.adapter,
+                v.api_base
             FROM vendors v
             JOIN vendor_supplier_ownership own ON own.vendor_id = v.id
             WHERE own.provider_id = $1
-              AND v.enabled
               AND octet_length(v.credential_ciphertext) > 0
             ORDER BY v.key_ordinal ASC NULLS LAST, v.created_at ASC, v.id ASC
             "#,
@@ -273,14 +292,305 @@ impl Store {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|r| {
-                (
-                    r.get::<Uuid, _>("id"),
-                    r.get::<i64, _>("credential_effective_revision"),
-                    r.get::<Option<String>, _>("credential_hint"),
-                )
+            .map(|r| ProviderKeyAccountRow {
+                vendor_id: r.get("id"),
+                key_ordinal: r.get("key_ordinal"),
+                credential_version: r.get("credential_effective_revision"),
+                credential_hint: r.get("credential_hint"),
+                enabled: r.get("enabled"),
+                created_at: r.get("created_at"),
+                adapter: r.get("adapter"),
+                api_base: r.get("api_base"),
             })
             .collect())
+    }
+
+    /// List enabled saved vendor connections owned by `provider_id` with persisted
+    /// `key_ordinal` and `created_at` so server and UI never derive positional ordinals (AC1).
+    pub async fn provider_enabled_vendor_accounts(
+        &self,
+        provider_id: Uuid,
+    ) -> Result<Vec<ProviderKeyAccountRow>, StoreError> {
+        let all = self.provider_vendor_accounts(provider_id).await?;
+        Ok(all.into_iter().filter(|k| k.enabled).collect())
+    }
+
+    /// List grouped historical cross-key supplier cost reconciliation items (Z1 .86 / 233–234, AD1 247–248).
+    /// Excludes `not_sent` / `confirmed_not_executed` attempts with zero supplier cost and zero customer charge.
+    pub async fn list_provider_cost_reconciliations(
+        &self,
+        provider_id: Option<Uuid>,
+    ) -> Result<Vec<Value>, StoreError> {
+        let mut tx = self.begin_bounded_financial_snapshot().await?;
+        let items = Self::list_provider_cost_reconciliations_in_tx(
+            &mut tx,
+            provider_id,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(items)
+    }
+
+    /// Snapshot-consistent read of pending cost reconciliations filtered by optional provider,
+    /// currency, and UTC dispatch interval `[from_rfc3339, until_rfc3339)` (AD1 247–248).
+    pub(crate) async fn list_provider_cost_reconciliations_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        provider_id: Option<Uuid>,
+        currency: Option<&str>,
+        from_rfc3339: Option<&str>,
+        until_rfc3339: Option<&str>,
+    ) -> Result<Vec<Value>, StoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                pcr.provider_id,
+                pb.name AS provider_name,
+                pb.slug AS provider_slug,
+                pcr.canonical_model_id,
+                COALESCE(
+                    MAX(NULLIF(btrim(vm.capabilities->'catalog'->>'name'), '')),
+                    MAX(NULLIF(btrim(a.provider_model), '')),
+                    MAX(NULLIF(btrim(vm.upstream_model), '')),
+                    pcr.canonical_model_id
+                ) AS display_name,
+                pcr.actual_vendor_id,
+                COALESCE(pcr.actual_key_ordinal, v_act.key_ordinal) AS actual_key_ordinal,
+                v_act.credential_hint AS actual_credential_hint,
+                to_char(COALESCE(pcr.actual_vendor_created_at, v_act.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS actual_created_at,
+                pcr.attributed_vendor_id,
+                COALESCE(pcr.attributed_key_ordinal, v_attr.key_ordinal) AS attributed_key_ordinal,
+                v_attr.credential_hint AS attributed_credential_hint,
+                to_char(COALESCE(pcr.attributed_vendor_created_at, v_attr.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS attributed_created_at,
+                pcr.status,
+                pcr.reason,
+                COUNT(*)::bigint AS affected_requests,
+                COALESCE(SUM(COALESCE(pcr.customer_charge_nanos, 0)), 0)::bigint AS total_customer_charge_nanos,
+                MAX(COALESCE(pcr.customer_charge_currency, pe.currency, por.currency)) AS customer_charge_currency,
+                to_char(MAX(pcr.detected_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS latest_detected_at,
+                (
+                    SELECT COUNT(*)::bigint
+                    FROM provider_attempt_offers pao2
+                    JOIN attempts a2 ON a2.id = pao2.attempt_id
+                    WHERE pao2.provider_id = pcr.provider_id
+                      AND a2.execution = 'confirmed_completed'
+                ) AS provider_completed_requests
+            FROM provider_cost_reconciliations pcr
+            JOIN attempts a ON a.id = pcr.attempt_id
+            JOIN provider_businesses pb ON pb.id = pcr.provider_id
+            LEFT JOIN vendors v_act ON v_act.id = pcr.actual_vendor_id
+            LEFT JOIN vendors v_attr ON v_attr.id = pcr.attributed_vendor_id
+            LEFT JOIN vendor_models vm ON vm.alias = pcr.model_alias
+            LEFT JOIN provider_earnings pe ON pe.attempt_id = pcr.attempt_id
+            LEFT JOIN provider_attempt_offers pao ON pao.attempt_id = pcr.attempt_id
+            LEFT JOIN provider_offer_revisions por ON por.id = pao.revision_id
+            WHERE ($1::uuid IS NULL OR pcr.provider_id = $1)
+              AND pcr.status = 'pending_reconciliation'
+              AND ($2::text IS NULL OR COALESCE(pcr.customer_charge_currency, pe.currency, por.currency) = $2)
+              AND ($3::text IS NULL OR COALESCE(a.dispatched_at, a.created_at) >= $3::timestamptz)
+              AND ($4::text IS NULL OR COALESCE(a.dispatched_at, a.created_at) < $4::timestamptz)
+              AND (
+                  a.execution NOT IN ('not_sent', 'confirmed_not_executed')
+                  OR pe.attempt_id IS NOT NULL
+                  OR EXISTS (SELECT 1 FROM cost_entries ce WHERE ce.attempt_id = pcr.attempt_id)
+                  OR EXISTS (SELECT 1 FROM customer_charges cc WHERE cc.attempt_id = pcr.attempt_id)
+                  OR EXISTS (SELECT 1 FROM customer_media_charges cmc WHERE cmc.attempt_id = pcr.attempt_id)
+              )
+            GROUP BY
+                pcr.provider_id,
+                pb.name,
+                pb.slug,
+                pcr.canonical_model_id,
+                pcr.actual_vendor_id,
+                COALESCE(pcr.actual_key_ordinal, v_act.key_ordinal),
+                v_act.credential_hint,
+                COALESCE(pcr.actual_vendor_created_at, v_act.created_at),
+                pcr.attributed_vendor_id,
+                COALESCE(pcr.attributed_key_ordinal, v_attr.key_ordinal),
+                v_attr.credential_hint,
+                COALESCE(pcr.attributed_vendor_created_at, v_attr.created_at),
+                pcr.status,
+                pcr.reason
+            ORDER BY MAX(pcr.detected_at) DESC, pcr.canonical_model_id ASC
+            LIMIT 50
+            "#,
+        )
+        .bind(provider_id)
+        .bind(currency)
+        .bind(from_rfc3339)
+        .bind(until_rfc3339)
+        .fetch_all(&mut **tx)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "provider_id": r.get::<Uuid, _>("provider_id"),
+                    "provider_name": r.get::<String, _>("provider_name"),
+                    "provider_slug": r.get::<String, _>("provider_slug"),
+                    "canonical_model_id": r.get::<String, _>("canonical_model_id"),
+                    "display_name": r.get::<String, _>("display_name"),
+                    "actual_vendor_id": r.get::<Uuid, _>("actual_vendor_id"),
+                    "actual_key_ordinal": r.get::<Option<i32>, _>("actual_key_ordinal"),
+                    "actual_credential_hint": r.get::<Option<String>, _>("actual_credential_hint"),
+                    "actual_created_at": r.get::<Option<String>, _>("actual_created_at"),
+                    "attributed_vendor_id": r.get::<Uuid, _>("attributed_vendor_id"),
+                    "attributed_key_ordinal": r.get::<Option<i32>, _>("attributed_key_ordinal"),
+                    "attributed_credential_hint": r.get::<Option<String>, _>("attributed_credential_hint"),
+                    "attributed_created_at": r.get::<Option<String>, _>("attributed_created_at"),
+                    "status": r.get::<String, _>("status"),
+                    "reason": r.get::<String, _>("reason"),
+                    "affected_requests": r.get::<i64, _>("affected_requests"),
+                    "total_customer_charge_nanos": r.get::<i64, _>("total_customer_charge_nanos").to_string(),
+                    "customer_charge_currency": r.get::<Option<String>, _>("customer_charge_currency"),
+                    "customer_charge_unchanged": true,
+                    "latest_detected_at": r.get::<Option<String>, _>("latest_detected_at"),
+                    "provider_completed_requests": r.get::<i64, _>("provider_completed_requests"),
+                })
+            })
+            .collect())
+    }
+
+    /// Resolve the exact UTC RFC3339 timestamp for the start of next calendar month
+    /// (`YYYY-MM-01 00:00:00`) in `tz_name` using PostgreSQL's authoritative server clock
+    /// and calendar (including Dec -> Jan year rollover and time zone rules — AF1 253–254).
+    /// Returns `(rfc3339_utc, local_yyyy_mm_dd)`.
+    pub async fn resolve_next_month_start_in_timezone(
+        &self,
+        tz_name: &str,
+    ) -> Result<(String, String), StoreError> {
+        let safe_tz = if tz_name.trim().is_empty() || tz_name.len() > 64 {
+            "UTC"
+        } else {
+            tz_name.trim()
+        };
+        let row: (String, String) = sqlx::query_as(
+            r#"
+            WITH target AS (
+                SELECT (date_trunc('month', statement_timestamp() AT TIME ZONE $1) + interval '1 month') AS local_start
+            )
+            SELECT
+                to_char((local_start AT TIME ZONE $1) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS utc_rfc3339,
+                to_char(local_start, 'YYYY-MM-DD') AS local_date
+            FROM target
+            "#,
+        )
+        .bind(safe_tz)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    /// Resolve an explicit `YYYY-MM-DD` calendar date at `00:00:00` in `tz_name` to UTC RFC3339
+    /// and check whether it is strictly in the future relative to the server clock (AF1 253–254).
+    pub async fn resolve_calendar_date_in_timezone(
+        &self,
+        yyyy_mm_dd: &str,
+        tz_name: &str,
+    ) -> Result<Option<(String, bool)>, StoreError> {
+        let safe_tz = if tz_name.trim().is_empty() || tz_name.len() > 64 {
+            "UTC"
+        } else {
+            tz_name.trim()
+        };
+        let res = sqlx::query_as::<_, (String, bool)>(
+            r#"
+            WITH target AS (
+                SELECT (($1::date::timestamp) AT TIME ZONE $2) AS instant_utc
+            )
+            SELECT
+                to_char(instant_utc AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS utc_rfc3339,
+                (instant_utc > statement_timestamp()) AS is_future
+            FROM target
+            "#,
+        )
+        .bind(yyyy_mm_dd)
+        .bind(safe_tz)
+        .fetch_optional(&self.pool)
+        .await;
+        match res {
+            Ok(opt) => Ok(opt),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Resolve the exact UTC RFC3339 exclusive end timestamp for the end of `this month`
+    /// (`months_ahead = 0`) or `next month` (`months_ahead = 1`) in `tz_name` using
+    /// PostgreSQL's authoritative server clock and calendar (AF1 End dates and periods).
+    /// Returns `(exclusive_end_utc_rfc3339, inclusive_last_local_date_yyyy_mm_dd)`.
+    /// Example in Dec 2026 with `months_ahead = 1`: `("2027-02-01T00:00:00Z", "2027-01-31")`.
+    pub async fn resolve_month_end_exclusive_in_timezone(
+        &self,
+        months_ahead: i32,
+        tz_name: &str,
+    ) -> Result<(String, String), StoreError> {
+        let safe_tz = if tz_name.trim().is_empty() || tz_name.len() > 64 {
+            "UTC"
+        } else {
+            tz_name.trim()
+        };
+        let exclusive_offset_months = months_ahead.clamp(0, 24) + 1;
+        let row: (String, String) = sqlx::query_as(
+            r#"
+            WITH target AS (
+                SELECT (date_trunc('month', statement_timestamp() AT TIME ZONE $1) + make_interval(months => $2)) AS local_excl_end
+            )
+            SELECT
+                to_char((local_excl_end AT TIME ZONE $1) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS utc_rfc3339,
+                to_char((local_excl_end - interval '1 day'), 'YYYY-MM-DD') AS inclusive_last_date
+            FROM target
+            "#,
+        )
+        .bind(safe_tz)
+        .bind(exclusive_offset_months)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    /// Resolve an explicit end calendar date `YYYY-MM-DD` in `tz_name` to an exclusive UTC
+    /// RFC3339 boundary plus its inclusive final calendar day (AF1 End dates and periods).
+    /// When `inclusive = true`, `2027-01-31` becomes exclusive `2027-02-01T00:00:00Z` with
+    /// inclusive display `2027-01-31`. Returns `Some((exclusive_utc, inclusive_local_date, is_future))`.
+    pub async fn resolve_calendar_end_date_in_timezone(
+        &self,
+        yyyy_mm_dd: &str,
+        inclusive: bool,
+        tz_name: &str,
+    ) -> Result<Option<(String, String, bool)>, StoreError> {
+        let safe_tz = if tz_name.trim().is_empty() || tz_name.len() > 64 {
+            "UTC"
+        } else {
+            tz_name.trim()
+        };
+        let res = sqlx::query_as::<_, (String, String, bool)>(
+            r#"
+            WITH target AS (
+                SELECT
+                    CASE
+                        WHEN $3 THEN ($1::date + interval '1 day')::timestamp
+                        ELSE ($1::date)::timestamp
+                    END AS local_excl_end
+            )
+            SELECT
+                to_char((local_excl_end AT TIME ZONE $2) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS utc_rfc3339,
+                to_char((local_excl_end - interval '1 day'), 'YYYY-MM-DD') AS inclusive_last_date,
+                ((local_excl_end AT TIME ZONE $2) > statement_timestamp()) AS is_future
+            FROM target
+            "#,
+        )
+        .bind(yyyy_mm_dd)
+        .bind(safe_tz)
+        .bind(inclusive)
+        .fetch_optional(&self.pool)
+        .await;
+        match res {
+            Ok(opt) => Ok(opt),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Read the currently active credential revision for a vendor connection.

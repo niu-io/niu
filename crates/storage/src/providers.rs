@@ -65,7 +65,8 @@ async fn unpaid_provider_totals(
         "SELECT COALESCE(SUM(e.amount_nanos),0)::text,COUNT(*) \
          FROM provider_earnings e \
          LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id \
-         WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 AND s.attempt_id IS NULL",
+         WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 AND s.attempt_id IS NULL \
+           AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation')",
     )
     .bind(provider)
     .bind(currency)
@@ -86,6 +87,7 @@ async fn unpaid_provider_totals_outside_period(
          FROM provider_earnings e \
          LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id \
          WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 AND s.attempt_id IS NULL \
+           AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation') \
            AND NOT (e.created_at <= to_timestamp($4::bigint / 1000.0) \
                     AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0)))",
     )
@@ -1767,7 +1769,8 @@ impl Store {
              WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 \
                AND e.created_at <= to_timestamp($4::bigint / 1000.0) \
                AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0)) \
-               AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id)",
+               AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id) \
+               AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation')",
         )
         .bind(provider)
         .bind(currency)
@@ -1898,7 +1901,8 @@ impl Store {
                 sqlx::query_as(
                     "SELECT e.attempt_id,e.currency,e.amount_nanos FROM provider_earnings e \
                      WHERE e.provider_id=$1 AND e.attempt_id=ANY($2) \
-                       AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id)",
+                       AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id) \
+                       AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation')",
                 )
                 .bind(provider)
                 .bind(sorted)
@@ -1916,6 +1920,7 @@ impl Store {
                        AND e.created_at <= to_timestamp($4::bigint / 1000.0) \
                        AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0)) \
                        AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id) \
+                       AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation') \
                      ORDER BY e.created_at,e.attempt_id",
                 )
                 .bind(provider)
@@ -2012,9 +2017,9 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::Conflict)?;
-        let balances:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('currency',e.currency,'earned_nanos',SUM(e.amount_nanos)::text,'unpaid_nanos',SUM(CASE WHEN s.attempt_id IS NULL THEN e.amount_nanos ELSE 0 END)::text,'paid_nanos',SUM(CASE WHEN s.attempt_id IS NOT NULL THEN e.amount_nanos ELSE 0 END)::text,'period_nanos',COALESCE(SUM(e.amount_nanos) FILTER(WHERE e.created_at>=now()-make_interval(days=>$2)),0)::text) FROM provider_earnings e LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 GROUP BY e.currency ORDER BY e.currency").bind(provider).bind(days).fetch_all(&mut *tx).await?;
-        let traffic:Value=sqlx::query_scalar("SELECT jsonb_build_object('requests',COUNT(*)::text,'completed',COUNT(*) FILTER(WHERE a.execution='confirmed_completed')::text,'unresolved',COUNT(*) FILTER(WHERE e.attempt_id IS NULL)::text,'prompt_tokens',COALESCE(SUM(a.prompt_tokens),0)::text,'completion_tokens',COALESCE(SUM(a.completion_tokens),0)::text) FROM provider_attempt_offers b JOIN attempts a ON a.id=b.attempt_id LEFT JOIN provider_earnings e ON e.attempt_id=a.id WHERE b.provider_id=$1 AND a.dispatched_at>=now()-make_interval(days=>$2)").bind(provider).bind(days).fetch_one(&mut *tx).await?;
-        let daily:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('day',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD'),'currency',currency,'amount_nanos',SUM(amount_nanos)::text) FROM provider_earnings e WHERE provider_id=$1 AND created_at>=now()-make_interval(days=>$2) GROUP BY currency, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') ORDER BY to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD')")
+        let balances:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('currency',e.currency,'earned_nanos',SUM(e.amount_nanos)::text,'unpaid_nanos',SUM(CASE WHEN s.attempt_id IS NULL THEN e.amount_nanos ELSE 0 END)::text,'paid_nanos',SUM(CASE WHEN s.attempt_id IS NOT NULL THEN e.amount_nanos ELSE 0 END)::text,'period_nanos',COALESCE(SUM(e.amount_nanos) FILTER(WHERE e.created_at>=now()-make_interval(days=>$2)),0)::text) FROM provider_earnings e LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation') GROUP BY e.currency ORDER BY e.currency").bind(provider).bind(days).fetch_all(&mut *tx).await?;
+        let traffic:Value=sqlx::query_scalar("SELECT jsonb_build_object('requests',COUNT(*)::text,'completed',COUNT(*) FILTER(WHERE a.execution='confirmed_completed')::text,'unresolved',COUNT(*) FILTER(WHERE e.attempt_id IS NULL OR EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=a.id AND pcr.status='pending_reconciliation'))::text,'prompt_tokens',COALESCE(SUM(a.prompt_tokens),0)::text,'completion_tokens',COALESCE(SUM(a.completion_tokens),0)::text) FROM provider_attempt_offers b JOIN attempts a ON a.id=b.attempt_id LEFT JOIN provider_earnings e ON e.attempt_id=a.id WHERE b.provider_id=$1 AND a.dispatched_at>=now()-make_interval(days=>$2)").bind(provider).bind(days).fetch_one(&mut *tx).await?;
+        let daily:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('day',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD'),'currency',currency,'amount_nanos',SUM(amount_nanos)::text) FROM provider_earnings e WHERE provider_id=$1 AND created_at>=now()-make_interval(days=>$2) AND NOT EXISTS(SELECT 1 FROM provider_cost_reconciliations pcr WHERE pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation') GROUP BY currency, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') ORDER BY to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD')")
             .bind(provider).bind(days).fetch_all(&mut *tx).await?;
         let offer_page =
             crate::provider_offer_history::read_offer_page(&mut tx, provider, None, 1000)
@@ -2023,7 +2028,7 @@ impl Store {
         let offers = &offer_page["data"];
         let offers_has_more = !offer_page["next_after"].is_null();
         let earnings: Option<Vec<Value>> = if include_earnings {
-            Some(sqlx::query_scalar("SELECT jsonb_build_object('id',e.attempt_id,'model_alias',o.model_alias,'revision',e.revision_id,'offer_id',o.id,'context_minimum_input_tokens',e.context_minimum_input_tokens::text,'cached_prompt_tokens',e.cached_prompt_tokens::text,'cache_write_prompt_tokens',e.cache_write_prompt_tokens::text,'reasoning_completion_tokens',e.reasoning_completion_tokens::text,'currency',e.currency,'amount_nanos',e.amount_nanos::text,'prompt_tokens',e.prompt_tokens::text,'completion_tokens',e.completion_tokens::text,'billing_meter',e.billing_meter,'meter_quantity',e.meter_quantity,'created_at',e.created_at,'status',CASE WHEN s.attempt_id IS NULL THEN 'accrued' ELSE 'paid' END) FROM provider_earnings e JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 AND e.created_at>=now()-make_interval(days=>$2) ORDER BY e.created_at DESC,e.attempt_id LIMIT 100").bind(provider).bind(days).fetch_all(&mut *tx).await?)
+            Some(sqlx::query_scalar("SELECT jsonb_build_object('id',e.attempt_id,'model_alias',o.model_alias,'revision',e.revision_id,'offer_id',o.id,'context_minimum_input_tokens',e.context_minimum_input_tokens::text,'cached_prompt_tokens',e.cached_prompt_tokens::text,'cache_write_prompt_tokens',e.cache_write_prompt_tokens::text,'reasoning_completion_tokens',e.reasoning_completion_tokens::text,'currency',e.currency,'amount_nanos',e.amount_nanos::text,'prompt_tokens',e.prompt_tokens::text,'completion_tokens',e.completion_tokens::text,'billing_meter',e.billing_meter,'meter_quantity',e.meter_quantity,'created_at',e.created_at,'status',CASE WHEN pcr.attempt_id IS NOT NULL THEN 'pending_reconciliation' WHEN s.attempt_id IS NULL THEN 'accrued' ELSE 'paid' END) FROM provider_earnings e JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id LEFT JOIN provider_cost_reconciliations pcr ON pcr.attempt_id=e.attempt_id AND pcr.status='pending_reconciliation' WHERE e.provider_id=$1 AND e.created_at>=now()-make_interval(days=>$2) ORDER BY e.created_at DESC,e.attempt_id LIMIT 100").bind(provider).bind(days).fetch_all(&mut *tx).await?)
         } else {
             None
         };
@@ -2034,8 +2039,145 @@ impl Store {
             .fetch_all(&mut *tx)
             .await?;
         let media_consumption:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('model_alias',o.model_alias,'meter',e.billing_meter,'currency',e.currency,'rate_revision',p.rate_revision,'resolution',p.snapshot->'tariff'->'dimensions'->>'resolution','reference_video',p.snapshot->'tariff'->'dimensions'->'reference_video','amount_units',p.snapshot->'tariff'->>'amount_units','decimal_places',p.snapshot->'tariff'->'decimal_places','per_quantity',p.snapshot->'tariff'->'per_quantity','requests',COUNT(*)::text,'quantity',SUM((e.meter_quantity->>'numerator')::numeric)::text,'quantity_denominator',e.meter_quantity->>'denominator','amount_nanos',SUM(e.amount_nanos)::text,'unpaid_nanos',SUM(CASE WHEN s.attempt_id IS NULL THEN e.amount_nanos ELSE 0 END)::text) FROM provider_earnings e JOIN supplier_media_attempt_pricing p ON p.attempt_id=e.attempt_id JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 AND e.billing_meter<>'text_tokens' AND e.created_at>=now()-make_interval(days=>$2) GROUP BY o.model_alias,e.billing_meter,e.currency,p.rate_revision,p.snapshot,e.meter_quantity->>'denominator' ORDER BY o.model_alias,p.rate_revision,e.meter_quantity->>'denominator'").bind(provider).bind(days).fetch_all(&mut *tx).await?;
+        // AC1 244–245: Aggregate completed operations by verified canonical model identity
+        // and currency (counting each completed operation once even across multi-attempt
+        // retries) with per-key breakdown using persisted `key_ordinal` and `created_at`.
+        // Never exposes internal collision-free route aliases as display names, and never
+        // coerces unknown/unreconciled costs to zero.
+        let canonical_model_usage: Vec<Value> = sqlx::query_scalar(
+            r#"
+            WITH completed_ops AS (
+                SELECT DISTINCT ON (a.operation_id)
+                    a.operation_id,
+                    a.id AS attempt_id,
+                    COALESCE(mar.vendor_id, o.vendor_id) AS actual_vendor_id,
+                    COALESCE(
+                        vm.canonical_model_id,
+                        vm_offer.canonical_model_id,
+                        niu_public_model_id(v_route.api_base, COALESCE(vm.upstream_model, vm_offer.upstream_model)),
+                        COALESCE(vm.upstream_model, vm_offer.upstream_model),
+                        o.model_alias
+                    ) AS canonical_model_id,
+                    COALESCE(
+                        NULLIF(btrim(vm.capabilities->'catalog'->>'name'), ''),
+                        NULLIF(btrim(vm_offer.capabilities->'catalog'->>'name'), ''),
+                        NULLIF(btrim(a.provider_model), ''),
+                        NULLIF(btrim(vm.upstream_model), ''),
+                        NULLIF(btrim(vm_offer.upstream_model), ''),
+                        vm.canonical_model_id,
+                        vm_offer.canonical_model_id,
+                        o.model_alias
+                    ) AS display_name,
+                    COALESCE(
+                        NULLIF(btrim(a.provider_model), ''),
+                        NULLIF(btrim(vm.upstream_model), ''),
+                        NULLIF(btrim(vm_offer.upstream_model), ''),
+                        ''
+                    ) AS observed_model_version,
+                    COALESCE(e.currency, r.currency) AS currency,
+                    CASE
+                        WHEN pcr.attempt_id IS NOT NULL THEN NULL
+                        ELSE e.amount_nanos
+                    END AS earning_nanos,
+                    (pcr.attempt_id IS NOT NULL) AS pending_reconciliation,
+                    (e.attempt_id IS NULL OR pcr.attempt_id IS NOT NULL) AS cost_unknown
+                FROM provider_attempt_offers b
+                JOIN attempts a ON a.id = b.attempt_id
+                JOIN provider_offers o ON o.id = b.offer_id
+                JOIN provider_offer_revisions r ON r.id = b.revision_id
+                LEFT JOIN managed_attempt_routes mar ON mar.attempt_id = a.id
+                LEFT JOIN vendor_models vm ON vm.alias = mar.model_alias
+                LEFT JOIN vendor_models vm_offer ON vm_offer.alias = o.model_alias
+                LEFT JOIN vendors v_route ON v_route.id = COALESCE(mar.vendor_id, o.vendor_id)
+                LEFT JOIN provider_earnings e ON e.attempt_id = a.id
+                LEFT JOIN provider_cost_reconciliations pcr
+                  ON pcr.attempt_id = a.id
+                 AND pcr.status = 'pending_reconciliation'
+                WHERE b.provider_id = $1
+                  AND a.execution = 'confirmed_completed'
+                  AND COALESCE(a.completed_at, a.dispatched_at, a.created_at) >= now() - make_interval(days => $2)
+                ORDER BY a.operation_id, COALESCE(a.completed_at, a.created_at) DESC, a.id DESC
+            ),
+            per_key AS (
+                SELECT
+                    co.canonical_model_id,
+                    co.observed_model_version,
+                    MAX(co.display_name) AS display_name,
+                    co.currency,
+                    co.actual_vendor_id AS vendor_id,
+                    v.key_ordinal,
+                    v.credential_hint,
+                    v.enabled,
+                    to_char(v.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+                    COUNT(*)::bigint AS completed_operations,
+                    CASE WHEN BOOL_OR(co.cost_unknown) THEN NULL ELSE COALESCE(SUM(co.earning_nanos), 0)::bigint END AS payable_nanos,
+                    COUNT(*) FILTER (WHERE co.pending_reconciliation)::bigint AS pending_reconciliation_count
+                FROM completed_ops co
+                JOIN vendors v ON v.id = co.actual_vendor_id
+                GROUP BY
+                    co.canonical_model_id,
+                    co.observed_model_version,
+                    co.currency,
+                    co.actual_vendor_id,
+                    v.key_ordinal,
+                    v.credential_hint,
+                    v.enabled,
+                    v.created_at
+            )
+            SELECT jsonb_build_object(
+                'canonical_model_id', pk.canonical_model_id,
+                'observed_model_version', NULLIF(pk.observed_model_version, ''),
+                'display_name', MAX(pk.display_name),
+                'currency', pk.currency,
+                'completed_operations', SUM(pk.completed_operations)::bigint,
+                'payable_nanos', CASE
+                    WHEN BOOL_OR(pk.payable_nanos IS NULL) THEN NULL
+                    ELSE SUM(pk.payable_nanos)::bigint::text
+                END,
+                'pending_reconciliation_count', SUM(pk.pending_reconciliation_count)::bigint,
+                'by_key', jsonb_agg(
+                    jsonb_build_object(
+                        'vendor_id', pk.vendor_id,
+                        'key_ordinal', pk.key_ordinal,
+                        'credential_hint', pk.credential_hint,
+                        'enabled', pk.enabled,
+                        'created_at', pk.created_at,
+                        'completed_operations', pk.completed_operations,
+                        'payable_nanos', pk.payable_nanos::text,
+                        'pending_reconciliation_count', pk.pending_reconciliation_count
+                    )
+                    ORDER BY pk.key_ordinal ASC NULLS LAST, pk.created_at ASC, pk.vendor_id ASC
+                )
+            )
+            FROM per_key pk
+            GROUP BY pk.canonical_model_id, pk.observed_model_version, pk.currency
+            ORDER BY SUM(pk.completed_operations) DESC, pk.canonical_model_id ASC, pk.observed_model_version ASC
+            "#,
+        )
+        .bind(provider)
+        .bind(days)
+        .fetch_all(&mut *tx)
+        .await?;
         crate::commit_tx(tx).await?;
-        let mut response = json!({"id":provider,"name":name,"days":days,"balances":balances,"traffic":traffic,"daily":daily,"offers":offers,"offers_has_more":offers_has_more,"consumption":consumption,"media_consumption":media_consumption,"settlements":settlements});
+        let cost_reconciliations = self
+            .list_provider_cost_reconciliations(Some(provider))
+            .await
+            .unwrap_or_default();
+        let mut response = json!({
+            "id": provider,
+            "name": name,
+            "days": days,
+            "balances": balances,
+            "traffic": traffic,
+            "daily": daily,
+            "offers": offers,
+            "offers_has_more": offers_has_more,
+            "consumption": consumption,
+            "canonical_model_usage": canonical_model_usage,
+            "media_consumption": media_consumption,
+            "settlements": settlements,
+            "cost_reconciliations": cost_reconciliations
+        });
         if let Some(earnings) = earnings
             && let Some(obj) = response.as_object_mut()
         {

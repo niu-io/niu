@@ -3025,8 +3025,33 @@ pub async fn connect_custom_endpoint(
             d.protocol.to_owned(),
         )
     } else {
+        // Z1 .84 (227–229): When adding another credential to an already-saved custom
+        // provider, inherit the saved endpoint's adapter/protocol instead of assuming openai.
+        let inherited_protocol = if let Some(pid) = input.provider_id {
+            state
+                .store
+                .provider_vendor_accounts(pid)
+                .await
+                .ok()
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|r| {
+                            crate::vendors::crypto::CredentialCipher::canonical_endpoint(&r.api_base)
+                                == api_base
+                        })
+                        .or_else(|| rows.first())
+                        .map(|r| r.adapter.clone())
+                })
+        } else {
+            None
+        };
         let (derived_name, derived_site) = derive_custom_provider_name_and_website(&parsed_url);
-        ("custom".to_owned(), derived_name, derived_site, "openai".to_owned())
+        (
+            "custom".to_owned(),
+            derived_name,
+            derived_site,
+            inherited_protocol.unwrap_or_else(|| "openai".to_owned()),
+        )
     };
 
     let default_org_id = if state.operating_mode == crate::state::OperatingMode::Internal
