@@ -1,6 +1,6 @@
 # Niu administration design
 
-Proposed interaction contract for niu-b5il. This describes target behavior. Implementation belongs to niux. The design owner resolves interaction questions, reviews rendered work and independently accepts or returns each journey. Beads tracks delivery.
+Target interaction design. This document describes intended behavior. A running product still needs independent verification before acceptance.
 
 ## Decision rule
 
@@ -8,15 +8,15 @@ Keep an interruption only when the operator holds a missing secret, chooses a bu
 
 ## Navigation and visual order
 
-Keep existing readable links and redirects. Use one navigation rail with Overview, Providers, Pricing, Customers, Finance & usage, Activity and Settings. Activity opens incidents and audit history as sibling views. Custom routing lives under advanced model management. Preserve deep links, filters and back navigation. An incident opens the affected record, with a return path to the same incident.
+Keep existing readable links and redirects. Use one navigation rail with Overview, Models, Providers, Pricing, Customers, Finance & usage, Activity and Settings. Activity opens incidents and audit history as sibling views. Custom routing lives under advanced model management. Preserve deep links, filters and back navigation. An incident opens the affected record, with a return path to the same incident.
 
-Use one heading per page. Put the answer in the first line, the affected object and time below it, and at most one primary action beside it. Use a compact list for repeated objects. Reserve color for exceptions and the next action. Use existing shared primitives, theme tokens, and a single dialog. A 440 px key dialog contains a title, one masked input with a Get key link, a short consequence and Cancel / Confirm. At 390 px retain 16 px gutters, wrap actions below the status, and keep the outcome, identity and action visible without horizontal scrolling. Long technical details live in an expandable evidence section. No empty card above actionable content. Preserve focus on return, announce progress politely and associate field errors with inputs.
+Use one heading per page. Put the answer in the first line, the affected object and time below it, and at most one primary action beside it. Use a compact list for repeated objects. Reserve color for exceptions and the next action. Use existing shared primitives, theme tokens, and a single dialog. A 450 px key dialog contains a title, one masked input with a Get key link, a short consequence and Cancel / Confirm. At 390 px retain 16 px gutters, wrap actions below the status, and keep the outcome, identity and action visible without horizontal scrolling. Long technical details live in an expandable evidence section. No empty card above actionable content. Preserve focus on return, announce progress politely and associate field errors with inputs.
 
 ## Provider journey
 
-1. From an empty overview the single action is Connect a provider. Open the directory with focus on search. Show official names and recognized model families in one searchable list. Search for Gemini finds Google AI Studio. Put custom endpoints last. An existing provider stays in the same list and keeps its Settings action.
-2. Each row shows name, count of verified callable models, active key count and Settings. Expand an existing row in place to see key identities, latest verification and last business use. For one key show its masked identity directly. A saved key has a stable ordinal and a safe suffix. Show Never used separately from Never checked. No credential value, destination URL, internal alias or protocol in the preset form. Custom endpoints require an explicit destination and separate credential consent.
-3. Settings with no key opens the one-field dialog. Link Google directly to https://aistudio.google.com/apikey. Confirm starts a durable operation. Show an inline pending row immediately and allow navigation away. With keys present the same action lists masked identities, Replace on each row and Add key. Never infer that a new key should replace the first one. The replacement title identifies the exact old key. Do not submit blank changes.
+1. From an empty overview the single action is Connect a provider. Open the directory with focus on search. Show official names and recognized model families in one searchable list. Search for Gemini finds Google AI Studio. Put custom endpoints last. A connected provider stays in the same searchable list, above unconnected presets. Its name opens provider detail and activity.
+2. A new provider shows the name, model family and Settings. A connected provider shows the verified callable count, View models and its existing credentials. Show key identities directly with the latest verification and last business use. A saved key has a stable ordinal and a safe suffix. Show Never used separately from Never checked. No credential value, destination URL, internal alias or protocol in the preset form. Custom endpoints require an explicit destination and separate credential consent.
+3. Settings with no key opens the one-field dialog. Link Google directly to https://aistudio.google.com/apikey. Confirm starts a durable operation. Show an inline pending row immediately and allow navigation away. With keys present, show Replace on each key row and Add key below the group. Never infer that a new key should replace the first one. The replacement dialog identifies the exact old key. Do not submit blank changes.
 4. Before any chargeable check, deduplicate within authorized owner, provider and endpoint scope by protected equality of complete credentials. A repeated key focuses the existing row and announces that nothing changed. Equal suffixes remain distinguishable by stable label and creation time. Never expose cross-tenant existence. A paused duplicate stays paused. Rotation preserves existing service until verification succeeds. Pause and Resume are independent actions. Show affected models and automatic fallback before a service interruption.
 5. Confirm authorizes bounded verification within existing policy. Disclose possible upstream cost at the point of confirmation. Use minimal probes, reuse current evidence, respect spending boundaries and never bill verification as customer traffic. Track discovery, model eligibility, verification, pricing and publication server-side. Resume across logout, refresh and interrupted writes. Reconcile uncertain outcomes before retry. Do not require a browser tab, manual import or user-managed backoff.
 6. Present results incrementally. The first usable model produces a direct link to the authorized workspace model selector with that public ID selected. Show the usable count and automatically resolving exceptions separately. If the operator lacks workspace access, show the verified model list without granting access. Never trigger a paid customer request on navigation.
@@ -32,6 +32,12 @@ Use one heading per page. Put the answer in the first line, the affected object 
 | Unverified price or cost increase | Affected models and financial protection | Keep valid terms, isolate unsafe supply, recompute and restore when safe |
 | No valid source | Temporarily unavailable, no new charge | Prevent new dispatch, reconcile prior in-flight requests separately |
 | Settled | Usage, charged amount and balance change | Link to an authorized receipt and immutable effective rate |
+
+## Recovery and concurrency
+
+Reserve protected credential equality within the authorized scope before any paid check. Concurrent submissions, including rotations on different rows, share pending progress. A repeat never resumes a paused key. An administrator can distinguish credentials with matching suffixes by their stable labels and creation times. An old key without a safe hint still has a durable identity. New or replacement secrets never enter history, analytics or error messages.
+
+Keep candidate material encrypted and bound to the intended operation and credential revision. Revalidate the revision and job ownership immediately before writing. Pause, replacement or cancellation supersedes obsolete work. Reclaim expired jobs after restart. For unknown upstream outcomes, reconcile actual execution before any replay. An exhausted retry budget must produce a visible outcome and an accountable recovery path. Never leave a perpetual verification message or promise a retry without a scheduled job.
 
 ## Screen decisions
 
@@ -51,6 +57,12 @@ Use one heading per page. Put the answer in the first line, the affected object 
 | Settings | Which policies are effective? | Show currency, active billing mode, actual payment readiness and verification time. Keep setup details behind the relevant change action |
 | Payments and units | Can money be collected and credited safely? | Check merchant configuration, callback and posting independently. Isolate test funds. A mode change previews affected balances, conversion and rollback in one review. Keep the previous mode until consistent |
 | Branding | What will customers see? | Generate icon sizes and accessible palettes from one asset. Preview both themes and restore defaults. Keep expert overrides secondary |
+
+## Changes with financial consequences
+
+Show the receipt, amount, currency, counterparty and resulting balance before recording an external payment. An ambiguous payment remains under reconciliation and cannot be submitted a second time. Separate gifts, verified receipts, reversals, synthetic funds and actual business activity. A temporary upstream outage cannot turn missing cost into profit. Credit changes show current debt, outstanding holds, maximum new exposure and affected workspaces. Do not preselect an increase.
+
+During unit conversion keep the previous mode effective until all accounts, conversion rules, prices and holds agree. Present one review covering affected balances and outstanding transactions. Preserve original currencies and units on historical statements. Recheck the preview immediately before publication, and keep existing terms on failure. Hide inactive unit tabs and recover old links into the effective pricing view.
 
 ## Observability and review
 
