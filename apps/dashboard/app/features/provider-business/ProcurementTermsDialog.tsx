@@ -780,7 +780,17 @@ export function ProcurementTermsDialog({
                             ? uiT('Cached input', '缓存输入')
                             : dim.dimension === 'reasoning_output'
                               ? uiT('Reasoning output', '推理输出')
-                              : dim.dimension;
+                              : dim.dimension === 'text'
+                                ? uiT('Text', '文本')
+                                : dim.dimension === 'image'
+                                  ? uiT('Images', '图片')
+                                  : dim.dimension === 'audio'
+                                    ? uiT('Audio', '音频')
+                                    : dim.dimension === 'video'
+                                      ? uiT('Video', '视频')
+                                      : dim.dimension === 'embedding'
+                                        ? uiT('Embeddings', '向量')
+                                        : dim.dimension;
                     const dimValue = dim.is_free
                       ? uiT('Free', '免费')
                       : dim.is_official_list
@@ -1023,7 +1033,7 @@ export function ProcurementTermsDialog({
                 <div
                   role="status"
                   className={
-                    canSaveAsDraftOnly &&
+                    (canSaveAsDraftOnly || preview.readback?.non_binding_kind === 'negated_terms') &&
                     [
                       'minimum_threshold_charge_mismatch',
                       'unexplained_monetary_amount',
@@ -1032,6 +1042,7 @@ export function ProcurementTermsDialog({
                       'negated_procurement_terms',
                       'historical_observation_not_current',
                       'separate_dimension_discount_unsupported',
+                      'multi_modality_exception_requires_review',
                       'rebate_basis_unspecified',
                       'post_period_rebate_requires_evidence',
                     ].includes(preview.missing_facts[0]?.code ?? '')
@@ -1177,7 +1188,7 @@ export function ProcurementTermsDialog({
         </div>
 
         <DialogFooter className="shrink-0 gap-2 pt-2">
-          {preview?.unknown_cost_acknowledged ? (
+          {preview?.unknown_cost_acknowledged || preview?.readback?.non_binding_kind === 'negated_terms' ? (
             <Button type="button" onClick={onClose}>
               {uiT('Close', '关闭')}
             </Button>
@@ -1197,6 +1208,8 @@ export function ProcurementTermsDialog({
                   confirmBusy ||
                   previewBusy ||
                   !clauseText.trim() ||
+                  (Boolean(existingAgreementLabel && initialClauseText) &&
+                    clauseText.trim() === (initialClauseText ?? '').trim()) ||
                   (preview !== null && !preview.ready_to_authorize && !preview.can_save_draft) ||
                   (includeSellingAuth &&
                     proposal?.recommended_scope_type === 'workspace' &&

@@ -128,6 +128,7 @@ pub(crate) async fn reconcile_due_once(state: &AppState, lease_owner: &str) -> u
     for claim in claims {
         execute_claimed_discovery(state, claim).await;
     }
+    let _ = reconcile_isolated_credentials_once(state, lease_owner).await;
     let _ = reconcile_model_readiness_once(
         state,
         lease_owner,
@@ -137,6 +138,358 @@ pub(crate) async fn reconcile_due_once(state: &AppState, lease_owner: &str) -> u
     )
     .await;
     count
+}
+
+fn revalidation_backoff_seconds(attempt: i32) -> i64 {
+    match attempt {
+        ..=1 => 30,
+        2 => 60,
+        3 => 120,
+        4 => 300,
+        5 => 600,
+        _ => 900,
+    }
+}
+
+/// AO1 (.107): Independent, bounded automatic revalidation for isolated credentials.
+/// Prefers an authoritative non-billable credential check first, then verifies the
+/// current active route(s) with a bounded platform-funded readiness probe under
+/// existing authorization before clearing isolation and retiring active incidents.
+/// Never replays customer traffic, never charges customers, and never clears a
+/// newer credential revision or paused/deleted key.
+pub(crate) async fn reconcile_isolated_credentials_once(
+    state: &AppState,
+    lease_owner: &str,
+) -> usize {
+    let Some(cipher) = state.vendor_cipher.as_ref() else {
+        return 0;
+    };
+    let claims = match state
+        .store
+        .claim_due_isolated_credential_revalidations(lease_owner, LEASE_SECONDS, CLAIM_BATCH_LIMIT)
+        .await
+    {
+        Ok(claims) => claims,
+        Err(error) => {
+            tracing::warn!(%error, "failed to claim due isolated credential revalidations");
+            return 0;
+        }
+    };
+    let count = claims.len();
+    for claim in claims {
+        let next_attempt = claim.revalidation_attempts.saturating_add(1);
+        let Ok(secret) = cipher.open(claim.vendor_id, &claim.credential_ciphertext) else {
+            let _ = state
+                .store
+                .reschedule_isolated_credential_revalidation(
+                    claim.vendor_id,
+                    claim.credential_version,
+                    lease_owner,
+                    "credential_unavailable",
+                    revalidation_backoff_seconds(next_attempt),
+                )
+                .await;
+            continue;
+        };
+
+        // Step A: Authoritative non-billable credential verification first (AO1 291).
+        let preset_id = claim.preset_id.as_deref().unwrap_or("custom");
+        let verify_outcome = crate::vendors::credential_lifecycle::verify_upstream_credential(
+            state,
+            preset_id,
+            &claim.adapter,
+            &claim.api_base,
+            &secret,
+            &[],
+            next_attempt,
+        )
+        .await;
+        match verify_outcome {
+            crate::vendors::credential_lifecycle::VerifyOutcome::Verified
+            | crate::vendors::credential_lifecycle::VerifyOutcome::BatchContinue => {}
+            crate::vendors::credential_lifecycle::VerifyOutcome::DefinitiveRejection {
+                code,
+                ..
+            } => {
+                let _ = state
+                    .store
+                    .reschedule_isolated_credential_revalidation(
+                        claim.vendor_id,
+                        claim.credential_version,
+                        lease_owner,
+                        code,
+                        revalidation_backoff_seconds(next_attempt),
+                    )
+                    .await;
+                continue;
+            }
+            crate::vendors::credential_lifecycle::VerifyOutcome::TransientError {
+                code,
+                retry_after_seconds,
+                ..
+            } => {
+                let delay = retry_after_seconds
+                    .max(revalidation_backoff_seconds(next_attempt))
+                    .clamp(30, 900);
+                let _ = state
+                    .store
+                    .reschedule_isolated_credential_revalidation(
+                        claim.vendor_id,
+                        claim.credential_version,
+                        lease_owner,
+                        code,
+                        delay,
+                    )
+                    .await;
+                continue;
+            }
+            crate::vendors::credential_lifecycle::VerifyOutcome::UncertainExecution {
+                code,
+                ..
+            } => {
+                let _ = state
+                    .store
+                    .reschedule_isolated_credential_revalidation(
+                        claim.vendor_id,
+                        claim.credential_version,
+                        lease_owner,
+                        code,
+                        revalidation_backoff_seconds(next_attempt),
+                    )
+                    .await;
+                continue;
+            }
+            crate::vendors::credential_lifecycle::VerifyOutcome::StaleOrSuperseded => {
+                continue;
+            }
+        }
+
+        // Step B: Platform-funded readiness check on current enabled route(s) under existing
+        // authorization before restoring live customer traffic (AO1 291–294).
+        let routes = match state
+            .store
+            .vendor_active_revalidation_routes(claim.vendor_id, 4)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(_) => {
+                let _ = state
+                    .store
+                    .reschedule_isolated_credential_revalidation(
+                        claim.vendor_id,
+                        claim.credential_version,
+                        lease_owner,
+                        "route_lookup_failed",
+                        revalidation_backoff_seconds(next_attempt),
+                    )
+                    .await;
+                continue;
+            }
+        };
+
+        let mut verified_aliases: Vec<String> = Vec::new();
+        let mut last_probe_err: &'static str = "probe_failed";
+        for (alias, upstream_model, observed_version) in &routes {
+            match probe_revalidation_route(
+                state,
+                &claim.adapter,
+                &claim.api_base,
+                &secret,
+                upstream_model,
+                observed_version.as_deref(),
+            )
+            .await
+            {
+                Ok(()) => verified_aliases.push(alias.clone()),
+                Err(code) => last_probe_err = code,
+            }
+        }
+
+        if routes.is_empty() || !verified_aliases.is_empty() {
+            match state
+                .store
+                .complete_isolated_credential_revalidation_recovered(
+                    claim.vendor_id,
+                    claim.credential_version,
+                    lease_owner,
+                    &verified_aliases,
+                )
+                .await
+            {
+                Ok(true) => {
+                    *state.route_registry.write().await = None;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        vendor_id = %claim.vendor_id,
+                        %error,
+                        "failed to finalize automatic credential recovery"
+                    );
+                }
+            }
+        } else {
+            let _ = state
+                .store
+                .reschedule_isolated_credential_revalidation(
+                    claim.vendor_id,
+                    claim.credential_version,
+                    lease_owner,
+                    last_probe_err,
+                    revalidation_backoff_seconds(next_attempt),
+                )
+                .await;
+        }
+    }
+    count
+}
+
+async fn probe_revalidation_route(
+    state: &AppState,
+    protocol: &str,
+    api_base: &str,
+    api_key: &str,
+    upstream_model: &str,
+    expected_observed_version: Option<&str>,
+) -> Result<(), &'static str> {
+    let base = api_base.trim().trim_end_matches('/');
+    let is_typesafe = crate::typesafe::matches(base);
+    let (url, mut payload) = if is_typesafe {
+        (
+            format!("{base}/systemone"),
+            json!({
+                "model": upstream_model,
+                "state": { "probe": "readiness" },
+                "questions": {
+                    "ready": {
+                        "type": "noul",
+                        "instructions": "Is this a readiness verification check?"
+                    }
+                }
+            }),
+        )
+    } else if protocol == "gemini" {
+        let model_seg = upstream_model.strip_prefix("models/").unwrap_or(upstream_model);
+        (
+            format!("{base}/models/{model_seg}:generateContent"),
+            json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK." }] }],
+                "generationConfig": { "maxOutputTokens": 8 }
+            }),
+        )
+    } else if protocol == "anthropic" {
+        (
+            format!("{base}/messages"),
+            json!({
+                "model": upstream_model,
+                "max_tokens": 8,
+                "messages": [{ "role": "user", "content": "Reply with OK." }]
+            }),
+        )
+    } else {
+        (
+            format!("{base}/chat/completions"),
+            json!({
+                "model": upstream_model,
+                "messages": [{ "role": "user", "content": "Reply with OK." }],
+                "max_tokens": 8
+            }),
+        )
+    };
+
+    let timeout = Duration::from_secs(state.config.server.request_timeout_seconds.clamp(5, 20));
+    let client = crate::upstream::configured_client_for_endpoint(state, &url, timeout)
+        .await
+        .map_err(|_| "endpoint_blocked")?;
+
+    let mut did_max_completion_retry = false;
+    loop {
+        let mut req = client
+            .post(&url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&payload);
+        if protocol == "gemini" {
+            req = req.header("x-goog-api-key", api_key);
+        } else if protocol == "anthropic" {
+            req = req
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01");
+        } else {
+            req = req.bearer_auth(api_key);
+        }
+        let mut resp = req.send().await.map_err(|err| {
+            if err.is_timeout() {
+                "probe_timeout"
+            } else {
+                "upstream_unreachable"
+            }
+        })?;
+        let status = resp.status();
+        let bytes = read_bounded_bytes(&mut resp, 262_144)
+            .await
+            .unwrap_or_default();
+        if !status.is_success() {
+            let text_lower = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && !did_max_completion_retry
+                && !is_typesafe
+                && protocol != "gemini"
+                && protocol != "anthropic"
+                && text_lower.contains("max_completion_tokens")
+            {
+                did_max_completion_retry = true;
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.remove("max_tokens");
+                    obj.insert("max_completion_tokens".to_owned(), json!(16));
+                }
+                continue;
+            }
+            return Err(match status.as_u16() {
+                401 => "authentication_rejected",
+                403 => "account_restricted",
+                429 => "rate_limited",
+                _ => "probe_http_error",
+            });
+        }
+        let doc: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_probe_response")?;
+        let verified_proof = if is_typesafe {
+            doc.get("answers")
+                .and_then(|a| a.get("ready"))
+                .and_then(|r| r.get("type"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("noul"))
+                && doc
+                    .get("usage")
+                    .is_some_and(|u| u.get("input_tokens").and_then(Value::as_i64).is_some() && u.get("output_tokens").and_then(Value::as_i64).is_some())
+        } else if protocol == "gemini" {
+            doc.get("candidates")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        } else if protocol == "anthropic" {
+            doc.get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        } else {
+            doc.get("choices")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        };
+        if !verified_proof {
+            return Err("probe_missing_generation_proof");
+        }
+        if let Some(prev) = expected_observed_version
+            && let Some(curr) = doc
+                .get("model")
+                .or_else(|| doc.get("modelVersion"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && !prev.eq_ignore_ascii_case(curr)
+        {
+            return Err("model_version_mismatch");
+        }
+        return Ok(());
+    }
 }
 
 /// Claim and process one bounded batch of discovered/pricing/verifying models across

@@ -939,6 +939,8 @@ fn scan_chinese_cheng_tokens(text: &str) -> Vec<PercentToken> {
             || local_before.contains("付")
             || sentence_before.contains("官方")
             || sentence_before.contains("官网")
+            || sentence_before.contains("原厂")
+            || sentence_before.contains("厂商")
             || sentence_before.contains("原价")
             || sentence_before.contains("公开价")
             || sentence_before.contains("报价");
@@ -1210,21 +1212,32 @@ fn scan_percent_tokens(raw_text: &str) -> Vec<PercentToken> {
             || local_before.contains("官网原价的")
             || local_before.contains("官网价格的")
             || local_before.contains("官网的")
+            || local_before.contains("原厂价的")
+            || local_before.contains("原厂报价的")
+            || local_before.contains("原厂价格的")
+            || local_before.contains("原厂的")
+            || local_before.contains("厂商原价的")
+            || local_before.contains("厂商价的")
             || local_before.contains("公开价的")
             || local_before.contains("原价的")
             || local_before.contains("结算比例")
             || local_after_lower.contains("of official")
             || local_after_lower.contains("of list")
             || local_after_lower.contains("of published")
+            || local_after_lower.contains("of manufacturer")
+            || local_after_lower.contains("of origin")
             || local_before_lower.contains("pay ")
             || local_before_lower.contains("paying ")
             || sentence_before.contains("官方")
             || sentence_before.contains("官网")
+            || sentence_before.contains("原厂")
+            || sentence_before.contains("厂商")
             || sentence_before.contains("原价")
             || sentence_before.contains("公开价")
             || sentence_before.contains("挂牌价")
             || sentence_before.contains("目录价")
             || sentence_before_lower.contains("official")
+            || sentence_before_lower.contains("manufacturer")
             || sentence_before_lower.contains("list price")
             || sentence_before_lower.contains("published price");
 
@@ -1397,9 +1410,13 @@ fn segment_has_rate_negation_cue(seg: &str, seg_lower: &str) -> bool {
     }
     const NEGATION_MARKERS: &[&str] = &[
         "不是", "并非", "不再", "不按", "不适用", "没有打", "没打", "没有优惠",
-        "已取消", "取消折扣", "取消优惠", "作废", "撤销", "已失效", "停止按",
+        "已经取消", "已取消", "取消了", "取消折扣", "取消优惠", "取消打折", "取消",
+        "已作废", "作废", "废止", "撤销", "已失效", "失效了", "失效",
+        "已到期", "到期了", "已过期", "过期了", "暂停打折", "停止打折", "已停止",
+        "停止按", "不再享受", "不再享有", "不再执行", "不再有效", "不再生效", "无此优惠",
         "isn't", "aren't", "no longer", "never ", "do not apply", "does not apply",
-        "doesn't apply", "cancelled", "canceled", "revoked", "not applicable", "no discount",
+        "doesn't apply", "cancelled", "canceled", "revoked", "withdrawn", "expired",
+        "discontinued", "terminated", "void", "suspended", "not applicable", "no discount",
     ];
     if NEGATION_MARKERS
         .iter()
@@ -1428,12 +1445,24 @@ fn detect_dimension_rates(text: &str, has_fixed_rates: bool) -> Vec<DimensionRat
         || text.contains("输出")
         || text.contains("缓存")
         || text.contains("推理")
+        || text.contains("图片")
+        || text.contains("图像")
+        || text.contains("生图")
+        || text.contains("音频")
+        || text.contains("语音")
+        || text.contains("视频")
+        || text.contains("向量")
+        || text.contains("嵌入")
         || lower_all.contains("input")
         || lower_all.contains("output")
         || lower_all.contains("prompt")
         || lower_all.contains("completion")
         || lower_all.contains("cached")
-        || lower_all.contains("reasoning");
+        || lower_all.contains("reasoning")
+        || lower_all.contains("image")
+        || lower_all.contains("audio")
+        || lower_all.contains("video")
+        || lower_all.contains("embedding");
     if !mentions_any_dim {
         return Vec::new();
     }
@@ -1487,6 +1516,7 @@ fn detect_dimension_rates(text: &str, has_fixed_rates: bool) -> Vec<DimensionRat
         dim_segments.push(seg);
     }
 
+    let mut unlabeled_base_bps: Option<i32> = None;
     for seg in dim_segments {
         let seg_lower = seg.to_ascii_lowercase();
         let has_cached = seg.contains("缓存输入")
@@ -1505,6 +1535,17 @@ fn detect_dimension_rates(text: &str, has_fixed_rates: bool) -> Vec<DimensionRat
         let has_output = (seg.contains("输出") && !seg.contains("推理输出") && !seg.contains("思考输出"))
             || (seg_lower.contains("output") && !seg_lower.contains("reasoning output"))
             || seg_lower.contains("completion");
+        let has_image = seg.contains("图片")
+            || seg.contains("图像")
+            || seg.contains("生图")
+            || seg.contains("画图")
+            || seg_lower.contains("image");
+        let has_audio = seg.contains("音频") || seg.contains("语音") || seg_lower.contains("audio");
+        let has_video = seg.contains("视频") || seg_lower.contains("video");
+        let has_embedding = seg.contains("向量") || seg.contains("嵌入") || seg_lower.contains("embedding");
+        let has_text_modality = (seg.contains("文本") || seg.contains("文字") || seg_lower.contains("text"))
+            && !has_input
+            && !has_output;
 
         let mut dims: Vec<&'static str> = Vec::new();
         if has_input {
@@ -1519,11 +1560,28 @@ fn detect_dimension_rates(text: &str, has_fixed_rates: bool) -> Vec<DimensionRat
         if has_reasoning {
             dims.push("reasoning_output");
         }
+        if has_text_modality {
+            dims.push("text");
+        }
+        if has_image {
+            dims.push("image");
+        }
+        if has_audio {
+            dims.push("audio");
+        }
+        if has_video {
+            dims.push("video");
+        }
+        if has_embedding {
+            dims.push("embedding");
+        }
+        let ratio_bps = segment_first_payable_bps(seg);
         if dims.is_empty() {
+            if let Some(bps) = ratio_bps {
+                unlabeled_base_bps = Some(bps);
+            }
             continue;
         }
-
-        let ratio_bps = segment_first_payable_bps(seg);
         let is_free = seg.contains("免费")
             || seg.contains("不计费")
             || seg.contains("不收费")
@@ -1594,6 +1652,28 @@ fn detect_dimension_rates(text: &str, has_fixed_rates: bool) -> Vec<DimensionRat
                 );
             }
         }
+    }
+    // AR1 .118 (318): If a non-text modality exception (e.g. "图片按原价") is paired with an
+    // unlabeled base rate (e.g. "按官方价打八折，图片按原价"), preserve the text base rate
+    // alongside the modality exception so BOTH dimensions appear clearly in readback & draft!
+    let has_media_modality = out
+        .iter()
+        .any(|d| matches!(d.dimension, "image" | "audio" | "video" | "embedding"));
+    if has_media_modality
+        && !out.iter().any(|d| d.dimension == "text")
+        && let Some(bps) = unlabeled_base_bps
+    {
+        out.insert(
+            0,
+            DimensionRateReadback {
+                dimension: "text",
+                payable_bps: Some(bps),
+                payable_percent: Some(format_bps_percent(bps)),
+                zhe_label_zh: format_bps_zhe_zh(bps),
+                is_official_list: bps == 10000,
+                is_free: false,
+            },
+        );
     }
     out
 }
@@ -2045,13 +2125,16 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
                 message_zh: zh_msg,
             });
         } else if has_rate_negation && !has_current_or_future_binding_rate {
-            // AN1 288: Negated or revoked rates ("不是八折", "不再打八折", "not 20% off") cannot activate.
+            // AN1 288 & AR1 .116 (316): Negated, revoked, or cancelled rates ("八折已经取消",
+            // "不是八折", "不再打八折", "20% off expired") MUST NEVER create or preview an active discount!
             parsed.non_binding_kind = Some("negated_terms");
+            parsed.payable_bps_preview = None;
             parsed.clause_issues.push(ClauseIssue {
                 code: "negated_procurement_terms",
-                message_en: "Negated or revoked terms cannot activate a new rate automatically. Saving a draft preserves the current agreement unchanged.".to_owned(),
-                message_zh: "否定或取消表述不能自动生效为新价格。保存草稿不会改变现行约定。".to_owned(),
+                message_en: "This statement revokes or negates a discount and does not create a new rate. Existing active and scheduled agreements remain unchanged.".to_owned(),
+                message_zh: "该表述用于说明折扣取消或失效，不会创建新的折扣约定；现行及已排期约定保持不变。".to_owned(),
             });
+            return parsed;
         } else if has_any_uncertainty && segment_first_payable_bps(trimmed).is_some() && !has_current_or_future_binding_rate {
             // Uncertainty paired with an unconfirmed rate ("不确定是不是八折", "not sure if it's 80%").
             parsed.non_binding_kind = Some("estimate_or_unconfirmed");
@@ -2481,7 +2564,10 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
             detected_dims.iter().map(|d| d.payable_bps).collect();
         let has_non_core_dim = detected_dims
             .iter()
-            .any(|d| matches!(d.dimension, "cached_input" | "reasoning_output"));
+            .any(|d| matches!(d.dimension, "cached_input" | "reasoning_output" | "image" | "audio" | "video" | "embedding"));
+        let has_media_modality_dim = detected_dims
+            .iter()
+            .any(|d| matches!(d.dimension, "image" | "audio" | "video" | "embedding"));
         let has_both_core_equal = detected_dims.len() == 2
             && detected_dims.iter().any(|d| d.dimension == "input")
             && detected_dims.iter().any(|d| d.dimension == "output")
@@ -2494,7 +2580,13 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
             parsed
                 .clause_issues
                 .retain(|i| i.code != "multi_rate_or_multi_period_clause");
-            if parsed.dimension_rates.len() >= 2 {
+            if has_media_modality_dim {
+                parsed.clause_issues.push(ClauseIssue {
+                    code: "multi_modality_exception_requires_review",
+                    message_en: "Separate text and image/media pricing rules cannot be settled automatically yet. Saving as a draft preserves the current agreement unchanged.".to_owned(),
+                    message_zh: "暂无法按文本和图片等不同类型分别结算。保存草稿后，现行约定不变。".to_owned(),
+                });
+            } else if parsed.dimension_rates.len() >= 2 {
                 parsed.clause_issues.push(ClauseIssue {
                     code: "separate_dimension_discount_unsupported",
                     message_en: "Separate input and output discount rates cannot be settled automatically yet. Saving as a draft preserves the current agreement unchanged.".to_owned(),
@@ -2671,11 +2763,16 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         || lower.contains("markup")
         || lower.contains("surcharge");
     if !mentions_ratio_word
-        && (trimmed.contains("官方原价")
+        && (trimmed.contains("原厂原价")
+            || trimmed.contains("按原厂价")
+            || trimmed.contains("按原厂报价")
+            || trimmed.contains("官方原价")
             || trimmed.contains("官网原价")
             || trimmed.contains("按官网价")
             || trimmed.contains("按官方价")
             || trimmed.contains("按官网报价")
+            || lower.contains("manufacturer price")
+            || lower.contains("manufacturer list")
             || lower.contains("official list price")
             || lower.contains("100% of official"))
     {
@@ -2922,6 +3019,19 @@ fn detect_clause_schedule(clause_text: &str) -> ClauseSchedule {
             || lower.contains("end of this month")
             || lower.contains("end of the month")
             || lower.contains("through this month")
+            || ((trimmed.contains("本月")
+                || trimmed.contains("这个月")
+                || trimmed.contains("当月")
+                || trimmed.contains("今月")
+                || lower.contains("this month")
+                || lower.contains("current month"))
+                && !trimmed.contains("本月起")
+                && !trimmed.contains("这个月起")
+                && !trimmed.contains("当月起")
+                && !trimmed.contains("本月开始")
+                && !trimmed.contains("这个月开始")
+                && !lower.contains("starting this month")
+                && !lower.contains("from this month"))
         {
             schedule.end = Some(EndScheduleHint::ThisMonthEndInclusive);
         } else if trimmed.contains("结束")
@@ -4683,10 +4793,12 @@ async fn resolve_terms_draft(
     );
 
     let ready_to_authorize = !parsed.unknown_cost_acknowledged && missing_facts.is_empty();
-    // AL1 277: Unknown-cost statements ("我还不知道采购价") are a valid state to close without
-    // forcing an empty draft or altering active terms. Partial contracts with material terms
-    // remain draft-eligible per AJ1/AH1.
+    // AL1 277 & AR1 316: Unknown-cost statements ("我还不知道采购价") and pure revocations/
+    // negations ("八折已经取消") are NOT saved as active terms or forced drafts; existing active
+    // and scheduled terms stay untouched. Partial contracts with material terms remain draft-eligible.
+    let is_pure_revocation = parsed.non_binding_kind == Some("negated_terms");
     let can_save_draft = !parsed.unknown_cost_acknowledged
+        && !is_pure_revocation
         && !input.clause_text.trim().is_empty()
         && target_key.is_some()
         && !missing_facts.iter().any(|f| {
@@ -5865,5 +5977,86 @@ mod tests {
         assert_eq!(rh.rate_percent.as_deref(), Some("2"));
         assert_eq!(rh.basis, "unspecified");
         assert!(rebate_q.clause_issues.iter().any(|i| i.code == "rebate_basis_unspecified"));
+    }
+
+    #[test]
+    fn ar1_revocation_manufacturer_price_modality_exception_and_this_month_bound() {
+        // AR1 .116 (316): Revocations / cancellations MUST NEVER create an active discount!
+        for phrase in [
+            "八折已经取消",
+            "八折已取消",
+            "八折优惠作废",
+            "八折已经失效",
+            "八折已到期",
+            "20% off has been cancelled",
+            "80% discount revoked",
+            "Discount expired",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, None, "AR1 .116 must NEVER activate '{phrase}'");
+            assert_eq!(p.payable_bps_preview, None, "AR1 .116 must NOT preview 80% for '{phrase}'");
+            assert_eq!(p.non_binding_kind, Some("negated_terms"), "{phrase}");
+            assert!(
+                p.clause_issues.iter().any(|i| i.code == "negated_procurement_terms"),
+                "Expected negated_procurement_terms for '{phrase}': {:?}",
+                p.clause_issues
+            );
+        }
+
+        // AR1 .117 (317): Manufacturer list price ("按原厂价的 80% 采购") resolves to 8000 bps.
+        for phrase in [
+            "按原厂价的 80% 采购",
+            "按原厂报价的 80%",
+            "原厂价八成",
+            "80% of manufacturer price",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.basis_kind.as_deref(), Some("discount_off_official"), "{phrase}: {p:?}");
+            assert_eq!(p.discount_bps, Some(8000), "{phrase}: {p:?}");
+            assert!(p.clause_issues.is_empty(), "{phrase}: {:?}", p.clause_issues);
+        }
+
+        // AR1 .118 (318): Modality exceptions ("按官方价打八折，图片按原价") MUST preserve BOTH
+        // text & image dimensions and NEVER drop the image exception or apply 80% to images!
+        for phrase in [
+            "按官方价打八折，图片按原价",
+            "文本八折，图片原价",
+            "本月八折，图片按原价",
+            "20% off official list, images at list price",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, None, "AR1 .118 must NEVER flatten '{phrase}'");
+            assert!(
+                p.dimension_rates.iter().any(|d| d.dimension == "text" && d.payable_bps == Some(8000)),
+                "Expected text=80% in '{phrase}': {:?}",
+                p.dimension_rates
+            );
+            assert!(
+                p.dimension_rates.iter().any(|d| d.dimension == "image" && d.is_official_list),
+                "Expected image=100% in '{phrase}': {:?}",
+                p.dimension_rates
+            );
+            assert!(
+                p.clause_issues.iter().any(|i| i.code == "multi_modality_exception_requires_review"),
+                "Expected multi_modality_exception_requires_review for '{phrase}': {:?}",
+                p.clause_issues
+            );
+        }
+
+        // AR1 .119 (319): "本月八折" / "这个月八折" MUST set ThisMonthEndInclusive regardless of successor!
+        for phrase in ["本月八折", "本月按官方价打八折", "这个月打八折", "20% off official list this month"] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, Some(8000), "{phrase}: {p:?}");
+            assert_eq!(
+                p.schedule.end,
+                Some(EndScheduleHint::ThisMonthEndInclusive),
+                "AR1 .119: '{phrase}' MUST resolve ThisMonthEndInclusive"
+            );
+            assert!(p.clause_issues.is_empty(), "{phrase}: {:?}", p.clause_issues);
+        }
+        // Open-ended "本月起按官方价打八折" remains open-ended (no end bound).
+        let open_from_this_month = parse_procurement_clause("本月起按官方价打八折");
+        assert_eq!(open_from_this_month.discount_bps, Some(8000));
+        assert_eq!(open_from_this_month.schedule.end, None);
     }
 }

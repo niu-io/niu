@@ -106,6 +106,10 @@ export type ProviderConnection = {
   cooldown_until?: string | null;
   isolation_cause?: string | null;
   requires_recovery_evidence?: boolean;
+  revalidation_next_check_at?: string | null;
+  revalidation_checking?: boolean;
+  last_revalidation_at?: string | null;
+  last_revalidation_outcome?: string | null;
   active_incident_count?: number;
   owner_funded?: boolean;
   access_scope?: 'commercial' | 'personal' | 'internal';

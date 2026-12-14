@@ -129,12 +129,16 @@ function modelStageSubtitle(
   format: (en: string, values: ReadonlyArray<string | number>) => string,
 ): string {
   if (entry.ready_on_scope) {
-    const sourceCount = Math.max(entry.ready_provider_count, entry.sources.filter(s => s.stage === 'ready').length, 1);
-    const sourceLabel =
-      sourceCount === 1
-        ? t('1 source', '1 个来源')
-        : format('{0} sources', [sourceCount]);
-    return `${t('Available', '可用')} · ${sourceLabel}`;
+    // AQ1 308–309: Count DISTINCT eligible providers (2 keys on Provider A + 1 key on Provider B = 2 providers!).
+    const distinctReadyProviders = new Set(
+      entry.sources.filter(s => s.stage === 'ready').map(s => s.provider_id),
+    ).size;
+    const providerCount = Math.max(distinctReadyProviders, entry.ready_provider_count, 1);
+    const providerLabel =
+      providerCount === 1
+        ? t('1 provider available', '1 家供应商可用')
+        : format('{0} providers available', [providerCount]);
+    return `${t('Serving normally', '服务正常')} · ${providerLabel}`;
   }
   const base = (() => {
     switch (entry.stage) {
@@ -800,100 +804,174 @@ export default function AdminModelsPage() {
                 </p>
               )}
 
-              <ul className="divide-y divide-border rounded-lg border border-border">
-                {progressTarget.sources.map(src => {
-                  const keyLabel = formatKeyIdentity(
-                    {
-                      has_credential: true,
-                      key_ordinal: src.key_ordinal,
-                      credential_hint: src.credential_hint,
-                    },
-                    locale,
-                    1,
-                  );
-                  const checkedAt = formatDiscoveryTimestamp(src.last_checked_at, locale, uiT);
-                  const verifiedAt = formatDiscoveryTimestamp(src.last_verified_at, locale, uiT);
-                  const nextCheckDue = isScheduledTimeDue(src.next_check_at, nowMs);
-                  const nextCheckAt = nextCheckDue
-                    ? null
-                    : formatDiscoveryTimestamp(src.next_check_at, locale, uiT);
-                  const reason = localizeSourceError(src.error_code, uiT);
-                  const stageBadge =
-                    src.stage === 'ready'
-                      ? uiT('Available', '可用')
-                      : src.stage === 'checking_pricing'
-                        ? uiT('Checking pricing', '正在核对价格')
-                        : src.stage === 'verifying'
-                          ? uiT('Verifying', '验证中')
-                          : src.stage === 'awaiting_pricing'
-                            ? uiT('Purchase price needed', '缺少采购价')
-                            : src.stage === 'pricing_required'
-                              ? uiT('Authorization needed', '待授权使用')
-                              : src.stage === 'mismatch_suspended'
-                                ? uiT('Version conflict', '版本冲突')
-                                : src.stage === 'verification_failed'
-                                  ? uiT('Verification failed', '验证未通过')
-                                  : src.stage === 'restricted'
-                                    ? uiT('Region restricted', '区域受限')
-                                    : src.stage === 'paused'
-                                      ? uiT('Paused', '已暂停')
-                                      : uiT('Preparing', '准备中');
-                  return (
-                    <li key={`${src.vendor_id}:${src.upstream_model}`} className="space-y-2 p-3 text-sm">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="font-medium text-foreground">{src.provider_name}</div>
-                          <div className="text-xs text-muted-foreground">{keyLabel}</div>
-                        </div>
-                        <Badge variant={src.stage === 'ready' ? 'secondary' : 'outline'}>
-                          {stageBadge}
-                        </Badge>
-                      </div>
-
-                      <dl className="grid gap-1 text-xs">
-                        {reason && (
-                          <div className="flex justify-between gap-3">
-                            <dt className="text-muted-foreground">{uiT('Status detail', '状态说明')}</dt>
-                            <dd className="text-right text-foreground">{reason}</dd>
-                          </div>
-                        )}
-                        {src.observed_model_version &&
-                          src.observed_model_version.trim().toLowerCase() !==
-                            progressTarget.canonical_model_id.trim().toLowerCase() &&
-                          src.observed_model_version.trim().toLowerCase() !==
-                            progressTarget.display_name.trim().toLowerCase() && (
-                            <div className="flex justify-between gap-3">
-                              <dt className="text-muted-foreground">{uiT('Observed version', '实测版本')}</dt>
-                              <dd className="text-right font-mono text-foreground break-all">
-                                {src.observed_model_version}
-                              </dd>
+              {/* AQ1 308–309: Group keys inside distinct providers, separating available from configured */}
+              {(() => {
+                const byProvider = new Map<
+                  string,
+                  {
+                    provider_id: string;
+                    provider_slug: string;
+                    provider_name: string;
+                    sources: AdminModelSource[];
+                  }
+                >();
+                for (const src of progressTarget.sources) {
+                  const existing = byProvider.get(src.provider_id);
+                  if (existing) {
+                    existing.sources.push(src);
+                  } else {
+                    byProvider.set(src.provider_id, {
+                      provider_id: src.provider_id,
+                      provider_slug: src.provider_slug,
+                      provider_name: src.provider_name,
+                      sources: [src],
+                    });
+                  }
+                }
+                const providerGroups = Array.from(byProvider.values()).sort((a, b) => {
+                  const aReady = a.sources.filter(s => s.stage === 'ready').length;
+                  const bReady = b.sources.filter(s => s.stage === 'ready').length;
+                  return bReady - aReady || a.provider_name.localeCompare(b.provider_name);
+                });
+                const anyOtherProviderServing = providerGroups.some(g =>
+                  g.sources.some(s => s.stage === 'ready'),
+                );
+                return (
+                  <ul className="divide-y divide-border rounded-lg border border-border">
+                    {providerGroups.map(group => {
+                      const readyKeys = group.sources.filter(s => s.stage === 'ready').length;
+                      const totalKeys = group.sources.length;
+                      const hasFailedOrCooling = group.sources.some(
+                        s =>
+                          s.stage === 'verification_failed' ||
+                          s.error_code === 'cooling_down' ||
+                          s.stage === 'mismatch_suspended',
+                      );
+                      const providerStatusLine =
+                        readyKeys > 0
+                          ? readyKeys === totalKeys
+                            ? readyKeys === 1
+                              ? uiT('1 key available', '1 把密钥可用')
+                              : uiF('{0} keys available', [readyKeys])
+                            : uiF('{0} of {1} keys available', [readyKeys, totalKeys])
+                          : hasFailedOrCooling && anyOtherProviderServing
+                            ? totalKeys === 1
+                              ? uiT('1 key unavailable · switched automatically', '1 把密钥暂不可用 · 已自动切换')
+                              : uiF('{0} keys unavailable · switched automatically', [totalKeys])
+                            : totalKeys === 1
+                              ? uiT('1 key configured · not serving', '1 把密钥已配置 · 暂未提供服务')
+                              : uiF('{0} keys configured · not serving', [totalKeys]);
+                      const providerHref =
+                        readyKeys === 0 && hasFailedOrCooling && anyOtherProviderServing
+                          ? '/admin/incidents'
+                          : readyKeys === 1 && totalKeys === 1
+                            ? `/admin/providers/${encodeURIComponent(group.provider_slug || group.provider_id)}/usage`
+                            : `/admin/providers/${encodeURIComponent(group.provider_slug || group.provider_id)}`;
+                      const providerActionLabel =
+                        readyKeys === 0 && hasFailedOrCooling && anyOtherProviderServing
+                          ? uiT('View history', '查看记录')
+                          : readyKeys === 1 && totalKeys === 1
+                            ? uiT('Usage & settlement', '用量与结算')
+                            : uiT('View keys', '查看密钥');
+                      return (
+                        <li key={group.provider_id} className="space-y-2.5 p-3 text-sm">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-medium text-foreground">{group.provider_name}</div>
+                              <div className="text-xs text-muted-foreground">{providerStatusLine}</div>
                             </div>
-                          )}
-                        {verifiedAt && (
-                          <div className="flex justify-between gap-3">
-                            <dt className="text-muted-foreground">{uiT('Last verified', '最近验证')}</dt>
-                            <dd className="text-right text-foreground">{verifiedAt}</dd>
+                            <Button asChild variant="outline" size="sm">
+                              <Link to={providerHref} onClick={() => setProgressModelId(null)}>
+                                {providerActionLabel}
+                              </Link>
+                            </Button>
                           </div>
-                        )}
-                        {checkedAt && checkedAt !== verifiedAt && (
-                          <div className="flex justify-between gap-3">
-                            <dt className="text-muted-foreground">{uiT('Last checked', '最近核对')}</dt>
-                            <dd className="text-right text-foreground">{checkedAt}</dd>
-                          </div>
-                        )}
-                        {(nextCheckAt || nextCheckDue) && (
-                          <div className="flex justify-between gap-3">
-                            <dt className="text-muted-foreground">{uiT('Next automatic check', '下次自动查询')}</dt>
-                            <dd className="text-right text-foreground">
-                              {nextCheckDue ? uiT('Checking for update', '等待更新') : nextCheckAt}
-                            </dd>
-                          </div>
-                        )}
-                      </dl>
-                    </li>
-                  );
-                })}
-              </ul>
+                          <ul className="space-y-1.5 border-t border-border/60 pt-2">
+                            {group.sources.map(src => {
+                              const keyLabel = formatKeyIdentity(
+                                {
+                                  has_credential: true,
+                                  key_ordinal: src.key_ordinal,
+                                  credential_hint: src.credential_hint,
+                                },
+                                locale,
+                                1,
+                              );
+                              const verifiedAt = formatDiscoveryTimestamp(src.last_verified_at, locale, uiT);
+                              const checkedAt = formatDiscoveryTimestamp(src.last_checked_at, locale, uiT);
+                              const nextCheckDue = isScheduledTimeDue(src.next_check_at, nowMs);
+                              const nextCheckAt = nextCheckDue
+                                ? null
+                                : formatDiscoveryTimestamp(src.next_check_at, locale, uiT);
+                              const reason = localizeSourceError(src.error_code, uiT);
+                              const stageBadge =
+                                src.stage === 'ready'
+                                  ? uiT('Available', '可用')
+                                  : src.stage === 'checking_pricing'
+                                    ? uiT('Checking pricing', '正在核对价格')
+                                    : src.stage === 'verifying'
+                                      ? uiT('Verifying', '验证中')
+                                      : src.stage === 'awaiting_pricing'
+                                        ? uiT('Purchase price needed', '缺少采购价')
+                                        : src.stage === 'pricing_required'
+                                          ? uiT('Authorization needed', '待授权使用')
+                                          : src.stage === 'mismatch_suspended'
+                                            ? uiT('Version conflict', '版本冲突')
+                                            : src.stage === 'verification_failed'
+                                              ? uiT('Verification failed', '验证未通过')
+                                              : src.stage === 'restricted'
+                                                ? uiT('Region restricted', '区域受限')
+                                                : src.stage === 'paused'
+                                                  ? uiT('Paused', '已暂停')
+                                                  : uiT('Preparing', '准备中');
+                              return (
+                                <li key={`${src.vendor_id}:${src.upstream_model}`} className="space-y-1 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-muted-foreground">{keyLabel}</span>
+                                    <Badge variant={src.stage === 'ready' ? 'secondary' : 'outline'}>
+                                      {stageBadge}
+                                    </Badge>
+                                  </div>
+                                  {(reason || verifiedAt || (checkedAt && checkedAt !== verifiedAt) || nextCheckAt || nextCheckDue) && (
+                                    <dl className="grid gap-0.5 pl-2 text-xs text-muted-foreground">
+                                      {reason && (
+                                        <div className="flex justify-between gap-3">
+                                          <dt>{uiT('Status detail', '状态说明')}</dt>
+                                          <dd className="text-right text-foreground">{reason}</dd>
+                                        </div>
+                                      )}
+                                      {verifiedAt && (
+                                        <div className="flex justify-between gap-3">
+                                          <dt>{uiT('Last verified', '最近验证')}</dt>
+                                          <dd className="text-right text-foreground">{verifiedAt}</dd>
+                                        </div>
+                                      )}
+                                      {checkedAt && checkedAt !== verifiedAt && (
+                                        <div className="flex justify-between gap-3">
+                                          <dt>{uiT('Last checked', '最近核对')}</dt>
+                                          <dd className="text-right text-foreground">{checkedAt}</dd>
+                                        </div>
+                                      )}
+                                      {(nextCheckAt || nextCheckDue) && (
+                                        <div className="flex justify-between gap-3">
+                                          <dt>{uiT('Next automatic check', '下次自动查询')}</dt>
+                                          <dd className="text-right text-foreground">
+                                            {nextCheckDue ? uiT('Checking for update', '等待更新') : nextCheckAt}
+                                          </dd>
+                                        </div>
+                                      )}
+                                    </dl>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                );
+              })()}
             </div>
           )}
 

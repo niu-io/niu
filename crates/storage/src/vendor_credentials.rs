@@ -150,6 +150,10 @@ pub(crate) const VENDOR_DETAIL_JSON_SQL: &str = r#"jsonb_build_object(
     'cooldown_until', (SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND niu_vendor_cooldown_active(v.id)),
     'isolation_cause', (SELECT c.isolation_cause FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND niu_vendor_cooldown_active(v.id)),
     'requires_recovery_evidence', COALESCE((SELECT c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision FROM vendor_cooldowns c WHERE c.vendor_id = v.id), FALSE),
+    'revalidation_next_check_at', (SELECT c.revalidation_next_check_at FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision),
+    'revalidation_checking', COALESCE((SELECT c.revalidation_lease_until > statement_timestamp() FROM vendor_cooldowns c WHERE c.vendor_id = v.id AND c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision), FALSE),
+    'last_revalidation_at', (SELECT c.last_revalidation_at FROM vendor_cooldowns c WHERE c.vendor_id = v.id),
+    'last_revalidation_outcome', (SELECT c.last_revalidation_outcome FROM vendor_cooldowns c WHERE c.vendor_id = v.id),
     'active_incident_count', (
         SELECT COUNT(*) FROM connection_incidents ci
         WHERE ci.vendor_id = v.id

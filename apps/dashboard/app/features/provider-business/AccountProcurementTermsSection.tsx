@@ -16,7 +16,7 @@ import { useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
 import { formatCreatedStamp, formatKeyIdentity } from '@/features/providers/components/key-display';
 import { formatDiscoveryTimestamp } from '@/features/providers/components/ProviderDiscoveryDialog';
 import { useScheduledDueRefresh } from '@/features/providers/useScheduledDueRefresh';
-import { formatFinancialMoney } from '@/lib/money';
+import { formatFinancialMoney, money } from '@/lib/money';
 import {
   listCommercialSellingPolicies,
   listProviderProcurementTerms,
@@ -285,9 +285,10 @@ function formatTermBasis(
     if (term.fixed_prompt_rate === 0 && term.fixed_completion_rate === 0) {
       return t('Zero upstream fee', '免收上游费用');
     }
-    const p = (term.fixed_prompt_rate / 1_000_000_000).toFixed(4).replace(/\.?0+$/, '');
-    const c = (term.fixed_completion_rate / 1_000_000_000).toFixed(4).replace(/\.?0+$/, '');
-    return `${term.currency} ${p} / ${c} /1M`;
+    // AQ1 313–315: Always label procurement unit rates with currency, direction (input/output), and unit (/ 1M tokens).
+    const pText = money(String(term.fixed_prompt_rate), term.currency);
+    const cText = money(String(term.fixed_completion_rate), term.currency);
+    return format('Input {0} · Output {1} / 1M tokens', [pText, cText]);
   }
   return t('Agreed terms', '已约定条款');
 }
@@ -942,7 +943,7 @@ export default function AccountProcurementTermsSection({
                             setTermsTargetKey({
                               key,
                               existingLabel: basisLabel,
-                              initialClauseText: null,
+                              initialClauseText: currentTerm?.clause_text ?? null,
                             });
                             setTermsDialogOpen(true);
                           }}

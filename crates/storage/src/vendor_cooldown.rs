@@ -24,6 +24,20 @@ pub struct VendorModelHealth {
     pub active_unhealthy: bool,
 }
 
+/// Durably claimed isolated credential awaiting bounded automatic revalidation (AO1 .107).
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct IsolatedCredentialRevalidationClaim {
+    pub vendor_id: Uuid,
+    pub provider_id: Option<Uuid>,
+    pub adapter: String,
+    pub api_base: String,
+    pub preset_id: Option<String>,
+    pub credential_version: i64,
+    pub credential_ciphertext: Vec<u8>,
+    pub isolation_cause: Option<String>,
+    pub revalidation_attempts: i32,
+}
+
 impl Store {
     /// Selection only. Pinned in-flight work and saved video recovery continue.
     pub async fn vendor_is_cooling_down(&self, vendor: Uuid) -> Result<bool, StoreError> {
@@ -46,6 +60,11 @@ impl Store {
                 'requires_recovery_evidence',COALESCE(c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision,false),\
                 'isolation_cause',CASE WHEN niu_vendor_cooldown_active(v.id) THEN c.isolation_cause ELSE NULL END,\
                 'isolated_at',CASE WHEN niu_vendor_cooldown_active(v.id) THEN c.isolated_at ELSE NULL END,\
+                'revalidation_next_check_at',CASE WHEN c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision THEN c.revalidation_next_check_at ELSE NULL END,\
+                'revalidation_checking',COALESCE(c.requires_recovery_evidence AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision AND c.revalidation_lease_until > statement_timestamp(), false),\
+                'last_revalidation_at',c.last_revalidation_at,\
+                'last_revalidation_outcome',c.last_revalidation_outcome,\
+                'revalidation_attempts',COALESCE(c.revalidation_attempts, 0),\
                 'qualifying_failures',(SELECT count(*) FROM vendor_cooldown_failures f WHERE f.vendor_id=v.id AND f.recorded_at>statement_timestamp()-interval '60 seconds')\
              ) FROM vendors v LEFT JOIN vendor_cooldowns c ON c.vendor_id=v.id WHERE v.id=$1",
         )
@@ -97,7 +116,9 @@ impl Store {
         sqlx::query(
             "UPDATE vendor_cooldowns \
              SET cooldown_until=NULL, requires_recovery_evidence=FALSE, \
-                 isolated_credential_revision=NULL, isolation_cause=NULL, isolated_at=NULL \
+                 isolated_credential_revision=NULL, isolation_cause=NULL, isolated_at=NULL, \
+                 revalidation_next_check_at=NULL, revalidation_lease_owner=NULL, \
+                 revalidation_lease_until=NULL, revalidation_attempts=0 \
              WHERE vendor_id=$1",
         )
         .bind(vendor)
@@ -147,7 +168,9 @@ impl Store {
         sqlx::query(
             "UPDATE vendor_cooldowns \
              SET cooldown_until=NULL, requires_recovery_evidence=FALSE, \
-                 isolated_credential_revision=NULL, isolation_cause=NULL, isolated_at=NULL \
+                 isolated_credential_revision=NULL, isolation_cause=NULL, isolated_at=NULL, \
+                 revalidation_next_check_at=NULL, revalidation_lease_owner=NULL, \
+                 revalidation_lease_until=NULL, revalidation_attempts=0 \
              WHERE vendor_id=$1 \
                AND (isolated_credential_revision IS NULL OR isolated_credential_revision = $2)",
         )
@@ -363,5 +386,248 @@ impl Store {
                 .rows_affected()
         };
         Ok(affected)
+    }
+
+    /// AO1 (.107): Atomically claim due isolated credentials under a single active lease
+    /// per `(vendor_id, credential_effective_revision)`. Skips paused, deleted, or rotated
+    /// keys so probes stop automatically once authorization changes.
+    pub async fn claim_due_isolated_credential_revalidations(
+        &self,
+        lease_owner: &str,
+        lease_seconds: i64,
+        limit: i64,
+    ) -> Result<Vec<IsolatedCredentialRevalidationClaim>, StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        let rows: Vec<IsolatedCredentialRevalidationClaim> = sqlx::query_as(
+            "WITH due AS ( \
+                 SELECT c.vendor_id \
+                 FROM vendor_cooldowns c \
+                 JOIN vendors v ON v.id = c.vendor_id \
+                 LEFT JOIN vendor_supplier_ownership own ON own.vendor_id = v.id \
+                 LEFT JOIN provider_businesses p ON p.id = own.provider_id \
+                 WHERE v.enabled \
+                   AND octet_length(v.credential_ciphertext) > 0 \
+                   AND (p.id IS NULL OR p.deleted_at IS NULL) \
+                   AND c.requires_recovery_evidence = TRUE \
+                   AND c.isolated_credential_revision IS NOT NULL \
+                   AND c.isolated_credential_revision = v.credential_effective_revision \
+                   AND c.revalidation_next_check_at IS NOT NULL \
+                   AND c.revalidation_next_check_at <= clock_timestamp() \
+                   AND (c.revalidation_lease_until IS NULL OR c.revalidation_lease_until <= clock_timestamp()) \
+                 ORDER BY c.revalidation_next_check_at ASC, c.vendor_id ASC \
+                 LIMIT $3 \
+                 FOR UPDATE OF c SKIP LOCKED \
+             ), \
+             claimed AS ( \
+                 UPDATE vendor_cooldowns c \
+                 SET revalidation_lease_owner = $1, \
+                     revalidation_lease_until = clock_timestamp() + make_interval(secs => $2::double precision) \
+                 FROM due \
+                 WHERE c.vendor_id = due.vendor_id \
+                 RETURNING c.vendor_id, c.isolated_credential_revision, c.isolation_cause, c.revalidation_attempts \
+             ) \
+             SELECT cl.vendor_id, \
+                    own.provider_id, \
+                    v.adapter, \
+                    v.api_base, \
+                    COALESCE(vis.integration_type, pis.integration_type, 'custom') AS preset_id, \
+                    cl.isolated_credential_revision AS credential_version, \
+                    v.credential_ciphertext, \
+                    cl.isolation_cause, \
+                    cl.revalidation_attempts \
+             FROM claimed cl \
+             JOIN vendors v ON v.id = cl.vendor_id \
+             LEFT JOIN vendor_supplier_ownership own ON own.vendor_id = v.id \
+             LEFT JOIN vendor_integration_settings vis ON vis.vendor_id = v.id \
+             LEFT JOIN provider_integration_settings pis ON pis.provider_id = own.provider_id",
+        )
+        .bind(lease_owner)
+        .bind(lease_seconds.clamp(15, 300))
+        .bind(limit.clamp(1, 32))
+        .fetch_all(&mut *tx)
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(rows)
+    }
+
+    /// Return enabled model routes currently attached to a vendor for platform-funded
+    /// readiness verification during AO1 automatic recovery (at most `limit` routes).
+    pub async fn vendor_active_revalidation_routes(
+        &self,
+        vendor_id: Uuid,
+        limit: i64,
+    ) -> Result<Vec<(String, String, Option<String>)>, StoreError> {
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT vm.alias, vm.upstream_model, vmr.observed_model_version \
+             FROM vendor_models vm \
+             LEFT JOIN vendor_model_readiness vmr \
+               ON vmr.vendor_id = vm.vendor_id AND vmr.upstream_model = vm.upstream_model \
+             WHERE vm.vendor_id = $1 \
+               AND vm.enabled \
+               AND NOT (vm.capabilities ? 'video_schema') \
+             ORDER BY (vmr.stage = 'ready') DESC NULLS LAST, vm.alias ASC \
+             LIMIT $2",
+        )
+        .bind(vendor_id)
+        .bind(limit.clamp(1, 16))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Reschedule a still-isolated credential with bounded backoff, guarded by the
+    /// exact credential version and active lease owner.
+    pub async fn reschedule_isolated_credential_revalidation(
+        &self,
+        vendor_id: Uuid,
+        expected_credential_version: i64,
+        lease_owner: &str,
+        outcome: &str,
+        next_delay_secs: i64,
+    ) -> Result<bool, StoreError> {
+        let delay = next_delay_secs.clamp(15, 1800);
+        let updated = sqlx::query(
+            "UPDATE vendor_cooldowns c \
+             SET revalidation_attempts = c.revalidation_attempts + 1, \
+                 last_revalidation_at = clock_timestamp(), \
+                 last_revalidation_outcome = $4, \
+                 revalidation_next_check_at = clock_timestamp() + make_interval(secs => $5::double precision), \
+                 revalidation_lease_owner = NULL, \
+                 revalidation_lease_until = NULL \
+             FROM vendors v \
+             WHERE v.id = c.vendor_id \
+               AND c.vendor_id = $1 \
+               AND v.enabled \
+               AND v.credential_effective_revision = $2 \
+               AND c.requires_recovery_evidence = TRUE \
+               AND c.isolated_credential_revision = $2 \
+               AND c.revalidation_lease_owner = $3",
+        )
+        .bind(vendor_id)
+        .bind(expected_credential_version)
+        .bind(lease_owner)
+        .bind(outcome)
+        .bind(delay)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(updated > 0)
+    }
+
+    /// AO1 (.107): Atomically restore an isolated credential on fresh positive verification
+    /// for its exact current `expected_credential_version`. Serializes under `vendors FOR UPDATE`
+    /// against key rotation, pause, or removal so an obsolete check can never clear a newer key's state.
+    pub async fn complete_isolated_credential_revalidation_recovered(
+        &self,
+        vendor_id: Uuid,
+        expected_credential_version: i64,
+        lease_owner: &str,
+        verified_model_aliases: &[String],
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        let current_valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM vendors v \
+                 LEFT JOIN vendor_supplier_ownership own ON own.vendor_id = v.id \
+                 LEFT JOIN provider_businesses p ON p.id = own.provider_id \
+                 WHERE v.id = $1 \
+                   AND v.enabled \
+                   AND octet_length(v.credential_ciphertext) > 0 \
+                   AND v.credential_effective_revision = $2 \
+                   AND (p.id IS NULL OR p.deleted_at IS NULL) \
+                 FOR UPDATE OF v \
+             )",
+        )
+        .bind(vendor_id)
+        .bind(expected_credential_version)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !current_valid {
+            crate::commit_tx(tx).await?;
+            return Ok(false);
+        }
+
+        let cleared = sqlx::query(
+            "UPDATE vendor_cooldowns \
+             SET cooldown_until = NULL, \
+                 requires_recovery_evidence = FALSE, \
+                 isolated_credential_revision = NULL, \
+                 isolation_cause = NULL, \
+                 isolated_at = NULL, \
+                 revalidation_next_check_at = NULL, \
+                 revalidation_lease_owner = NULL, \
+                 revalidation_lease_until = NULL, \
+                 revalidation_attempts = 0, \
+                 last_revalidation_at = clock_timestamp(), \
+                 last_revalidation_outcome = 'recovered' \
+             WHERE vendor_id = $1 \
+               AND (isolated_credential_revision IS NULL OR isolated_credential_revision = $2) \
+               AND (revalidation_lease_owner IS NULL OR revalidation_lease_owner = $3)",
+        )
+        .bind(vendor_id)
+        .bind(expected_credential_version)
+        .bind(lease_owner)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if cleared == 0 {
+            crate::commit_tx(tx).await?;
+            return Ok(false);
+        }
+
+        sqlx::query("DELETE FROM vendor_cooldown_failures WHERE vendor_id = $1")
+            .bind(vendor_id)
+            .execute(&mut *tx)
+            .await?;
+
+        if verified_model_aliases.is_empty() {
+            sqlx::query(
+                "UPDATE vendor_model_health \
+                 SET status = 'healthy', http_status = 200, consecutive_failures = 0, \
+                     last_checked_at = clock_timestamp(), unhealthy_until = NULL, \
+                     requires_recovery_evidence = FALSE, credential_version = $2 \
+                 WHERE vendor_id = $1 \
+                   AND status IN ('auth_rejected', 'connection_failed') \
+                   AND (credential_version IS NULL OR credential_version = $2)",
+            )
+            .bind(vendor_id)
+            .bind(expected_credential_version)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE vendor_model_health \
+                 SET status = 'healthy', http_status = 200, consecutive_failures = 0, \
+                     last_checked_at = clock_timestamp(), unhealthy_until = NULL, \
+                     requires_recovery_evidence = FALSE, credential_version = $2 \
+                 WHERE vendor_id = $1 \
+                   AND (model_alias = ANY($3) OR status IN ('auth_rejected', 'connection_failed')) \
+                   AND (credential_version IS NULL OR credential_version = $2)",
+            )
+            .bind(vendor_id)
+            .bind(expected_credential_version)
+            .bind(verified_model_aliases)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Resolve active incidents for THIS exact credential version via verified readiness_probe,
+        // preserving full historical observations and charges untouched.
+        sqlx::query(
+            "UPDATE connection_incidents \
+             SET resolved_at = clock_timestamp(), \
+                 resolved_by_credential_revision = $2, \
+                 resolution_kind = 'readiness_probe' \
+             WHERE vendor_id = $1 \
+               AND resolved_at IS NULL \
+               AND (credential_version IS NULL OR credential_version = $2)",
+        )
+        .bind(vendor_id)
+        .bind(expected_credential_version)
+        .execute(&mut *tx)
+        .await?;
+
+        crate::commit_tx(tx).await?;
+        Ok(true)
     }
 }

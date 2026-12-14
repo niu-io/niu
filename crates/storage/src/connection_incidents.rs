@@ -395,6 +395,8 @@ impl Store {
                     END,
                     i.model_alias
                 ),
+                'vendor_id', v.id,
+                'vendor_created_at', v.created_at,
                 'cause', i.cause,
                 'connection_name', v.name,
                 'key_ordinal', v.key_ordinal,
@@ -415,12 +417,29 @@ impl Store {
                 ),
                 'credential_rotated_at', v.credential_rotated_at,
                 'resolution_kind', i.resolution_kind,
-                'provider', CASE WHEN p.id IS NULL OR p.slug IS NULL THEN NULL ELSE jsonb_build_object('name', p.name, 'slug', p.slug) END,
+                'provider', CASE WHEN p.id IS NULL OR p.slug IS NULL THEN NULL ELSE jsonb_build_object('id', p.id, 'name', p.name, 'slug', p.slug) END,
                 'status', CASE WHEN i.resolved_at IS NULL THEN 'active' ELSE 'resolved' END,
                 'first_observed_at', i.first_observed_at,
                 'last_observed_at', i.last_observed_at,
                 'observations', i.observations::text,
                 'recovered_at', i.resolved_at,
+                'revalidation', (
+                    SELECT jsonb_build_object(
+                        'state', CASE
+                            WHEN c.revalidation_lease_until > statement_timestamp() THEN 'checking'
+                            WHEN c.revalidation_next_check_at IS NOT NULL THEN 'scheduled'
+                            ELSE 'none'
+                        END,
+                        'next_check_at', c.revalidation_next_check_at,
+                        'last_checked_at', c.last_revalidation_at,
+                        'last_outcome', c.last_revalidation_outcome,
+                        'attempts', c.revalidation_attempts
+                    )
+                    FROM vendor_cooldowns c
+                    WHERE c.vendor_id = v.id
+                      AND c.requires_recovery_evidence
+                      AND c.isolated_credential_revision IS NOT DISTINCT FROM v.credential_effective_revision
+                ),
                 'first_recovered_request_at', (
                     SELECT MIN(COALESCE(a.completed_at, a.dispatched_at, a.created_at))
                     FROM managed_attempt_routes mar
@@ -436,15 +455,19 @@ impl Store {
                 ),
                 'active_healthy_siblings', COALESCE((
                     SELECT jsonb_agg(jsonb_build_object(
+                        'vendor_id', sib.id,
+                        'provider_name', sib.provider_name,
                         'key_ordinal', sib.key_ordinal,
                         'credential_hint', CASE WHEN octet_length(sib.credential_ciphertext) > 0 THEN sib.credential_hint ELSE NULL END
                     ) ORDER BY sib.key_ordinal NULLS LAST, sib.created_at, sib.id)
                     FROM (
-                        SELECT DISTINCT alt_v.id, alt_v.key_ordinal, alt_v.credential_hint, alt_v.credential_ciphertext, alt_v.created_at
+                        SELECT DISTINCT alt_v.id, COALESCE(alt_p.name, alt_v.name) AS provider_name, alt_v.key_ordinal, alt_v.credential_hint, alt_v.credential_ciphertext, alt_v.created_at
                         FROM model_route_pools mrp
                         CROSS JOIN LATERAL jsonb_array_elements(mrp.candidates) AS cand
                         JOIN vendor_models alt_vm ON alt_vm.alias = cand->>'alias'
                         JOIN vendors alt_v ON alt_v.id = alt_vm.vendor_id
+                        LEFT JOIN vendor_supplier_ownership alt_own ON alt_own.vendor_id = alt_v.id
+                        LEFT JOIN provider_businesses alt_p ON alt_p.id = alt_own.provider_id AND alt_p.deleted_at IS NULL
                         WHERE mrp.enabled
                           AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', i.model_alias))
                           AND alt_v.id <> v.id
@@ -456,66 +479,187 @@ impl Store {
                           AND niu_supplier_model_route_available(alt_vm.alias)
                     ) sib
                 ), '[]'::jsonb),
+                -- AQ1 .113 (310-311): Strictly scope operations to durable incident_observations ->
+                -- attempts -> operation_id relationships on this incident & credential version.
+                -- NEVER infer membership from a timestamp window, suffix, or ordinal.
                 'operation_impact', (
-                    WITH incident_obs_ops AS (
-                        SELECT DISTINCT a.operation_id, a.organization_id, a.project_id, a.resource_id
+                    WITH incident_ops AS (
+                        SELECT DISTINCT a.operation_id, a.organization_id, a.project_id
                         FROM connection_incident_observations obs
                         JOIN attempts a ON a.id = obs.attempt_id
                         WHERE obs.incident_id = i.id
+                          AND (
+                              i.credential_version IS NULL
+                              OR COALESCE(
+                                  niu_attempt_credential_version(v.id, obs.vendor_revision),
+                                  obs.vendor_revision
+                              ) = i.credential_version
+                          )
                     ),
-                    affected_scopes AS (
-                        SELECT DISTINCT organization_id, project_id, resource_id FROM incident_obs_ops
-                    ),
-                    window_ops AS (
+                    op_outcomes AS (
                         SELECT
-                            a.operation_id,
-                            a.organization_id,
-                            a.project_id,
+                            io.operation_id,
+                            io.organization_id,
+                            io.project_id,
+                            MIN(a.created_at) AS first_attempt_at,
                             BOOL_OR(a.execution = 'confirmed_completed') AS any_completed,
-                            BOOL_OR(obs.attempt_id IS NOT NULL) AS touched_incident,
                             COUNT(*) AS attempt_count
-                        FROM attempts a
-                        JOIN affected_scopes sc
-                          ON sc.organization_id = a.organization_id
-                         AND sc.project_id = a.project_id
-                         AND sc.resource_id = a.resource_id
-                        LEFT JOIN connection_incident_observations obs
-                          ON obs.attempt_id = a.id AND obs.incident_id = i.id
-                        WHERE a.created_at >= i.first_observed_at - INTERVAL '1 second'
-                          AND a.created_at <= COALESCE(i.resolved_at, i.last_observed_at) + INTERVAL '5 seconds'
-                        GROUP BY a.operation_id, a.organization_id, a.project_id
+                        FROM incident_ops io
+                        JOIN attempts a
+                          ON a.organization_id = io.organization_id
+                         AND a.project_id = io.project_id
+                         AND a.operation_id = io.operation_id
+                        GROUP BY io.operation_id, io.organization_id, io.project_id
+                    ),
+                    op_details AS (
+                        SELECT
+                            oo.operation_id,
+                            to_char(oo.first_attempt_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at,
+                            pr.name AS workspace_name,
+                            CASE WHEN oo.any_completed THEN 'switched_succeeded' ELSE 'incomplete' END AS outcome,
+                            (
+                                SELECT jsonb_build_object(
+                                    'provider_name', COALESCE(ps.name, vs.name),
+                                    'key_ordinal', vs.key_ordinal,
+                                    'credential_hint', CASE WHEN octet_length(vs.credential_ciphertext) > 0 THEN vs.credential_hint ELSE NULL END
+                                )
+                                FROM attempts sa
+                                JOIN managed_attempt_routes smar ON smar.attempt_id = sa.id
+                                JOIN vendors vs ON vs.id = smar.vendor_id
+                                LEFT JOIN vendor_supplier_ownership sown ON sown.vendor_id = vs.id
+                                LEFT JOIN provider_businesses ps ON ps.id = sown.provider_id AND ps.deleted_at IS NULL
+                                WHERE sa.organization_id = oo.organization_id
+                                  AND sa.project_id = oo.project_id
+                                  AND sa.operation_id = oo.operation_id
+                                  AND sa.execution = 'confirmed_completed'
+                                ORDER BY sa.completed_at DESC NULLS LAST, sa.created_at DESC
+                                LIMIT 1
+                            ) AS succeeded_leg,
+                            COALESCE((
+                                SELECT COUNT(DISTINCT cc.attempt_id)
+                                FROM customer_charges cc
+                                JOIN attempts ca ON ca.id = cc.attempt_id
+                                WHERE ca.organization_id = oo.organization_id
+                                  AND ca.project_id = oo.project_id
+                                  AND ca.operation_id = oo.operation_id
+                            ), 0)::bigint AS charge_count,
+                            COALESCE((
+                                SELECT SUM(cc.amount_nanos)
+                                FROM customer_charges cc
+                                JOIN attempts ca ON ca.id = cc.attempt_id
+                                WHERE ca.organization_id = oo.organization_id
+                                  AND ca.project_id = oo.project_id
+                                  AND ca.operation_id = oo.operation_id
+                            ), 0)::bigint AS charge_nanos,
+                            (
+                                SELECT MIN(cc.currency)
+                                FROM customer_charges cc
+                                JOIN attempts ca ON ca.id = cc.attempt_id
+                                WHERE ca.organization_id = oo.organization_id
+                                  AND ca.project_id = oo.project_id
+                                  AND ca.operation_id = oo.operation_id
+                            ) AS charge_currency,
+                            COALESCE((
+                                SELECT SUM(cbr.amount_nanos)
+                                FROM customer_balance_reservations cbr
+                                JOIN attempts ra ON ra.id = cbr.attempt_id
+                                WHERE ra.organization_id = oo.organization_id
+                                  AND ra.project_id = oo.project_id
+                                  AND ra.operation_id = oo.operation_id
+                                  AND cbr.released_at IS NULL
+                            ), 0)::bigint AS hold_nanos,
+                            COALESCE(
+                                (
+                                    SELECT cbr.currency
+                                    FROM customer_balance_reservations cbr
+                                    JOIN attempts ra ON ra.id = cbr.attempt_id
+                                    WHERE ra.organization_id = oo.organization_id
+                                      AND ra.project_id = oo.project_id
+                                      AND ra.operation_id = oo.operation_id
+                                    LIMIT 1
+                                ),
+                                (
+                                    SELECT cba.currency
+                                    FROM customer_balance_accounts cba
+                                    WHERE cba.organization_id = oo.organization_id
+                                    ORDER BY cba.created_at ASC
+                                    LIMIT 1
+                                )
+                            ) AS hold_currency,
+                            (
+                                SELECT jsonb_build_object(
+                                    'amount_nanos', SUM(pe.amount_nanos)::text,
+                                    'currency', MIN(pe.currency),
+                                    'status', CASE
+                                        WHEN BOOL_OR(pcr.attempt_id IS NOT NULL) THEN 'pending'
+                                        ELSE 'settled'
+                                    END
+                                )
+                                FROM provider_earnings pe
+                                JOIN attempts ea ON ea.id = pe.attempt_id
+                                LEFT JOIN provider_cost_reconciliations pcr
+                                  ON pcr.attempt_id = pe.attempt_id AND pcr.status = 'pending_reconciliation'
+                                WHERE ea.organization_id = oo.organization_id
+                                  AND ea.project_id = oo.project_id
+                                  AND ea.operation_id = oo.operation_id
+                                HAVING COUNT(*) > 0
+                            ) AS provider_expense
+                        FROM op_outcomes oo
+                        JOIN projects pr ON pr.organization_id = oo.organization_id AND pr.id = oo.project_id
                     ),
                     charges AS (
                         SELECT
-                            COUNT(DISTINCT cc.attempt_id) AS charges_count,
-                            COALESCE(SUM(cc.amount_nanos), 0)::bigint AS charges_nanos,
-                            MIN(cc.currency) AS charges_currency
-                        FROM customer_charges cc
-                        JOIN attempts a ON a.id = cc.attempt_id
-                        JOIN window_ops w ON w.operation_id = a.operation_id
+                            COALESCE(SUM(charge_count), 0)::bigint AS charges_count,
+                            COALESCE(SUM(charge_nanos), 0)::bigint AS charges_nanos,
+                            MIN(charge_currency) AS charges_currency
+                        FROM op_details
                     ),
                     holds AS (
-                        SELECT COALESCE(SUM(cbr.amount_nanos), 0)::bigint AS hold_nanos
-                        FROM customer_balance_reservations cbr
-                        JOIN attempts a ON a.id = cbr.attempt_id
-                        JOIN window_ops w ON w.operation_id = a.operation_id
-                        WHERE cbr.released_at IS NULL
+                        SELECT COALESCE(SUM(hold_nanos), 0)::bigint AS hold_nanos
+                        FROM op_details
                     ),
                     ws_names AS (
-                        SELECT COALESCE(jsonb_agg(DISTINCT pr.name ORDER BY pr.name), '[]'::jsonb) AS names
-                        FROM affected_scopes sc
-                        JOIN projects pr ON pr.organization_id = sc.organization_id AND pr.id = sc.project_id
+                        SELECT COALESCE(jsonb_agg(DISTINCT workspace_name ORDER BY workspace_name), '[]'::jsonb) AS names
+                        FROM op_details
                     )
                     SELECT jsonb_build_object(
-                        'total_requests', (SELECT COUNT(*) FROM window_ops),
-                        'direct_succeeded', (SELECT COUNT(*) FROM window_ops WHERE any_completed AND NOT touched_incident AND attempt_count = 1),
-                        'switched_succeeded', (SELECT COUNT(*) FROM window_ops WHERE any_completed AND (touched_incident OR attempt_count > 1)),
-                        'incomplete_requests', (SELECT COUNT(*) FROM window_ops WHERE NOT any_completed),
+                        'total_requests', (SELECT COUNT(*) FROM op_outcomes),
+                        'direct_succeeded', 0,
+                        'switched_succeeded', (SELECT COUNT(*) FROM op_outcomes WHERE any_completed),
+                        'incomplete_requests', (SELECT COUNT(*) FROM op_outcomes WHERE NOT any_completed),
                         'actual_charges_count', (SELECT charges_count FROM charges),
                         'actual_charges_nanos', (SELECT charges_nanos::text FROM charges),
                         'actual_charges_currency', (SELECT charges_currency FROM charges),
                         'outstanding_hold_nanos', (SELECT hold_nanos::text FROM holds),
-                        'workspace_names', (SELECT names FROM ws_names)
+                        'workspace_names', (SELECT names FROM ws_names),
+                        'operations', COALESCE((
+                            SELECT jsonb_agg(jsonb_build_object(
+                                'operation_id', od.operation_id,
+                                'occurred_at', od.occurred_at,
+                                'workspace_name', od.workspace_name,
+                                'outcome', od.outcome,
+                                'failed_leg', jsonb_build_object(
+                                    'provider_name', COALESCE(p.name, v.name),
+                                    'key_ordinal', v.key_ordinal,
+                                    'credential_hint', COALESCE(
+                                        (
+                                            SELECT vcv.credential_hint FROM vendor_credential_versions vcv
+                                            WHERE vcv.vendor_id = v.id AND vcv.effective_from_revision = i.credential_version
+                                            LIMIT 1
+                                        ),
+                                        CASE WHEN octet_length(v.credential_ciphertext) > 0 THEN v.credential_hint ELSE NULL END
+                                    )
+                                ),
+                                'succeeded_leg', od.succeeded_leg,
+                                'charge_count', od.charge_count,
+                                'charge_nanos', od.charge_nanos::text,
+                                'charge_currency', od.charge_currency,
+                                'outstanding_hold_nanos', od.hold_nanos::text,
+                                'outstanding_hold_currency', od.hold_currency,
+                                'provider_expense', od.provider_expense
+                            ) ORDER BY od.occurred_at DESC, od.operation_id DESC)
+                            FROM op_details od
+                        ), '[]'::jsonb)
                     )
                 )
             )

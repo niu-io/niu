@@ -3117,3 +3117,468 @@ async fn ai1_and_y1_workspace_session_origin_and_exact_incident_operation_filter
         "Merged count (3) MUST equal clicked filtered set (3): {merged_filtered}"
     );
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
+async fn ao1_aq1_ar1_revalidation_accurate_switch_attribution_and_revocation_guards(pool: PgPool) {
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // Two independent upstream services serving the same canonical model:
+    // - Service A (Star River): 1 key (always healthy)
+    // - Service B (North Star): 2 keys (Key 1 & Key 2, toggled via atomics)
+    let key_a = "sk-aq1-star-A111";
+    let key_b1 = "sk-aq1-north-B111";
+    let key_b2 = "sk-aq1-north-B222";
+    let b1_revoked = Arc::new(AtomicBool::new(false));
+    let b2_revoked = Arc::new(AtomicBool::new(false));
+    let a_revoked = Arc::new(AtomicBool::new(false));
+    let a_hits = Arc::new(AtomicUsize::new(0));
+    let b1_hits = Arc::new(AtomicUsize::new(0));
+    let b2_hits = Arc::new(AtomicUsize::new(0));
+
+    let a_rev_m = a_revoked.clone();
+    let a_rev_c = a_revoked.clone();
+    let a_h = a_hits.clone();
+    let upstream_a = Router::new()
+        .route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let rev = a_rev_m.clone();
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    if auth != format!("Bearer {key_a}") || rev.load(Ordering::SeqCst) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap, Json(_body): Json<Value>| {
+                let rev = a_rev_c.clone();
+                let hits = a_h.clone();
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    if auth != format!("Bearer {key_a}") || rev.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            [("content-type", "application/json")],
+                            r#"{"error":{"message":"key A rejected"}}"#,
+                        )
+                            .into_response();
+                    }
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        json!({
+                            "id": "chatcmpl-star-a",
+                            "object": "chat.completion",
+                            "created": 1700000000,
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "STAR_A"}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 42, "completion_tokens": 6, "total_tokens": 48}
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let listener_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base_a = format!("http://{}/v1", listener_a.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener_a, upstream_a).await;
+    });
+
+    let b1_rev_m = b1_revoked.clone();
+    let b2_rev_m = b2_revoked.clone();
+    let b1_rev_c = b1_revoked.clone();
+    let b2_rev_c = b2_revoked.clone();
+    let b1_h = b1_hits.clone();
+    let b2_h = b2_hits.clone();
+    let upstream_b = Router::new()
+        .route(
+            "/v1/models",
+            get(move |headers: HeaderMap| {
+                let r1 = b1_rev_m.clone();
+                let r2 = b2_rev_m.clone();
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    let ok = (auth == format!("Bearer {key_b1}") && !r1.load(Ordering::SeqCst))
+                        || (auth == format!("Bearer {key_b2}") && !r2.load(Ordering::SeqCst));
+                    if !ok {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap, Json(_body): Json<Value>| {
+                let r1 = b1_rev_c.clone();
+                let r2 = b2_rev_c.clone();
+                let h1 = b1_h.clone();
+                let h2 = b2_h.clone();
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    let tag = if auth == format!("Bearer {key_b1}") {
+                        if r1.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                [("content-type", "application/json")],
+                                r#"{"error":{"message":"key B1 rejected"}}"#,
+                            )
+                                .into_response();
+                        }
+                        h1.fetch_add(1, Ordering::SeqCst);
+                        "NORTH_B1"
+                    } else if auth == format!("Bearer {key_b2}") {
+                        if r2.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                [("content-type", "application/json")],
+                                r#"{"error":{"message":"key B2 rejected"}}"#,
+                            )
+                                .into_response();
+                        }
+                        h2.fetch_add(1, Ordering::SeqCst);
+                        "NORTH_B2"
+                    } else {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    };
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        json!({
+                            "id": format!("chatcmpl-{tag}"),
+                            "object": "chat.completion",
+                            "created": 1700000000,
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": tag}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 42, "completion_tokens": 6, "total_tokens": 48}
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base_b = format!("http://{}/v1", listener_b.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener_b, upstream_b).await;
+    });
+
+    // Connect Provider A (1 key) and Provider B (2 keys)
+    let (st, ca) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base_a, "api_key": key_a })),
+    )
+    .await;
+    assert!(st.is_success(), "{ca}");
+    let prov_a_id: Uuid = ca["provider_id"].as_str().unwrap().parse().unwrap();
+    let vid_a: Uuid = ca["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let (st, cb1) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base_b, "api_key": key_b1 })),
+    )
+    .await;
+    assert!(st.is_success(), "{cb1}");
+    let prov_b_id: Uuid = cb1["provider_id"].as_str().unwrap().parse().unwrap();
+    let vid_b1: Uuid = cb1["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let (st, cb2) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base_b, "api_key": key_b2, "provider_id": prov_b_id })),
+    )
+    .await;
+    assert!(st.is_success(), "{cb2}");
+    let vid_b2: Uuid = cb2["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+
+    // AR1 .116–.119 live HTTP checks on Provider A before activating paid pricing!
+    let (st, rev_pv) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms/preview"),
+        Some(json!({ "vendor_id": vid_a, "clause_text": "八折已经取消" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{rev_pv}");
+    assert_eq!(rev_pv["data"]["ready_to_authorize"], json!(false), "{rev_pv}");
+    assert_eq!(rev_pv["data"]["can_save_draft"], json!(false), "{rev_pv}");
+    assert_eq!(rev_pv["data"]["discount_bps"], json!(null), "{rev_pv}");
+    let (st_rev_post, _) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms"),
+        Some(json!({ "vendor_id": vid_a, "clause_text": "八折已经取消" })),
+    )
+    .await;
+    assert_eq!(st_rev_post, StatusCode::BAD_REQUEST, "AR1 .116 must reject revocation direct POST");
+
+    let (st, mfg_pv) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms/preview"),
+        Some(json!({ "vendor_id": vid_a, "clause_text": "按原厂价的 80% 采购" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{mfg_pv}");
+    assert_eq!(mfg_pv["data"]["ready_to_authorize"], json!(true), "{mfg_pv}");
+    assert_eq!(mfg_pv["data"]["discount_bps"], json!(8000), "{mfg_pv}");
+
+    let (st, img_pv) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms/preview"),
+        Some(json!({ "vendor_id": vid_a, "clause_text": "按官方价打八折，图片按原价" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{img_pv}");
+    assert_eq!(img_pv["data"]["ready_to_authorize"], json!(false), "{img_pv}");
+    assert_eq!(img_pv["data"]["can_save_draft"], json!(true), "{img_pv}");
+    let (st_img_post, _) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms"),
+        Some(json!({ "vendor_id": vid_a, "clause_text": "按官方价打八折，图片按原价" })),
+    )
+    .await;
+    assert_eq!(st_img_post, StatusCode::BAD_REQUEST, "AR1 .118 must reject direct POST dropping image exception");
+
+    let (st, tm_pv) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms/preview"),
+        Some(json!({ "vendor_id": vid_a, "clause_text": "本月八折" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tm_pv}");
+    assert_eq!(tm_pv["data"]["ready_to_authorize"], json!(true), "{tm_pv}");
+    assert!(
+        tm_pv["data"]["effective_until"].is_string(),
+        "AR1 .119: 本月八折 MUST resolve exclusive next-month end bound without a successor: {tm_pv}"
+    );
+
+    // Now set up paid workspace & active agreements across Provider A ($0.40/$0.80) and Provider B (zero-fee)
+    // plus standard selling price ($1.00/$2.00 -> 42 in + 6 out = $0.000054).
+    let org_id = state.store.create_organization("AQ1 Org").await.unwrap();
+    let scope = state.store.create_project(org_id, "Default").await.unwrap();
+    let (st, _) = call_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/organizations/{org_id}/billing/accounts/USD/policy"),
+        Some(json!({ "unlimited_credit": true, "expected_revision": "0" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, ws_key) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{}/keys", scope.project_id),
+        Some(json!({ "name": "aq1-key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ws_token = ws_key["token"].as_str().unwrap().to_owned();
+
+    let (st, ta) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms"),
+        Some(json!({
+            "vendor_id": vid_a,
+            "clause_text": "每百万输入 Token 0.40 美元，每百万输出 Token 0.80 美元。",
+            "selling_authorization": {
+                "scope_type": "platform_standard",
+                "scope_kind": "models",
+                "models": ["Qwen2.5-0.5B-Instruct"],
+                "rule_kind": "fixed_rate",
+                "prompt_rate_per_million": "1.00",
+                "completion_rate_per_million": "2.00"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ta}");
+    for vid in [vid_b1, vid_b2] {
+        let (st, tb) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_b_id}/terms"),
+            Some(json!({ "vendor_id": vid, "clause_text": "这台自建服务不收取费用" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{tb}");
+    }
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    *state.route_registry.write().await = None;
+
+    // Revoke BOTH keys on Provider B while Provider A stays healthy.
+    // Send 10 live requests: all 10 MUST return 200 via Provider A, and ONLY the operations
+    // that actually touched B1 or B2 may appear in their respective incidents (NEVER all 10!).
+    b1_revoked.store(true, Ordering::SeqCst);
+    b2_revoked.store(true, Ordering::SeqCst);
+    a_hits.store(0, Ordering::SeqCst);
+    b1_hits.store(0, Ordering::SeqCst);
+    b2_hits.store(0, Ordering::SeqCst);
+
+    for idx in 0..10 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {ws_token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "messages": [{ "role": "user", "content": format!("burst {idx}") }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "burst call {idx} must succeed");
+    }
+    assert_eq!(a_hits.load(Ordering::SeqCst), 10);
+
+    let (st, inc_resp) = call_json(&app, Method::GET, "/api/v1/admin/incidents?status=active", None).await;
+    assert_eq!(st, StatusCode::OK, "{inc_resp}");
+    let inc_rows = inc_resp["data"].as_array().unwrap();
+    assert!(!inc_rows.is_empty(), "Expected active incident(s) for revoked Provider B keys");
+    let mut sum_switched = 0i64;
+    for row in inc_rows {
+        let total = row["operation_impact"]["total_requests"].as_i64().unwrap();
+        let switched = row["operation_impact"]["switched_succeeded"].as_i64().unwrap();
+        assert!(
+            total <= 2,
+            "AQ1 .113: incident must NEVER pull in unrelated direct Provider A requests (got total={total}): {row}"
+        );
+        assert_eq!(total, switched);
+        assert!(row["vendor_id"].is_string(), "AQ1 .114: incident must expose bound vendor_id: {row}");
+        assert!(row["revalidation"]["next_check_at"].is_string(), "AO1 .107: isolated key must schedule revalidation: {row}");
+        sum_switched += switched;
+    }
+    assert!(
+        sum_switched <= 2,
+        "AQ1 .113: total switched across B1/B2 must reflect only actual switches, not 10: {sum_switched}"
+    );
+
+    // AO1 .107: Now also revoke A (so total outage), then restore B1 ONLY on upstream without
+    // replacing any key! Trigger due revalidation -> B1 recovers automatically, B2 stays isolated,
+    // active B1 incident resolves via 'readiness_probe', and a fresh live call succeeds on B1!
+    a_revoked.store(true, Ordering::SeqCst);
+    b1_revoked.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE vendor_cooldowns SET revalidation_next_check_at = clock_timestamp() - INTERVAL '1 second' WHERE vendor_id IN ($1, $2)")
+        .bind(vid_b1)
+        .bind(vid_b2)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let claimed = crate::vendors::discovery::reconcile_isolated_credentials_once(&state, "ao1-worker").await;
+    assert!(claimed >= 1, "AO1 .107: worker must claim due isolated credential(s)");
+
+    let b1_isolated: bool = sqlx::query_scalar("SELECT niu_vendor_cooldown_active($1)")
+        .bind(vid_b1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!b1_isolated, "AO1 .107: restored Key B1 must automatically exit isolation on fresh probe proof");
+
+    // Verify B2 (if it had been isolated during burst) stays isolated with bumped attempts!
+    let b2_is_isolated: bool = sqlx::query_scalar("SELECT niu_vendor_cooldown_active($1)")
+        .bind(vid_b2)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let b2_has_cooldown_row: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vendor_cooldowns WHERE vendor_id = $1 AND requires_recovery_evidence)")
+        .bind(vid_b2)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    if b2_has_cooldown_row {
+        assert!(b2_is_isolated, "AO1 .107: still-revoked Key B2 must stay isolated");
+    }
+
+    // Isolate A manually or confirm a fresh request succeeds via automatically-recovered B1!
+    sqlx::query(
+        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until, isolated_credential_revision, isolation_cause, requires_recovery_evidence, isolated_at, revalidation_next_check_at) \
+         SELECT id, clock_timestamp() + INTERVAL '60 seconds', credential_effective_revision, 'authentication_rejected', TRUE, clock_timestamp(), clock_timestamp() + INTERVAL '30 seconds' \
+         FROM vendors WHERE id = $1 \
+         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until, isolated_credential_revision = EXCLUDED.isolated_credential_revision, requires_recovery_evidence = TRUE",
+    )
+    .bind(vid_a)
+    .execute(&pool)
+    .await
+    .unwrap();
+    *state.route_registry.write().await = None;
+
+    b1_hits.store(0, Ordering::SeqCst);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/chat/completions")
+                .header("authorization", format!("Bearer {ws_token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": "Qwen2.5-0.5B-Instruct",
+                        "messages": [{ "role": "user", "content": "fresh call after AO1 recovery" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(status, StatusCode::OK, "AO1 .107: fresh call MUST succeed on auto-recovered B1: {}", String::from_utf8_lossy(&body));
+    let parsed: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed["choices"][0]["message"]["content"], "NORTH_B1");
+    assert_eq!(b1_hits.load(Ordering::SeqCst), 1);
+}

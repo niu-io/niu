@@ -2,6 +2,31 @@ import type { PlatformConnectionIncident } from '@niu-io/sdk/admin';
 import type { ProviderCostReconciliation } from '@/features/providers/api';
 import { request } from '@/lib/api-client';
 
+export type IncidentLegSummary = {
+  provider_name: string;
+  key_ordinal?: number | null;
+  credential_hint?: string | null;
+};
+
+export type IncidentOperationRecord = {
+  operation_id: string;
+  occurred_at: string;
+  workspace_name: string;
+  outcome: 'switched_succeeded' | 'incomplete' | string;
+  failed_leg: IncidentLegSummary;
+  succeeded_leg?: IncidentLegSummary | null;
+  charge_count: number;
+  charge_nanos: string;
+  charge_currency?: string | null;
+  outstanding_hold_nanos: string;
+  outstanding_hold_currency?: string | null;
+  provider_expense?: {
+    amount_nanos: string;
+    currency: string;
+    status: 'settled' | 'pending' | string;
+  } | null;
+};
+
 export type IncidentOperationImpact = {
   total_requests: number;
   direct_succeeded: number;
@@ -12,15 +37,27 @@ export type IncidentOperationImpact = {
   actual_charges_currency?: string | null;
   outstanding_hold_nanos: string;
   workspace_names: string[];
+  operations?: IncidentOperationRecord[];
 };
 
 export type IncidentHealthySibling = {
   vendor_id: string;
+  provider_name?: string | null;
   key_ordinal?: number | null;
   credential_hint?: string | null;
 };
 
+export type IncidentRevalidationState = {
+  state: 'scheduled' | 'checking' | 'none' | string;
+  next_check_at?: string | null;
+  last_checked_at?: string | null;
+  last_outcome?: string | null;
+  attempts?: number;
+};
+
 export type EnrichedConnectionIncident = PlatformConnectionIncident & {
+  vendor_id?: string | null;
+  vendor_created_at?: string | null;
   canonical_model_id?: string | null;
   key_ordinal?: number | null;
   credential_hint?: string | null;
@@ -31,6 +68,7 @@ export type EnrichedConnectionIncident = PlatformConnectionIncident & {
   credential_rotated_at?: string | null;
   resolution_kind?: string | null;
   first_recovered_request_at?: string | null;
+  revalidation?: IncidentRevalidationState | null;
   active_healthy_siblings?: IncidentHealthySibling[];
   operation_impact?: IncidentOperationImpact | null;
 };

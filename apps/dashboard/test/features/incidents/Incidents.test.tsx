@@ -26,7 +26,7 @@ it('keeps the page actions stable while changing incident views and links to the
   render(<MemoryRouter><ConnectionIncidents /></MemoryRouter>);
   await screen.findByText('Production connection');
   expect(screen.getByText('Incomplete · 1 not notified')).toBeTruthy();
-  expect(screen.getByText('Incidents and recovery are based on actual Provider requests. Idle connections are not probed.')).toBeTruthy();
+  expect(screen.getByText('Isolated keys are re-checked automatically under existing authorization and resume new requests as soon as verification passes.')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe('/admin/providers/example-provider');
   const refresh = screen.getByRole('button', { name: 'Refresh' });
   await userEvent.setup().click(screen.getByRole('tab', { name: 'History' }));
@@ -97,4 +97,78 @@ it('does not poll upstream incidents while reviewing registrations', async () =>
   });
   expect(lookup).not.toHaveBeenCalled();
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('suppresses unrelated provider incidents on a healthy provider detail and usage page (AQ1 309 / .115)', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    data: [incident], next_before: null, coverage: { request_observed: true, proactive_probe: 'not_configured' },
+  })));
+  const { unmount } = render(
+    <MemoryRouter initialEntries={['/admin/providers/healthy-provider/usage']}>
+      <IncidentNotice token="aq1-healthy-usage" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('Upstream connections need attention')).toBeNull();
+  unmount();
+
+  const { unmount: unmountKeys } = render(
+    <MemoryRouter initialEntries={['/admin/providers/healthy-provider']}>
+      <IncidentNotice token="aq1-healthy-keys" />
+    </MemoryRouter>,
+  );
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText('Upstream connections need attention')).toBeNull();
+  unmountKeys();
+
+  render(
+    <MemoryRouter initialEntries={['/admin/providers/example-provider']}>
+      <IncidentNotice token="aq1-affected-keys" />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText('Upstream connections need attention')).toBeTruthy();
+});
+
+it('opens the bound single Replace dialog directly for the clicked incident key and submits its exact vendor_id and revision (AQ1 312 / .114)', async () => {
+  const vendor2Id = '22222222-2222-2222-2222-222222222222';
+  const authIncident = {
+    ...incident,
+    reference: 'incident-2',
+    vendor_id: vendor2Id,
+    vendor_created_at: '2026-12-15T03:17:00Z',
+    cause: 'authentication_rejected',
+    key_ordinal: 2,
+    credential_hint: '7K2P',
+    credential_version: 3,
+    current_credential_version: 3,
+    active_healthy_siblings: [{ vendor_id: '11111111-1111-1111-1111-111111111111', provider_name: 'Star River', key_ordinal: 1 }],
+  };
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+    if (method === 'POST' && url.includes(`/connections/${vendor2Id}/replace`)) {
+      return Response.json({ outcome: 'replaced', data: { id: vendor2Id } });
+    }
+    return Response.json({
+      data: calls.some(c => c.method === 'POST') ? [] : [authIncident],
+      next_before: null,
+      coverage: { request_observed: true, proactive_probe: 'not_configured' },
+    });
+  }));
+  const user = userEvent.setup();
+  render(<MemoryRouter><ConnectionIncidents /></MemoryRouter>);
+  const replaceBtn = await screen.findByRole('button', { name: 'Replace' });
+  await user.click(replaceBtn);
+  const input = await screen.findByLabelText('New API key');
+  expect(screen.getByText(/Star River continues serving/)).toBeTruthy();
+  await user.type(input, 'sk-replacement-valid-9999');
+  await user.click(screen.getByRole('button', { name: 'Confirm replacement' }));
+  await screen.findByText(/Replaced Example Provider/);
+  const replaceCall = calls.find(c => c.method === 'POST');
+  expect(replaceCall?.url).toContain(`/api/v1/admin/providers/connections/${vendor2Id}/replace`);
+  expect(JSON.parse(replaceCall?.body ?? '{}')).toEqual({
+    api_key: 'sk-replacement-valid-9999',
+    expected_revision: 3,
+  });
 });

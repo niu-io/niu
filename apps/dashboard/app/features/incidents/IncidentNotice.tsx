@@ -4,23 +4,43 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { fetchQuery, peekQuery } from '@/lib/query-cache';
 import { useLocale } from '@/shell/ui-locale';
-import { loadIncidents } from './api';
+import { loadIncidents, type EnrichedConnectionIncident } from './api';
+
+function extractProviderDetailSlug(pathname: string): string | null {
+  const match = /^\/admin\/(?:providers|suppliers)\/([^/]+)/.exec(pathname);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
 
 export default function IncidentNotice({ token }: { token: string }) {
   const path = useLocation().pathname.replace(/\/+$/, '') || '/';
+  const providerDetailSlug = extractProviderDetailSlug(path);
+  // AQ1 309 (.115): Never project another provider's incident onto a healthy provider's
+  // Keys or Usage & Settlement page. Fault and recovery notices belong only on the
+  // affected source or top-level connection overview routes.
+  const isProviderUsagePage = Boolean(
+    providerDetailSlug && /^\/admin\/(?:providers|suppliers)\/[^/]+\/usage$/.test(path),
+  );
+  if (isProviderUsagePage) {
+    return null;
+  }
   const connectionSections = ['providers', 'suppliers', 'routing', 'pools', 'model-pools', 'route-pools'];
   const visible = path === '/' || path === '/admin' ||
     connectionSections.some(section => path === `/admin/${section}` || path.startsWith(`/admin/${section}/`));
-  return visible ? <ConnectionNotice token={token} /> : null;
+  return visible ? <ConnectionNotice token={token} providerSlug={providerDetailSlug} /> : null;
 }
 
-function ConnectionNotice({ token }: { token: string }) {
+function ConnectionNotice({ token, providerSlug }: { token: string; providerSlug: string | null }) {
   const { t } = useLocale();
-  const cacheKey = '/api/v1/admin/incidents?status=active';
-  const cachedActive = peekQuery<boolean>(token, cacheKey);
-  const [active, setActive] = useState(() => cachedActive ?? false);
+  const cacheKey = '/api/v1/admin/incidents?status=active:list';
+  const cachedItems = peekQuery<EnrichedConnectionIncident[]>(token, cacheKey);
+  const [items, setItems] = useState<EnrichedConnectionIncident[]>(() => cachedItems ?? []);
   const [error, setError] = useState(false);
-  const [checked, setChecked] = useState(() => cachedActive !== undefined);
+  const [checked, setChecked] = useState(() => cachedItems !== undefined);
   useEffect(() => {
     const controller = new AbortController();
     let pending = false;
@@ -28,17 +48,17 @@ function ConnectionNotice({ token }: { token: string }) {
       if (pending) return;
       pending = true;
       try {
-        const hasActive = await fetchQuery<boolean>(
+        const nextItems = await fetchQuery<EnrichedConnectionIncident[]>(
           token,
           cacheKey,
           async signal => {
             const page = await loadIncidents(token, 'active', signal);
-            return page.data.length > 0;
+            return page.data;
           },
           { freshMs: 0, awaitRevalidate: true, background: true, signal: controller.signal },
         );
         if (!controller.signal.aborted) {
-          setActive(hasActive);
+          setItems(nextItems);
           setError(false);
         }
       } catch {
@@ -52,8 +72,13 @@ function ConnectionNotice({ token }: { token: string }) {
     const timer = window.setInterval(() => void refresh(), 30_000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [token]);
+  const scopedItems = providerSlug
+    ? items.filter(item => item.provider?.slug === providerSlug)
+    : items;
+  const active = scopedItems.length > 0;
   if (!checked) return <p role="status" className="sr-only">{t('Checking connection incidents…', '正在检查连接事故…')}</p>;
   if (!active && !error) return null;
+  if (error && providerSlug) return null;
   return <Alert variant={active ? 'destructive' : 'default'} className="mb-6">
     <AlertTitle>{active ? t('Upstream connections need attention', '上游连接需要处理') : t('Connection monitoring unavailable', '无法读取连接监控')}</AlertTitle>
     <AlertDescription className="flex flex-wrap items-center justify-between gap-3">

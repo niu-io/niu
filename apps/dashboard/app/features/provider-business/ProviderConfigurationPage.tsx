@@ -17,7 +17,7 @@ import ProviderDiscoveryDialog, {
 import LatestBillingEventDialog, {
   type SettledBillingEventSummary,
 } from '@/features/providers/components/LatestBillingEventDialog';
-import { useScheduledDueRefresh } from '@/features/providers/useScheduledDueRefresh';
+import { isScheduledTimeDue, useScheduledDueRefresh } from '@/features/providers/useScheduledDueRefresh';
 import ProvidersView from '@/features/providers/components/ProvidersView';
 import ProviderSettings from './ProviderSettings';
 
@@ -99,22 +99,29 @@ export default function ProviderConfigurationPage({
   const scheduledDueTimestamps = useMemo(() => {
     const out: string[] = [];
     const disc = summary?.discovery;
-    if (!disc) return out;
-    for (const r of disc.receipts ?? []) {
-      if (r.enabled && r.next_check_at) out.push(r.next_check_at);
+    if (disc) {
+      for (const r of disc.receipts ?? []) {
+        if (r.enabled && r.next_check_at) out.push(r.next_check_at);
+      }
+      if (disc.next_upcoming_check_at) out.push(disc.next_upcoming_check_at);
+      for (const m of disc.discovered_models_detail ?? []) {
+        if (m.pricing_next_check_at) out.push(m.pricing_next_check_at);
+      }
     }
-    if (disc.next_upcoming_check_at) out.push(disc.next_upcoming_check_at);
-    for (const m of disc.discovered_models_detail ?? []) {
-      if (m.pricing_next_check_at) out.push(m.pricing_next_check_at);
+    for (const k of summary?.keys ?? []) {
+      if (k.enabled && k.revalidation_next_check_at) {
+        out.push(k.revalidation_next_check_at);
+      }
     }
     return out;
-  }, [summary?.discovery]);
+  }, [summary?.discovery, summary?.keys]);
 
   const hasActiveWork = useMemo(
     () =>
       (summary?.discovery?.preparing_models ?? 0) > 0 ||
-      summary?.discovery?.status === 'preparing',
-    [summary?.discovery],
+      summary?.discovery?.status === 'preparing' ||
+      (summary?.keys ?? []).some(k => k.enabled && k.revalidation_checking),
+    [summary?.discovery, summary?.keys],
   );
 
   const { nowMs, refreshIfStale } = useScheduledDueRefresh({
@@ -151,6 +158,23 @@ export default function ProviderConfigurationPage({
     format: uiF,
   });
   const modelsCatalogHref = presentation.modelsHref;
+  const enabledKeys = (summary?.keys ?? []).filter(k => k.enabled && k.has_credential);
+  const isolatedKeys = enabledKeys.filter(k => k.cooling_down && k.requires_recovery_evidence);
+  const healthyKeys = enabledKeys.filter(k => !k.cooling_down);
+  const nextRevalTimestamps = isolatedKeys
+    .map(k => k.revalidation_next_check_at)
+    .filter((v): v is string => Boolean(v))
+    .sort();
+  const earliestReval = nextRevalTimestamps[0] ?? null;
+  const revalIsChecking = isolatedKeys.some(k => k.revalidation_checking) || (Boolean(earliestReval) && isScheduledTimeDue(earliestReval, nowMs));
+  const earliestRevalClock = earliestReval && !revalIsChecking
+    ? (() => {
+        const dt = new Date(earliestReval);
+        return Number.isFinite(dt.getTime())
+          ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(dt)
+          : '';
+      })()
+    : '';
 
   return (
     <div className="space-y-6 pb-6">
@@ -246,6 +270,32 @@ export default function ProviderConfigurationPage({
           </Button>
         )}
       </div>
+
+      {isolatedKeys.length > 0 && (
+        <section
+          aria-label={uiT('Automatic recovery status', '自动复查状态')}
+          className="rounded-xl border border-border bg-card px-4 py-3.5 text-sm space-y-1"
+        >
+          <p className="font-medium text-foreground">
+            {healthyKeys.length === 0
+              ? uiT('Temporarily unavailable', '暂时无法使用')
+              : uiT('Recovered · ready for new requests', '已恢复，可以发送新请求')}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {healthyKeys.length === 0
+              ? revalIsChecking
+                ? uiT('Re-verifying rejected keys automatically now.', '正在自动重新验证被拒绝的密钥。')
+                : earliestRevalClock
+                  ? uiF('{0} keys rejected · automatic re-check at {1}.', [isolatedKeys.length, earliestRevalClock])
+                  : uiF('{0} keys rejected · waiting for automatic re-check.', [isolatedKeys.length])
+              : revalIsChecking
+                ? uiF('{0} key(s) serving · re-verifying remaining key(s) now.', [healthyKeys.length])
+                : earliestRevalClock
+                  ? uiF('{0} key(s) serving · remaining key(s) will re-check at {1}.', [healthyKeys.length, earliestRevalClock])
+                  : uiF('{0} key(s) serving · remaining key(s) scheduled for re-check.', [healthyKeys.length])}
+          </p>
+        </section>
+      )}
 
       <PageHeaderTabsTargetContext.Provider value="">
         <ConnectGate>

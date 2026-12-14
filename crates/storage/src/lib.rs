@@ -339,7 +339,9 @@ pub use ledger_history::LedgerHistoryQuery;
 pub use provider_settlement_history::ProviderSettlementQuery;
 mod topups;
 mod vendor_cooldown;
-pub use vendor_cooldown::{ModelHealthExclusion, VendorModelHealth};
+pub use vendor_cooldown::{
+    IsolatedCredentialRevalidationClaim, ModelHealthExclusion, VendorModelHealth,
+};
 mod vendor_request_rate;
 mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};
