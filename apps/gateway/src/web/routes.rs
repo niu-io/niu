@@ -511,6 +511,14 @@ fn billing_and_pricing_routes(app: Router<AppState>) -> Router<AppState> {
             .post(crate::billing::retail_pricing::publish_standard)
             .layer(axum::extract::DefaultBodyLimit::max(65536)),
     )
+    .route("/api/v1/admin/pricing/policies",
+        get(crate::billing::selling_policies::list)
+            .post(crate::billing::selling_policies::create)
+            .layer(axum::extract::DefaultBodyLimit::max(32768)),
+    )
+    .route("/api/v1/admin/pricing/policies/{policy}",
+        axum::routing::delete(crate::billing::selling_policies::revoke),
+    )
     .route("/api/v1/admin/pricing/standard-prices/{price}/promotions",
         get(crate::billing::retail_pricing::promotions)
             .post(crate::billing::retail_pricing::publish_promotion)
@@ -740,6 +748,21 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
     .route(
         "/api/v1/admin/providers/presets/{preset}/keys",
         post(crate::vendors::connect_preset_key).layer(DefaultBodyLimit::max(16 * 1024)),
+    )
+    .route(
+        "/api/v1/admin/providers/custom/connect",
+        post(crate::vendors::connect_custom_endpoint).layer(DefaultBodyLimit::max(16 * 1024)),
+    )
+    .route(
+        "/api/v1/admin/providers/{provider}/terms",
+        get(crate::providers::procurement_terms::list_terms)
+            .post(crate::providers::procurement_terms::authorize_terms)
+            .layer(DefaultBodyLimit::max(32 * 1024)),
+    )
+    .route(
+        "/api/v1/admin/providers/{provider}/terms/preview",
+        post(crate::providers::procurement_terms::preview_terms)
+            .layer(DefaultBodyLimit::max(32 * 1024)),
     )
     .route(
         "/api/v1/admin/models",

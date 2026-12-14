@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
   IconCube,
@@ -31,7 +31,15 @@ import ProviderDiscoveryDialog, {
   resolveProviderDiscoveryPresentation,
   type ProviderDiscoverySummary,
 } from '@/features/providers/components/ProviderDiscoveryDialog';
+import {
+  isScheduledTimeDue,
+  useScheduledDueRefresh,
+} from '@/features/providers/useScheduledDueRefresh';
 import { formatKeyIdentity } from '@/features/providers/components/key-display';
+import {
+  ProcurementTermsDialog,
+  StandaloneSellingAuthorizationDialog,
+} from '@/features/provider-business/ProcurementTermsDialog';
 import type { RouteHandle } from '@/shell/router-context';
 
 export const handle: RouteHandle = {
@@ -76,6 +84,13 @@ export type AdminModelEntry = {
   billing_summary: string;
   currency?: string | null;
   capabilities?: Record<string, unknown>;
+  observed_active_provider?: {
+    provider_id: string;
+    provider_name: string;
+    provider_slug: string;
+    vendor_id: string;
+    observed_at?: string | null;
+  } | null;
   sources: AdminModelSource[];
 };
 
@@ -108,32 +123,18 @@ type AdminModelsPayload = {
   data: AdminModelEntry[];
 };
 
-function billingSummaryText(
-  summary: string,
-  t: (en: string, zh?: string) => string,
-): string {
-  switch (summary) {
-    case 'pay_as_you_go':
-      return t('Pay as you go', '按量计费');
-    case 'per_request':
-      return t('Per request', '按次计费');
-    case 'free':
-      return t('Free', '免费');
-    case 'own_key':
-      return t('Own API key', '自有密钥');
-    case 'structured_decision':
-      return t('Structured decision', '结构化判断');
-    default:
-      return t('Pricing pending', '待核对价格');
-  }
-}
-
 function modelStageSubtitle(
   entry: AdminModelEntry,
   t: (en: string, zh?: string) => string,
+  format: (en: string, values: ReadonlyArray<string | number>) => string,
 ): string {
   if (entry.ready_on_scope) {
-    return `${t('Available', '可用')} · ${billingSummaryText(entry.billing_summary, t)}`;
+    const sourceCount = Math.max(entry.ready_provider_count, entry.sources.filter(s => s.stage === 'ready').length, 1);
+    const sourceLabel =
+      sourceCount === 1
+        ? t('1 source', '1 个来源')
+        : format('{0} sources', [sourceCount]);
+    return `${t('Available', '可用')} · ${sourceLabel}`;
   }
   const base = (() => {
     switch (entry.stage) {
@@ -143,12 +144,14 @@ function modelStageSubtitle(
         return t('Verifying availability', '正在验证可用性');
       case 'discovered':
         return t('Preparing', '准备中');
+      case 'awaiting_pricing':
+        return t('Purchase price needed', '缺少采购价');
       case 'pricing_required':
-        return t('Waiting for pricing confirmation', '等待价格确认');
+        return t('Purchase price saved · Authorization needed', '采购价已保存 · 待授权使用');
       case 'restricted':
         return t('Unavailable in current region', '当前区域暂不可访问');
       case 'mismatch_suspended':
-        return t('Suspended · version mismatch', '已暂停 · 版本不一致');
+        return t('Suspended · version conflict', '已暂停 · 版本不一致');
       case 'verification_failed':
         return t('Verification did not pass', '验证未通过');
       case 'paused':
@@ -171,9 +174,14 @@ function localizeSourceError(
   if (!code) return null;
   switch (code) {
     case 'missing_procurement_basis':
-      return t('Checking procurement pricing terms', '正在核对采购价格依据');
+    case 'procurement_terms_required':
+      return t('Purchase price needed', '缺少采购价');
     case 'missing_retail_price':
-      return t('Waiting for published selling rate', '等待发布标准售价');
+      return t('Waiting for selling authorization', '待确认客户售价');
+    case 'retail_below_cost':
+      return t('Selling price is below purchase cost', '售价低于采购成本');
+    case 'identity_version_conflict':
+      return t('Observed model revision conflicted with existing source', '实测模型版本与已有来源不一致，已隔离');
     case 'awaiting_execution_verification':
       return t('Waiting for live execution verification on current key', '等待当前密钥实测验证');
     case 'cooling_down':
@@ -199,10 +207,13 @@ export default function AdminModelsPage() {
   const [payload, setPayload] = useState<AdminModelsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [progressTarget, setProgressTarget] = useState<AdminModelEntry | null>(null);
+  const [progressModelId, setProgressModelId] = useState<string | null>(null);
   const progressTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const [discoveryTarget, setDiscoveryTarget] = useState<AdminModelsProviderItem | null>(null);
+  const [discoveryProviderId, setDiscoveryProviderId] = useState<string | null>(null);
   const discoveryTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [termsTarget, setTermsTarget] = useState<{ id: string; name: string } | null>(null);
+  const [proposalTarget, setProposalTarget] = useState<{ id: string; name: string } | null>(null);
+  const termsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const localeRef = useRef(locale);
   localeRef.current = locale;
 
@@ -260,6 +271,59 @@ export default function AdminModelsPage() {
     void loadModels(controller.signal);
     return () => controller.abort();
   }, [loadModels]);
+
+  // O1 (.63) / Q1 (.65): coalesced due-time & visibility refresh preserving open dialogs & filters.
+  const dueTimestamps = useMemo(() => {
+    const out: string[] = [];
+    if (payload?.provider?.discovery) {
+      const d = payload.provider.discovery;
+      for (const r of d.receipts ?? []) {
+        if (r.enabled && r.next_check_at) out.push(r.next_check_at);
+      }
+      if (d.next_upcoming_check_at) out.push(d.next_upcoming_check_at);
+    }
+    for (const p of payload?.providers ?? []) {
+      for (const r of p.discovery.receipts ?? []) {
+        if (r.enabled && r.next_check_at) out.push(r.next_check_at);
+      }
+      if (p.discovery.next_upcoming_check_at) out.push(p.discovery.next_upcoming_check_at);
+    }
+    for (const entry of payload?.data ?? []) {
+      for (const s of entry.sources) {
+        if (s.next_check_at) out.push(s.next_check_at);
+      }
+    }
+    return out;
+  }, [payload]);
+
+  const hasActiveWork = useMemo(
+    () =>
+      (payload?.summary.preparing ?? 0) > 0 ||
+      (payload?.configured_sources?.preparing_keys ?? 0) > 0,
+    [payload],
+  );
+
+  const { nowMs, refreshIfStale } = useScheduledDueRefresh({
+    dueTimestamps,
+    hasActiveWork,
+    enabled: Boolean(context.token && isAdmin),
+    onRefresh: useCallback(() => {
+      void loadModels();
+    }, [loadModels]),
+  });
+
+  const progressTarget = useMemo(
+    () =>
+      progressModelId
+        ? payload?.data.find(m => m.canonical_model_id === progressModelId) ?? null
+        : null,
+    [payload?.data, progressModelId],
+  );
+  const discoveryTarget = useMemo(() => {
+    if (!discoveryProviderId) return null;
+    if (payload?.provider?.id === discoveryProviderId) return payload.provider;
+    return payload?.providers?.find(p => p.id === discoveryProviderId) ?? null;
+  }, [discoveryProviderId, payload?.provider, payload?.providers]);
 
   if (!isAdmin) {
     return (
@@ -440,7 +504,8 @@ export default function AdminModelsPage() {
                       className="h-auto p-0 text-left text-sm font-semibold leading-snug text-foreground break-all"
                       onClick={event => {
                         progressTriggerRef.current = event.currentTarget;
-                        setProgressTarget(entry);
+                        setProgressModelId(entry.canonical_model_id);
+                        refreshIfStale();
                       }}
                     >
                       {entry.display_name}
@@ -452,14 +517,60 @@ export default function AdminModelsPage() {
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground break-words">
-                    {modelStageSubtitle(entry, uiT)}
+                    {modelStageSubtitle(entry, uiT, uiF)}
                   </p>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {entry.ready_on_scope && useHref ? (
-                    <Button asChild variant="outline" size="sm">
-                      <Link to={useHref}>{uiT('Use', '使用')}</Link>
+                  {entry.ready_on_scope ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={event => {
+                          progressTriggerRef.current = event.currentTarget;
+                          setProgressModelId(entry.canonical_model_id);
+                          refreshIfStale();
+                        }}
+                      >
+                        {uiT('View sources', '查看来源')}
+                      </Button>
+                      {useHref && (
+                        <Button asChild variant="outline" size="sm">
+                          <Link to={useHref}>{uiT('Use', '使用')}</Link>
+                        </Button>
+                      )}
+                    </>
+                  ) : entry.stage === 'awaiting_pricing' && entry.sources[0] ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={event => {
+                        termsTriggerRef.current = event.currentTarget;
+                        setTermsTarget({
+                          id: entry.sources[0].provider_id,
+                          name: entry.sources[0].provider_name,
+                        });
+                      }}
+                    >
+                      {uiT('Add purchase price', '补充采购价')}
+                    </Button>
+                  ) : entry.stage === 'pricing_required' && entry.sources[0] ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={event => {
+                        termsTriggerRef.current = event.currentTarget;
+                        setProposalTarget({
+                          id: entry.sources[0].provider_id,
+                          name: entry.sources[0].provider_name,
+                        });
+                      }}
+                    >
+                      {uiT('Review proposal', '查看方案')}
                     </Button>
                   ) : (
                     <Button
@@ -468,7 +579,8 @@ export default function AdminModelsPage() {
                       size="sm"
                       onClick={event => {
                         progressTriggerRef.current = event.currentTarget;
-                        setProgressTarget(entry);
+                        setProgressModelId(entry.canonical_model_id);
+                        refreshIfStale();
                       }}
                     >
                       {uiT('View progress', '查看进度')}
@@ -530,7 +642,8 @@ export default function AdminModelsPage() {
                     size="sm"
                     onClick={event => {
                       discoveryTriggerRef.current = event.currentTarget;
-                      setDiscoveryTarget(item);
+                      setDiscoveryProviderId(item.id);
+                      refreshIfStale();
                     }}
                   >
                     {presentation.actionKind === 'progress'
@@ -552,7 +665,10 @@ export default function AdminModelsPage() {
               .sort()[0] ??
             scopedProvider.discovery.next_check_at ??
             null;
-          const upcomingRetryLabel = formatDiscoveryTimestamp(upcomingRetryIso, locale, uiT);
+          const upcomingRetryDue = isScheduledTimeDue(upcomingRetryIso, nowMs);
+          const upcomingRetryLabel = upcomingRetryDue
+            ? null
+            : formatDiscoveryTimestamp(upcomingRetryIso, locale, uiT);
           return (
             <section
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5"
@@ -563,11 +679,15 @@ export default function AdminModelsPage() {
                   {scopedPresentation?.subtitle ??
                     uiT('No models available yet', '暂时没有可用模型')}
                 </p>
-                {upcomingRetryLabel && (
+                {upcomingRetryDue ? (
+                  <p className="text-xs text-muted-foreground">
+                    {uiT('Checking for update', '等待更新')}
+                  </p>
+                ) : upcomingRetryLabel ? (
                   <p className="text-xs text-muted-foreground">
                     {uiF('Automatic retry {0}', [upcomingRetryLabel])}
                   </p>
-                )}
+                ) : null}
               </div>
               <Button
                 type="button"
@@ -575,7 +695,8 @@ export default function AdminModelsPage() {
                 size="sm"
                 onClick={event => {
                   discoveryTriggerRef.current = event.currentTarget;
-                  setDiscoveryTarget(scopedProvider);
+                  setDiscoveryProviderId(scopedProvider.id);
+                  refreshIfStale();
                 }}
               >
                 {uiT('View details', '查看详情')}
@@ -616,7 +737,8 @@ export default function AdminModelsPage() {
         providerName={discoveryTarget?.name ?? ''}
         providerSlugOrId={discoveryTarget?.slug || discoveryTarget?.id || ''}
         discovery={discoveryTarget?.discovery}
-        onClose={() => setDiscoveryTarget(null)}
+        nowMs={nowMs}
+        onClose={() => setDiscoveryProviderId(null)}
         onCloseAutoFocus={event => {
           if (!discoveryTriggerRef.current?.isConnected) return;
           event.preventDefault();
@@ -627,7 +749,7 @@ export default function AdminModelsPage() {
       <Dialog
         open={Boolean(progressTarget)}
         onOpenChange={next => {
-          if (!next) setProgressTarget(null);
+          if (!next) setProgressModelId(null);
         }}
       >
         <DialogContent
@@ -640,13 +762,35 @@ export default function AdminModelsPage() {
         >
           <DialogHeader>
             <DialogTitle>{progressTarget?.display_name}</DialogTitle>
-            <DialogDescription className="font-mono text-xs break-all">
-              {progressTarget?.canonical_model_id}
-            </DialogDescription>
+            {progressTarget &&
+            progressTarget.display_name.trim().toLowerCase() !==
+              progressTarget.canonical_model_id.trim().toLowerCase() ? (
+              <DialogDescription className="font-mono text-xs break-all">
+                {progressTarget.canonical_model_id}
+              </DialogDescription>
+            ) : (
+              <DialogDescription className="sr-only">
+                {uiT('Model source status and verification details.', '模型来源状态与核验详情。')}
+              </DialogDescription>
+            )}
           </DialogHeader>
 
           {progressTarget && (
             <div className="space-y-4">
+              {progressTarget.observed_active_provider && (
+                <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
+                  <span className="text-muted-foreground">
+                    {uiT('Latest observed traffic', '最近实际承接来源')}
+                  </span>
+                  <span className="font-medium text-foreground">
+                    {progressTarget.observed_active_provider.provider_name}
+                    {progressTarget.observed_active_provider.observed_at
+                      ? ` · ${formatDiscoveryTimestamp(progressTarget.observed_active_provider.observed_at, locale, uiT) ?? ''}`
+                      : ''}
+                  </span>
+                </div>
+              )}
+
               {progressTarget.served_elsewhere && !progressTarget.ready_on_scope && (
                 <p className="text-xs text-muted-foreground">
                   {uiT(
@@ -669,8 +813,31 @@ export default function AdminModelsPage() {
                   );
                   const checkedAt = formatDiscoveryTimestamp(src.last_checked_at, locale, uiT);
                   const verifiedAt = formatDiscoveryTimestamp(src.last_verified_at, locale, uiT);
-                  const nextCheckAt = formatDiscoveryTimestamp(src.next_check_at, locale, uiT);
+                  const nextCheckDue = isScheduledTimeDue(src.next_check_at, nowMs);
+                  const nextCheckAt = nextCheckDue
+                    ? null
+                    : formatDiscoveryTimestamp(src.next_check_at, locale, uiT);
                   const reason = localizeSourceError(src.error_code, uiT);
+                  const stageBadge =
+                    src.stage === 'ready'
+                      ? uiT('Available', '可用')
+                      : src.stage === 'checking_pricing'
+                        ? uiT('Checking pricing', '正在核对价格')
+                        : src.stage === 'verifying'
+                          ? uiT('Verifying', '验证中')
+                          : src.stage === 'awaiting_pricing'
+                            ? uiT('Purchase price needed', '缺少采购价')
+                            : src.stage === 'pricing_required'
+                              ? uiT('Authorization needed', '待授权使用')
+                              : src.stage === 'mismatch_suspended'
+                                ? uiT('Version conflict', '版本冲突')
+                                : src.stage === 'verification_failed'
+                                  ? uiT('Verification failed', '验证未通过')
+                                  : src.stage === 'restricted'
+                                    ? uiT('Region restricted', '区域受限')
+                                    : src.stage === 'paused'
+                                      ? uiT('Paused', '已暂停')
+                                      : uiT('Preparing', '准备中');
                   return (
                     <li key={`${src.vendor_id}:${src.upstream_model}`} className="space-y-2 p-3 text-sm">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -679,17 +846,7 @@ export default function AdminModelsPage() {
                           <div className="text-xs text-muted-foreground">{keyLabel}</div>
                         </div>
                         <Badge variant={src.stage === 'ready' ? 'secondary' : 'outline'}>
-                          {src.stage === 'ready'
-                            ? uiT('Available', '可用')
-                            : src.stage === 'checking_pricing'
-                              ? uiT('Checking pricing', '正在核对价格')
-                              : src.stage === 'verifying'
-                                ? uiT('Verifying', '验证中')
-                                : src.stage === 'restricted'
-                                  ? uiT('Region restricted', '区域受限')
-                                  : src.stage === 'paused'
-                                    ? uiT('Paused', '已暂停')
-                                    : uiT('Preparing', '准备中')}
+                          {stageBadge}
                         </Badge>
                       </div>
 
@@ -700,30 +857,36 @@ export default function AdminModelsPage() {
                             <dd className="text-right text-foreground">{reason}</dd>
                           </div>
                         )}
-                        {src.observed_model_version && (
-                          <div className="flex justify-between gap-3">
-                            <dt className="text-muted-foreground">{uiT('Observed version', '实测版本')}</dt>
-                            <dd className="text-right font-mono text-foreground break-all">
-                              {src.observed_model_version}
-                            </dd>
-                          </div>
-                        )}
+                        {src.observed_model_version &&
+                          src.observed_model_version.trim().toLowerCase() !==
+                            progressTarget.canonical_model_id.trim().toLowerCase() &&
+                          src.observed_model_version.trim().toLowerCase() !==
+                            progressTarget.display_name.trim().toLowerCase() && (
+                            <div className="flex justify-between gap-3">
+                              <dt className="text-muted-foreground">{uiT('Observed version', '实测版本')}</dt>
+                              <dd className="text-right font-mono text-foreground break-all">
+                                {src.observed_model_version}
+                              </dd>
+                            </div>
+                          )}
                         {verifiedAt && (
                           <div className="flex justify-between gap-3">
                             <dt className="text-muted-foreground">{uiT('Last verified', '最近验证')}</dt>
                             <dd className="text-right text-foreground">{verifiedAt}</dd>
                           </div>
                         )}
-                        {checkedAt && (
+                        {checkedAt && checkedAt !== verifiedAt && (
                           <div className="flex justify-between gap-3">
                             <dt className="text-muted-foreground">{uiT('Last checked', '最近核对')}</dt>
                             <dd className="text-right text-foreground">{checkedAt}</dd>
                           </div>
                         )}
-                        {nextCheckAt && (
+                        {(nextCheckAt || nextCheckDue) && (
                           <div className="flex justify-between gap-3">
                             <dt className="text-muted-foreground">{uiT('Next automatic check', '下次自动查询')}</dt>
-                            <dd className="text-right text-foreground">{nextCheckAt}</dd>
+                            <dd className="text-right text-foreground">
+                              {nextCheckDue ? uiT('Checking for update', '等待更新') : nextCheckAt}
+                            </dd>
                           </div>
                         )}
                       </dl>
@@ -735,20 +898,66 @@ export default function AdminModelsPage() {
           )}
 
           <DialogFooter className="gap-2 sm:justify-end">
-            {progressTarget?.ready_on_scope &&
-              buildWorkspaceUseHref(progressTarget.canonical_model_id) && (
-                <Button asChild variant="outline" onClick={() => setProgressTarget(null)}>
-                  <Link to={buildWorkspaceUseHref(progressTarget.canonical_model_id)!}>
-                    {uiT('Use', '使用')}
-                  </Link>
+            {progressTarget &&
+              (progressTarget.stage === 'awaiting_pricing' ||
+                progressTarget.stage === 'pricing_required') &&
+              progressTarget.sources[0] && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const src = progressTarget.sources[0];
+                    setProgressModelId(null);
+                    if (progressTarget.stage === 'awaiting_pricing') {
+                      setTermsTarget({ id: src.provider_id, name: src.provider_name });
+                    } else {
+                      setProposalTarget({ id: src.provider_id, name: src.provider_name });
+                    }
+                  }}
+                >
+                  {progressTarget.stage === 'awaiting_pricing'
+                    ? uiT('Add purchase price', '补充采购价')
+                    : uiT('Review proposal', '查看方案')}
                 </Button>
               )}
-            <Button type="button" onClick={() => setProgressTarget(null)}>
+            <Button type="button" variant="outline" onClick={() => setProgressModelId(null)}>
               {uiT('Close', '关闭')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {termsTarget && (
+        <ProcurementTermsDialog
+          open
+          token={context.token}
+          providerId={termsTarget.id}
+          providerName={termsTarget.name}
+          onClose={() => setTermsTarget(null)}
+          onCloseAutoFocus={event => {
+            if (!termsTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            termsTriggerRef.current.focus();
+          }}
+          onSaved={() => void loadModels()}
+        />
+      )}
+
+      {proposalTarget && (
+        <StandaloneSellingAuthorizationDialog
+          open
+          token={context.token}
+          providerId={proposalTarget.id}
+          providerName={proposalTarget.name}
+          onClose={() => setProposalTarget(null)}
+          onCloseAutoFocus={event => {
+            if (!termsTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            termsTriggerRef.current.focus();
+          }}
+          onAuthorized={() => void loadModels()}
+        />
+      )}
     </div>
   );
 }

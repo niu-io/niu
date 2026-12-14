@@ -108,8 +108,8 @@ function isVideoModel(model: Model) {
 function modelTrialLabels(model: Model, uiT: (en: string, zh?: string) => string) {
   const dual = (hasChatOutput(model) || canTryUnverifiedChat(model)) && isVideoModel(model);
   return {
-    chat: dual ? uiT("Try chat") : uiT("Try"),
-    video: dual ? uiT("Try video") : uiT("Try"),
+    chat: dual ? uiT('Use chat', '使用对话') : uiT('Use', '使用'),
+    video: dual ? uiT('Use video', '使用视频') : uiT('Use', '使用'),
   };
 }
 
@@ -255,12 +255,22 @@ function catalogTier(model: Model): number {
   return documented ? 0 : 1;
 }
 
-function ModelTableContent({ models, header, publicMode = false }: { models: Model[]; header?: ReactNode; publicMode?: boolean }) {
+function ModelTableContent({ models: rawModels, header, publicMode = false }: { models: Model[]; header?: ReactNode; publicMode?: boolean }) {
   const { t: uiT, format: uiF, isZh } = useUILocale();
   const { token, workspace, workspaces, session, modelsCatalogState, rememberChatKey, reloadWorkspaces } = useDashboardContext();
+  // R1 (.66) / S1 (.67): Workspace model catalog shows ONLY callable models; never expose
+  // uncallable/unpublished admin pricing prompts or operator actions to someone using a model.
+  const models = useMemo(
+    () => (publicMode ? rawModels : rawModels.filter(model => model.callable !== false)),
+    [publicMode, rawModels],
+  );
   const isPlatformAdmin = Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false));
   const canWrite = session?.permissions?.write !== false;
-  const needsApiKey = !publicMode && workspace?.active_key_count === 0;
+  // P0 .79 (W1 213–214 / V1 206): Signed-in entitled members use chat models directly
+  // via their workspace session without creating an API key; only read-only viewers or
+  // video-only workflows without keys require a workspace key.
+  const needsApiKeyForChat = !publicMode && workspace?.active_key_count === 0 && !canWrite;
+  const needsApiKeyForVideo = !publicMode && workspace?.active_key_count === 0;
   const navigate = useNavigate();
   const quickKey = useQuickKeyProvisioner();
   const [pendingTry, setPendingTry] = useState<{ model: Model; kind: 'chat' | 'video' } | null>(null);
@@ -485,40 +495,27 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
         </>
       );
     }
-    const canSetupSource = isPlatformAdmin && modelsCatalogState === 'no_configured_sources';
     const isDiscoveryPending = modelsCatalogState === 'discovery_pending';
     const isNoGrant = modelsCatalogState === 'no_grant';
     const emptyTitle = isDiscoveryPending
       ? uiT('Models are being prepared', '模型正在自动准备中')
       : isNoGrant
         ? uiT('No models granted to this workspace', '当前工作空间尚未获授权使用模型')
-        : canSetupSource
-          ? uiT('No models available yet', '暂无可用模型')
-          : uiT('No visible models yet', '当前工作空间暂无可用模型');
+        : uiT('No models available yet', '当前工作空间暂无可用模型');
     const emptyDescription = isDiscoveryPending
-      ? isPlatformAdmin
-        ? uiT(
-            'Niu is discovering and verifying models from your saved provider keys automatically.',
-            '系统正在后台自动发现并核验已保存供应商密钥下的模型。',
-          )
-        : uiT(
-            'Models are being prepared automatically and will appear here as soon as they are ready.',
-            '模型正在自动准备中，就绪后将直接显示在此处。',
-          )
+      ? uiT(
+          'Models are being prepared automatically and will appear here as soon as they are ready.',
+          '模型正在自动准备中，就绪后将直接显示在此处。',
+        )
       : isNoGrant
         ? uiT(
             'No models are enabled for this workspace yet. Ask an administrator to grant model access to this workspace.',
             '当前工作空间尚未开通模型使用授权，请联系管理员分配模型访问权限。',
           )
-        : canSetupSource
-          ? uiT(
-              'Connect a provider key so Niu can discover and verify available models automatically.',
-              '接入供应商密钥后，系统将自动发现并验证可用模型。',
-            )
-          : uiT(
-              'No models are currently visible in this workspace. Available models will appear here once published.',
-              '当前工作空间暂无可见模型，模型发布就绪后将显示在此处。',
-            );
+        : uiT(
+            'No models are currently callable in this workspace. Available models will appear here once ready.',
+            '当前工作空间暂无可调用模型，模型就绪后将直接显示在此处。',
+          );
     return (
       <>
         {header}
@@ -530,14 +527,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             <EmptyTitle>{emptyTitle}</EmptyTitle>
             <EmptyDescription>{emptyDescription}</EmptyDescription>
           </EmptyHeader>
-          {canSetupSource && (
-            <EmptyContent>
-              <Button asChild>
-                <Link to="/admin/providers">{uiT('Connect a provider', '连接供应商')}</Link>
-              </Button>
-            </EmptyContent>
-          )}
-          {!canSetupSource && isDiscoveryPending && isPlatformAdmin && (
+          {!publicMode && isPlatformAdmin && isDiscoveryPending && (
             <EmptyContent>
               <Button asChild variant="outline">
                 <Link to="/admin/models">{uiT('View models', '查看模型')}</Link>
@@ -572,13 +562,14 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
               </Label>)}</div>
             </CollapsibleContent>
           </Collapsible>)}
-          {providers.length > 0 && <Collapsible className="models-filter-group" defaultOpen><CollapsibleTrigger asChild><Button variant="ghost" className="models-filter-trigger">{uiT("Providers")}<ChevronDown size={15} aria-hidden="true" /></Button></CollapsibleTrigger><CollapsibleContent className="models-filter-content" role="region" aria-label={uiT("Provider filters")}><div className="models-filter-options">
+          {publicMode && providers.length > 0 && <Collapsible className="models-filter-group" defaultOpen><CollapsibleTrigger asChild><Button variant="ghost" className="models-filter-trigger">{uiT("Providers")}<ChevronDown size={15} aria-hidden="true" /></Button></CollapsibleTrigger><CollapsibleContent className="models-filter-content" role="region" aria-label={uiT("Provider filters")}><div className="models-filter-options">
             {providers.map(provider => <Label key={provider}><Checkbox aria-label={provider} checked={providersSelected.includes(provider)} onCheckedChange={() => { syncCatalogUrl({ providers: providersSelected.includes(provider) ? providersSelected.filter(id => id !== provider) : [...providersSelected, provider] }); setLimit(20); }} />{provider}<span>{models.filter(model => modelProviderName(model) === provider).length}</span></Label>)}
           </div></CollapsibleContent></Collapsible>}
         </SidebarGroupContent></SidebarGroup></SidebarContent>
       </Sidebar>
       <section className="models-results" aria-label={uiT("Model catalog")}>
         {header}
+        {(publicMode || models.length > 1 || Boolean(query) || hasCapabilities || providersSelected.length > 0) && (
         <div className="models-toolbar">
           <div className="models-search">
             <Search size={16} aria-hidden="true" />
@@ -604,6 +595,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             </DropdownMenu></div>
           </div>
         </div>
+        )}
 
         {(providersSelected.length > 0 || hasCapabilities) && <div className="flex flex-wrap gap-2 pt-3" aria-label={uiT("Active model filters")}>
           {capabilityGroups.flatMap(group => group.options.filter(([value]) => capabilities[group.id].includes(value)).map(([value, label]) => <Button key={`${group.id}-${value}`} variant="secondary" size="sm" aria-label={isZh ? uiF("Remove {0} {1} filter", [uiT(label), group.id === 'input' ? '输入' : group.id === 'output' ? '输出' : '能力']) : uiF("Remove {0} {1} filter", [label, group.id])} onClick={() => toggleCapability(group.id, value)}>{group.id === 'features' ? uiT(label) : `${uiT(group.id === 'input' ? 'Input' : 'Output')}: ${uiT(label)}`}<X size={12} aria-hidden="true" /></Button>))}
@@ -659,7 +651,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
 
               <div className="models-card-footer">
                 <div className="models-card-rates">
-                  {uncallable ? <span className="text-muted-foreground">{readinessBadgeText(model, uiT)}</span> : model.billing_source === 'own_api_key' ? <span>{uiT("No Niu charge")}</span> : price?.context_tiers?.length && !free ? <Link className="underline underline-offset-2" to={detailHref}>{uiT('Context tiers')}</Link> : free ? <span>{uiT("Free")}</span> : price?.prompt_rate != null && price.completion_rate != null ? <><span>{'unit_name' in price ? formatExactUnitAtoms(price.prompt_rate, price.unit_name, price.display_precision) : money(price.prompt_rate, price.currency)}{uiT("/M input tokens")}</span><span>{'unit_name' in price ? formatExactUnitAtoms(price.completion_rate, price.unit_name, price.display_precision) : money(price.completion_rate, price.currency)}{uiT("/M output tokens")}</span></> : null}
+                  {uncallable ? <span className="text-muted-foreground">{readinessBadgeText(model, uiT)}</span> : model.billing_source === 'own_api_key' ? <span>{uiT("No Niu charge")}</span> : price?.context_tiers?.length && !free ? <Link className="underline underline-offset-2" to={detailHref}>{uiT('Context tiers')}</Link> : free ? <span>{publicMode ? uiT("Free") : uiT("No charge in this workspace", "本工作空间不扣款")}</span> : price?.prompt_rate != null && price.completion_rate != null ? <><span>{'unit_name' in price ? formatExactUnitAtoms(price.prompt_rate, price.unit_name, price.display_precision) : money(price.prompt_rate, price.currency)}{uiT("/M input tokens")}</span><span>{'unit_name' in price ? formatExactUnitAtoms(price.completion_rate, price.unit_name, price.display_precision) : money(price.completion_rate, price.currency)}{uiT("/M output tokens")}</span></> : null}
                   {!uncallable && model.billing_source !== 'own_api_key' && !!media?.length && <Link className="underline underline-offset-2" to={detailHref}>{media.length === 1 ? <MediaUnitRate tariff={media[0]} /> : uiT("Media rates")}</Link>}
                   {!uncallable && model.billing_source !== 'own_api_key' && requestCharges(price).map(charge => <span key={charge.label}>{uiT(charge.label)} · {charge.amount}</span>)}
                   {contextText && <span>{contextText}</span>}
@@ -683,10 +675,10 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
                       {(() => {
                         const trial = modelTrialLabels(model, uiT);
                         return <>
-                          {(hasChatOutput(model) || canTryUnverifiedChat(model)) && (needsApiKey
+                          {(hasChatOutput(model) || canTryUnverifiedChat(model)) && (needsApiKeyForChat
                             ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'chat' }); }}>{trial.chat}</Button>
                             : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'chat')}>{trial.chat}</Link></Button>)}
-                          {isVideoModel(model) && (needsApiKey
+                          {isVideoModel(model) && (needsApiKeyForVideo
                             ? <Button type="button" variant="outline" size="sm" className="models-card-try" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model, kind: 'video' }); }}>{trial.video}</Button>
                             : <Button asChild variant="outline" size="sm" className="models-card-try"><Link to={generationHref(model, 'video')}>{trial.video}</Link></Button>)}
                         </>;
@@ -764,7 +756,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
       ) : <>
         {canTryUnverifiedChat(selected) ? <p className="text-sm text-muted-foreground">{uiT("Support unverified")}</p>
           : !hasGenerationOutput(selected) && <p className="text-sm text-muted-foreground">{uiT("This model is not configured for a supported generation preview.")}</p>}
-        {needsApiKey && (
+        {(needsApiKeyForChat || (isVideoModel(selected) && !hasChatOutput(selected) && needsApiKeyForVideo)) && (
           <p className="text-sm text-muted-foreground" role="status">
             {canWrite
               ? uiT("No active API key in this workspace yet. Trying a model lets you auto-create a default Playground key in one click.", "当前工作空间暂无可用 API 密钥，点击试用时可一键自动创建默认「Playground」密钥。")
@@ -775,11 +767,11 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
           {(() => {
             const trial = modelTrialLabels(selected, uiT);
             return <>
-              {(hasChatOutput(selected) || canTryUnverifiedChat(selected)) && (needsApiKey
+              {(hasChatOutput(selected) || canTryUnverifiedChat(selected)) && (needsApiKeyForChat
                 ? <Button type="button" onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model: selected, kind: 'chat' }); }}>{trial.chat}</Button>
                 : <Button asChild><Link to={generationHref(selected, 'chat')}>{trial.chat}</Link></Button>)}
               {!hasGenerationOutput(selected) && <Button asChild variant={canTryUnverifiedChat(selected) ? 'outline' : 'default'}><a href={`${import.meta.env.BASE_URL}docs/api/explorer/`}>{uiT("View API reference")}</a></Button>}
-              {isVideoModel(selected) && (needsApiKey
+              {isVideoModel(selected) && (needsApiKeyForVideo
                 ? <Button type="button" variant={hasChatOutput(selected) ? 'outline' : 'default'} onClick={event => { pendingTryTriggerRef.current = event.currentTarget; quickKey.setError(''); setPendingTry({ model: selected, kind: 'video' }); }}>{trial.video}</Button>
                 : <Button asChild variant={hasChatOutput(selected) ? 'outline' : 'default'}><Link to={generationHref(selected, 'video')}>{trial.video}</Link></Button>)}
             </>;

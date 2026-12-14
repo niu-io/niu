@@ -12,6 +12,7 @@ pub(crate) mod platform_accounts;
 pub(crate) mod platform_pricing;
 pub(crate) mod reservations;
 pub(crate) mod retail_pricing;
+pub(crate) mod selling_policies;
 pub(crate) mod usage_reconciliation;
 use crate::{error::ApiError, state::AppState, web::workspace_path::WorkspacePath as Path};
 use axum::{
@@ -643,11 +644,21 @@ pub async fn tariff(
         context_tiers: input.context_tiers.as_deref(),
         discount_baseline_revision: input.discount_baseline_revision,
     };
+    let alias_for_wake = rates.model_alias.clone();
     let revision = state
         .store
         .publish_customer_tariff_revision(scope, &rates, publication)
         .await
         .map_err(ApiError::from_store)?;
+    if state
+        .store
+        .wake_model_readiness_for_alias(&alias_for_wake)
+        .await
+        .unwrap_or(0)
+        > 0
+    {
+        state.discovery_notify.notify_one();
+    }
     Ok(Json(json!({"data":{"revision":revision}})))
 }
 

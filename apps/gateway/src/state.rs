@@ -559,8 +559,9 @@ impl AppState {
         headers: &HeaderMap,
         protocol: &str,
     ) -> Result<niu_storage::Principal, ApiError> {
-        let has_explicit_niu_auth =
-            headers.contains_key("x-niu-api-key") || headers.contains_key("x-niu-key-id");
+        let has_explicit_niu_auth = headers.contains_key("x-niu-api-key")
+            || headers.contains_key("x-niu-key-id")
+            || headers.contains_key("x-niu-workspace-id");
         let native_header = match protocol {
             "messages" => Some("x-api-key"),
             "content" => Some("x-goog-api-key"),
@@ -649,7 +650,10 @@ impl AppState {
         headers: &HeaderMap,
         dashboard_permission: niu_storage::AdminPermission,
     ) -> Result<niu_storage::Principal, ApiError> {
-        if headers.contains_key("x-niu-api-key") || headers.contains_key("x-niu-key-id") {
+        if headers.contains_key("x-niu-api-key")
+            || headers.contains_key("x-niu-key-id")
+            || headers.contains_key("x-niu-workspace-id")
+        {
             return self
                 .authorize_api_headers_with_permission(headers, dashboard_permission)
                 .await;
@@ -703,8 +707,21 @@ impl AppState {
         dashboard_permission: niu_storage::AdminPermission,
     ) -> Result<niu_storage::Principal, ApiError> {
         let niu_keys = headers.get_all("x-niu-api-key").iter().collect::<Vec<_>>();
-        if niu_keys.len() > 1 {
+        let key_ids = headers.get_all("x-niu-key-id").iter().collect::<Vec<_>>();
+        let workspace_ids = headers
+            .get_all("x-niu-workspace-id")
+            .iter()
+            .collect::<Vec<_>>();
+        if niu_keys.len() > 1 || key_ids.len() > 1 || workspace_ids.len() > 1 {
             return Err(ApiError::unauthorized());
+        }
+        let explicit_header_kinds = usize::from(!niu_keys.is_empty())
+            + usize::from(!key_ids.is_empty())
+            + usize::from(!workspace_ids.is_empty());
+        if explicit_header_kinds > 1 {
+            return Err(ApiError::invalid_request(
+                "Supply at most one of X-Niu-Api-Key, X-Niu-Key-Id, or X-Niu-Workspace-Id.",
+            ));
         }
         if let Some(value) = niu_keys.first() {
             let token = value.to_str().map_err(|_| ApiError::unauthorized())?;
@@ -716,10 +733,6 @@ impl AppState {
                 .authenticate_with_ip(token, crate::request_source::current_ip())
                 .await
                 .map_err(ApiError::from_store);
-        }
-        let key_ids = headers.get_all("x-niu-key-id").iter().collect::<Vec<_>>();
-        if key_ids.len() > 1 {
-            return Err(ApiError::unauthorized());
         }
         if let Some(value) = key_ids.first() {
             let raw = value.to_str().map_err(|_| ApiError::unauthorized())?.trim();
@@ -740,6 +753,39 @@ impl AppState {
                 return Err(ApiError::from_store(niu_storage::StoreError::KeyIpDenied));
             }
             return Ok(principal);
+        }
+        if let Some(value) = workspace_ids.first() {
+            let raw = value.to_str().map_err(|_| ApiError::unauthorized())?.trim();
+            let workspace_id = uuid::Uuid::parse_str(raw)
+                .map_err(|_| ApiError::invalid_request("Invalid X-Niu-Workspace-Id header"))?;
+            let authorization = self
+                .authorize_admin_headers(headers, dashboard_permission)
+                .await?;
+            let scope = self
+                .store
+                .workspace_scope_by_id(workspace_id)
+                .await
+                .map_err(ApiError::from_store)?
+                .ok_or_else(ApiError::forbidden)?;
+            if !authorization.permits_project(scope) {
+                return Err(ApiError::forbidden());
+            }
+            let session_auth = match authorization {
+                AdminAuthorization::Installation => niu_storage::SessionInvocationAuth {
+                    operator_id: None,
+                    session_id: None,
+                    actor_label: "installation".to_owned(),
+                },
+                AdminAuthorization::Operator(op) => niu_storage::SessionInvocationAuth {
+                    operator_id: Some(op.id),
+                    session_id: Some(op.session_id),
+                    actor_label: format!("operator:{}", op.id),
+                },
+            };
+            return Ok(niu_storage::Principal::for_workspace_session(
+                scope,
+                session_auth,
+            ));
         }
         self.authorize_api(
             headers

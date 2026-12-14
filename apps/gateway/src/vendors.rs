@@ -26,8 +26,8 @@ pub use api::{
 };
 pub(crate) use bootstrap::collect_seeds_from_env;
 pub use credential_lifecycle::{
-    connect_preset_key, lookup_credential_job, pause_impact, pause_vendor_key, replace_vendor_key,
-    resume_vendor_key,
+    connect_custom_endpoint, connect_preset_key, lookup_credential_job, pause_impact,
+    pause_vendor_key, replace_vendor_key, resume_vendor_key,
 };
 pub use discovery::list_admin_models;
 #[cfg(test)]

@@ -35,7 +35,8 @@ impl Store {
         let attempt = admission.attempt_id;
         let is_retry_successor =
             matches!(retry, Some(crate::GatewayRetryAdmission::Successor { .. }));
-        if retry.is_none()
+        if !principal.is_session()
+            && retry.is_none()
             && admission.evaluation.is_none()
             && let Some(route) = admission.managed_route.as_ref()
             && route.pool_alias.is_none()
@@ -127,7 +128,7 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::Conflict)?;
-        Self::insert_gateway_retry_attempt(&mut tx, &admission, retry, true).await?;
+        Self::insert_gateway_retry_attempt(&mut tx, principal, &admission, retry, true).await?;
         // Batch route generation, managed route, key token bound, and inspected
         // guardrail bindings into one writable-CTE round-trip.
         let managed_route = admission.managed_route.as_ref();
@@ -183,7 +184,7 @@ impl Store {
         .bind(admission.token_bound)
         .bind(admission.token_bound_estimator.as_str())
         .bind(guardrails.is_some())
-        .bind(principal.key_id())
+        .bind(principal.api_key_id())
         .bind(guardrails.and_then(|s| s.workspace_revision))
         .bind(guardrails.and_then(|s| s.key_policy_revision))
         .bind(guardrails.and_then(|s| s.key_assignment_revision))

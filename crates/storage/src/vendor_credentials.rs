@@ -434,6 +434,7 @@ pub struct PresetConnectCommitInput {
     pub credential_hint: Option<String>,
     pub credential_fingerprint: Vec<u8>,
     pub verified: bool,
+    pub unverified_open_catalog: bool,
     pub transient_error_code: Option<String>,
     pub transient_error_message: Option<String>,
     pub retry_after_seconds: Option<i64>,
@@ -669,6 +670,14 @@ fn canonical_base_eq(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(b.trim().trim_end_matches('/'))
 }
 
+fn canonical_endpoint_match_key(api_base: &str) -> String {
+    let trimmed = api_base.trim().trim_end_matches('/');
+    match url::Url::parse(trimmed) {
+        Ok(parsed) => parsed.as_str().trim_end_matches('/').to_owned(),
+        Err(_) => trimmed.to_owned(),
+    }
+}
+
 async fn resolve_preset_provider_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     preset_id: &str,
@@ -686,7 +695,26 @@ async fn resolve_preset_provider_in_tx(
             return Ok(exists);
         }
     }
-    let normalized_base = api_base.trim().trim_end_matches('/');
+    let normalized_base = canonical_endpoint_match_key(api_base);
+    if preset_id == "custom" {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"
+            SELECT p.id, v.api_base
+            FROM provider_businesses p
+            JOIN vendor_supplier_ownership o ON o.provider_id = p.id
+            JOIN vendors v ON v.id = o.vendor_id
+            WHERE p.deleted_at IS NULL
+            ORDER BY p.created_at, p.id
+            "#,
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        let matched = rows
+            .into_iter()
+            .find(|(_, base)| canonical_endpoint_match_key(base) == normalized_base)
+            .map(|(id, _)| id);
+        return Ok(matched);
+    }
     let matched: Option<Uuid> = sqlx::query_scalar(
         "SELECT p.id \
          FROM provider_businesses p \
@@ -695,15 +723,6 @@ async fn resolve_preset_provider_in_tx(
            AND ( \
                pis.integration_type = $1 \
                OR lower(p.slug) = lower($1) \
-               OR ( \
-                   pis.integration_type IS NULL \
-                   AND EXISTS ( \
-                       SELECT 1 FROM vendor_supplier_ownership o \
-                       JOIN vendors v ON v.id = o.vendor_id \
-                       WHERE o.provider_id = p.id \
-                         AND lower(rtrim(v.api_base, '/')) = lower($2) \
-                   ) \
-               ) \
            ) \
          ORDER BY (pis.integration_type = $1) DESC NULLS LAST, \
                   (lower(p.slug) = lower($1)) DESC, \
@@ -711,10 +730,29 @@ async fn resolve_preset_provider_in_tx(
          LIMIT 1",
     )
     .bind(preset_id)
-    .bind(normalized_base)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(matched)
+    if matched.is_some() {
+        return Ok(matched);
+    }
+    let fallback_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT p.id, v.api_base
+        FROM provider_businesses p
+        LEFT JOIN provider_integration_settings pis ON pis.provider_id = p.id
+        JOIN vendor_supplier_ownership o ON o.provider_id = p.id
+        JOIN vendors v ON v.id = o.vendor_id
+        WHERE p.deleted_at IS NULL
+          AND pis.integration_type IS NULL
+        ORDER BY p.created_at, p.id
+        "#,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(fallback_rows
+        .into_iter()
+        .find(|(_, base)| canonical_endpoint_match_key(base) == normalized_base)
+        .map(|(id, _)| id))
 }
 
 async fn vendor_detail_json_in_tx(
@@ -1888,14 +1926,33 @@ impl Store {
             Some(id) => id,
             None => {
                 let id = Uuid::new_v4();
+                let slug_seed = if input.preset_id == "custom" {
+                    input.preset_name.as_str()
+                } else {
+                    input.preset_id.as_str()
+                };
+                let base_slug = crate::workspace_creation::workspace_slug_from_name(slug_seed);
+                let mut slug = base_slug.clone();
+                let mut suffix = 2u32;
+                loop {
+                    let taken: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM provider_businesses WHERE lower(slug) = lower($1))",
+                    )
+                    .bind(&slug)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if !taken {
+                        break;
+                    }
+                    slug = format!("{base_slug}-{suffix}");
+                    suffix += 1;
+                }
                 sqlx::query(
                     "INSERT INTO provider_businesses(id, name, slug, website_url) VALUES($1, $2, $3, $4)",
                 )
                 .bind(id)
                 .bind(input.preset_name.trim())
-                .bind(crate::workspace_creation::workspace_slug_from_name(
-                    &input.preset_id,
-                ))
+                .bind(&slug)
                 .bind(input.preset_website.trim())
                 .execute(&mut *tx)
                 .await?;
@@ -1924,32 +1981,34 @@ impl Store {
         let internal_name =
             unique_vendor_name_in_tx(&mut tx, &input.preset_name, key_ordinal).await?;
 
-        let exhausted = !input.verified && attempt_count >= MAX_CREDENTIAL_JOB_ATTEMPTS;
+        let exhausted = !input.verified && !input.unverified_open_catalog && attempt_count >= MAX_CREDENTIAL_JOB_ATTEMPTS;
         let verification_status = if input.verified {
             "verified"
+        } else if input.unverified_open_catalog {
+            "unverified"
         } else {
             "transient_error"
         };
-        let pending_operation: Option<&str> = if input.verified || exhausted {
+        let pending_operation: Option<&str> = if input.verified || input.unverified_open_catalog || exhausted {
             None
         } else {
             Some("connect")
         };
-        let error_code_out = if input.verified {
+        let error_code_out = if input.verified || input.unverified_open_catalog {
             None
         } else if exhausted {
             Some(RETRY_EXHAUSTED_ERROR_CODE)
         } else {
             input.transient_error_code.as_deref()
         };
-        let error_msg_out = if input.verified {
+        let error_msg_out = if input.verified || input.unverified_open_catalog {
             None
         } else if exhausted {
             Some(RETRY_EXHAUSTED_CONNECT_MESSAGE)
         } else {
             input.transient_error_message.as_deref()
         };
-        let schedule_next = !input.verified && !exhausted;
+        let schedule_next = !input.verified && !input.unverified_open_catalog && !exhausted;
         let retry_secs = input.retry_after_seconds.unwrap_or(60).clamp(15, 900) as f64;
 
         sqlx::query(
@@ -2835,13 +2894,24 @@ impl Store {
             display_id: String,
             has_eligible_sibling: bool,
             has_eligible_pool_alternative: bool,
+            alternative_provider_name: Option<String>,
         }
         let models: Vec<ImpactedModel> = sqlx::query_as(
             r#"SELECT m.alias,
                       COALESCE(
                           CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
                                 AND NOT (m.capabilities ? 'video_schema')
-                               THEN niu_public_model_id(v.api_base, m.upstream_model) END,
+                               THEN COALESCE(
+                                   niu_public_model_id(v.api_base, m.upstream_model),
+                                   m.canonical_model_id,
+                                   (
+                                       SELECT mrp.alias
+                                       FROM model_route_pools mrp
+                                       WHERE mrp.provider_managed
+                                         AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias))
+                                       LIMIT 1
+                                   )
+                               ) END,
                           m.alias
                       ) AS display_id,
                       EXISTS (
@@ -2890,6 +2960,7 @@ impl Store {
                                           AND alt_o.vendor_id = alt_m.vendor_id
                                           AND alt_o.active = TRUE
                                           AND alt_o.current_revision IS NOT NULL
+                                          AND niu_offer_qualification_current(alt_o.provider_id, alt_o.id, alt_o.current_revision)
                                           AND (
                                               NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton)
                                               OR EXISTS (SELECT 1 FROM platform_currency pc WHERE pc.singleton AND pc.currency = alt_r.currency)
@@ -2918,7 +2989,26 @@ impl Store {
                                         AND mh.unhealthy_until > statement_timestamp()
                                   )
                             )
-                      ) AS has_eligible_pool_alternative
+                      ) AS has_eligible_pool_alternative,
+                      (
+                          SELECT alt_pb.name
+                          FROM model_route_pools p
+                          CROSS JOIN LATERAL jsonb_array_elements(p.candidates) AS cand
+                          JOIN vendor_models alt_m ON alt_m.alias = cand->>'alias'
+                          JOIN vendors alt_v ON alt_v.id = alt_m.vendor_id
+                          JOIN vendor_supplier_ownership alt_own ON alt_own.vendor_id = alt_v.id
+                          JOIN provider_businesses alt_pb ON alt_pb.id = alt_own.provider_id AND alt_pb.deleted_at IS NULL
+                          WHERE p.enabled = TRUE
+                            AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias))
+                            AND (cand->>'alias') <> m.alias
+                            AND COALESCE((cand->>'enabled')::boolean, true)
+                            AND alt_m.enabled = TRUE
+                            AND alt_v.id <> $1
+                            AND alt_v.enabled = TRUE
+                            AND octet_length(alt_v.credential_ciphertext) > 0
+                          ORDER BY alt_pb.name ASC
+                          LIMIT 1
+                      ) AS alternative_provider_name
                FROM vendor_models m
                JOIN vendors v ON v.id = m.vendor_id
                WHERE m.enabled = TRUE
@@ -2956,7 +3046,8 @@ impl Store {
                 taken_over_models.push(json!({
                     "alias": model.alias,
                     "model_id": model.display_id,
-                    "takeover_source": "alternative_provider"
+                    "takeover_source": "alternative_provider",
+                    "expected_takeover_provider": model.alternative_provider_name
                 }));
             } else {
                 interrupted_models.push(json!({
@@ -3012,7 +3103,17 @@ impl Store {
             r#"SELECT DISTINCT COALESCE(
                    CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
                          AND NOT (m.capabilities ? 'video_schema')
-                        THEN niu_public_model_id(v.api_base, m.upstream_model) END,
+                        THEN COALESCE(
+                            niu_public_model_id(v.api_base, m.upstream_model),
+                            m.canonical_model_id,
+                            (
+                                SELECT mrp.alias
+                                FROM model_route_pools mrp
+                                WHERE mrp.provider_managed
+                                  AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias))
+                                LIMIT 1
+                            )
+                        ) END,
                    m.alias
                ) AS display_id
                FROM vendor_models m

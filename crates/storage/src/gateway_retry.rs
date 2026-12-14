@@ -1,5 +1,5 @@
 //! Bounded attempt-chain admission. This never authorizes uncertain resubmission.
-use crate::{GatewayAdmission, Store, StoreError};
+use crate::{GatewayAdmission, Principal, Store, StoreError};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -38,11 +38,15 @@ pub enum GatewayRetryAdmission {
 impl Store {
     pub(crate) async fn insert_gateway_retry_attempt(
         tx: &mut Transaction<'_, Postgres>,
+        principal: &Principal,
         admission: &GatewayAdmission,
         retry: Option<GatewayRetryAdmission>,
         set_api_key: bool,
     ) -> Result<(), StoreError> {
         let scope = admission.scope;
+        let principal_key_opt = principal.api_key_id();
+        let session_operator_id = principal.session_auth().and_then(|s| s.operator_id);
+        let session_id = principal.session_auth().and_then(|s| s.session_id);
         if let Some(GatewayRetryAdmission::Successor {
             predecessor_id,
             protocol,
@@ -53,10 +57,11 @@ impl Store {
                 .as_ref()
                 .ok_or(StoreError::Conflict)?;
             // Serializing on the parent operation prevents competing successors.
-            // Scope/model/task/key identities and the original deadline persist.
-            sqlx::query("SELECT o.id FROM operations o JOIN gateway_retry_policies p ON p.operation_id=o.id WHERE o.id=$1 AND o.organization_id=$2 AND o.project_id=$3 AND o.model_alias=$4 AND o.task_id IS NOT DISTINCT FROM $5 AND p.key_id=$6 AND p.policy_revision=$7 AND p.deadline>clock_timestamp() FOR UPDATE OF o")
+            // Scope/model/task/key (or session) identities and the original deadline persist.
+            sqlx::query("SELECT o.id FROM operations o JOIN gateway_retry_policies p ON p.operation_id=o.id WHERE o.id=$1 AND o.organization_id=$2 AND o.project_id=$3 AND o.model_alias=$4 AND o.task_id IS NOT DISTINCT FROM $5 AND p.key_id IS NOT DISTINCT FROM $6 AND p.session_operator_id IS NOT DISTINCT FROM $8 AND p.session_id IS NOT DISTINCT FROM $9 AND p.policy_revision=$7 AND p.deadline>clock_timestamp() FOR UPDATE OF o")
                 .bind(admission.operation_id).bind(scope.organization_id).bind(scope.project_id)
-                .bind(&admission.model).bind(&admission.task_id).bind(admission.key_id).bind(protocol.revision())
+                .bind(&admission.model).bind(&admission.task_id).bind(principal_key_opt).bind(protocol.revision())
+                .bind(session_operator_id).bind(session_id)
                 .fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;
             let eligible: bool = sqlx::query_scalar(include_str!("gateway_retry_eligible.sql"))
                 .bind(predecessor_id)
@@ -86,7 +91,7 @@ impl Store {
             .bind(&admission.model)
             .bind(&admission.revision)
             .bind(&admission.dispatch_provider)
-            .bind(set_api_key.then_some(admission.key_id))
+            .bind(set_api_key.then_some(principal_key_opt).flatten())
             .execute(&mut **tx)
             .await?;
             sqlx::query("INSERT INTO gateway_retry_attempts(attempt_id,operation_id,ordinal,predecessor_id) VALUES($1,$2,2,$3)")
@@ -102,7 +107,7 @@ impl Store {
                 admission.task_id.as_deref(),
                 &admission.revision,
                 Some(&admission.dispatch_provider),
-                set_api_key.then_some(admission.key_id),
+                set_api_key.then_some(principal_key_opt).flatten(),
             )
             .await?;
             if let Some(GatewayRetryAdmission::First { deadline, protocol }) = retry {
@@ -131,8 +136,9 @@ impl Store {
                 if !has_retry_alternative {
                     return Err(StoreError::Conflict);
                 }
-                sqlx::query("INSERT INTO gateway_retry_policies(operation_id,key_id,policy_revision,maximum_attempts,deadline) VALUES($1,$2,$4,2,clock_timestamp()+$3::bigint*interval '1 millisecond')")
-                    .bind(admission.operation_id).bind(admission.key_id).bind(remaining_ms).bind(protocol.revision())
+                sqlx::query("INSERT INTO gateway_retry_policies(operation_id,key_id,session_operator_id,session_id,policy_revision,maximum_attempts,deadline) VALUES($1,$2,$5,$6,$4,2,clock_timestamp()+$3::bigint*interval '1 millisecond')")
+                    .bind(admission.operation_id).bind(principal_key_opt).bind(remaining_ms).bind(protocol.revision())
+                    .bind(session_operator_id).bind(session_id)
                     .execute(&mut **tx).await?;
                 sqlx::query("INSERT INTO gateway_retry_attempts(attempt_id,operation_id,ordinal) VALUES($1,$2,1)")
                     .bind(admission.attempt_id).bind(admission.operation_id).execute(&mut **tx).await?;

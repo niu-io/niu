@@ -129,7 +129,7 @@ it('connects a built-in preset with a single key field and highlights duplicate 
   expect(posts).toBe(1);
 });
 
-it('opens the newly created custom Provider directly without refreshing the directory', async () => {
+it('connects a custom endpoint in one step with URL + API key and never asks for name or protocol (N1 .60)', async () => {
   const calls: Array<{ path: string; method: string; body?: unknown }> = [];
   vi.stubGlobal(
     'fetch',
@@ -138,79 +138,43 @@ it('opens the newly created custom Provider directly without refreshing the dire
       const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       calls.push({ path, method, body });
-      if (method === 'POST') return jsonResponse({ data: { id: 'new-provider' } });
-      return jsonResponse({ data: [], pending_connect_jobs: [] });
-    }),
-  );
-  const router = createMemoryRouter(
-    [
-      { path: '/admin/providers', element: <ProviderList /> },
-      { path: '/admin/providers/:providerId', element: <h1>New Provider configuration</h1> },
-    ],
-    { initialEntries: ['/admin/providers'] },
-  );
-  render(<RouterProvider router={router} />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Add custom endpoint' }));
-  await user.type(screen.getByLabelText('Provider name'), 'New Provider');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
-  await screen.findByRole('heading', { name: 'New Provider configuration' });
-  expect(router.state.location.pathname).toBe('/admin/providers/new-provider');
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(calls.filter(c => c.method === 'POST')).toHaveLength(1);
-  expect(calls.find(c => c.method === 'POST')?.body).toEqual({ name: 'New Provider' });
-});
-
-it('creates the optional profile in one request and opens the returned Provider slug', async () => {
-  const { providerLogoPresets } = await import('@/features/providers/provider-logos');
-  const writes: Array<{ body: unknown }> = [];
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const method = init?.method ?? 'GET';
-      if (method === 'POST') {
-        writes.push({ body: JSON.parse(String(init?.body)) });
-        return jsonResponse({ data: { id: 'new-provider', slug: 'complete-provider' } });
+      if (path === '/api/v1/admin/providers/custom/connect' && method === 'POST') {
+        return jsonResponse({
+          outcome: 'connected',
+          provider: { id: 'prov-local', slug: 'local-127', name: '127.0.0.1:8081' },
+          data: { id: 'v-local-1', credential_hint: '•••• 7K2P' },
+        }, 201);
       }
       return jsonResponse({ data: [], pending_connect_jobs: [] });
     }),
   );
-  const router = createMemoryRouter(
-    [
-      { path: '/admin/providers', element: <ProviderList /> },
-      { path: '/admin/providers/:providerId', element: <h1>Provider profile created</h1> },
-    ],
-    { initialEntries: ['/admin/providers'] },
+  render(
+    <MemoryRouter>
+      <ProviderList />
+    </MemoryRouter>,
   );
-  render(<RouterProvider router={router} />);
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Add custom endpoint' }));
-  await user.click(screen.getByLabelText('Provider name'));
-  await user.paste(' Complete Provider ');
-  await user.click(screen.getByLabelText('Website (optional)'));
-  await user.paste('https://example.com');
-  await user.click(screen.getByLabelText('Description (optional)'));
-  await user.paste(' Model services ');
-  await user.click(screen.getByRole('button', { name: 'Choose Provider logo' }));
-  await user.click(screen.getByRole('menuitemradio', { name: 'OpenRouter', exact: true }));
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
-  await screen.findByRole('heading', { name: 'Provider profile created' });
-  expect(router.state.location.pathname).toBe('/admin/providers/complete-provider');
-  expect(writes).toHaveLength(1);
-  expect(writes[0].body).toEqual({
-    name: 'Complete Provider',
-    website_url: 'https://example.com',
-    description: 'Model services',
-    logo_url: providerLogoPresets[0].url,
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).queryByLabelText('Provider name')).toBeNull();
+  expect(within(dialog).queryByLabelText(/protocol/i)).toBeNull();
+  await user.type(within(dialog).getByLabelText('Endpoint URL'), 'http://127.0.0.1:8081/v1');
+  await user.type(within(dialog).getByLabelText('API key'), 'sk-local-secret-7K2P');
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const post = calls.find(c => c.path === '/api/v1/admin/providers/custom/connect' && c.method === 'POST');
+  expect(post?.body).toEqual({
+    api_base: 'http://127.0.0.1:8081/v1',
+    api_key: 'sk-local-secret-7K2P',
   });
 });
 
-it('retains all profile fields after a rejected submission and resets them when reopening', async () => {
+it('clears the API key input when changing the custom endpoint URL and preserves URL on validation error (N1 .60)', async () => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'POST') {
-        return jsonResponse({ error: { message: 'Invalid logo URL.' } }, 400);
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/v1/admin/providers/custom/connect' && init?.method === 'POST') {
+        return jsonResponse({ error: { message: 'The provider rejected this API key.' } }, 422);
       }
       return jsonResponse({ data: [], pending_connect_jobs: [] });
     }),
@@ -221,59 +185,21 @@ it('retains all profile fields after a rejected submission and resets them when 
     </MemoryRouter>,
   );
   const user = userEvent.setup();
-  const open = async () =>
-    user.click(await screen.findByRole('button', { name: 'Add custom endpoint' }));
-  await open();
-  await user.type(screen.getByLabelText('Provider name'), 'Provider draft');
-  await user.type(screen.getByLabelText('Website (optional)'), 'https://example.com');
-  await user.type(screen.getByLabelText('Description (optional)'), 'Keep this description');
-  await user.type(screen.getByLabelText('Logo URL (optional)'), 'https://example.com/logo.svg');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
-  await screen.findByText('Invalid logo URL.');
-  expect((screen.getByLabelText('Website (optional)') as HTMLInputElement).value).toBe('https://example.com');
-  expect((screen.getByLabelText('Description (optional)') as HTMLTextAreaElement).value).toBe('Keep this description');
-  expect((screen.getByLabelText('Logo URL (optional)') as HTMLInputElement).value).toBe('https://example.com/logo.svg');
-  await user.click(screen.getByRole('button', { name: 'Cancel' }));
-  await open();
-  for (const label of ['Provider name', 'Website (optional)', 'Description (optional)', 'Logo URL (optional)']) {
-    expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe('');
-  }
-});
-
-it('does not invite duplicate creation when a successful response omits the new identity', async () => {
-  let writes = 0;
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      if (init?.method === 'POST') {
-        writes += 1;
-        return jsonResponse({ data: {} });
-      }
-      if (path === '/api/v1/admin/providers/presets') return jsonResponse({ data: [] });
-      return jsonResponse({
-        data: writes ? [{ id: 'saved-provider', name: 'Saved Provider', members: 0, api_keys: 0, models: 0, keys: [] }] : [],
-        pending_connect_jobs: [],
-      });
-    }),
-  );
-  render(
-    <MemoryRouter>
-      <ProviderList />
-    </MemoryRouter>,
-  );
-  const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Add custom endpoint' }));
-  await user.type(screen.getByLabelText('Provider name'), 'Saved Provider');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
-  await screen.findByText(/Provider was created, but its page could not be opened/);
-  await user.click(screen.getByRole('button', { name: 'Retry' }));
-  await screen.findByRole('link', { name: 'Saved Provider' });
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(writes).toBe(1);
+  const dialog = screen.getByRole('dialog');
+  const urlInput = within(dialog).getByLabelText('Endpoint URL') as HTMLInputElement;
+  const keyInput = within(dialog).getByLabelText('API key') as HTMLInputElement;
+  await user.type(urlInput, 'http://127.0.0.1:8081/v1');
+  await user.type(keyInput, 'sk-wrong-key');
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+  await within(dialog).findByRole('alert');
+  expect(urlInput.value).toBe('http://127.0.0.1:8081/v1');
+  // Editing URL must immediately clear any entered secret so it is never sent to a different host.
+  await user.type(urlInput, '/other');
+  expect(keyInput.value).toBe('');
 });
 
-it('restores the opening control after cancelling creation and deletion', async () => {
+it('restores the opening control after cancelling custom endpoint and deletion dialogs', async () => {
   const user = userEvent.setup();
   render(
     <MemoryRouter>
@@ -284,7 +210,7 @@ it('restores the opening control after cancelling creation and deletion', async 
   const add = screen.getByRole('button', { name: 'Add custom endpoint' });
   await user.click(add);
   let dialog = screen.getByRole('dialog');
-  expect(document.activeElement).toBe(within(dialog).getByRole('textbox', { name: 'Provider name' }));
+  expect(document.activeElement).toBe(within(dialog).getByLabelText('Endpoint URL'));
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(document.activeElement).toBe(add));
   const actions = screen.getByRole('button', { name: 'Actions for Example' });
@@ -309,57 +235,65 @@ it('explains why a populated provider cannot be deleted before submission', asyn
   expect((within(dialog).getByRole('button', { name: 'Delete Provider' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it.each(['transport', 'server', 'timeout'])('reconciles uncertain Provider creation (%s) without a second write', async failure => {
-  let writes = 0;
-  let saved = false;
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      const method = init?.method ?? 'GET';
-      if (method === 'POST') {
-        writes += 1;
-        saved = true;
-        if (failure === 'transport') throw new TypeError('Connection lost');
-        return jsonResponse({ error: { message: 'Unavailable' } }, failure === 'timeout' ? 408 : 503);
-      }
-      if (path === '/api/v1/admin/providers/presets') return jsonResponse({ data: [] });
-      return jsonResponse({
-        data: saved ? [{ id: 'created', name: 'Saved business', members: 0, api_keys: 0, models: 0, keys: [] }] : [],
-        pending_connect_jobs: [],
-      });
-    }),
-  );
+it('matches an unknown URL search directly to the custom endpoint connect card and opens in place (N1 146)', async () => {
   const user = userEvent.setup();
   render(
     <MemoryRouter>
       <ProviderList />
     </MemoryRouter>,
   );
-  await user.click(await screen.findByRole('button', { name: 'Add custom endpoint' }));
-  await user.type(screen.getByLabelText('Provider name'), 'Saved business');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
-  expect(await screen.findByText(/Provider creation could not be confirmed/)).toBeTruthy();
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(writes).toBe(1);
-  await user.click(screen.getByRole('button', { name: 'Retry' }));
-  await screen.findByRole('link', { name: 'Saved business' });
-  expect(writes).toBe(1);
+  const search = await screen.findByRole('searchbox');
+  await user.type(search, 'http://127.0.0.1:9099/v1');
+  expect(await screen.findByText('http://127.0.0.1:9099/v1')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Add custom endpoint' }));
+  const dialog = await screen.findByRole('dialog');
+  expect((within(dialog).getByLabelText('Endpoint URL') as HTMLInputElement).value).toBe('http://127.0.0.1:9099/v1');
 });
 
-it('keeps a rejected Provider name editable without read recovery', async () => {
-  let writes = 0;
+it('shows exact saved model matches first and suppresses unrelated presets (.43)', async () => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input);
-      if (init?.method === 'POST') {
-        writes += 1;
-        return jsonResponse({ error: { message: 'Provider name is already used.' } }, 409);
-      }
-      if (path === '/api/v1/admin/providers/presets') return jsonResponse({ data: [] });
-      return jsonResponse({ data: [], pending_connect_jobs: [] });
-    }),
+    vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse({
+        data: String(input).endsWith('/presets')
+          ? [
+              {
+                id: 'qwen',
+                name: 'Alibaba DashScope',
+                protocol: 'openai',
+                api_base: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+                model_families: ['qwen'],
+                known_model_names: ['qwen-max'],
+              },
+            ]
+          : [
+              {
+                id: 'prov-local',
+                slug: 'local-qwen',
+                name: 'Local Qwen',
+                known_model_names: ['Qwen2.5-0.5B-Instruct'],
+                discovery: {
+                  status: 'ready',
+                  ready_models: 1,
+                  preparing_models: 0,
+                  checking_pricing_models: 0,
+                  verifying_models: 0,
+                  unavailable_models: 0,
+                  discovered_models: 1,
+                  has_confirmed_receipt: true,
+                  credential_status: 'verified',
+                  last_attempt_at: null,
+                  last_completed_at: null,
+                  next_check_at: null,
+                  error_code: null,
+                  http_status: null,
+                },
+                keys: [],
+              },
+            ],
+        pending_connect_jobs: [],
+      }),
+    ),
   );
   const user = userEvent.setup();
   render(
@@ -367,12 +301,10 @@ it('keeps a rejected Provider name editable without read recovery', async () => 
       <ProviderList />
     </MemoryRouter>,
   );
-  await user.click(await screen.findByRole('button', { name: 'Add custom endpoint' }));
-  await user.type(screen.getByLabelText('Provider name'), 'Existing business');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Provider' }));
-  expect(await screen.findByText('Provider name is already used.')).toBeTruthy();
-  expect((screen.getByLabelText('Provider name') as HTMLInputElement).value).toBe('Existing business');
-  expect(writes).toBe(1);
+  const search = await screen.findByRole('searchbox');
+  await user.type(search, 'Qwen2.5-0.5B-Instruct');
+  expect(await screen.findByRole('link', { name: 'Local Qwen' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Set up Alibaba DashScope' })).toBeNull();
 });
 
 it('shows saved logos and default fallbacks without a redundant configuration status column', async () => {

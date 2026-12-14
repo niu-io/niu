@@ -2721,6 +2721,7 @@ pub async fn connect_preset_key(
                             credential_hint: hint,
                             credential_fingerprint: fingerprint,
                             verified: true,
+                            unverified_open_catalog: false,
                             transient_error_code: None,
                             transient_error_message: None,
                             retry_after_seconds: None,
@@ -2795,6 +2796,7 @@ pub async fn connect_preset_key(
                             credential_hint: hint,
                             credential_fingerprint: fingerprint,
                             verified: false,
+                            unverified_open_catalog: false,
                             transient_error_code: Some(code.to_owned()),
                             transient_error_message: Some(message.to_owned()),
                             retry_after_seconds: Some(retry_after_seconds),
@@ -2856,6 +2858,474 @@ pub async fn connect_preset_key(
                         })),
                     )
                         .into_response())
+                }
+                VerifyOutcome::BatchContinue | VerifyOutcome::StaleOrSuperseded => {
+                    Err(ApiError::from_store(niu_storage::StoreError::Conflict))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomEndpointConnectInput {
+    pub api_base: String,
+    pub api_key: String,
+    #[serde(default)]
+    pub provider_id: Option<Uuid>,
+}
+
+fn normalize_and_validate_custom_api_base(raw: &str) -> Result<(String, url::Url), ApiError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err(ApiError::invalid_request(
+            "Enter a valid endpoint URL starting with https:// or http://.",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        ApiError::invalid_request(
+            "Enter a valid endpoint URL starting with https:// or http://.",
+        )
+    })?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err(ApiError::invalid_request(
+            "Endpoint URL must use https:// or http://.",
+        ));
+    }
+    if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::invalid_request(
+            "Endpoint URL must include a valid host without embedded credentials.",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ApiError::invalid_request(
+            "Endpoint URL cannot contain query parameters or fragments.",
+        ));
+    }
+    // Reuse CredentialCipher::canonical_endpoint so duplicate detection, preset
+    // matching, and custom provider ownership share identical canonicalization
+    // (lowercased scheme+host, default port stripped, path case preserved, no trailing slash).
+    let canonical = CredentialCipher::canonical_endpoint(trimmed);
+    let canonical_url = url::Url::parse(&canonical).unwrap_or(parsed);
+    Ok((canonical, canonical_url))
+}
+
+fn match_builtin_preset_by_endpoint(
+    canonical_api_base: &str,
+) -> Option<&'static dyn crate::providers::adapters::ProviderAdapter> {
+    crate::providers::adapters::registry()
+        .into_iter()
+        .find(|adapter| {
+            CredentialCipher::canonical_endpoint(adapter.descriptor().api_base)
+                == canonical_api_base
+        })
+}
+
+fn derive_custom_provider_name_and_website(parsed: &url::Url) -> (String, String) {
+    let host = parsed.host_str().unwrap_or("custom").to_ascii_lowercase();
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.clone(),
+    };
+    let website = format!("{}://{authority}", parsed.scheme());
+    // Keep the full actual destination host (plus non-default port or path suffix when distinct)
+    // so two custom endpoints with colliding short prefixes stay immediately recognizable (.60/.35).
+    let path = parsed.path().trim_end_matches('/');
+    let name = if path.is_empty() || path == "/v1" {
+        authority
+    } else {
+        format!("{authority}{path}")
+    };
+    (name.chars().take(100).collect(), website)
+}
+
+/// One-step custom endpoint connection (`POST /api/v1/admin/providers/custom/connect`, N1 146–147).
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/custom/connect",
+///   "method": "post",
+///   "operation": {
+///     "operationId": "connectCustomEndpoint",
+///     "tags": ["Providers"],
+///     "summary": "Connect a custom endpoint with only endpoint URL and API key",
+///     "description": "Platform administrators only. Validates endpoint safety, routes official preset URLs to their canonical preset identity, derives a readable provider name and unique slug atomically for custom origins, deduplicates by scoped credential fingerprint and Idempotency-Key, verifies against only the exact authorized destination without redirects, never leaves an orphan provider on failure, and starts background model discovery.",
+///     "security": [{"bearerAuth": []}],
+///     "parameters": [
+///       {
+///         "name": "Idempotency-Key",
+///         "in": "header",
+///         "required": false,
+///         "schema": { "type": "string", "minLength": 1, "maxLength": 120 }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["api_base", "api_key"],
+///             "properties": {
+///               "api_base": { "type": "string", "minLength": 1, "maxLength": 2048 },
+///               "api_key": { "type": "string", "minLength": 1, "maxLength": 4096 },
+///               "provider_id": { "type": "string", "format": "uuid" }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": { "description": "Duplicate credential or idempotent replay." },
+///       "201": { "description": "Custom provider and credential saved atomically." },
+///       "202": { "description": "Saved and queued for background verification." },
+///       "400": { "description": "Invalid endpoint URL or API key." },
+///       "422": { "description": "Endpoint blocked or credential rejected; no provider was created." }
+///     },
+///     "x-niu-implementation": "implemented"
+///   }
+/// }
+/// ```
+pub async fn connect_custom_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CustomEndpointConnectInput>,
+) -> Result<Response, ApiError> {
+    let auth = state.authorize_platform_headers(&headers).await?;
+    let idempotency_key = idempotency_key_header(&headers)?;
+    let (api_base, parsed_url) = normalize_and_validate_custom_api_base(&input.api_base)?;
+
+    // Enforce existing endpoint safety / SSRF policy before accepting any credential.
+    let probe_check_url = format!("{api_base}/models");
+    let check_timeout = Duration::from_secs(state.config.server.request_timeout_seconds.clamp(2, 10));
+    if let Err(err) =
+        crate::upstream::configured_client_for_endpoint(&state, &probe_check_url, check_timeout)
+            .await
+    {
+        return match err {
+            crate::upstream::EndpointError::PrivateAddress => Ok(rejected_response(
+                "endpoint_blocked",
+                "This endpoint resolves to a non-public address blocked by gateway endpoint policy.",
+                None,
+            )),
+            _ => Err(ApiError::invalid_request(
+                "Endpoint URL is not valid or could not be initialized.",
+            )),
+        };
+    }
+
+    let matched_preset = match_builtin_preset_by_endpoint(&api_base);
+    let (preset_id, preset_name, preset_website, protocol) = if let Some(adapter) = matched_preset {
+        let d = adapter.descriptor();
+        (
+            d.id.to_owned(),
+            d.name.to_owned(),
+            d.website.to_owned(),
+            d.protocol.to_owned(),
+        )
+    } else {
+        let (derived_name, derived_site) = derive_custom_provider_name_and_website(&parsed_url);
+        ("custom".to_owned(), derived_name, derived_site, "openai".to_owned())
+    };
+
+    let default_org_id = if state.operating_mode == crate::state::OperatingMode::Internal
+        && matches!(auth, crate::state::AdminAuthorization::Installation)
+    {
+        Some(
+            state
+                .store
+                .default_workspace()
+                .await
+                .map_err(ApiError::from_store)?
+                .organization_id,
+        )
+    } else {
+        None
+    };
+    let (_actor, access_scope, personal_owner) =
+        resolve_actor_and_scope(&auth, state.operating_mode, default_org_id);
+
+    let normalized =
+        CredentialCipher::normalize_api_key(&input.api_key).map_err(ApiError::invalid_request)?;
+    let cipher = state
+        .vendor_cipher
+        .as_deref()
+        .ok_or_else(ApiError::unavailable)?;
+
+    backfill_endpoint_credentials(&state, &api_base).await?;
+
+    let hint = CredentialCipher::safe_credential_hint(normalized);
+    let fingerprint =
+        cipher.credential_equality_token(access_scope, personal_owner, &api_base, normalized);
+    let job_id = Uuid::new_v4();
+    let candidate_ciphertext = cipher
+        .seal_connect_job_candidate(
+            job_id,
+            access_scope,
+            personal_owner,
+            &preset_id,
+            &api_base,
+            normalized,
+        )
+        .map_err(ApiError::invalid_request)?;
+
+    let scope_subject = if preset_id == "custom" {
+        format!("custom:{api_base}")
+    } else {
+        preset_id.clone()
+    };
+    let scope_key = request_scope_key(access_scope, personal_owner, &scope_subject);
+    let begin = state
+        .store
+        .begin_preset_connect_job(niu_storage::ConnectBeginInput {
+            job_id,
+            preset_id: preset_id.clone(),
+            adapter: protocol.clone(),
+            api_base: api_base.clone(),
+            access_scope,
+            personal_owner,
+            provider_id_hint: input.provider_id,
+            request_scope_key: scope_key,
+            idempotency_key,
+            lease_owner: worker_lease_owner("http-custom-connect"),
+            lease_seconds: JOB_LEASE_SECONDS,
+            candidate_ciphertext,
+            candidate_hint: hint.clone(),
+            candidate_fingerprint: fingerprint.clone(),
+        })
+        .await
+        .map_err(ApiError::from_store)?;
+
+    match begin {
+        niu_storage::ConnectBeginOutcome::Idempotent { job, vendor } => Ok((
+            StatusCode::OK,
+            Json(json!({ "outcome": "idempotent", "data": vendor, "job": job })),
+        )
+            .into_response()),
+        niu_storage::ConnectBeginOutcome::Duplicate { vendor } => Ok((
+            StatusCode::OK,
+            Json(json!({ "outcome": "duplicate", "duplicate": true, "data": vendor })),
+        )
+            .into_response()),
+        niu_storage::ConnectBeginOutcome::InProgress { job, vendor } => Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({ "outcome": "in_progress", "data": vendor, "job": job })),
+        )
+            .into_response()),
+        niu_storage::ConnectBeginOutcome::Started {
+            job_id,
+            lease_generation,
+            resolved_provider_id,
+            reclaimed,
+            stage,
+        } => {
+            if reclaimed
+                && let Some(existing_vendor) = state
+                    .store
+                    .reconcile_connect_job_before_probe(job_id, lease_generation, &fingerprint)
+                    .await
+                    .map_err(ApiError::from_store)?
+            {
+                return Ok((
+                    StatusCode::OK,
+                    Json(json!({
+                        "outcome": "duplicate",
+                        "duplicate": true,
+                        "data": existing_vendor
+                    })),
+                )
+                    .into_response());
+            }
+
+            let outcome = if stage == "verify_credential" {
+                verify_upstream_credential(
+                    &state,
+                    &preset_id,
+                    &protocol,
+                    &api_base,
+                    normalized,
+                    &[],
+                    1,
+                )
+                .await
+            } else {
+                VerifyOutcome::Verified
+            };
+
+            match outcome {
+                VerifyOutcome::DefinitiveRejection { code, message } => {
+                    let _ = state
+                        .store
+                        .fail_preset_connect_job_definitive(job_id, lease_generation, code, message)
+                        .await;
+                    Ok(rejected_response(code, message, None))
+                }
+                VerifyOutcome::Verified => {
+                    state
+                        .store
+                        .mark_credential_job_verified(job_id, lease_generation)
+                        .await
+                        .map_err(ApiError::from_store)?;
+                    let vendor_id = Uuid::new_v4();
+                    let vendor_ciphertext = cipher
+                        .seal(vendor_id, normalized)
+                        .map_err(ApiError::invalid_request)?;
+                    let commit = state
+                        .store
+                        .commit_preset_connect_atomic(niu_storage::PresetConnectCommitInput {
+                            job_id,
+                            expected_lease_generation: lease_generation,
+                            preset_id,
+                            preset_name,
+                            preset_website,
+                            adapter: protocol,
+                            api_base,
+                            provider_id_hint: resolved_provider_id.or(input.provider_id),
+                            personal_owner,
+                            access_scope,
+                            vendor_id,
+                            credential_ciphertext: vendor_ciphertext,
+                            credential_hint: hint,
+                            credential_fingerprint: fingerprint,
+                            verified: true,
+                            unverified_open_catalog: false,
+                            transient_error_code: None,
+                            transient_error_message: None,
+                            retry_after_seconds: None,
+                        })
+                        .await
+                        .map_err(ApiError::from_store)?;
+                    match commit {
+                        niu_storage::PresetConnectCommit::Created {
+                            vendor,
+                            job_id,
+                            provider_id,
+                        } => {
+                            super::discovery::trigger_vendor_discovery(&state, vendor_id).await;
+                            Ok((
+                                StatusCode::CREATED,
+                                Json(json!({
+                                    "outcome": "created",
+                                    "data": vendor,
+                                    "job_id": job_id,
+                                    "provider_id": provider_id
+                                })),
+                            )
+                                .into_response())
+                        }
+                        niu_storage::PresetConnectCommit::Duplicate { vendor } => Ok((
+                            StatusCode::OK,
+                            Json(json!({ "outcome": "duplicate", "duplicate": true, "data": vendor })),
+                        )
+                            .into_response()),
+                        niu_storage::PresetConnectCommit::Idempotent { vendor, job } => Ok((
+                            StatusCode::OK,
+                            Json(json!({ "outcome": "idempotent", "data": vendor, "job": job })),
+                        )
+                            .into_response()),
+                        niu_storage::PresetConnectCommit::Superseded => {
+                            Err(ApiError::from_store(niu_storage::StoreError::Conflict))
+                        }
+                    }
+                }
+                VerifyOutcome::TransientError {
+                    code,
+                    message,
+                    retry_after_seconds,
+                } => {
+                    let is_open_catalog_custom =
+                        preset_id == "custom" && code == "credential_verification_unconfirmed";
+                    let vendor_id = Uuid::new_v4();
+                    let vendor_ciphertext = cipher
+                        .seal(vendor_id, normalized)
+                        .map_err(ApiError::invalid_request)?;
+                    let commit = state
+                        .store
+                        .commit_preset_connect_atomic(niu_storage::PresetConnectCommitInput {
+                            job_id,
+                            expected_lease_generation: lease_generation,
+                            preset_id,
+                            preset_name,
+                            preset_website,
+                            adapter: protocol,
+                            api_base,
+                            provider_id_hint: resolved_provider_id.or(input.provider_id),
+                            personal_owner,
+                            access_scope,
+                            vendor_id,
+                            credential_ciphertext: vendor_ciphertext,
+                            credential_hint: hint,
+                            credential_fingerprint: fingerprint,
+                            verified: false,
+                            unverified_open_catalog: is_open_catalog_custom,
+                            transient_error_code: if is_open_catalog_custom {
+                                None
+                            } else {
+                                Some(code.to_owned())
+                            },
+                            transient_error_message: if is_open_catalog_custom {
+                                None
+                            } else {
+                                Some(message.to_owned())
+                            },
+                            retry_after_seconds: if is_open_catalog_custom {
+                                None
+                            } else {
+                                Some(retry_after_seconds)
+                            },
+                        })
+                        .await
+                        .map_err(ApiError::from_store)?;
+                    match commit {
+                        niu_storage::PresetConnectCommit::Created {
+                            vendor,
+                            job_id,
+                            provider_id,
+                        } => {
+                            super::discovery::trigger_vendor_discovery(&state, vendor_id).await;
+                            let status = if is_open_catalog_custom {
+                                StatusCode::CREATED
+                            } else {
+                                StatusCode::ACCEPTED
+                            };
+                            let outcome_str = if is_open_catalog_custom {
+                                "created"
+                            } else {
+                                "pending_verification"
+                            };
+                            Ok((
+                                status,
+                                Json(json!({
+                                    "outcome": outcome_str,
+                                    "data": vendor,
+                                    "job_id": job_id,
+                                    "provider_id": provider_id
+                                })),
+                            )
+                                .into_response())
+                        }
+                        niu_storage::PresetConnectCommit::Duplicate { vendor } => Ok((
+                            StatusCode::OK,
+                            Json(json!({ "outcome": "duplicate", "duplicate": true, "data": vendor })),
+                        )
+                            .into_response()),
+                        niu_storage::PresetConnectCommit::Idempotent { vendor, job } => Ok((
+                            StatusCode::OK,
+                            Json(json!({ "outcome": "idempotent", "data": vendor, "job": job })),
+                        )
+                            .into_response()),
+                        niu_storage::PresetConnectCommit::Superseded => {
+                            Err(ApiError::from_store(niu_storage::StoreError::Conflict))
+                        }
+                    }
+                }
+                VerifyOutcome::UncertainExecution { code, message } => {
+                    let _ = state
+                        .store
+                        .fail_preset_connect_job_definitive(job_id, lease_generation, code, message)
+                        .await;
+                    Ok(rejected_response(code, message, None))
                 }
                 VerifyOutcome::BatchContinue | VerifyOutcome::StaleOrSuperseded => {
                     Err(ApiError::from_store(niu_storage::StoreError::Conflict))
@@ -4124,6 +4594,7 @@ async fn process_uncreated_connect_job(
                     credential_hint: job.candidate_hint,
                     credential_fingerprint: fp.to_vec(),
                     verified: true,
+                    unverified_open_catalog: false,
                     transient_error_code: None,
                     transient_error_message: None,
                     retry_after_seconds: None,
@@ -4160,6 +4631,7 @@ async fn process_uncreated_connect_job(
                     credential_hint: job.candidate_hint,
                     credential_fingerprint: fp.to_vec(),
                     verified: false,
+                    unverified_open_catalog: false,
                     transient_error_code: Some(code.to_owned()),
                     transient_error_message: Some(message.to_owned()),
                     retry_after_seconds: Some(retry_after_seconds),

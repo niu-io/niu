@@ -5,7 +5,7 @@ import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import LegacyMediaContracts from './legacy-media';
 import { DirectorySpread, mediaPrice, PriceComparison, supplyStateOf, type PricingHealth } from './pricing-health';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { IconAlertTriangle, IconChevronDown, IconCurrencyDollar, IconSearch, IconDots, IconRefresh } from '@tabler/icons-react';
 import { ListRowsSkeleton, TableSkeleton } from '@/components/PageSkeletons';
@@ -32,6 +32,7 @@ import { PromotionEditor } from './promotion-editor';
 import { ScheduleRevision, SellingSchedule } from './schedule';
 import { PromotionsManager } from './promotions';
 import { BrandedUnitTariffsSection } from './unit-tariffs';
+import SellingPolicyProposalBanner from '@/features/pricing/SellingPolicyProposalBanner';
 import { buildAlignedTextScheduleFromHealth, type AlignedDimensionChange, type TextScheduleFloorResult } from './schedule-floor';
 import {
   defaultSuggestedExchangeRate,
@@ -225,6 +226,17 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
       )}
     </div>
   ) : null;
+  const [hasActiveSellingEntitlement, setHasActiveSellingEntitlement] = useState(false);
+  const [hasPendingSellingProposal, setHasPendingSellingProposal] = useState(false);
+  const handleSellingPolicyStateChange = useCallback(
+    (next: { hasActiveEntitlement: boolean; hasProposals: boolean }) => {
+      setHasActiveSellingEntitlement(next.hasActiveEntitlement);
+      setHasPendingSellingProposal(next.hasProposals);
+    },
+    [],
+  );
+  const hideManualStandardPrompt =
+    rows.length === 0 && (hasActiveSellingEntitlement || hasPendingSellingProposal);
   const currencyHeaderActions = mode === 'currency' ? (
     <>
       <Button variant="ghost" size="icon-sm" disabled={loading} aria-label={uiT("Refresh prices")} title={uiT("Refresh prices")} onClick={reloadFresh}>
@@ -237,11 +249,16 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {hideManualStandardPrompt && (
+            <DropdownMenuItem disabled={!currency || (loading && !rows.length) || !!error || !!editor} onSelect={() => { dialogOpener.current = legacyOpener.current; setEditor({ kind: 'text', previous: null }); setEditorOpen(true); }}>{uiT("Publish text price")}</DropdownMenuItem>
+          )}
           <DropdownMenuItem disabled={!currency || (loading && !rows.length) || !!error || !!editor} onSelect={() => { dialogOpener.current = legacyOpener.current; setEditor({ kind: 'media', previous: null }); setEditorOpen(true); }}>{uiT("Publish media price")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setLegacyOpen(true)}>{uiT("Existing media contracts")}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <Button ref={publishButton} size="sm" disabled={!currency || (loading && !rows.length) || !!error || !!editor} onClick={event => { dialogOpener.current = event.currentTarget; setEditor({ kind: 'text', previous: null }); setEditorOpen(true); }}>{uiT("Publish text price")}</Button>
+      {!hideManualStandardPrompt && (
+        <Button ref={publishButton} size="sm" disabled={!currency || (loading && !rows.length) || !!error || !!editor} onClick={event => { dialogOpener.current = event.currentTarget; setEditor({ kind: 'text', previous: null }); setEditorOpen(true); }}>{uiT("Publish text price")}</Button>
+      )}
     </>
   ) : undefined;
   return <div className="empty-region space-y-5">
@@ -264,6 +281,11 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
       />
       {editor && !editorOpen && <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{uiT("A price publication is awaiting confirmation. Reopen it to check or retry before leaving this page.")}</span><Button type="button" variant="outline" onClick={event => { dialogOpener.current = event.currentTarget; setEditorOpen(true); }}>{uiT("Return to publication")}</Button></AlertDescription></Alert>}
       <TabsContent value="currency" className="space-y-4">
+        <SellingPolicyProposalBanner
+          token={token}
+          onAuthorized={reloadFresh}
+          onStateChange={handleSellingPolicyStateChange}
+        />
         {!currency && <Alert><AlertDescription className="flex flex-wrap items-center gap-2"><span>{uiT("Configure the platform currency in Admin Settings before publishing currency prices. If it is already configured, refresh this page.")}</span><Button asChild variant="link" className="h-auto p-0"><Link to="/admin/settings">{uiT("Open Settings")}</Link></Button></AlertDescription></Alert>}
         {currency && primaryMismatchRows.length > 0 && (
           <Alert data-testid="pricing-currency-mismatch-alert">
@@ -372,7 +394,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
               {below.media_rates && <p className="text-sm">{below.provider} · {uiT("Purchase price", "采购价")} {mediaPrice(below.media_rates.purchase, row.currency, uiT(below.media_rates.meter))} · {uiT("Standard selling price", "标准售价")} {mediaPrice(below.media_rates.selling, row.currency, uiT(below.media_rates.meter))}</p>}
             </div>}</TableCell><TableCell data-label={uiT("Unit spread", "单位价差")} className="whitespace-normal text-sm tabular-nums"><Link className="block underline decoration-dotted underline-offset-4 hover:decoration-solid" aria-label={`${uiT('View earnings', '查看收益')} · ${row.model_alias}`} to={`/admin/reports?${new URLSearchParams({ tab: 'unit-economics', model: row.model_alias, currency: row.currency, days: '7' })}`}><DirectorySpread health={row.pricing_health} currency={row.currency} /></Link></TableCell><TableCell><div className="flex items-center justify-end gap-1"><Button variant="ghost" size="sm" disabled={loading || !!error} onClick={event => { dialogOpener.current = event.currentTarget; setSelected(row); }}>{uiT("Compare prices", "核对价格")}</Button><DropdownMenu><DropdownMenuTrigger asChild><Button onPointerDownCapture={event => { dialogOpener.current = event.currentTarget; }} onFocus={event => { dialogOpener.current = event.currentTarget; }} variant="ghost" size="icon" aria-label={uiT("Actions")} disabled={loading || !!error}><IconDots /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={!!editor} onSelect={() => { setEditor({ kind: row.schedule.kind, previous: row }); setEditorOpen(true); }}>{uiT("Revise standard")}</DropdownMenuItem><DropdownMenuItem onSelect={() => setManaged(row)}>{uiT("Promotions")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></TableCell></TableRow>;
         })}</TableBody></Table>}
-        {!loading && !error && !cursor && !visible.length && <Empty className="min-h-48">
+        {!loading && !error && !cursor && !visible.length && !hideManualStandardPrompt && <Empty className="min-h-48">
           <EmptyHeader><EmptyMedia variant="icon"><IconCurrencyDollar size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{rows.length ? uiT("No matching prices") : uiT("No standard prices yet")}</EmptyTitle></EmptyHeader>
           {(filter.trim() || supplyFilter !== 'all') && <EmptyContent><Button variant="outline" onClick={() => {
             setFilter('');

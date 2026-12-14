@@ -16313,6 +16313,100 @@
         }
       }
     },
+    "/api/v1/admin/pricing/policies": {
+      "get": {
+        "operationId": "listCommercialSellingPolicies",
+        "tags": [
+          "Pricing"
+        ],
+        "summary": "List authorized commercial selling policies and genuine missing-authorization proposals",
+        "description": "Platform administration only. Returns active platform-standard and workspace-scoped selling policies plus genuine proposals ONLY when verified models genuinely lack selling authorization. Never seeds default tariffs or exposes procurement costs to customers.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active selling policies, genuine proposals, and selectable workspaces."
+          },
+          "401": {
+            "description": "Unauthorized."
+          },
+          "403": {
+            "description": "Platform administration required."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      },
+      "post": {
+        "operationId": "createCommercialSellingPolicy",
+        "tags": [
+          "Pricing"
+        ],
+        "summary": "Authorize a platform-standard or workspace-scoped selling policy",
+        "description": "Platform administration only. Persists an explicit selling authorization atomically with Idempotency-Key deduplication, wakes covered models for automatic tariff materialization, bounded live verification, and routing publication, and returns 201 immediately. Workspace waivers are strictly scoped to one workspace and apply only to contractually verified zero-upstream-fee models; never creates a globally free price.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Selling policy authorized and reconciliation queued."
+          },
+          "400": {
+            "description": "Invalid scope, rule kind, or missing workspace."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/api/v1/admin/pricing/policies/{policy}": {
+      "delete": {
+        "operationId": "revokeCommercialSellingPolicy",
+        "tags": [
+          "Pricing"
+        ],
+        "summary": "Revoke an authorized selling policy without harming existing service",
+        "description": "Platform administration only. Marks the policy revoked for future models while keeping all already-published standard and workspace tariffs intact.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "policy",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Policy revoked."
+          },
+          "404": {
+            "description": "Active policy not found."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
     "/api/v1/workspaces/{workspace}/requests/{attempt}/usage-reconciliation": {
       "post": {
         "operationId": "reconcileRequestUsage",
@@ -26222,6 +26316,132 @@
         }
       }
     },
+    "/api/v1/admin/providers/{provider}/terms": {
+      "get": {
+        "operationId": "listProviderProcurementTerms",
+        "tags": [
+          "Providers"
+        ],
+        "summary": "List versioned account procurement terms and awaiting-pricing models",
+        "description": "Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical) and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account procurement terms and discovered model status."
+          },
+          "401": {
+            "description": "Unauthorized."
+          },
+          "403": {
+            "description": "Platform administration required."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      },
+      "post": {
+        "operationId": "authorizeProviderProcurementTerms",
+        "tags": [
+          "Providers"
+        ],
+        "summary": "Authorize account-level procurement terms and automatically reconcile covered models",
+        "description": "Platform administration only. Persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices without silently modifying them, and triggers automatic route materialization, bounded live verification, and routing registry publication.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Terms authorized and automatic readiness reconciliation initiated."
+          },
+          "400": {
+            "description": "Incomplete or ambiguous pricing terms."
+          },
+          "409": {
+            "description": "Effective window overlaps an existing scheduled future contract."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/api/v1/admin/providers/{provider}/terms/preview": {
+      "post": {
+        "operationId": "previewProviderProcurementTerms",
+        "tags": [
+          "Providers"
+        ],
+        "summary": "Parse and preview account-level procurement terms without writing",
+        "description": "Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server without external parser calls. Saves valid discount agreements independently without requiring manual per-model conversion, preserves existing customer retail prices, never invents a default markup, and reports only specific missing or ambiguous clause facts.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Read-only preview of parsed scope, basis, and missing facts."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
     "/api/v1/admin/providers/memberships": {
       "get": {
         "operationId": "listProviderMemberships",
@@ -30639,6 +30859,82 @@
           },
           "422": {
             "description": "Upstream provider definitively rejected the API key; no record was created."
+          }
+        },
+        "x-niu-implementation": "implemented"
+      }
+    },
+    "/api/v1/admin/providers/custom/connect": {
+      "post": {
+        "operationId": "connectCustomEndpoint",
+        "tags": [
+          "Providers"
+        ],
+        "summary": "Connect a custom endpoint with only endpoint URL and API key",
+        "description": "Platform administrators only. Validates endpoint safety, routes official preset URLs to their canonical preset identity, derives a readable provider name and unique slug atomically for custom origins, deduplicates by scoped credential fingerprint and Idempotency-Key, verifies against only the exact authorized destination without redirects, never leaves an orphan provider on failure, and starts background model discovery.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "api_base",
+                  "api_key"
+                ],
+                "properties": {
+                  "api_base": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "api_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "provider_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Duplicate credential or idempotent replay."
+          },
+          "201": {
+            "description": "Custom provider and credential saved atomically."
+          },
+          "202": {
+            "description": "Saved and queued for background verification."
+          },
+          "400": {
+            "description": "Invalid endpoint URL or API key."
+          },
+          "422": {
+            "description": "Endpoint blocked or credential rejected; no provider was created."
           }
         },
         "x-niu-implementation": "implemented"

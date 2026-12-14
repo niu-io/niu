@@ -1553,7 +1553,8 @@ impl Store {
                   AND (\
                       v.id = pr.vendor_id \
                       OR (\
-                          pr.provider_id IS NOT NULL \
+                          pr.personal_organization_id IS NOT NULL \
+                          AND pr.provider_id IS NOT NULL \
                           AND v.adapter = pr.adapter \
                           AND rtrim(v.api_base, '/') = rtrim(pr.api_base, '/') \
                           AND EXISTS (\
@@ -1561,9 +1562,7 @@ impl Store {
                               WHERE own.vendor_id = v.id AND own.provider_id = pr.provider_id\
                           ) \
                           AND po_v.organization_id IS NOT DISTINCT FROM pr.personal_organization_id \
-                          AND po_v.access_scope IS NOT DISTINCT FROM \
-                              CASE WHEN pr.personal_organization_id IS NULL THEN NULL \
-                                   ELSE COALESCE(pr.access_scope, 'personal') END\
+                          AND po_v.access_scope IS NOT DISTINCT FROM COALESCE(pr.access_scope, 'personal')\
                       )\
                   ) \
                 ORDER BY v.id\

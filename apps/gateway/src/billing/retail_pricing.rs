@@ -906,6 +906,7 @@ pub async fn publish_standard(
         .publish_retail_standard(input, actor)
         .await
         .map_err(ApiError::from_store)?;
+    state.discovery_notify.notify_one();
     Ok(Json(json!({"data":result})))
 }
 

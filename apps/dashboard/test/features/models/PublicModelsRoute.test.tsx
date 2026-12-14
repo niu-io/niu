@@ -208,7 +208,7 @@ describe('PublicModelsRoute & conditional Models links', () => {
       expect(screen.getByRole('complementary', { name: 'openai/gpt-5 route details' })).toBeTruthy(),
     );
     expect(screen.getByText('32,000 tokens')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Try' }).getAttribute('href')).toBe(
+    expect(screen.getByRole('link', { name: 'Use' }).getAttribute('href')).toBe(
       '/login?returnTo=%2Fgenerations%3Fnew%3D1%26model%3Dopenai%252Fgpt-5',
     );
     expect(
@@ -324,7 +324,7 @@ describe('PublicModelsRoute & conditional Models links', () => {
     await user.click(screen.getByRole('button', { name: 'Upstream model' }));
     await user.type(screen.getByRole('textbox', { name: 'Search provider models' }), 'gpt-5');
     await user.click(screen.getByRole('menuitem', { name: /Use model ID “gpt-5”/i }));
-    fireEvent.change(screen.getByLabelText('Niu model alias'), { target: { value: 'openai/gpt-5' } });
+    fireEvent.change(screen.getByLabelText('Route ID'), { target: { value: 'openai/gpt-5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
     await waitFor(() => expect(onSaveShared).toHaveBeenCalledTimes(1));
     expect(onSaveShared.mock.calls[0][0].public_catalog).toBe(true);
@@ -349,7 +349,7 @@ describe('PublicModelsRoute & conditional Models links', () => {
     await user.click(screen.getByRole('button', { name: 'Upstream model' }));
     await user.type(screen.getByRole('textbox', { name: 'Search provider models' }), 'gpt-5-pro');
     await user.click(screen.getByRole('menuitem', { name: /Use model ID “gpt-5-pro”/i }));
-    fireEvent.change(screen.getByLabelText('Niu model alias'), { target: { value: 'openai/gpt-5-pro' } });
+    fireEvent.change(screen.getByLabelText('Route ID'), { target: { value: 'openai/gpt-5-pro' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
     await waitFor(() => expect(onSaveCommercial).toHaveBeenCalledTimes(1));
     expect(onSaveCommercial.mock.calls[0][0].public_catalog).toBe(false);
@@ -373,7 +373,7 @@ describe('PublicModelsRoute & conditional Models links', () => {
     await user.click(screen.getByRole('button', { name: 'Upstream model' }));
     await user.type(screen.getByRole('textbox', { name: 'Search provider models' }), 'gpt-5-mini');
     await user.click(screen.getByRole('menuitem', { name: /Use model ID “gpt-5-mini”/i }));
-    fireEvent.change(screen.getByLabelText('Niu model alias'), { target: { value: 'openai/gpt-5-mini' } });
+    fireEvent.change(screen.getByLabelText('Route ID'), { target: { value: 'openai/gpt-5-mini' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
     await waitFor(() => expect(onSavePersonal).toHaveBeenCalledTimes(1));
     expect(onSavePersonal.mock.calls[0][0].public_catalog).toBe(false);

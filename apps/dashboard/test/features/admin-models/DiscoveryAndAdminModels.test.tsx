@@ -317,7 +317,7 @@ describe('J1 / L1 discovery receipts, /admin/models, and .55/.56 regressions', (
     expect(screen.getByText(/Available via another provider/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'View progress' }));
-    expect(await screen.findByText(/Checking procurement pricing terms/)).toBeTruthy();
+    expect(await screen.findByText(/Purchase price needed/)).toBeTruthy();
   });
 
   it('distinguishes empty catalog (0) from timeout (no 0) and renders per-key row status in L1', () => {

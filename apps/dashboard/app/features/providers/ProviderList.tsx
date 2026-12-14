@@ -2,7 +2,7 @@ import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { providerPathSegment } from '@/shell/provider-route';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { type ProviderSetup } from './provider-setup';
 import ProviderMark from './components/ProviderMark';
@@ -15,10 +15,19 @@ import {
 } from './provider-presets';
 import PresetKeyDialog from './components/PresetKeyDialog';
 import PauseKeyDialog from './components/PauseKeyDialog';
+import CustomEndpointDialog from './components/CustomEndpointDialog';
+import LatestBillingEventDialog, {
+  type SettledBillingEventSummary,
+} from './components/LatestBillingEventDialog';
+import {
+  ProcurementTermsDialog,
+  StandaloneSellingAuthorizationDialog,
+} from '@/features/provider-business/ProcurementTermsDialog';
 import ProviderDiscoveryDialog, {
   resolveProviderDiscoveryPresentation,
   type ProviderDiscoverySummary,
 } from './components/ProviderDiscoveryDialog';
+import { useScheduledDueRefresh } from './useScheduledDueRefresh';
 import ProviderKeyRow from './components/ProviderKeyRow';
 import {
   formatKeyIdentity,
@@ -32,8 +41,6 @@ import {
 import PageHeader from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
 import {
   Dialog,
   DialogContent,
@@ -46,21 +53,17 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import {
   IconCheck,
-  IconChevronDown,
   IconDots as MoreHorizontal,
   IconKey,
   IconPlus as Plus,
   IconSearch,
   IconServer2,
 } from '@tabler/icons-react';
-import { providerLogoIsMonochrome, providerLogoPresets } from './provider-logos';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
 import { prefetchRouteIntent } from '@/shell/prefetch';
@@ -72,7 +75,7 @@ import {
   request,
   resolveBuiltinBrandSlug,
   resumeVendorKey,
-  writeMayHaveCommitted,
+  type CustomEndpointConnectResponse,
   type PresetKeyConnectResponse,
   type ProviderConnection,
   type ProviderCredentialJobSummary,
@@ -89,6 +92,12 @@ type ProviderSummary = ProviderSetup & {
   ready_models?: number;
   recovering_models?: number;
   discovery?: ProviderDiscoverySummary | null;
+  latest_settled_billing_event?: SettledBillingEventSummary | null;
+  procurement_terms?: {
+    has_active_terms?: boolean;
+    awaiting_pricing_models?: number;
+    authorized_workspace_name?: string | null;
+  } | null;
   known_model_names?: string[];
   keys?: ProviderConnection[];
   api_keys?: number;
@@ -127,10 +136,27 @@ function matchPresetForProvider(
   );
 }
 
+function canonicalEndpointKey(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+    const host = parsed.hostname.toLowerCase();
+    const port =
+      parsed.port &&
+      !((scheme === 'http' && parsed.port === '80') || (scheme === 'https' && parsed.port === '443'))
+        ? `:${parsed.port}`
+        : '';
+    const path = parsed.pathname.replace(/\/+$/, '');
+    return `${scheme}://${host}${port}${path}`;
+  } catch {
+    return null;
+  }
+}
+
 export default function ProviderList() {
   const { locale, t: uiT, format: uiF } = useUILocale();
   const { token, refreshWorkspace } = useDashboardContext();
-  const navigate = useNavigate();
   const scope = token || 'public';
   const initialPayload = token ? peekQuery<ProvidersPayload>(scope, PROVIDERS_PATH) ?? null : null;
   const [providers, setProviders] = useState<ProviderSummary[] | null>(initialPayload?.data ?? null);
@@ -166,18 +192,18 @@ export default function ProviderList() {
     fallbackOrdinal: number;
   } | null>(null);
   const [resumingId, setResumingId] = useState<string | null>(null);
-  const [discoveryTarget, setDiscoveryTarget] = useState<{
-    provider: ProviderSummary;
-    slugOrId: string;
+  const [discoveryTargetId, setDiscoveryTargetId] = useState<string | null>(null);
+  const [termsTarget, setTermsTarget] = useState<{ id: string; name: string } | null>(null);
+  const [proposalTarget, setProposalTarget] = useState<{ id: string; name: string } | null>(null);
+  const [billingEventTarget, setBillingEventTarget] = useState<{
+    providerName: string;
+    event: SettledBillingEventSummary;
   } | null>(null);
 
-  // Secondary custom provider dialog + delete dialog
-  const [dialog, setDialog] = useState<'add' | 'delete' | ''>('');
-  const [selected, setSelected] = useState<ProviderSummary | null>(null);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [website, setWebsite] = useState('');
-  const [logo, setLogo] = useState('');
+  // Single-step custom endpoint dialog (N1 146–147 / .60) + delete dialog
+  const [customEndpointOpen, setCustomEndpointOpen] = useState(false);
+  const [customEndpointInitialUrl, setCustomEndpointInitialUrl] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<ProviderSummary | null>(null);
   const [busy, setBusy] = useState(false);
 
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
@@ -280,21 +306,44 @@ export default function ProviderList() {
     return () => controller.abort();
   }, [token, revision]);
 
-  // Quiet background poll ONLY while a verification job is actively running.
+  // Shared due-time & visibility-change coalesced refresh (O1 .63 / Q1 .65).
   const hasActiveVerification = useMemo(() => {
     if (pendingConnectJobs.some(j => j.status === 'queued' || j.status === 'running')) {
       return true;
     }
-    return (providers ?? []).some(p => (p.keys ?? []).some(isKeyVerifying));
+    return (providers ?? []).some(
+      p =>
+        (p.keys ?? []).some(isKeyVerifying) ||
+        (p.discovery?.preparing_models ?? 0) > 0 ||
+        p.discovery?.status === 'preparing',
+    );
   }, [pendingConnectJobs, providers]);
 
-  useEffect(() => {
-    if (!hasActiveVerification || !token) return;
-    const timer = window.setInterval(() => {
+  const scheduledDueTimestamps = useMemo(() => {
+    const out: string[] = [];
+    for (const p of providers ?? []) {
+      const disc = p.discovery;
+      if (!disc) continue;
+      for (const r of disc.receipts ?? []) {
+        if (r.enabled && r.next_check_at) out.push(r.next_check_at);
+      }
+      if (disc.next_upcoming_check_at) out.push(disc.next_upcoming_check_at);
+      for (const m of disc.discovered_models_detail ?? []) {
+        if (m.pricing_next_check_at) out.push(m.pricing_next_check_at);
+      }
+    }
+    return out;
+  }, [providers]);
+
+  const { nowMs, refreshIfStale } = useScheduledDueRefresh({
+    dueTimestamps: scheduledDueTimestamps,
+    hasActiveWork: hasActiveVerification,
+    enabled: Boolean(token),
+    onRefresh: useCallback(() => {
+      invalidateForMutation(token, PROVIDERS_PATH, 'POST');
       setRevision(v => v + 1);
-    }, 4500);
-    return () => window.clearInterval(timer);
-  }, [hasActiveVerification, token]);
+    }, [token]),
+  });
 
   // Scroll to and focus the matching existing row on duplicate detection (screen 06).
   useEffect(() => {
@@ -312,76 +361,72 @@ export default function ProviderList() {
     return () => cancelAnimationFrame(raf);
   }, [highlightedConnectionId, providers?.length]);
 
-  function openCustomDialog(action: 'add' | 'delete', provider: ProviderSummary | null = null) {
+  function openCustomEndpointDialog(initialUrl = '') {
     setError('');
-    setSelected(provider);
-    setName(provider?.name ?? '');
-    setDescription('');
-    setWebsite('');
-    setLogo('');
-    setDialog(action);
+    setCustomEndpointInitialUrl(initialUrl);
+    setCustomEndpointOpen(true);
+  }
+
+  function openDeleteDialog(provider: ProviderSummary) {
+    setError('');
+    setDeleteTarget(provider);
   }
 
   const deletionBlocked = Boolean(
-    selected &&
-      ((selected.api_keys ?? 0) > 0 ||
-        (selected.models ?? 0) > 0 ||
-        (selected.offers ?? 0) > 0 ||
-        (selected.members ?? 0) > 0),
+    deleteTarget &&
+      ((deleteTarget.api_keys ?? 0) > 0 ||
+        (deleteTarget.models ?? 0) > 0 ||
+        (deleteTarget.offers ?? 0) > 0 ||
+        (deleteTarget.members ?? 0) > 0),
   );
 
-  async function saveCustomDialog(event: FormEvent) {
+  async function confirmDeleteProvider(event: FormEvent) {
     event.preventDefault();
-    if (busy || (dialog === 'delete' && deletionBlocked)) return;
+    if (busy || !deleteTarget || deletionBlocked) return;
     setBusy(true);
     setError('');
     try {
-      const result = await request<{ data?: { id?: string; slug?: string } }>(
+      await request<{ data?: { id?: string } }>(
         token,
-        '/api/v1/admin/providers' + (selected ? '/' + encodeURIComponent(selected.id) : ''),
-        dialog === 'delete' ? 'DELETE' : 'POST',
-        dialog === 'delete'
-          ? undefined
-          : {
-              name: name.trim(),
-              ...(description.trim() && { description: description.trim() }),
-              ...(website.trim() && { website_url: website.trim() }),
-              ...(logo.trim() && { logo_url: logo.trim() }),
-            },
+        '/api/v1/admin/providers/' + encodeURIComponent(deleteTarget.id),
+        'DELETE',
       );
-      invalidateForMutation(token, PROVIDERS_PATH, dialog === 'delete' ? 'DELETE' : 'POST');
-      if (dialog === 'add') {
-        setDialog('');
-        window.dispatchEvent(new Event('niu:provider-profile-updated'));
-        if (typeof result?.data?.id === 'string' && result.data.id.trim()) {
-          navigate('/admin/providers/' + encodeURIComponent(result.data.slug || result.data.id));
-        } else {
-          setError(
-            'Provider was created, but its page could not be opened. Refresh the list to find it before adding another Provider.',
-          );
-        }
-        return;
-      }
-      setDialog('');
+      invalidateForMutation(token, PROVIDERS_PATH, 'DELETE');
+      setDeleteTarget(null);
       setRevision(value => value + 1);
-    } catch (reason) {
-      if (dialog === 'add' && writeMayHaveCommitted(reason)) {
-        setDialog('');
-        setError(
-          'Provider creation could not be confirmed. Refresh the list before adding another Provider; the previous request may have saved it.',
-        );
-      } else {
-        setError(
-          dialog === 'delete'
-            ? 'This Provider could not be deleted. Providers with API keys or offers must retain their records.'
-            : reason instanceof Error
-              ? reason.message
-              : 'Could not save Provider.',
-        );
-      }
+      window.dispatchEvent(new Event('niu:provider-profile-updated'));
+    } catch {
+      setError(
+        'This Provider could not be deleted. Providers with API keys or offers must retain their records.',
+      );
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleCustomEndpointComplete(result: CustomEndpointConnectResponse) {
+    const providerLabel = result.provider?.name ?? uiT('Custom endpoint', '自定义接口');
+    const feedback = resolveConnectFeedback(
+      providerLabel,
+      {
+        outcome: result.outcome === 'connected' ? 'created' : result.outcome,
+        duplicate: result.duplicate,
+        data: result.data,
+        job: result.job,
+      },
+      locale,
+    );
+    const dupId = feedback.highlightConnectionId ?? null;
+    duplicateHighlightIdRef.current = dupId;
+    if (dupId) dialogTrigger.current = null;
+    setCustomEndpointOpen(false);
+    setCustomEndpointInitialUrl('');
+    setBanner(feedback.banner ?? '');
+    setActionError(feedback.error ?? '');
+    setHighlightedConnectionId(dupId);
+    refreshAll();
+    void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
+    scheduleFocusReturn(dupId);
   }
 
   function handleConnectComplete(preset: ProviderPreset, result: PresetKeyConnectResponse) {
@@ -466,11 +511,37 @@ export default function ProviderList() {
   }
 
   const normalizedQuery = query.trim().toLowerCase();
+  const queryCanonicalUrl = useMemo(() => canonicalEndpointKey(query), [query]);
   const allConfigured = providers ?? [];
+
+  // Exact saved-model matching map (.43 / N1 148): prioritizes saved providers serving
+  // the exact searched model ID and suppresses unrelated unconnected family presets.
+  const exactMatchedModelByProvider = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!normalizedQuery) return map;
+    for (const provider of allConfigured) {
+      const names = provider.known_model_names ?? [];
+      const exact = names.find(nm => {
+        const lower = nm.trim().toLowerCase();
+        const seg = lower.includes('/') ? lower.slice(lower.lastIndexOf('/') + 1) : lower;
+        return lower === normalizedQuery || seg === normalizedQuery;
+      });
+      if (exact) map.set(provider.id, exact);
+    }
+    return map;
+  }, [allConfigured, normalizedQuery]);
+
+  const hasExactSavedModelMatch = exactMatchedModelByProvider.size > 0;
 
   const filteredConfigured = useMemo(() => {
     if (!normalizedQuery) return allConfigured;
-    return allConfigured.filter(provider => {
+    const matched = allConfigured.filter(provider => {
+      if (queryCanonicalUrl) {
+        const keyUrls = (provider.keys ?? [])
+          .map(k => canonicalEndpointKey(k.api_base ?? ''))
+          .filter(Boolean);
+        if (keyUrls.includes(queryCanonicalUrl)) return true;
+      }
       const matchedPreset = matchPresetForProvider(provider, providerPresets);
       return matchesProviderOrModelQuery(query, {
         id: provider.id,
@@ -482,7 +553,23 @@ export default function ProviderList() {
         keyHints: (provider.keys ?? []).map(k => k.credential_hint ?? ''),
       });
     });
-  }, [allConfigured, normalizedQuery, providerPresets, query]);
+    if (hasExactSavedModelMatch) {
+      return [...matched].sort(
+        (a, b) =>
+          Number(exactMatchedModelByProvider.has(b.id)) -
+          Number(exactMatchedModelByProvider.has(a.id)),
+      );
+    }
+    return matched;
+  }, [
+    allConfigured,
+    exactMatchedModelByProvider,
+    hasExactSavedModelMatch,
+    normalizedQuery,
+    providerPresets,
+    query,
+    queryCanonicalUrl,
+  ]);
 
   const uncreatedPendingConnects = useMemo(() => {
     return pendingConnectJobs.filter(job => {
@@ -506,6 +593,8 @@ export default function ProviderList() {
   }, [pendingConnectJobs, allConfigured, providerPresets, normalizedQuery, query]);
 
   const remainingPresets = useMemo(() => {
+    // N1 148 / .43: when an exact saved model matches, suppress unrelated unconnected family presets.
+    if (hasExactSavedModelMatch) return [];
     return providerPresets.filter(item => {
       const alreadyConfigured = allConfigured.some(p => {
         const matched = matchPresetForProvider(p, providerPresets);
@@ -518,6 +607,10 @@ export default function ProviderList() {
       if (alreadyConfigured) return false;
       if (uncreatedPendingConnects.some(job => job.preset_id === item.id)) return false;
       if (!normalizedQuery) return true;
+      if (queryCanonicalUrl) {
+        const presetUrl = canonicalEndpointKey(item.apiBase ?? '');
+        return presetUrl !== null && presetUrl === queryCanonicalUrl;
+      }
       return matchesProviderOrModelQuery(query, {
         id: item.id,
         name: item.name,
@@ -525,23 +618,129 @@ export default function ProviderList() {
         preset: item,
       });
     });
-  }, [providerPresets, allConfigured, uncreatedPendingConnects, normalizedQuery, query]);
+  }, [
+    allConfigured,
+    hasExactSavedModelMatch,
+    normalizedQuery,
+    providerPresets,
+    query,
+    queryCanonicalUrl,
+    uncreatedPendingConnects,
+  ]);
+
+  const showUnknownUrlCustomCard =
+    Boolean(queryCanonicalUrl) &&
+    filteredConfigured.length === 0 &&
+    uncreatedPendingConnects.length === 0 &&
+    remainingPresets.length === 0;
+
+  const activeDiscoveryProvider = discoveryTargetId
+    ? allConfigured.find(p => p.id === discoveryTargetId) ?? null
+    : null;
 
   return (
     <>
-      {discoveryTarget && (
+      {activeDiscoveryProvider && (
         <ProviderDiscoveryDialog
           open
-          providerName={discoveryTarget.provider.name}
-          providerSlugOrId={discoveryTarget.slugOrId}
-          discovery={discoveryTarget.provider.discovery}
+          providerName={activeDiscoveryProvider.name}
+          providerSlugOrId={providerPathSegment(activeDiscoveryProvider)}
+          discovery={activeDiscoveryProvider.discovery}
+          nowMs={nowMs}
           onClose={() => {
-            setDiscoveryTarget(null);
+            setDiscoveryTargetId(null);
             scheduleFocusReturn(null);
           }}
           onCloseAutoFocus={event => {
             event.preventDefault();
             scheduleFocusReturn();
+          }}
+        />
+      )}
+
+      <CustomEndpointDialog
+        open={customEndpointOpen}
+        token={token}
+        initialApiBase={customEndpointInitialUrl}
+        onClose={() => {
+          setCustomEndpointOpen(false);
+          setCustomEndpointInitialUrl('');
+          scheduleFocusReturn(null);
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          scheduleFocusReturn();
+        }}
+        onComplete={handleCustomEndpointComplete}
+      />
+
+      <LatestBillingEventDialog
+        open={Boolean(billingEventTarget)}
+        providerName={billingEventTarget?.providerName ?? ''}
+        event={billingEventTarget?.event ?? null}
+        onClose={() => {
+          setBillingEventTarget(null);
+          scheduleFocusReturn(null);
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          scheduleFocusReturn();
+        }}
+      />
+
+      {termsTarget && (
+        <ProcurementTermsDialog
+          open
+          token={token}
+          providerId={termsTarget.id}
+          providerName={termsTarget.name}
+          onClose={() => {
+            setTermsTarget(null);
+            scheduleFocusReturn(null);
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            scheduleFocusReturn();
+          }}
+          onSaved={outcome => {
+            setBanner(
+              outcome.authorizedWaiver
+                ? uiT(
+                    'Purchase price and authorization saved. Verifying models in the background.',
+                    '采购价与授权已保存，正在后台自动验证模型。',
+                  )
+                : uiT(
+                    'Purchase price saved. Existing customer prices remain unchanged.',
+                    '采购价已保存，已有客户售价保持不变。',
+                  ),
+            );
+            refreshAll();
+          }}
+        />
+      )}
+
+      {proposalTarget && (
+        <StandaloneSellingAuthorizationDialog
+          open
+          token={token}
+          providerId={proposalTarget.id}
+          providerName={proposalTarget.name}
+          onClose={() => {
+            setProposalTarget(null);
+            scheduleFocusReturn(null);
+          }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            scheduleFocusReturn();
+          }}
+          onAuthorized={() => {
+            setBanner(
+              uiT(
+                'Authorization saved. Verifying models in the background.',
+                '授权已保存，正在后台自动验证模型。',
+              ),
+            );
+            refreshAll();
           }}
         />
       )}
@@ -645,7 +844,7 @@ export default function ProviderList() {
           </p>
         )}
 
-        {error && !dialog && (
+        {error && !deleteTarget && (
           <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
             <span>{uiT(error)}</span>
             <Button variant="ghost" size="sm" onClick={() => setRevision(value => value + 1)}>
@@ -734,6 +933,8 @@ export default function ProviderList() {
                   const presentation = resolveProviderDiscoveryPresentation({
                     providerSlugOrId: providerSegment,
                     discovery: provider.discovery,
+                    authorizedWorkspaceName:
+                      provider.procurement_terms?.authorized_workspace_name ?? null,
                     readyModelsFallback: provider.ready_models ?? provider.ready_offers,
                     recoveringModelsFallback: provider.recovering_models,
                     configuredKeysFallback: provider.configured_api_keys,
@@ -768,8 +969,36 @@ export default function ProviderList() {
                             >
                               {provider.name}
                             </Link>
-                            <p className="mt-0.5 text-xs text-muted-foreground break-words">
-                              {presentation.subtitle}
+                            {exactMatchedModelByProvider.get(provider.id) && (
+                              <p className="mt-0.5 truncate font-mono text-xs text-foreground/80">
+                                {exactMatchedModelByProvider.get(provider.id)}
+                              </p>
+                            )}
+                            <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground break-words">
+                              <span>{presentation.subtitle}</span>
+                              {(provider.discovery?.ready_models ?? provider.ready_models ?? 0) > 0 &&
+                                provider.latest_settled_billing_event && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <Button
+                                      type="button"
+                                      variant="link"
+                                      size="sm"
+                                      className="h-auto p-0 text-xs font-medium text-foreground underline underline-offset-2 hover:text-primary"
+                                      onClick={event => {
+                                        dialogTrigger.current = event.currentTarget;
+                                        setBillingEventTarget({
+                                          providerName: provider.name,
+                                          event: provider.latest_settled_billing_event!,
+                                        });
+                                      }}
+                                    >
+                                      {provider.latest_settled_billing_event.waived
+                                        ? uiT('Latest call · Waived', '最近调用 · 免扣款')
+                                        : uiT('Auto-billed', '已自动计费')}
+                                    </Button>
+                                  </>
+                                )}
                             </p>
                           </div>
                         </div>
@@ -781,6 +1010,30 @@ export default function ProviderList() {
                                 {presentation.actionLabel}
                               </Link>
                             </Button>
+                          ) : presentation.actionKind === 'add_terms' ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={event => {
+                                dialogTrigger.current = event.currentTarget;
+                                setTermsTarget({ id: provider.id, name: provider.name });
+                              }}
+                            >
+                              {presentation.actionLabel}
+                            </Button>
+                          ) : presentation.actionKind === 'review_proposal' ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={event => {
+                                dialogTrigger.current = event.currentTarget;
+                                setProposalTarget({ id: provider.id, name: provider.name });
+                              }}
+                            >
+                              {presentation.actionLabel}
+                            </Button>
                           ) : (
                             <Button
                               type="button"
@@ -788,7 +1041,8 @@ export default function ProviderList() {
                               size="sm"
                               onClick={event => {
                                 dialogTrigger.current = event.currentTarget;
-                                setDiscoveryTarget({ provider, slugOrId: providerSegment });
+                                setDiscoveryTargetId(provider.id);
+                                refreshIfStale();
                               }}
                             >
                               {presentation.actionLabel}
@@ -835,7 +1089,7 @@ export default function ProviderList() {
                                 onSelect={() => {
                                   dialogTrigger.current =
                                     actionTriggers.current.get(provider.id) ?? null;
-                                  openCustomDialog('delete', provider);
+                                  openDeleteDialog(provider);
                                 }}
                               >
                                 {uiT('Delete Provider')}
@@ -866,7 +1120,8 @@ export default function ProviderList() {
                               }
                               onOpenDiscoveryResult={trigger => {
                                 dialogTrigger.current = trigger;
-                                setDiscoveryTarget({ provider, slugOrId: providerSegment });
+                                setDiscoveryTargetId(provider.id);
+                                refreshIfStale();
                               }}
                               rowRef={node => {
                                 if (node) rowRefs.current.set(conn.id, node);
@@ -1013,8 +1268,34 @@ export default function ProviderList() {
               </ul>
             ) : null}
 
+            {/* Unknown endpoint URL card (N1 146) */}
+            {showUnknownUrlCustomCard && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-medium text-foreground">
+                    {uiT('This endpoint is not connected yet', '还没连接这个地址')}
+                  </p>
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {query.trim()}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={event => {
+                    dialogTrigger.current = event.currentTarget;
+                    openCustomEndpointDialog(query.trim());
+                  }}
+                >
+                  {uiT('Add custom endpoint', '添加自定义接口')}
+                </Button>
+              </div>
+            )}
+
             {/* Empty search result */}
             {normalizedQuery &&
+              !showUnknownUrlCustomCard &&
               filteredConfigured.length === 0 &&
               uncreatedPendingConnects.length === 0 &&
               remainingPresets.length === 0 && (
@@ -1039,11 +1320,11 @@ export default function ProviderList() {
                   className="text-muted-foreground hover:text-foreground"
                   onClick={event => {
                     dialogTrigger.current = event.currentTarget;
-                    openCustomDialog('add');
+                    openCustomEndpointDialog('');
                   }}
                 >
                   <Plus size={15} aria-hidden="true" />
-                  <span>{uiT('Add custom endpoint')}</span>
+                  <span>{uiT('Add custom endpoint', '添加自定义接口')}</span>
                 </Button>
               </div>
             )}
@@ -1051,8 +1332,8 @@ export default function ProviderList() {
         )}
       </div>
 
-      {/* Custom Provider creation / deletion dialog (secondary path for non-preset gateways) */}
-      <Dialog open={Boolean(dialog)} onOpenChange={open => { if (!open && !busy) setDialog(''); }}>
+      {/* Delete Provider confirmation dialog */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={open => { if (!open && !busy) setDeleteTarget(null); }}>
         <DialogContent
           className="niu-modal max-h-[calc(100dvh-2rem)] overflow-y-auto"
           onCloseAutoFocus={event => {
@@ -1066,117 +1347,16 @@ export default function ProviderList() {
           }}
         >
           <DialogHeader>
-            <DialogTitle>
-              {dialog === 'delete'
-                ? uiF('Delete {0}?', [selected?.name])
-                : uiT('Add custom endpoint')}
-            </DialogTitle>
+            <DialogTitle>{uiF('Delete {0}?', [deleteTarget?.name])}</DialogTitle>
             <DialogDescription>
-              {dialog === 'delete'
-                ? deletionBlocked
-                  ? uiT(
-                      'This Provider has API keys or models and cannot be deleted. Audit history is retained.',
-                    )
-                  : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')
-                : uiT(
-                    'Enter a name to create the Provider. Add an API key on its page.',
-                    '填写名称创建供应商，再到供应商页面添加 API 密钥。',
-                  )}
+              {deletionBlocked
+                ? uiT(
+                    'This Provider has API keys or models and cannot be deleted. Audit history is retained.',
+                  )
+                : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={event => void saveCustomDialog(event)} className="space-y-5">
-            {dialog !== 'delete' && (
-              <fieldset disabled={busy} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="supplier-name">{uiT('Provider name')}</Label>
-                  <Input
-                    id="supplier-name"
-                    autoFocus
-                    maxLength={100}
-                    required
-                    value={name}
-                    onChange={event => setName(event.target.value)}
-                    placeholder={uiT('e.g. OpenRouter')}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="provider-create-website">{uiT('Website (optional)')}</Label>
-                  <Input
-                    id="provider-create-website"
-                    type="url"
-                    maxLength={2048}
-                    value={website}
-                    onChange={event => setWebsite(event.target.value)}
-                    placeholder="https://example.com"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="provider-create-description">
-                    {uiT('Description (optional)')}
-                  </Label>
-                  <Textarea
-                    id="provider-create-description"
-                    rows={3}
-                    maxLength={2000}
-                    value={description}
-                    onChange={event => setDescription(event.target.value)}
-                    placeholder={uiT('A short description of this Provider.')}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="provider-create-logo">{uiT('Logo URL (optional)')}</Label>
-                  <div className="flex min-w-0 items-center gap-3">
-                    <ProviderMark url={logo} />
-                    <Input
-                      id="provider-create-logo"
-                      type="url"
-                      maxLength={2048}
-                      value={logo}
-                      onChange={event => setLogo(event.target.value)}
-                      placeholder="https://example.com/logo.png"
-                      aria-describedby="provider-create-logo-help"
-                    />
-                  </div>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        aria-label={uiT('Choose Provider logo')}
-                        disabled={busy}
-                      >
-                        {providerLogoPresets.find(item => item.url === logo)?.name ??
-                          (logo ? uiT('Custom logo') : uiT('Default logo'))}
-                        <IconChevronDown aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
-                      <DropdownMenuRadioGroup value={logo} onValueChange={setLogo}>
-                        <DropdownMenuRadioItem value="">
-                          <IconServer2 aria-hidden="true" />
-                          {uiT('Default logo')}
-                        </DropdownMenuRadioItem>
-                        {providerLogoPresets.map(item => (
-                          <DropdownMenuRadioItem key={item.name} value={item.url}>
-                            <img
-                              src={item.src}
-                              alt=""
-                              className={`size-4 object-contain${providerLogoIsMonochrome(item.url) ? ' dark:invert' : ''}`}
-                            />
-                            {item.name}
-                          </DropdownMenuRadioItem>
-                        ))}
-                      </DropdownMenuRadioGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <p id="provider-create-logo-help" className="text-sm text-muted-foreground">
-                    {uiT(
-                      'Choose a preset or enter a public image URL. Leave empty to use the default logo.',
-                    )}
-                  </p>
-                </div>
-              </fieldset>
-            )}
+          <form onSubmit={event => void confirmDeleteProvider(event)} className="space-y-5">
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}
@@ -1187,21 +1367,12 @@ export default function ProviderList() {
                 type="button"
                 variant="outline"
                 disabled={busy}
-                onClick={() => setDialog('')}
+                onClick={() => setDeleteTarget(null)}
               >
                 {uiT('Cancel')}
               </Button>
-              <Button
-                variant={dialog === 'delete' ? 'destructive' : 'default'}
-                disabled={busy || (dialog === 'delete' ? deletionBlocked : !name.trim())}
-              >
-                {busy
-                  ? dialog === 'delete'
-                    ? uiT('Deleting…')
-                    : uiT('Adding…')
-                  : dialog === 'delete'
-                    ? uiT('Delete Provider')
-                    : uiT('Add Provider')}
+              <Button variant="destructive" disabled={busy || deletionBlocked}>
+                {busy ? uiT('Deleting…') : uiT('Delete Provider')}
               </Button>
             </DialogFooter>
           </form>

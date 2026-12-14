@@ -191,6 +191,92 @@ impl Store {
         )
     }
 
+    /// Ensure `(scope, model_alias)` explicitly resolves its workspace-level
+    /// `customer_tariffs` (such as an authorized `$0.00` workspace waiver or
+    /// workspace selling policy) instead of silently falling back to a global
+    /// `platform_retail_price_heads` standard price.
+    pub async fn opt_out_workspace_retail_text_enrollment(
+        &self,
+        scope: TenantScope,
+        model_alias: &str,
+        reason: &str,
+        actor: OperatorAuditActor,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin_bounded_recording().await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE organization_id=$1 AND id=$2 FOR UPDATE)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !exists {
+            return Err(StoreError::Conflict);
+        }
+        let existing: Option<(Option<Uuid>, i64)> = sqlx::query_as(
+            "SELECT price_id, version FROM retail_text_enrollments \
+             WHERE organization_id=$1 AND project_id=$2 AND model_alias=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(model_alias)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((None, _)) = existing {
+            // Already explicitly opted out to workspace-level tariff.
+            crate::commit_tx(tx).await?;
+            return Ok(());
+        }
+        let next = existing.map(|(_, v)| v).unwrap_or(0) + 1;
+        sqlx::query(
+            "INSERT INTO retail_text_enrollments(organization_id,project_id,model_alias) \
+             VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(model_alias)
+        .execute(&mut *tx)
+        .await?;
+        let change_id = Uuid::new_v4();
+        let (kind, operator) = actor.kind_and_id();
+        let intent = json!({
+            "action": "retail_text_enrollment_set",
+            "model_alias": model_alias,
+            "price_id": null,
+            "reason": reason,
+        });
+        sqlx::query(
+            "INSERT INTO retail_text_enrollment_changes(\
+                 id,organization_id,project_id,model_alias,price_id,version,\
+                 idempotency_key,intent,reason,actor_kind,actor_operator_id\
+             ) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9,$10)",
+        )
+        .bind(change_id)
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(model_alias)
+        .bind(next)
+        .bind(change_id)
+        .bind(intent)
+        .bind(reason)
+        .bind(kind)
+        .bind(operator)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE retail_text_enrollments SET price_id=NULL, version=$4 \
+             WHERE organization_id=$1 AND project_id=$2 AND model_alias=$3",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(model_alias)
+        .bind(next)
+        .execute(&mut *tx)
+        .await?;
+        crate::commit_tx(tx).await?;
+        Ok(())
+    }
+
     /// Select the workspace's effective platform retail text head, evaluate any
     /// active promotions under a SHARE lock on the head, and look up an existing
     /// immutable materialization — all in one database round-trip.

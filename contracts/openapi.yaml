@@ -279,6 +279,16 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1pricing~1standard-prices~1{price}~1history'
   /api/v1/admin/pricing/standard-prices/{price}/preview:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1pricing~1standard-prices~1{price}~1preview'
+  /api/v1/admin/pricing/policies:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1pricing~1policies'
+  /api/v1/admin/pricing/policies/{policy}:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1pricing~1policies~1{policy}'
+  /api/v1/admin/providers/custom/connect:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1custom~1connect'
+  /api/v1/admin/providers/{provider}/terms:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1terms'
+  /api/v1/admin/providers/{provider}/terms/preview:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1terms~1preview'
   /api/v1/organizations/{organization}/billing/accounts/{currency}/grants/issued:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1organizations~1{organization}~1billing~1accounts~1{currency}~1grants~1issued'
   /api/v1/organizations/{organization}/billing/accounts/{currency}/grants/{grant}:

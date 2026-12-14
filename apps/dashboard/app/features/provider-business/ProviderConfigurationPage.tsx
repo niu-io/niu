@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IconShieldCheck as ShieldCheck } from '@tabler/icons-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import PageHeader, { PageHeaderTabsTargetContext } from '@/components/PageHeader';
@@ -14,6 +14,10 @@ import ProviderDiscoveryDialog, {
   resolveProviderDiscoveryPresentation,
   type ProviderDiscoverySummary,
 } from '@/features/providers/components/ProviderDiscoveryDialog';
+import LatestBillingEventDialog, {
+  type SettledBillingEventSummary,
+} from '@/features/providers/components/LatestBillingEventDialog';
+import { useScheduledDueRefresh } from '@/features/providers/useScheduledDueRefresh';
 import ProvidersView from '@/features/providers/components/ProvidersView';
 import ProviderSettings from './ProviderSettings';
 
@@ -28,6 +32,7 @@ type DirectoryProviderSummary = {
   api_keys?: number;
   keys?: ProviderConnection[];
   discovery?: ProviderDiscoverySummary | null;
+  latest_settled_billing_event?: SettledBillingEventSummary | null;
 };
 
 export default function ProviderConfigurationPage({
@@ -53,6 +58,9 @@ export default function ProviderConfigurationPage({
 
   const [discoveryDialogOpen, setDiscoveryDialogOpen] = useState(false);
   const discoveryTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [billingEventOpen, setBillingEventOpen] = useState(false);
+  const billingTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const [summary, setSummary] = useState<DirectoryProviderSummary | null>(() => {
     const cached = context.token
@@ -86,7 +94,37 @@ export default function ProviderConfigurationPage({
       window.removeEventListener('niu:provider-connections-updated', refresh);
       window.removeEventListener('niu:provider-profile-updated', refresh);
     };
-  }, [context.token, canonicalId, activeSlug]);
+  }, [context.token, canonicalId, activeSlug, reloadTick]);
+
+  const scheduledDueTimestamps = useMemo(() => {
+    const out: string[] = [];
+    const disc = summary?.discovery;
+    if (!disc) return out;
+    for (const r of disc.receipts ?? []) {
+      if (r.enabled && r.next_check_at) out.push(r.next_check_at);
+    }
+    if (disc.next_upcoming_check_at) out.push(disc.next_upcoming_check_at);
+    for (const m of disc.discovered_models_detail ?? []) {
+      if (m.pricing_next_check_at) out.push(m.pricing_next_check_at);
+    }
+    return out;
+  }, [summary?.discovery]);
+
+  const hasActiveWork = useMemo(
+    () =>
+      (summary?.discovery?.preparing_models ?? 0) > 0 ||
+      summary?.discovery?.status === 'preparing',
+    [summary?.discovery],
+  );
+
+  const { nowMs, refreshIfStale } = useScheduledDueRefresh({
+    dueTimestamps: scheduledDueTimestamps,
+    hasActiveWork,
+    enabled: Boolean(context.token && canonicalId),
+    onRefresh: useCallback(() => {
+      setReloadTick(v => v + 1);
+    }, []),
+  });
 
   if (!(context.session?.kind === 'installation' || context.session?.permissions?.platform_admin)) {
     return (
@@ -121,11 +159,24 @@ export default function ProviderConfigurationPage({
         providerName={displayName}
         providerSlugOrId={navSegment || canonicalId}
         discovery={summary?.discovery}
+        nowMs={nowMs}
         onClose={() => setDiscoveryDialogOpen(false)}
         onCloseAutoFocus={event => {
           if (!discoveryTriggerRef.current?.isConnected) return;
           event.preventDefault();
           discoveryTriggerRef.current.focus();
+        }}
+      />
+
+      <LatestBillingEventDialog
+        open={billingEventOpen}
+        providerName={displayName}
+        event={summary?.latest_settled_billing_event ?? null}
+        onClose={() => setBillingEventOpen(false)}
+        onCloseAutoFocus={event => {
+          if (!billingTriggerRef.current?.isConnected) return;
+          event.preventDefault();
+          billingTriggerRef.current.focus();
         }}
       />
 
@@ -154,7 +205,27 @@ export default function ProviderConfigurationPage({
           <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
             {displayName}
           </h1>
-          <p className="text-xs text-muted-foreground">{presentation.subtitle}</p>
+          <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+            <span>{presentation.subtitle}</span>
+            {(summary?.discovery?.ready_models ?? summary?.ready_models ?? 0) > 0 &&
+              summary?.latest_settled_billing_event && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <Button
+                    ref={billingTriggerRef}
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0 text-xs font-medium text-foreground underline underline-offset-2 hover:text-primary"
+                    onClick={() => setBillingEventOpen(true)}
+                  >
+                    {summary.latest_settled_billing_event.waived
+                      ? uiT('Latest call · Waived', '最近调用 · 免扣款')
+                      : uiT('Auto-billed', '已自动计费')}
+                  </Button>
+                </>
+              )}
+          </p>
         </div>
         {presentation.actionKind === 'models' ? (
           <Button asChild variant="outline" size="sm">
@@ -166,7 +237,10 @@ export default function ProviderConfigurationPage({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setDiscoveryDialogOpen(true)}
+            onClick={() => {
+              setDiscoveryDialogOpen(true);
+              refreshIfStale();
+            }}
           >
             {presentation.actionLabel}
           </Button>
@@ -192,6 +266,7 @@ export default function ProviderConfigurationPage({
                 onOpenDiscoveryResult={trigger => {
                   discoveryTriggerRef.current = trigger;
                   setDiscoveryDialogOpen(true);
+                  refreshIfStale();
                 }}
               />
             ) : (

@@ -222,6 +222,7 @@ async function runModel(
   endpoint = '/v1/chat/completions',
   logPayloads = true,
   keyId?: string,
+  workspaceId?: string,
 ): Promise<ComparisonResult> {
   const startedAt = performance.now();
   let attemptId: string | null = null;
@@ -274,13 +275,13 @@ async function runModel(
         'content-type': 'application/json',
         accept: 'text/event-stream',
         'x-niu-log-payloads': String(logPayloads),
-        ...(keyId ? { 'x-niu-key-id': keyId } : {}),
+        ...(keyId ? { 'x-niu-key-id': keyId } : workspaceId ? { 'x-niu-workspace-id': workspaceId } : {}),
       },
       body: JSON.stringify(requestBody),
       signal,
     });
     attemptId = response.headers.get('x-niu-attempt-id');
-    if (response.status === 401 && keyId) {
+    if (response.status === 401 && (keyId || workspaceId)) {
       const session = await fetch('/api/v1/session', { headers: { authorization: `Bearer ${apiKey}` }, signal });
       if (session.status === 401) {
         sessionStorage.setItem('niu.login-return', location.pathname + location.search);
@@ -853,16 +854,46 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const noAvailableKeys = workspaceKeysReady && !keyLoadError && !availableKeys.loading && !availableKeys.error && keyChoices.length === 0 && availableKeys.keys.length === 0;
   const selectedKey = sessionKeys.find(key => key.id === selectedKeyId);
   const managedKey = workspaceKeys.find(key => key.id === selectedKeyId);
+  const preferredKey = new URLSearchParams(location.search).get('key');
+  const requestedKeyMissing = Boolean(workspaceKeysReady && !availableKeys.loading && !keyLoadError && !availableKeys.error && preferredKey && !workspaceKeys.some(key => key.id === preferredKey || key.slug === preferredKey));
+  const keyBlocked = requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
+  // P0 .79 (W1 213–214 / V1 206 / S1 185): Signed-in entitled workspace members with zero
+  // active workspace API keys invoke models directly via their current workspace session
+  // without creating or storing an API key. Workspaces that have active keys (or while keys
+  // are still loading for a workspace with active keys) keep the standard key picker flow.
+  const zeroKnownKeys = Boolean(
+    noAvailableKeys ||
+      (workspace?.active_key_count === 0 && !keyLoadError && !availableKeys.error),
+  );
+  const usingWorkspaceSession = Boolean(
+    zeroKnownKeys &&
+    !keyBlocked &&
+    !managedKey &&
+    !selectedKey &&
+    token &&
+    organization &&
+    workspaceId &&
+    session?.permissions.write !== false,
+  );
   const videoKey = useWorkspaceVideo(dashboard.token ? dashboard : { ...dashboard, token }, managedKey?.id, workspaceKeysReady ? workspaceKeys : null);
   function trialRate(alias: string) {
     const model = dashboard.models?.find(item => item.id === alias);
-    if (!managedKey || !model?.billing_source) return null;
+    if ((!managedKey && !usingWorkspaceSession) || !model?.billing_source) return null;
     if (model.billing_source === 'own_api_key') return uiT('No Niu charge');
     const units = model.customer_unit_pricing;
     const price = model.customer_pricing;
     const tariff = units && (billingMode === 'credits' || !price) ? units : price;
     if (!tariff || tariff.prompt_rate == null || tariff.completion_rate == null) {
       return uiT("Rate unavailable", "费率暂不可用");
+    }
+    const extraCharges = requestCharges(tariff);
+    const isZeroTariff =
+      tariff.prompt_rate === '0' &&
+      tariff.completion_rate === '0' &&
+      !tariff.context_tiers?.length &&
+      extraCharges.length === 0;
+    if (isZeroTariff) {
+      return uiT('No charge in this workspace', '本工作空间不扣款');
     }
     const amount = (rate: string) => 'unit_name' in tariff
       ? formatExactUnitAtoms(rate, tariff.unit_name, tariff.display_precision)
@@ -871,12 +902,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       amount(tariff.prompt_rate) + uiT("/M input tokens"),
       amount(tariff.completion_rate) + uiT("/M output tokens"),
     ];
-    for (const charge of requestCharges(tariff)) parts.push(uiT(charge.label) + ' · ' + charge.amount);
+    for (const charge of extraCharges) parts.push(uiT(charge.label) + ' · ' + charge.amount);
     return parts.join(' · ');
   }
   const singleTrialRate = selectedModels.length === 1 ? trialRate(selectedModels[0]) : null;
   const billingSources = selectedModels.map(alias => dashboard.models?.find(model => model.id === alias)?.billing_source);
-  const billingSummary = !managedKey
+  const billingSummary = !managedKey && !usingWorkspaceSession
     ? uiT("Usage is billed according to the workspace of your API key. Choose a saved workspace key to see how usage is billed.")
     : selectedModels.length === 0
       ? uiT("Choose a model below to start chatting.", "请在下方选择模型后开始对话。")
@@ -891,13 +922,13 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const usableModels = useMemo(() => allowedModels && !allowedModels.includes('*')
     ? modelAliases.filter(model => allowedModels.includes(model))
     : modelAliases, [modelAliases, allowedModels]);
-  const apiKey = managedKey ? token : selectedKey?.token ?? '';
+  const apiKey = managedKey || usingWorkspaceSession ? token : selectedKey?.token ?? '';
   const chatEndpoint = '/v1/chat/completions';
   const keyIds = keyChoices.map(key => key.id).join('\u0000') + '\u0000' + workspaceKeys.map(key => key.slug ?? '').join('\u0000');
-  const preferredKey = new URLSearchParams(location.search).get('key');
-  const requestedKeyMissing = Boolean(workspaceKeysReady && !availableKeys.loading && !keyLoadError && !availableKeys.error && preferredKey && !workspaceKeys.some(key => key.id === preferredKey || key.slug === preferredKey));
-  const keyBlocked = requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
-  const hasUsableKey = Boolean(!keyBlocked && managedKey && workspaceKeysReady && !keyLoadError && session?.permissions.write !== false);
+  const hasUsableKey = Boolean(
+    (!keyBlocked && managedKey && workspaceKeysReady && !keyLoadError && session?.permissions.write !== false) ||
+    usingWorkspaceSession,
+  );
   useEffect(() => {
     const resolved = workspaceKeys.find(key => key.slug === preferredKey || key.id === preferredKey);
     const preferred = resolved?.id ?? preferredKey;
@@ -1136,7 +1167,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       const completed = await Promise.all(selectedModels.map(model => {
         const messages: ConversationMessage[] = systemPrompt.trim() ? [{ role: 'system', content: systemPrompt.trim() }] : [];
         messages.push(...branchMessages(previousTurns, model), userMessage(currentTurn));
-        return runModel(model, apiKey, messages, maxTokens, temperatureEnabled ? temperature : undefined, controller.signal, updateResult, chatEndpoint, logPayloads, managedKey?.id);
+        return runModel(model, apiKey, messages, maxTokens, temperatureEnabled ? temperature : undefined, controller.signal, updateResult, chatEndpoint, logPayloads, managedKey?.id, usingWorkspaceSession ? workspaceId : undefined);
       }));
       await checkpoint;
       if (checkpointError) throw checkpointError;
@@ -1219,22 +1250,51 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const canSubmit = Boolean(hasUsableKey && organization && workspaceId && prompt.trim() && selectedModels.length >= minComparisonModels && selectedModels.length <= maxComparisonModels && temperature >= 0 && temperature <= 2 && validMaxTokens(maxTokens) && !running && !settingsSaving && !historyLoading && !modelsLoading && !modelsError && selectedModels.every(model => usableModels.includes(model)));
   const activeComparison = history.find(item => item.id === activeComparisonId);
   const keysLoading = workspaceKeysLoading || (!workspaceKeysReady && !keyLoadError) || availableKeys.loading;
-  const selectedKeyLabel = managedKey?.name ?? selectedKey?.name ?? (keysLoading ? uiT("Loading keys…") : uiT("Choose API key"));
+  const selectedKeyLabel =
+    managedKey?.name ??
+    selectedKey?.name ??
+    (usingWorkspaceSession
+      ? workspace?.name || uiT('Workspace session', '当前工作空间')
+      : keysLoading
+        ? uiT('Loading keys…')
+        : uiT('Choose API key'));
   const keyPickerError = availableKeys.error ? uiT(availableKeys.error) : keyLoadError ? uiT(keyLoadError) : selectedKey && usableModels.length < minComparisonModels ? uiT("This key does not allow any available models.") : '';
   const visiblePromptExamples = promptExamples.filter(item => promptCategory === 'all' || item.category === promptCategory);
   const currentWorkspaceSegment = workspace ? workspacePathSegment(workspace, workspaces) : workspaceId;
   const activeTurns = activeComparison?.turns ?? (results ? [{ prompt: activeComparison?.prompt ?? '', results }] : []);
   const contextPanelData = buildChatContextPanelData(activeTurns, customerCharge, dashboard.models ?? [], workspaceRoot, { systemPrompt, maxTokens, temperature: temperatureEnabled ? temperature : null, logPayloads });
   const isFirstRunEmpty = Boolean(initialScope && !results && !activeComparison && !keyBlocked);
+  const explicitModelParam = useMemo(
+    () => new URLSearchParams(location.search).get('model')?.trim() || '',
+    [location.search],
+  );
+  const focusedModelEntryRef = useRef<string>('');
+  useEffect(() => {
+    if (!explicitModelParam || !isFirstRunEmpty || !draft.ready || !hasUsableKey || modelsLoading) {
+      return;
+    }
+    const focusKey = `${location.key}:${explicitModelParam}`;
+    if (focusedModelEntryRef.current === focusKey) return;
+    focusedModelEntryRef.current = focusKey;
+    const raf = requestAnimationFrame(() => {
+      const textarea = composerRef.current?.querySelector<HTMLTextAreaElement>('textarea');
+      if (textarea && !textarea.disabled) {
+        textarea.focus();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [explicitModelParam, isFirstRunEmpty, draft.ready, hasUsableKey, modelsLoading, location.key]);
   const showComposer = Boolean(keyBlocked || (initialScope && modelAliases.length >= minComparisonModels));
 
   const composerElement = showComposer ? <Popover open={chatSettingsOpen} onOpenChange={open => {if (open) {setSettingsSaveError('');setChatSettingsOpen(true);} else void closeChatSettings();}}>
           <GenerationComposer formRef={composerRef} onSubmit={compare} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void addAttachments(event.dataTransfer.files); }} wrapSurface={surface => <PopoverAnchor asChild>{surface}</PopoverAnchor>}
-            topBanner={noAvailableKeys && !managedKey
-              ? <div className="composer-key-banner" role="status"><div className="composer-key-banner-copy"><KeyRound size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>{session?.permissions.write !== false ? uiT("Create an API key to start using models in this workspace.") : uiT("No active API key in this workspace yet. Ask a workspace administrator to create one before trying models.", "当前工作空间暂无可用 API 密钥，请联系工作空间管理员创建后再试用模型。")}</span></div>{session?.permissions.write !== false && <Button type="button" size="sm" disabled={quickKey.busy} onClick={() => { quickKey.setError(''); setQuickKeyDialogOpen(true); }}>{uiT("Create API key")}</Button>}</div>
-              : workspaceKeysReady && !availableKeys.loading && !noAvailableKeys && !managedKey && !selectedKey
-                ? <div className="composer-key-banner" role="status"><div className="composer-key-banner-copy"><KeyRound size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>{uiT("Select an API key to send messages in this workspace.")}</span></div><Button type="button" size="sm" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button></div>
-                : null}
+            topBanner={
+              !usingWorkspaceSession && noAvailableKeys && !managedKey
+                ? <div className="composer-key-banner" role="status"><div className="composer-key-banner-copy"><KeyRound size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>{uiT("No active API key in this workspace yet. Ask a workspace administrator to create one before trying models.", "当前工作空间暂无可用 API 密钥，请联系工作空间管理员创建后再试用模型。")}</span></div></div>
+                : !usingWorkspaceSession && workspaceKeysReady && !availableKeys.loading && !noAvailableKeys && !managedKey && !selectedKey
+                  ? <div className="composer-key-banner" role="status"><div className="composer-key-banner-copy"><KeyRound size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>{uiT("Select an API key to send messages in this workspace.")}</span></div><Button type="button" size="sm" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button></div>
+                  : null
+            }
             prompt={{ id: 'playground-user-prompt', label: uiT("Prompt for all selected models"), placeholder: uiT("Message models…"), value: prompt, maxLength: 12000, required: true, disabled: !hasUsableKey || !draft.ready || running || settingsSaving, onChange: value => { setPrompt(value); setNotice(''); setError(''); }, onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (canSubmit) event.currentTarget.form?.requestSubmit(); } } }}
             attachments={attachments.length > 0 ? <div className="flex flex-wrap gap-2 py-1">{attachments.map((file, index) => <div key={index} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">{file.type === 'image' && <img src={file.content} alt="" className="size-8 rounded object-cover" />}<span>{file.name}</span><Button type="button" variant="ghost" size="icon" disabled={!draft.ready || running || settingsSaving} aria-label={uiF("Remove {0}", [file.name])} onClick={() => setAttachments(current => current.filter((_, i) => i !== index))}><X size={14}/></Button></div>)}</div> : null}
             leadingActions={<>
@@ -1362,15 +1422,15 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   return <div className="playground-view">
     <div className="playground-chat-layout">
-      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : uiT("New generation")} contextPanel={contextPanelData} actions={<div className="playground-toolbar-actions">
+      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : uiT("New generation")} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
             <GenerationKeyPicker
               triggerRef={apiKeyTriggerRef}
               open={apiSettingsOpen}
               onOpenChange={setApiSettingsOpen}
               ariaLabel={uiF("API key: {0}", [managedKey?.name ?? selectedKey?.name ?? uiT("Choose API key")])}
               triggerLabel={selectedKeyLabel}
-              hasSelection={Boolean(managedKey || selectedKey)}
-              emphasizeMissing={!noAvailableKeys && !(workspaceKeysReady && !availableKeys.loading && !noAvailableKeys && !managedKey && !selectedKey)}
+              hasSelection={Boolean(managedKey || selectedKey || usingWorkspaceSession)}
+              emphasizeMissing={!usingWorkspaceSession && !noAvailableKeys && !(workspaceKeysReady && !availableKeys.loading && !noAvailableKeys && !managedKey && !selectedKey)}
               loading={keysLoading}
               disabled={running || settingsSaving}
               selectedKeyId={selectedKeyId}
@@ -1405,13 +1465,20 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             ? <Empty className="playground-chat-empty border-0 bg-transparent"><EmptyHeader><EmptyMedia variant="icon"><FlaskConical size={20} /></EmptyMedia><EmptyTitle><h2>{uiT("Add an API key")}</h2></EmptyTitle><EmptyDescription>{uiT("Use an API key to authorize generations and track usage.")}</EmptyDescription></EmptyHeader><EmptyContent><Button asChild variant="outline"><Link to="/workspaces">{uiT("Manage keys")}</Link></Button></EmptyContent></Empty>
             : isFirstRunEmpty
                 ? <div className="playground-first-run">
-                  {videoKey && <div className="flex justify-center gap-2" aria-label={uiT("Generation mode", "生成模式")}>
+                  {!explicitModelParam && videoKey && <div className="flex justify-center gap-2" aria-label={uiT("Generation mode", "生成模式")}>
                     <Button variant="secondary" size="sm" aria-pressed="true"><IconMessageChatbot size={16} />{uiT("Chat", "对话")}</Button>
                     <Button variant="ghost" size="sm" asChild><Link to={`/generations?new=video${currentWorkspaceSegment ? `&workspace=${encodeURIComponent(currentWorkspaceSegment)}` : ''}&key=${encodeURIComponent(videoKey)}`}><Video size={16} />{uiT("Video", "视频")}</Link></Button>
                   </div>}
-                  <div className="playground-first-run-heading"><h2>{uiT("What would you like to create?")}</h2>{videoKey && <p>{uiT("Write, build, compare models or generate a video.")}</p>}{modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}</div>
+                  {explicitModelParam ? (
+                    <div className="playground-first-run-heading">
+                      <h2>{uiT("New chat", "新对话")}</h2>
+                      {modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}
+                    </div>
+                  ) : (
+                    <div className="playground-first-run-heading"><h2>{uiT("What would you like to create?")}</h2>{videoKey && <p>{uiT("Write, build, compare models or generate a video.")}</p>}{modelsLoading ? <ListRowsSkeleton rows={2} label={uiT("Loading model catalog…")} /> : !modelsError && modelAliases.length===0 ? <p>{uiT("No text models are available. Ask a platform administrator to add a model route to the catalog.")}</p> : null}</div>
+                  )}
                   {composerElement}
-                  {!prompt.trim() && hasUsableKey && !modelsLoading && !modelsError && usableModels.length > 0 && <fieldset className="playground-starter-picker min-w-0" aria-label={uiT("Example tasks")}>
+                  {!explicitModelParam && !prompt.trim() && hasUsableKey && !modelsLoading && !modelsError && usableModels.length > 0 && <fieldset className="playground-starter-picker min-w-0" aria-label={uiT("Example tasks")}>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <Tabs value={promptCategory} onValueChange={value => setPromptCategory(value as typeof promptCategory)} className="playground-starter-tabs">
                         <TabsList aria-label={uiT("Task category")} className="playground-starter-categories">

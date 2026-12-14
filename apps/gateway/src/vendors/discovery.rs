@@ -19,7 +19,9 @@ use axum::{
     response::IntoResponse,
 };
 use niu_storage::{
-    DiscoveredCatalogModel, DiscoveryReceiptStatus, ModelReadinessStage, VendorDiscoveryClaim,
+    DiscoveredCatalogModel, DiscoveryReceiptStatus, ModelReadinessStage, ModelReadinessWorkItem,
+    OperatorAuditActor, ProviderOfferInput, ProviderOfferSchedule, VendorDiscoveryClaim,
+    VendorModelInput, vendor_account_scope_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -126,7 +128,1750 @@ pub(crate) async fn reconcile_due_once(state: &AppState, lease_owner: &str) -> u
     for claim in claims {
         execute_claimed_discovery(state, claim).await;
     }
+    let _ = reconcile_model_readiness_once(
+        state,
+        lease_owner,
+        None,
+        16,
+        OperatorAuditActor::Installation,
+    )
+    .await;
     count
+}
+
+/// Claim and process one bounded batch of discovered/pricing/verifying models across
+/// enabled keys using exclusive `FOR UPDATE SKIP LOCKED` leases: resolves real pricing
+/// evidence or account procurement terms, materializes routes & active offers, runs
+/// bounded live execution probes, and publishes verified models (B1 / P0 .59).
+pub(crate) async fn reconcile_model_readiness_once(
+    state: &AppState,
+    lease_owner: &str,
+    provider_filter: Option<Uuid>,
+    limit: i64,
+    actor: OperatorAuditActor,
+) -> usize {
+    if state.vendor_cipher.is_none() {
+        return 0;
+    }
+    let items = match state
+        .store
+        .claim_due_model_readiness_work(lease_owner, LEASE_SECONDS, provider_filter, limit)
+        .await
+    {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!(%error, "failed to claim due model readiness work");
+            return 0;
+        }
+    };
+    let count = items.len();
+    for item in items {
+        reconcile_single_model_readiness(state, item, actor).await;
+    }
+    // Reconcile any pre-0481 upgraded multi-source routes into provider_managed pools
+    // safely inside begin_route_write()/commit_route_write() (.68/.72).
+    if let Ok(unpooled) = state
+        .store
+        .list_unpooled_verified_canonical_routes(16)
+        .await
+    {
+        for (vendor_id, route_alias, canonical_id, observed_version, adapter, metadata) in unpooled {
+            let protocol_family = match adapter.as_str() {
+                "gemini" => "gemini",
+                "anthropic" => "anthropic",
+                _ => "openai_compatible",
+            };
+            let modality = if is_standard_text_metadata(&metadata) {
+                "standard_text"
+            } else {
+                "other"
+            };
+            let sig = format!(
+                "{}|{protocol_family}|{modality}",
+                observed_version.trim().to_ascii_lowercase()
+            );
+            if state
+                .store
+                .promote_verified_vendor_model_route(
+                    vendor_id,
+                    &route_alias,
+                    &canonical_id,
+                    &sig,
+                    true,
+                )
+                .await
+                .is_ok()
+            {
+                crate::vendors::publication::invalidate_local_snapshot();
+            }
+        }
+    }
+    count
+}
+
+fn is_standard_text_metadata(metadata: &Value) -> bool {
+    if metadata.get("video_schema").is_some() {
+        return false;
+    }
+    let outputs = metadata
+        .get("output_modalities")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if outputs.is_empty() {
+        return true;
+    }
+    outputs.iter().any(|m| m == "text")
+}
+
+fn choose_collision_free_route_alias(
+    snapshot: &niu_storage::ModelCommercialSnapshot,
+    vendor_id: Uuid,
+    canonical_model_id: &str,
+    upstream_model: &str,
+) -> String {
+    if let Some(ref existing) = snapshot.existing_route_alias {
+        return existing.clone();
+    }
+    if snapshot.canonical_alias_owner.is_none() || snapshot.canonical_alias_owner == Some(vendor_id)
+    {
+        return canonical_model_id.to_owned();
+    }
+    let key_tag = &vendor_id.simple().to_string()[..8];
+    let raw = format!("{}/{upstream_model}--{key_tag}", snapshot.provider_slug);
+    raw.chars().take(200).collect()
+}
+
+/// Immediately materialize tariffs for any already-`ready` commercial models covered
+/// by a newly saved selling policy (e.g., granting a workspace waiver to an additional
+/// workspace) without re-probing or disrupting live routes.
+pub(crate) async fn materialize_selling_policy_for_ready_models(
+    state: &AppState,
+    policy: &niu_storage::CommercialSellingPolicy,
+    actor: niu_storage::OperatorAuditActor,
+) {
+    if policy.status != "active" {
+        return;
+    }
+    let Ok(models) = state
+        .store
+        .list_ready_commercial_models_for_policy(policy)
+        .await
+    else {
+        return;
+    };
+    for (
+        canonical_model_id,
+        offer_currency,
+        offer_prompt_rate,
+        offer_completion_rate,
+        offer_cached_prompt_rate,
+        offer_reasoning_completion_rate,
+        offer_cache_write_prompt_rate,
+    ) in models
+    {
+        if policy.scope_type == "workspace"
+            && let (Some(org_id), Some(proj_id)) = (policy.organization_id, policy.project_id)
+        {
+            if !policy.allow_overwrite_existing
+                && state
+                    .store
+                    .workspace_has_customer_tariff(org_id, proj_id, &canonical_model_id)
+                    .await
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            struct ReadyPolicyRates {
+                prompt: i64,
+                completion: i64,
+                cached: Option<i64>,
+                reasoning: Option<i64>,
+                cache_write: Option<i64>,
+            }
+            let rates: Option<ReadyPolicyRates> = match policy.rule_kind.as_str() {
+                "workspace_waiver" => {
+                    if offer_prompt_rate == 0 && offer_completion_rate == 0 {
+                        Some(ReadyPolicyRates {
+                            prompt: 0,
+                            completion: 0,
+                            cached: None,
+                            reasoning: None,
+                            cache_write: None,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                "pass_through_verified_upstream" => Some(ReadyPolicyRates {
+                    prompt: offer_prompt_rate,
+                    completion: offer_completion_rate,
+                    cached: offer_cached_prompt_rate,
+                    reasoning: offer_reasoning_completion_rate,
+                    cache_write: offer_cache_write_prompt_rate,
+                }),
+                "fixed_rate" => match (policy.fixed_prompt_rate, policy.fixed_completion_rate) {
+                    (Some(fp), Some(fc))
+                        if fp >= offer_prompt_rate && fc >= offer_completion_rate =>
+                    {
+                        Some(ReadyPolicyRates {
+                            prompt: fp,
+                            completion: fc,
+                            cached: None,
+                            reasoning: None,
+                            cache_write: None,
+                        })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(ReadyPolicyRates {
+                prompt: sp,
+                completion: sc,
+                cached: scache,
+                reasoning: sreason,
+                cache_write: scwrite,
+            }) = rates {
+                let cached_s = scache.map(|v| v.to_string());
+                let reason_s = sreason.map(|v| v.to_string());
+                let cw_s = scwrite.map(|v| v.to_string());
+                let ws_scope = niu_storage::TenantScope {
+                    organization_id: org_id,
+                    project_id: proj_id,
+                };
+                let _ = state
+                    .store
+                    .publish_customer_tariff_schedule(
+                        ws_scope,
+                        &ProviderOfferInput {
+                            model_alias: canonical_model_id.clone(),
+                            currency: offer_currency,
+                            prompt_rate: sp.to_string(),
+                            completion_rate: sc.to_string(),
+                            expected_revision: None,
+                        },
+                        niu_storage::CustomerCategoryRates {
+                            cached_prompt: cached_s.as_deref().map(Some),
+                            reasoning_completion: reason_s.as_deref().map(Some),
+                            cache_write_prompt: cw_s.as_deref().map(Some),
+                        },
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                let _ = state
+                    .store
+                    .opt_out_workspace_retail_text_enrollment(
+                        ws_scope,
+                        &canonical_model_id,
+                        "Authorized workspace selling policy",
+                        actor,
+                    )
+                    .await;
+            }
+        } else if policy.scope_type == "platform_standard" {
+            let rates: Option<(i64, i64)> = match policy.rule_kind.as_str() {
+                "pass_through_verified_upstream"
+                    if offer_prompt_rate > 0 || offer_completion_rate > 0 =>
+                {
+                    Some((offer_prompt_rate, offer_completion_rate))
+                }
+                "fixed_rate" => match (policy.fixed_prompt_rate, policy.fixed_completion_rate) {
+                    (Some(fp), Some(fc))
+                        if (fp > 0 || fc > 0)
+                            && fp >= offer_prompt_rate
+                            && fc >= offer_completion_rate =>
+                    {
+                        Some((fp, fc))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((sp, sc)) = rates {
+                let idempotency_key = {
+                    use sha2::{Digest, Sha256};
+                    let mut hasher = Sha256::new();
+                    hasher.update(policy.id.as_bytes());
+                    hasher.update(b":");
+                    hasher.update(canonical_model_id.as_bytes());
+                    hasher.update(b":");
+                    hasher.update(offer_currency.as_bytes());
+                    let digest = hasher.finalize();
+                    let mut bytes = [0u8; 16];
+                    bytes.copy_from_slice(&digest[..16]);
+                    Uuid::from_bytes(bytes)
+                };
+                let _ = state
+                    .store
+                    .publish_retail_standard(
+                        niu_storage::RetailStandardPublication {
+                            model_alias: canonical_model_id,
+                            currency: offer_currency,
+                            schedule: niu_storage::RetailSchedule::Text(
+                                niu_storage::TextRetailSchedule {
+                                    prompt_rate: sp.to_string(),
+                                    completion_rate: sc.to_string(),
+                                    cached_prompt_rate: None,
+                                    reasoning_completion_rate: None,
+                                    cache_write_prompt_rate: None,
+                                    context_tiers: Vec::new(),
+                                    minimum_charge_nanos: "0".to_owned(),
+                                    request_fee_nanos: "0".to_owned(),
+                                },
+                            ),
+                            expected_version: "0".to_owned(),
+                            idempotency_key,
+                            reason: "Authorized platform standard selling policy".to_owned(),
+                        },
+                        actor,
+                    )
+                    .await;
+            }
+        }
+    }
+    crate::vendors::publication::invalidate_local_snapshot();
+}
+
+fn build_route_capabilities(metadata: &Value, adapter: &str) -> Value {
+    let mut obj = serde_json::Map::new();
+    if metadata.is_object() {
+        obj.insert("catalog".to_owned(), metadata.clone());
+    }
+    match adapter {
+        "gemini" => {
+            obj.insert("supports_generate_content".to_owned(), Value::Bool(true));
+            obj.insert(
+                "supports_generate_content_streaming".to_owned(),
+                Value::Bool(true),
+            );
+        }
+        "anthropic" => {
+            obj.insert("supports_messages".to_owned(), Value::Bool(true));
+            obj.insert("supports_messages_streaming".to_owned(), Value::Bool(true));
+        }
+        _ => {}
+    }
+    Value::Object(obj)
+}
+
+struct ParsedQuoteRates {
+    prompt: i64,
+    completion: i64,
+    cached: Option<i64>,
+    cache_write: Option<i64>,
+    reasoning: Option<i64>,
+}
+
+fn parse_adapter_quote_rates_nanos(
+    quote: &crate::providers::adapters::Pricing,
+    upstream_model: &str,
+    target_currency: &str,
+) -> Option<ParsedQuoteRates> {
+    let entry = quote
+        .prices
+        .iter()
+        .find(|p| p.model.eq_ignore_ascii_case(upstream_model))?;
+    let mut prompt: Option<i64> = None;
+    let mut completion: Option<i64> = None;
+    let mut cached: Option<i64> = None;
+    let mut cache_write: Option<i64> = None;
+    let mut reasoning: Option<i64> = None;
+    for rate in &entry.rates {
+        if rate.condition.is_some()
+            || !rate.currency.eq_ignore_ascii_case(target_currency)
+            || rate.unit != "tokens"
+            || rate.per_units == 0
+        {
+            continue;
+        }
+        let Some(base_nanos) =
+            crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(&rate.amount)
+        else {
+            continue;
+        };
+        // Scale `per_units` cleanly to per-1,000,000 tokens with exact integer rounding up.
+        let scaled = if rate.per_units == 1_000_000 {
+            base_nanos
+        } else {
+            let num = i128::from(base_nanos).checked_mul(1_000_000)?;
+            let denom = i128::from(rate.per_units);
+            i64::try_from((num + denom - 1) / denom).ok()?
+        };
+        match rate.meter {
+            "input" | "prompt" | "uncached_input" => prompt = Some(scaled),
+            "output" | "completion" => completion = Some(scaled),
+            "cached_input" | "cache_read" => cached = Some(scaled),
+            "cache_write" => cache_write = Some(scaled),
+            "reasoning_output" => reasoning = Some(scaled),
+            _ => {}
+        }
+    }
+    Some(ParsedQuoteRates {
+        prompt: prompt?,
+        completion: completion?,
+        cached,
+        cache_write,
+        reasoning,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn materialize_route_for_model(
+    state: &AppState,
+    vendor_id: Uuid,
+    adapter: &str,
+    route_alias: &str,
+    canonical_model_id: &str,
+    upstream_model: &str,
+    public_catalog: bool,
+    metadata: &Value,
+    existing_revision: Option<i64>,
+) -> Result<(), niu_storage::StoreError> {
+    let caps = build_route_capabilities(metadata, adapter);
+    state
+        .store
+        .upsert_vendor_model(
+            vendor_id,
+            VendorModelInput {
+                alias: route_alias.to_owned(),
+                upstream_model: upstream_model.to_owned(),
+                public_catalog,
+                enabled: true,
+                capabilities: caps,
+                pricing: None,
+                expected_revision: existing_revision,
+            },
+        )
+        .await?;
+    let _ = state
+        .store
+        .set_vendor_model_verified_identity(vendor_id, route_alias, canonical_model_id, None)
+        .await;
+    crate::vendors::publication::invalidate_local_snapshot();
+    Ok(())
+}
+
+enum SellingAuthStatus {
+    Authorized,
+    Missing,
+    BelowCost,
+}
+
+/// R1 (.66 / .59): Resolve existing customer selling authorization or materialize
+/// pre-authorized selling policies (`commercial_selling_policies`) in strict priority
+/// order WITHOUT overwriting existing prices, WITHOUT inferring free usage from
+/// `unlimited_credit`/local/personal/missing, and WITHOUT creating globally free prices.
+#[allow(clippy::too_many_arguments)]
+async fn ensure_selling_authorization_for_model(
+    state: &AppState,
+    item: &ModelReadinessWorkItem,
+    snapshot: &niu_storage::ModelCommercialSnapshot,
+    account_scope_key: &str,
+    is_standard_text: bool,
+    offer_currency: &str,
+    offer_prompt_rate: i64,
+    offer_completion_rate: i64,
+    offer_cached_prompt_rate: Option<i64>,
+    offer_reasoning_completion_rate: Option<i64>,
+    offer_cache_write_prompt_rate: Option<i64>,
+    actor: OperatorAuditActor,
+) -> SellingAuthStatus {
+    // Priority 1: Existing published platform standard retail price on canonical model ID.
+    let existing_std_matches = snapshot.retail_currency.as_deref() == Some(offer_currency)
+        && snapshot.retail_prompt_rate.is_some()
+        && snapshot.retail_completion_rate.is_some();
+    let existing_std_below_cost = existing_std_matches
+        && (snapshot.retail_prompt_rate.is_some_and(|r| r < offer_prompt_rate)
+            || snapshot
+                .retail_completion_rate
+                .is_some_and(|r| r < offer_completion_rate));
+
+    // Priority 2: Apply any matching active pre-authorized commercial selling policies
+    // (workspace waivers for verified 0/0 models, workspace pass-through, or platform standard policies)
+    // WITHOUT ever overwriting an existing workspace tariff or published standard price!
+    if let Ok(policies) = state
+        .store
+        .resolve_matching_selling_policies(
+            item.provider_id,
+            account_scope_key,
+            &item.canonical_model_id,
+            &item.upstream_model,
+            is_standard_text,
+            offer_currency,
+        )
+        .await
+    {
+        for policy in policies {
+            if policy.scope_type == "workspace" {
+                let (Some(org_id), Some(proj_id)) = (policy.organization_id, policy.project_id)
+                else {
+                    continue;
+                };
+                if !policy.allow_overwrite_existing
+                    && state
+                        .store
+                        .workspace_has_customer_tariff(org_id, proj_id, &item.canonical_model_id)
+                        .await
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                struct MaterializedWorkspaceRates {
+                    prompt: i64,
+                    completion: i64,
+                    cached: Option<i64>,
+                    reasoning: Option<i64>,
+                    cache_write: Option<i64>,
+                }
+                let rates: Option<MaterializedWorkspaceRates> = match policy.rule_kind.as_str() {
+                    "workspace_waiver" => {
+                        // Strictly allowed ONLY when upstream procurement is contractually verified 0/0!
+                        if offer_prompt_rate == 0 && offer_completion_rate == 0 {
+                            Some(MaterializedWorkspaceRates {
+                                prompt: 0,
+                                completion: 0,
+                                cached: None,
+                                reasoning: None,
+                                cache_write: None,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    "pass_through_verified_upstream" => Some(MaterializedWorkspaceRates {
+                        prompt: offer_prompt_rate,
+                        completion: offer_completion_rate,
+                        cached: offer_cached_prompt_rate,
+                        reasoning: offer_reasoning_completion_rate,
+                        cache_write: offer_cache_write_prompt_rate,
+                    }),
+                    "fixed_rate" => match (policy.fixed_prompt_rate, policy.fixed_completion_rate) {
+                        (Some(fp), Some(fc))
+                            if fp >= offer_prompt_rate && fc >= offer_completion_rate =>
+                        {
+                            Some(MaterializedWorkspaceRates {
+                                prompt: fp,
+                                completion: fc,
+                                cached: None,
+                                reasoning: None,
+                                cache_write: None,
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(MaterializedWorkspaceRates {
+                    prompt: sp,
+                    completion: sc,
+                    cached: scache,
+                    reasoning: sreason,
+                    cache_write: scwrite,
+                }) = rates
+                {
+                    let cached_s = scache.map(|v| v.to_string());
+                    let reason_s = sreason.map(|v| v.to_string());
+                    let cw_s = scwrite.map(|v| v.to_string());
+                    let ws_scope = niu_storage::TenantScope {
+                        organization_id: org_id,
+                        project_id: proj_id,
+                    };
+                    let _ = state
+                        .store
+                        .publish_customer_tariff_schedule(
+                            ws_scope,
+                            &ProviderOfferInput {
+                                model_alias: item.canonical_model_id.clone(),
+                                currency: offer_currency.to_owned(),
+                                prompt_rate: sp.to_string(),
+                                completion_rate: sc.to_string(),
+                                expected_revision: None,
+                            },
+                            niu_storage::CustomerCategoryRates {
+                                cached_prompt: cached_s.as_deref().map(Some),
+                                reasoning_completion: reason_s.as_deref().map(Some),
+                                cache_write_prompt: cw_s.as_deref().map(Some),
+                            },
+                            None,
+                            None,
+                            None,
+                        )
+                        .await;
+                    let _ = state
+                        .store
+                        .opt_out_workspace_retail_text_enrollment(
+                            ws_scope,
+                            &item.canonical_model_id,
+                            "Authorized workspace selling policy",
+                            actor,
+                        )
+                        .await;
+                }
+            } else if policy.scope_type == "platform_standard" {
+                if existing_std_matches && !policy.allow_overwrite_existing {
+                    continue;
+                }
+                let rates: Option<(i64, i64)> = match policy.rule_kind.as_str() {
+                    "pass_through_verified_upstream"
+                        if offer_prompt_rate > 0 || offer_completion_rate > 0 =>
+                    {
+                        Some((offer_prompt_rate, offer_completion_rate))
+                    }
+                    "fixed_rate" => match (policy.fixed_prompt_rate, policy.fixed_completion_rate) {
+                        (Some(fp), Some(fc))
+                            if (fp > 0 || fc > 0)
+                                && fp >= offer_prompt_rate
+                                && fc >= offer_completion_rate =>
+                        {
+                            Some((fp, fc))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((sp, sc)) = rates {
+                    let _ = state
+                        .store
+                        .publish_retail_standard(
+                            niu_storage::RetailStandardPublication {
+                                model_alias: item.canonical_model_id.clone(),
+                                currency: offer_currency.to_owned(),
+                                schedule: niu_storage::RetailSchedule::Text(
+                                    niu_storage::TextRetailSchedule {
+                                        prompt_rate: sp.to_string(),
+                                        completion_rate: sc.to_string(),
+                                        cached_prompt_rate: None,
+                                        reasoning_completion_rate: None,
+                                        cache_write_prompt_rate: None,
+                                        context_tiers: Vec::new(),
+                                        minimum_charge_nanos: "0".to_owned(),
+                                        request_fee_nanos: "0".to_owned(),
+                                    },
+                                ),
+                                expected_version: "0".to_owned(),
+                                idempotency_key: {
+                                    use sha2::{Digest, Sha256};
+                                    let mut hasher = Sha256::new();
+                                    hasher.update(policy.id.as_bytes());
+                                    hasher.update(b":");
+                                    hasher.update(item.canonical_model_id.as_bytes());
+                                    hasher.update(b":");
+                                    hasher.update(offer_currency.as_bytes());
+                                    let digest = hasher.finalize();
+                                    let mut bytes = [0u8; 16];
+                                    bytes.copy_from_slice(&digest[..16]);
+                                    Uuid::from_bytes(bytes)
+                                },
+                                reason: format!("Authorized selling policy v{}", policy.version),
+                            },
+                            actor,
+                        )
+                        .await;
+                }
+            }
+        }
+    }
+
+    // Re-check whether a sustainable platform standard price OR workspace-scoped tariff now exists.
+    if let Ok(Some((std_cur, std_p, std_c))) = state
+        .store
+        .platform_retail_text_pricing(&item.canonical_model_id)
+        .await
+        && std_cur == offer_currency
+        && std_p >= offer_prompt_rate
+        && std_c >= offer_completion_rate
+    {
+        return SellingAuthStatus::Authorized;
+    }
+
+    if state
+        .store
+        .has_sustainable_workspace_tariff(
+            &item.canonical_model_id,
+            offer_currency,
+            offer_prompt_rate,
+            offer_completion_rate,
+        )
+        .await
+        .unwrap_or(false)
+    {
+        return SellingAuthStatus::Authorized;
+    }
+
+    if existing_std_below_cost {
+        SellingAuthStatus::BelowCost
+    } else {
+        SellingAuthStatus::Missing
+    }
+}
+
+async fn reconcile_single_model_readiness(
+    state: &AppState,
+    item: ModelReadinessWorkItem,
+    actor: OperatorAuditActor,
+) {
+    let Ok(Some(vendor)) = state.store.vendor(item.vendor_id).await else {
+        return;
+    };
+    let Ok(Some(ciphertext)) = state.store.vendor_credential_ciphertext(item.vendor_id).await
+    else {
+        return;
+    };
+    if !vendor.enabled || ciphertext.is_empty() {
+        return;
+    }
+    let current_rev = state
+        .store
+        .vendor_credential_effective_revision(item.vendor_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    if current_rev != item.credential_version {
+        return;
+    }
+    let Ok(Some(snapshot)) = state
+        .store
+        .model_commercial_readiness_snapshot(
+            item.provider_id,
+            item.vendor_id,
+            &item.upstream_model,
+            &item.canonical_model_id,
+        )
+        .await
+    else {
+        return;
+    };
+
+    let route_alias = choose_collision_free_route_alias(
+        &snapshot,
+        item.vendor_id,
+        &item.canonical_model_id,
+        &item.upstream_model,
+    );
+    let is_owner_funded =
+        item.is_personal || state.operating_mode == crate::state::OperatingMode::Internal;
+    let platform_currency = state
+        .store
+        .platform_currency()
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "USD".to_owned());
+
+    // Step 1: Resolve pricing & materialize durable route + active offer (unless already Verifying with route+offer+selling auth).
+    let (acct_scope, _) = vendor_account_scope_key(item.vendor_id, item.credential_version, None);
+    let is_std_text = is_standard_text_metadata(&item.catalog_metadata);
+    let keep_existing_public = snapshot.existing_route_alias.is_some()
+        && matches!(item.stage, ModelReadinessStage::Ready);
+
+    let ready_for_live_probe = if is_owner_funded {
+        if materialize_route_for_model(
+            state,
+            item.vendor_id,
+            &vendor.adapter,
+            &route_alias,
+            &item.canonical_model_id,
+            &item.upstream_model,
+            false,
+            &item.catalog_metadata,
+            snapshot.existing_route_revision,
+        )
+        .await
+        .is_ok()
+        {
+            let _ = state
+                .store
+                .record_model_pricing_outcome(
+                    item.vendor_id,
+                    item.provider_id,
+                    item.credential_version,
+                    item.lease_generation,
+                    &item.upstream_model,
+                    Some(&route_alias),
+                    ModelReadinessStage::Verifying,
+                    "owner_funded",
+                    Some("owner_funded"),
+                    None,
+                    true,
+                    None,
+                    None,
+                    Some(0),
+                    true,
+                )
+                .await;
+            true
+        } else {
+            false
+        }
+    } else if snapshot.has_active_offer
+        && let (Some(off_cur), Some(off_p), Some(off_c)) = (
+            snapshot.active_offer_currency.as_deref(),
+            snapshot.active_offer_prompt_rate,
+            snapshot.active_offer_completion_rate,
+        )
+    {
+        match ensure_selling_authorization_for_model(
+            state,
+            &item,
+            &snapshot,
+            &acct_scope,
+            is_std_text,
+            off_cur,
+            off_p,
+            off_c,
+            None,
+            None,
+            None,
+            actor,
+        )
+        .await
+        {
+            SellingAuthStatus::Authorized => {
+                let _ = state
+                    .store
+                    .record_model_pricing_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(&route_alias),
+                        ModelReadinessStage::Verifying,
+                        "existing_offer",
+                        Some("existing_offer"),
+                        None,
+                        true,
+                        None,
+                        None,
+                        Some(0),
+                        true,
+                    )
+                    .await;
+                true
+            }
+            SellingAuthStatus::BelowCost | SellingAuthStatus::Missing => {
+                let err_code = if matches!(
+                    ensure_selling_authorization_for_model(
+                        state,
+                        &item,
+                        &snapshot,
+                        &acct_scope,
+                        is_std_text,
+                        off_cur,
+                        off_p,
+                        off_c,
+                        None,
+                        None,
+                        None,
+                        actor,
+                    )
+                    .await,
+                    SellingAuthStatus::BelowCost
+                ) {
+                    "retail_below_cost"
+                } else {
+                    "missing_retail_price"
+                };
+                let _ = state
+                    .store
+                    .record_model_pricing_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(&route_alias),
+                        ModelReadinessStage::PricingRequired,
+                        "existing_offer",
+                        Some("existing_offer"),
+                        None,
+                        true,
+                        Some(err_code),
+                        None,
+                        None,
+                        false,
+                    )
+                    .await;
+                false
+            }
+        }
+    } else {
+        // Commercial mode without an active offer yet:
+        // 1) Check server-scoped account procurement terms first (never leaking across accounts/revisions).
+        let active_term = state
+            .store
+            .resolve_effective_procurement_term(
+                item.provider_id,
+                &acct_scope,
+                &item.canonical_model_id,
+                &item.upstream_model,
+                is_std_text,
+            )
+            .await
+            .ok()
+            .flatten();
+
+        if let Some(term) = active_term {
+            if matches!(
+                term.basis_kind.as_str(),
+                "fixed_net_rate" | "internal_operating"
+            ) && let (Some(p_rate), Some(c_rate)) =
+                (term.fixed_prompt_rate, term.fixed_completion_rate)
+            {
+                if materialize_route_for_model(
+                    state,
+                    item.vendor_id,
+                    &vendor.adapter,
+                    &route_alias,
+                    &item.canonical_model_id,
+                    &item.upstream_model,
+                    keep_existing_public,
+                    &item.catalog_metadata,
+                    snapshot.existing_route_revision,
+                )
+                .await
+                .is_ok()
+                {
+                    let cached_str = term.fixed_cached_prompt_rate.map(|v| v.to_string());
+                    let cw_str = term.fixed_cache_write_prompt_rate.map(|v| v.to_string());
+                    let reas_str = term.fixed_reasoning_completion_rate.map(|v| v.to_string());
+                    let offer_res = state
+                        .store
+                        .publish_and_activate_provider_offer_schedule(
+                            item.provider_id,
+                            &ProviderOfferInput {
+                                model_alias: route_alias.clone(),
+                                currency: term.currency.clone(),
+                                prompt_rate: p_rate.to_string(),
+                                completion_rate: c_rate.to_string(),
+                                expected_revision: None,
+                            },
+                            ProviderOfferSchedule {
+                                cached_prompt_rate: cached_str.as_deref().map(Some),
+                                reasoning_completion_rate: reas_str.as_deref().map(Some),
+                                cache_write_prompt_rate: cw_str.as_deref().map(Some),
+                                context_tiers: None,
+                            },
+                            actor,
+                        )
+                        .await;
+                    if offer_res.is_ok() {
+                        match ensure_selling_authorization_for_model(
+                            state,
+                            &item,
+                            &snapshot,
+                            &acct_scope,
+                            is_std_text,
+                            &term.currency,
+                            p_rate,
+                            c_rate,
+                            term.fixed_cached_prompt_rate,
+                            term.fixed_reasoning_completion_rate,
+                            term.fixed_cache_write_prompt_rate,
+                            actor,
+                        )
+                        .await
+                        {
+                            SellingAuthStatus::Authorized => {
+                                let _ = state
+                                    .store
+                                    .record_model_pricing_outcome(
+                                        item.vendor_id,
+                                        item.provider_id,
+                                        item.credential_version,
+                                        item.lease_generation,
+                                        &item.upstream_model,
+                                        Some(&route_alias),
+                                        ModelReadinessStage::Verifying,
+                                        "contract_applied",
+                                        Some("account_terms"),
+                                        Some(term.version),
+                                        true,
+                                        None,
+                                        None,
+                                        Some(0),
+                                        true,
+                                    )
+                                    .await;
+                                true
+                            }
+                            auth_fail => {
+                                let err_code = if matches!(auth_fail, SellingAuthStatus::BelowCost)
+                                {
+                                    "retail_below_cost"
+                                } else {
+                                    "missing_retail_price"
+                                };
+                                let _ = state
+                                    .store
+                                    .record_model_pricing_outcome(
+                                        item.vendor_id,
+                                        item.provider_id,
+                                        item.credential_version,
+                                        item.lease_generation,
+                                        &item.upstream_model,
+                                        Some(&route_alias),
+                                        ModelReadinessStage::PricingRequired,
+                                        "contract_applied",
+                                        Some("account_terms"),
+                                        Some(term.version),
+                                        true,
+                                        Some(err_code),
+                                        None,
+                                        None,
+                                        false,
+                                    )
+                                    .await;
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                let _ = state
+                    .store
+                    .record_model_pricing_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(&route_alias),
+                        ModelReadinessStage::AwaitingPricing,
+                        "terms_required",
+                        Some("account_terms"),
+                        Some(term.version),
+                        true,
+                        Some("awaiting_official_reference_price"),
+                        None,
+                        None,
+                        false,
+                    )
+                    .await;
+                false
+            }
+        } else {
+            // 2) Check whether this provider integration exposes a real machine-readable quote feed.
+            let integration = state
+                .store
+                .vendor_integration(item.vendor_id)
+                .await
+                .ok()
+                .flatten();
+            let adapter_id = integration
+                .as_ref()
+                .map(|i| i.effective_type.as_str())
+                .unwrap_or("custom");
+            let has_machine_quote = crate::providers::adapters::find(adapter_id).is_some_and(|a| {
+                matches!(
+                    a.descriptor().price_support,
+                    crate::providers::adapters::PriceSupport::ModelCatalog
+                )
+            });
+
+            if has_machine_quote {
+                match crate::providers::adapters::pricing(state, adapter_id).await {
+                    Ok(quote) => {
+                        let ev_rev = if let Some(ref integ) = integration {
+                            serde_json::to_value(&quote)
+                                .ok()
+                                .map(|val| (integ.effective_type.clone(), integ.revision, val))
+                        } else {
+                            None
+                        };
+                        let saved_rev = if let Some((eff, rev, val)) = ev_rev {
+                            state
+                                .store
+                                .save_provider_price_evidence(item.provider_id, &eff, rev, val)
+                                .await
+                                .ok()
+                                .and_then(|v| v["revision"].as_str()?.parse::<i64>().ok())
+                        } else {
+                            None
+                        };
+                        if let Some(ParsedQuoteRates {
+                            prompt: p_rate,
+                            completion: c_rate,
+                            cached,
+                            cache_write: cw,
+                            reasoning: reas,
+                        }) = parse_adapter_quote_rates_nanos(
+                                &quote,
+                                &item.upstream_model,
+                                &platform_currency,
+                            )
+                            && materialize_route_for_model(
+                                state,
+                                item.vendor_id,
+                                &vendor.adapter,
+                                &route_alias,
+                                &item.canonical_model_id,
+                                &item.upstream_model,
+                                keep_existing_public,
+                                &item.catalog_metadata,
+                                snapshot.existing_route_revision,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            let cached_s = cached.map(|v| v.to_string());
+                            let cw_s = cw.map(|v| v.to_string());
+                            let reas_s = reas.map(|v| v.to_string());
+                            let offer_ok = state
+                                .store
+                                .publish_and_activate_provider_offer_schedule(
+                                    item.provider_id,
+                                    &ProviderOfferInput {
+                                        model_alias: route_alias.clone(),
+                                        currency: platform_currency.clone(),
+                                        prompt_rate: p_rate.to_string(),
+                                        completion_rate: c_rate.to_string(),
+                                        expected_revision: None,
+                                    },
+                                    ProviderOfferSchedule {
+                                        cached_prompt_rate: cached_s.as_deref().map(Some),
+                                        reasoning_completion_rate: reas_s.as_deref().map(Some),
+                                        cache_write_prompt_rate: cw_s.as_deref().map(Some),
+                                        context_tiers: None,
+                                    },
+                                    actor,
+                                )
+                                .await
+                                .is_ok();
+                            if offer_ok {
+                                match ensure_selling_authorization_for_model(
+                                    state,
+                                    &item,
+                                    &snapshot,
+                                    &acct_scope,
+                                    is_std_text,
+                                    &platform_currency,
+                                    p_rate,
+                                    c_rate,
+                                    cached,
+                                    reas,
+                                    cw,
+                                    actor,
+                                )
+                                .await
+                                {
+                                    SellingAuthStatus::Authorized => {
+                                        let _ = state
+                                            .store
+                                            .record_model_pricing_outcome(
+                                                item.vendor_id,
+                                                item.provider_id,
+                                                item.credential_version,
+                                                item.lease_generation,
+                                                &item.upstream_model,
+                                                Some(&route_alias),
+                                                ModelReadinessStage::Verifying,
+                                                "quoted",
+                                                Some("provider_quote"),
+                                                saved_rev,
+                                                true,
+                                                None,
+                                                None,
+                                                Some(0),
+                                                true,
+                                            )
+                                            .await;
+                                        true
+                                    }
+                                    auth_fail => {
+                                        let err_code =
+                                            if matches!(auth_fail, SellingAuthStatus::BelowCost) {
+                                                "retail_below_cost"
+                                            } else {
+                                                "missing_retail_price"
+                                            };
+                                        let _ = state
+                                            .store
+                                            .record_model_pricing_outcome(
+                                                item.vendor_id,
+                                                item.provider_id,
+                                                item.credential_version,
+                                                item.lease_generation,
+                                                &item.upstream_model,
+                                                Some(&route_alias),
+                                                ModelReadinessStage::PricingRequired,
+                                                "quoted",
+                                                Some("provider_quote"),
+                                                saved_rev,
+                                                true,
+                                                Some(err_code),
+                                                None,
+                                                None,
+                                                false,
+                                            )
+                                            .await;
+                                        false
+                                    }
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            let _ = state
+                                .store
+                                .record_model_pricing_outcome(
+                                    item.vendor_id,
+                                    item.provider_id,
+                                    item.credential_version,
+                                    item.lease_generation,
+                                    &item.upstream_model,
+                                    None,
+                                    ModelReadinessStage::AwaitingPricing,
+                                    "quote_unavailable",
+                                    Some("provider_quote"),
+                                    saved_rev,
+                                    true,
+                                    Some("model_not_in_provider_quote"),
+                                    Some(1800),
+                                    Some(1800),
+                                    false,
+                                )
+                                .await;
+                            false
+                        }
+                    }
+                    Err(_) => {
+                        let retry_secs = backoff_seconds_for_attempt(item.pricing_attempt_count + 1);
+                        let _ = state
+                            .store
+                            .record_model_pricing_outcome(
+                                item.vendor_id,
+                                item.provider_id,
+                                item.credential_version,
+                                item.lease_generation,
+                                &item.upstream_model,
+                                None,
+                                ModelReadinessStage::CheckingPricing,
+                                "quote_unavailable",
+                                Some("provider_quote"),
+                                None,
+                                true,
+                                Some("quote_fetch_failed"),
+                                Some(retry_secs),
+                                Some(retry_secs),
+                                false,
+                            )
+                            .await;
+                        false
+                    }
+                }
+            } else {
+                let _ = state
+                    .store
+                    .record_model_pricing_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        None,
+                        ModelReadinessStage::AwaitingPricing,
+                        "no_quote_endpoint",
+                        None,
+                        None,
+                        false,
+                        Some("procurement_terms_required"),
+                        None,
+                        None,
+                        false,
+                    )
+                    .await;
+                false
+            }
+        }
+    };
+
+    if !ready_for_live_probe {
+        return;
+    }
+
+    // Step 2: Execute ONE bounded REAL live execution verification probe against the
+    // actual upstream endpoint and publish atomically once verified!
+    execute_live_readiness_probe(state, &item, &vendor, &ciphertext, &route_alias).await;
+}
+
+async fn execute_live_readiness_probe(
+    state: &AppState,
+    item: &ModelReadinessWorkItem,
+    vendor: &niu_storage::VendorView,
+    ciphertext: &[u8],
+    route_alias: &str,
+) {
+    let Some(cipher) = state.vendor_cipher.as_ref() else {
+        return;
+    };
+    let Ok(api_key) = cipher.open(vendor.id, ciphertext) else {
+        return;
+    };
+    let base = vendor.api_base.trim().trim_end_matches('/');
+    let is_typesafe = crate::typesafe::matches(base);
+    let protocol = vendor.adapter.as_str();
+    let (url, mut payload) = if is_typesafe {
+        (
+            format!("{base}/systemone"),
+            json!({
+                "model": item.upstream_model,
+                "state": { "probe": "readiness" },
+                "questions": {
+                    "ready": {
+                        "type": "noul",
+                        "instructions": "Is this a readiness verification check?"
+                    }
+                }
+            }),
+        )
+    } else if protocol == "gemini" {
+        let model_seg = item
+            .upstream_model
+            .strip_prefix("models/")
+            .unwrap_or(&item.upstream_model);
+        (
+            format!("{base}/models/{model_seg}:generateContent"),
+            json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK." }] }],
+                "generationConfig": { "maxOutputTokens": 8 }
+            }),
+        )
+    } else if protocol == "anthropic" {
+        (
+            format!("{base}/messages"),
+            json!({
+                "model": item.upstream_model,
+                "max_tokens": 8,
+                "messages": [{ "role": "user", "content": "Reply with OK." }]
+            }),
+        )
+    } else {
+        (
+            format!("{base}/chat/completions"),
+            json!({
+                "model": item.upstream_model,
+                "messages": [{ "role": "user", "content": "Reply with OK." }],
+                "max_tokens": 8
+            }),
+        )
+    };
+
+    let timeout = Duration::from_secs(state.config.server.request_timeout_seconds.clamp(5, 20));
+    let Ok(client) = crate::upstream::configured_client_for_endpoint(state, &url, timeout).await
+    else {
+        let _ = state
+            .store
+            .record_model_probe_outcome(
+                item.vendor_id,
+                item.provider_id,
+                item.credential_version,
+                item.lease_generation,
+                &item.upstream_model,
+                Some(route_alias),
+                ModelReadinessStage::VerificationFailed,
+                None,
+                Some("endpoint_blocked"),
+                None,
+                json!({ "stage": "verifying", "outcome": "endpoint_blocked" }),
+            )
+            .await;
+        return;
+    };
+
+    let mut did_max_completion_retry = false;
+    loop {
+        let mut req = client
+            .post(&url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&payload);
+        if protocol == "gemini" {
+            req = req.header("x-goog-api-key", &api_key);
+        } else if protocol == "anthropic" {
+            req = req
+                .header("x-api-key", &api_key)
+                .header("anthropic-version", "2023-06-01");
+        } else {
+            req = req.bearer_auth(&api_key);
+        }
+
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(err) => {
+                let code = if err.is_timeout() {
+                    "probe_timeout"
+                } else {
+                    "upstream_unreachable"
+                };
+                let next_secs = if item.probe_attempt_count < 3 {
+                    Some(backoff_seconds_for_attempt(item.probe_attempt_count + 1))
+                } else {
+                    None
+                };
+                let _ = state
+                    .store
+                    .record_model_probe_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(route_alias),
+                        ModelReadinessStage::Verifying,
+                        None,
+                        Some(code),
+                        next_secs,
+                        json!({ "stage": "verifying", "outcome": code }),
+                    )
+                    .await;
+                return;
+            }
+        };
+
+        let status = resp.status();
+        let status_code = status.as_u16() as i32;
+        let mut resp = resp;
+        let bytes = read_bounded_bytes(&mut resp, 262_144)
+            .await
+            .unwrap_or_default();
+
+        if !status.is_success() {
+            let text_lower = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            // Deterministic OpenAI `max_tokens` -> `max_completion_tokens` parameter fallback.
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && !did_max_completion_retry
+                && !is_typesafe
+                && protocol != "gemini"
+                && protocol != "anthropic"
+                && text_lower.contains("max_completion_tokens")
+            {
+                did_max_completion_retry = true;
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.remove("max_tokens");
+                    obj.insert("max_completion_tokens".to_owned(), json!(16));
+                }
+                continue;
+            }
+
+            if status == reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+                || text_lower.contains("region not supported")
+                || text_lower.contains("unsupported_country_region_territory")
+            {
+                let _ = state
+                    .store
+                    .record_vendor_model_unhealthy(
+                        item.vendor_id,
+                        route_alias,
+                        "region_unavailable",
+                        Some(status_code),
+                        1800,
+                    )
+                    .await;
+                let _ = state
+                    .store
+                    .record_model_probe_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(route_alias),
+                        ModelReadinessStage::Restricted,
+                        None,
+                        Some("region_restricted"),
+                        Some(REGION_RESTRICTED_RECHECK_SECS),
+                        json!({ "stage": "verifying", "outcome": "region_restricted", "http_status": status_code }),
+                    )
+                    .await;
+                return;
+            }
+
+            if matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND
+                    | reqwest::StatusCode::FORBIDDEN
+                    | reqwest::StatusCode::UNAUTHORIZED
+            ) {
+                let health_kind = if status == reqwest::StatusCode::NOT_FOUND {
+                    "not_found"
+                } else {
+                    "refused"
+                };
+                let _ = state
+                    .store
+                    .record_vendor_model_unhealthy(
+                        item.vendor_id,
+                        route_alias,
+                        health_kind,
+                        Some(status_code),
+                        1800,
+                    )
+                    .await;
+                let _ = state
+                    .store
+                    .record_model_probe_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(route_alias),
+                        ModelReadinessStage::VerificationFailed,
+                        None,
+                        Some(health_kind),
+                        None,
+                        json!({ "stage": "verifying", "outcome": health_kind, "http_status": status_code }),
+                    )
+                    .await;
+                return;
+            }
+
+            let next_secs = if item.probe_attempt_count < 3 {
+                Some(backoff_seconds_for_attempt(item.probe_attempt_count + 1))
+            } else {
+                None
+            };
+            let _ = state
+                .store
+                .record_model_probe_outcome(
+                    item.vendor_id,
+                    item.provider_id,
+                    item.credential_version,
+                    item.lease_generation,
+                    &item.upstream_model,
+                    Some(route_alias),
+                    ModelReadinessStage::Verifying,
+                    None,
+                    Some("probe_transient_error"),
+                    next_secs,
+                    json!({ "stage": "verifying", "outcome": "transient_error", "http_status": status_code }),
+                )
+                .await;
+            return;
+        }
+
+        let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
+            let _ = state
+                .store
+                .record_model_probe_outcome(
+                    item.vendor_id,
+                    item.provider_id,
+                    item.credential_version,
+                    item.lease_generation,
+                    &item.upstream_model,
+                    Some(route_alias),
+                    ModelReadinessStage::VerificationFailed,
+                    None,
+                    Some("invalid_probe_response"),
+                    None,
+                    json!({ "stage": "verifying", "outcome": "invalid_response", "http_status": status_code }),
+                )
+                .await;
+            return;
+        };
+
+        let verified_proof = if is_typesafe {
+            doc.get("answers")
+                .and_then(|a| a.get("ready"))
+                .and_then(|r| r.get("type"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("noul"))
+                && doc
+                    .get("usage")
+                    .is_some_and(|u| u.get("input_tokens").and_then(Value::as_i64).is_some() && u.get("output_tokens").and_then(Value::as_i64).is_some())
+        } else if protocol == "gemini" {
+            doc.get("candidates")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        } else if protocol == "anthropic" {
+            doc.get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        } else {
+            doc.get("choices")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+        };
+
+        if !verified_proof {
+            let _ = state
+                .store
+                .record_model_probe_outcome(
+                    item.vendor_id,
+                    item.provider_id,
+                    item.credential_version,
+                    item.lease_generation,
+                    &item.upstream_model,
+                    Some(route_alias),
+                    ModelReadinessStage::VerificationFailed,
+                    None,
+                    Some("probe_missing_generation_proof"),
+                    None,
+                    json!({ "stage": "verifying", "outcome": "missing_proof", "http_status": status_code }),
+                )
+                .await;
+            return;
+        }
+
+        let observed_model = doc
+            .get("model")
+            .or_else(|| doc.get("modelVersion"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        // G1 version-drift check: if a previously pinned observed version changed, suspend!
+        if let (Some(prev), Some(curr)) = (&item.observed_model_version, &observed_model)
+            && !prev.eq_ignore_ascii_case(curr)
+        {
+            let _ = state
+                .store
+                .record_vendor_model_unhealthy(
+                    item.vendor_id,
+                    route_alias,
+                    "refused",
+                    Some(status_code),
+                    3600,
+                )
+                .await;
+            let _ = state
+                .store
+                .record_model_probe_outcome(
+                    item.vendor_id,
+                    item.provider_id,
+                    item.credential_version,
+                    item.lease_generation,
+                    &item.upstream_model,
+                    Some(route_alias),
+                    ModelReadinessStage::MismatchSuspended,
+                    Some(curr),
+                    Some("model_version_mismatch"),
+                    None,
+                    json!({ "stage": "verifying", "outcome": "version_mismatch", "observed_model": curr }),
+                )
+                .await;
+            return;
+        }
+
+        // S1 (.68): Build runtime identity signature (`observed_version|protocol_family|modality`)
+        // and atomically promote `public_catalog` + synchronize the `provider_managed` canonical
+        // pool ONLY when runtime signatures agree! Incompatible revisions sharing a display name
+        // are isolated as `MismatchSuspended` without affecting existing live sources.
+        let version_token = observed_model
+            .as_deref()
+            .unwrap_or(&item.upstream_model)
+            .trim()
+            .to_ascii_lowercase();
+        let protocol_family = if is_typesafe {
+            "typesafe"
+        } else {
+            match protocol {
+                "gemini" => "gemini",
+                "anthropic" => "anthropic",
+                _ => "openai_compatible",
+            }
+        };
+        let modality = if is_standard_text_metadata(&item.catalog_metadata) {
+            "standard_text"
+        } else {
+            "other"
+        };
+        let identity_sig = format!("{version_token}|{protocol_family}|{modality}");
+
+        match state
+            .store
+            .promote_verified_vendor_model_route(
+                item.vendor_id,
+                route_alias,
+                &item.canonical_model_id,
+                &identity_sig,
+                !item.is_personal,
+            )
+            .await
+        {
+            Ok(outcome) if outcome.conflicting_aliases.iter().any(|a| a == route_alias) => {
+                let _ = state
+                    .store
+                    .record_vendor_model_unhealthy(
+                        item.vendor_id,
+                        route_alias,
+                        "refused",
+                        Some(status_code),
+                        3600,
+                    )
+                    .await;
+                let _ = state
+                    .store
+                    .record_model_probe_outcome(
+                        item.vendor_id,
+                        item.provider_id,
+                        item.credential_version,
+                        item.lease_generation,
+                        &item.upstream_model,
+                        Some(route_alias),
+                        ModelReadinessStage::MismatchSuspended,
+                        observed_model.as_deref(),
+                        Some("identity_version_conflict"),
+                        None,
+                        json!({
+                            "stage": "verifying",
+                            "outcome": "identity_version_conflict",
+                            "observed_model": observed_model,
+                        }),
+                    )
+                    .await;
+                crate::vendors::publication::invalidate_local_snapshot();
+                return;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(
+                    vendor_id = %item.vendor_id,
+                    route_alias,
+                    error = ?err,
+                    "Failed to promote verified vendor model route"
+                );
+                return;
+            }
+        }
+
+        let _ = state
+            .store
+            .record_model_probe_outcome(
+                item.vendor_id,
+                item.provider_id,
+                item.credential_version,
+                item.lease_generation,
+                &item.upstream_model,
+                Some(route_alias),
+                ModelReadinessStage::Ready,
+                observed_model.as_deref(),
+                None,
+                None,
+                json!({ "stage": "verifying", "outcome": "verified", "http_status": status_code, "observed_model": observed_model }),
+            )
+            .await;
+        let _ = state
+            .store
+            .record_vendor_model_healthy(item.vendor_id, route_alias, Some(status_code))
+            .await;
+        crate::vendors::publication::invalidate_local_snapshot();
+        return;
+    }
 }
 
 enum DiscoveryFetchOutcome {
@@ -586,16 +2331,6 @@ async fn fetch_vendor_catalog_for_discovery(
         }
     }
 
-    // Determine whether this integration exposes machine-readable prices (e.g. OpenRouter)
-    // vs official human-readable pricing pages (e.g. Google/OpenAI/Anthropic/TypeSafe).
-    let has_machine_readable_pricing = crate::providers::adapters::find(&integration.effective_type)
-        .is_some_and(|a| {
-            matches!(
-                a.descriptor().price_support,
-                crate::providers::adapters::PriceSupport::ModelCatalog
-            )
-        });
-
     let mut total_bytes = 0usize;
     let mut raw_models: Vec<Value> = Vec::new();
     let mut next_page_token: Option<String> = None;
@@ -860,15 +2595,11 @@ async fn fetch_vendor_catalog_for_discovery(
         refresh_catalog_entries.push((upstream_id.to_owned(), metadata_json.clone()));
 
         let canonical_id = canonical_model_id_for_endpoint(&vendor.api_base, upstream_id);
-        let (initial_unpriced_stage, initial_unpriced_error_code) = if has_machine_readable_pricing
-        {
-            (ModelReadinessStage::CheckingPricing, None)
-        } else {
-            (
-                ModelReadinessStage::CheckingPricing,
-                Some("missing_procurement_basis".to_owned()),
-            )
-        };
+        // Never mark a newly discovered model as `checking_pricing` before a real pricing
+        // evaluation runs (.59). The durable readiness reconciler claims `discovered` models
+        // immediately and records exact pricing/probe outcomes.
+        let (initial_unpriced_stage, initial_unpriced_error_code) =
+            (ModelReadinessStage::Discovered, None);
 
         models.push(DiscoveredCatalogModel {
             upstream_model: upstream_id.to_owned(),

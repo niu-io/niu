@@ -487,3 +487,328 @@ export function lookupCredentialJob(
     signal,
   );
 }
+
+export type CustomEndpointConnectResponse = {
+  outcome: 'connected' | 'duplicate' | 'idempotent' | 'in_progress' | 'pending_verification';
+  duplicate?: boolean;
+  data?: ProviderConnection | null;
+  provider?: { id: string; slug: string; name: string } | null;
+  job?: ProviderCredentialJobSummary | null;
+  error?: { type?: string; message?: string };
+};
+
+export function connectCustomEndpoint(
+  token: string,
+  input: { api_base: string; api_key?: string },
+  options?: { idempotencyKey?: string; signal?: AbortSignal },
+): Promise<CustomEndpointConnectResponse> {
+  return request<CustomEndpointConnectResponse>(
+    token,
+    '/api/v1/admin/providers/custom/connect',
+    'POST',
+    {
+      api_base: input.api_base,
+      ...(input.api_key !== undefined && input.api_key !== '' ? { api_key: input.api_key } : {}),
+    },
+    options?.signal,
+    options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  );
+}
+
+export type WorkspaceSellingTarget = {
+  organization_id: string;
+  organization_name: string;
+  project_id: string;
+  project_name: string;
+  project_slug: string;
+};
+
+export type SellingAuthorizationInput = {
+  scope_type: 'workspace' | 'platform_standard';
+  workspace_id?: string;
+  organization_id?: string;
+  scope_kind?: 'models' | 'standard_text';
+  models?: string[];
+  rule_kind:
+    | 'workspace_waiver'
+    | 'pass_through_verified_upstream'
+    | 'verified_publisher_list'
+    | 'fixed_rate';
+  prompt_rate_per_million?: string;
+  completion_rate_per_million?: string;
+  statement_summary?: string;
+};
+
+export type SellingAuthorizationProposal = {
+  required: boolean;
+  recommended_scope_type: 'workspace' | 'platform_standard';
+  recommended_scope_kind?: 'models' | 'standard_text';
+  recommended_rule_kind:
+    | 'workspace_waiver'
+    | 'pass_through_verified_upstream'
+    | 'verified_publisher_list'
+    | 'fixed_rate';
+  future_models_included?: boolean;
+  currency: string;
+  uncovered_models: string[];
+  existing_prices_unchanged: boolean;
+  customer_prompt_per_million?: string | null;
+  customer_completion_per_million?: string | null;
+  workspaces: WorkspaceSellingTarget[];
+};
+
+export type ProviderProcurementTermsRecord = {
+  id: string;
+  provider_id: string;
+  account_scope_key: string;
+  account_verified: boolean;
+  scope_key: string;
+  version: number;
+  status: string;
+  basis_kind: string;
+  currency: string;
+  discount_bps: number | null;
+  fixed_prompt_rate: number | null;
+  fixed_completion_rate: number | null;
+  fixed_cached_prompt_rate?: number | null;
+  model_scope: Record<string, unknown>;
+  pricing_mode: string;
+  effective_from: string;
+  effective_until: string | null;
+  source_timezone: string;
+  clause_text: string;
+  parsed_summary?: Record<string, unknown>;
+  authorized_by_actor: string;
+  created_at: string;
+};
+
+export type ProviderProcurementTermsListResponse = {
+  data: ProviderProcurementTermsRecord[];
+  discovered_models: Array<{
+    vendor_id: string;
+    credential_version: number;
+    upstream_model: string;
+    canonical_model_id: string;
+    display_name: string;
+    stage: string;
+    pricing_status: string;
+    existing_retail_currency?: string | null;
+    existing_retail_prompt_rate?: number | null;
+    existing_retail_completion_rate?: number | null;
+  }>;
+  enabled_keys: Array<{
+    vendor_id: string;
+    credential_version: number;
+    credential_hint?: string | null;
+  }>;
+  platform_currency: string;
+};
+
+export type ProviderProcurementTermsPreviewResponse = {
+  data: {
+    ready_to_authorize: boolean;
+    reference_status: string;
+    account_scope_key: string;
+    account_verified: boolean;
+    scope_key: string;
+    model_scope: Record<string, unknown>;
+    basis_kind: string | null;
+    currency: string;
+    discount_bps: number | null;
+    fixed_prompt_rate_nanos: string | null;
+    fixed_completion_rate_nanos: string | null;
+    fixed_prompt_per_million: string | null;
+    fixed_completion_per_million: string | null;
+    pricing_mode: string;
+    source_timezone: string;
+    missing_facts: Array<{ field: string; code: string; message: string }>;
+    covered_models: Array<{
+      canonical_model_id: string;
+      upstream_model: string;
+      display_name: string;
+      currency: string;
+      procurement_prompt_per_million: string | null;
+      procurement_completion_per_million: string | null;
+      discount_bps: number | null;
+      existing_retail_preserved: boolean;
+      existing_retail_currency?: string | null;
+      existing_retail_prompt_per_million?: string | null;
+      existing_retail_completion_per_million?: string | null;
+    }>;
+    selling_authorization_proposal?: SellingAuthorizationProposal | null;
+  };
+};
+
+export type ProviderProcurementTermsInput = {
+  clause_text: string;
+  vendor_id?: string;
+  currency?: string;
+  effective_from?: string;
+  effective_until?: string;
+  source_timezone?: string;
+  selling_authorization?: SellingAuthorizationInput;
+};
+
+export function listProviderProcurementTerms(
+  token: string,
+  providerId: string,
+  signal?: AbortSignal,
+): Promise<ProviderProcurementTermsListResponse> {
+  return request<ProviderProcurementTermsListResponse>(
+    token,
+    `/api/v1/admin/providers/${encodeURIComponent(providerId)}/terms`,
+    'GET',
+    undefined,
+    signal,
+  );
+}
+
+export function previewProviderProcurementTerms(
+  token: string,
+  providerId: string,
+  input: ProviderProcurementTermsInput,
+  signal?: AbortSignal,
+): Promise<ProviderProcurementTermsPreviewResponse> {
+  return request<ProviderProcurementTermsPreviewResponse>(
+    token,
+    `/api/v1/admin/providers/${encodeURIComponent(providerId)}/terms/preview`,
+    'POST',
+    input,
+    signal,
+  );
+}
+
+export function authorizeProviderProcurementTerms(
+  token: string,
+  providerId: string,
+  input: ProviderProcurementTermsInput,
+  options?: { idempotencyKey?: string; signal?: AbortSignal },
+): Promise<{
+  data: ProviderProcurementTermsRecord;
+  selling_policy?: CommercialSellingPolicyRecord | null;
+  reconcile_queued: boolean;
+}> {
+  return request(
+    token,
+    `/api/v1/admin/providers/${encodeURIComponent(providerId)}/terms`,
+    'POST',
+    input,
+    options?.signal,
+    options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  );
+}
+
+export type CommercialSellingPolicyRecord = {
+  id: string;
+  scope_type: 'platform_standard' | 'workspace';
+  organization_id: string | null;
+  organization_name: string | null;
+  project_id: string | null;
+  project_name: string | null;
+  project_slug: string | null;
+  provider_id: string | null;
+  provider_name: string | null;
+  provider_slug: string | null;
+  account_scope_key: string | null;
+  model_scope_key: string;
+  model_scope: Record<string, unknown>;
+  rule_kind:
+    | 'workspace_waiver'
+    | 'pass_through_verified_upstream'
+    | 'verified_publisher_list'
+    | 'fixed_rate';
+  currency: string;
+  fixed_prompt_rate: number | null;
+  fixed_completion_rate: number | null;
+  allow_overwrite_existing: boolean;
+  status: string;
+  version: number;
+  effective_from: string;
+  effective_until: string | null;
+  statement_summary: string;
+  authorized_by_actor: string;
+  authorized_at: string;
+  effective_state?: 'ready' | 'verifying' | 'active' | string;
+  covered_models?: string[];
+  callable_models?: string[];
+};
+
+export type CommercialSellingPolicyProposal = {
+  kind: 'workspace_waiver' | 'standard_text_selling';
+  scope_type: 'workspace' | 'platform_standard';
+  rule_kind:
+    | 'workspace_waiver'
+    | 'pass_through_verified_upstream'
+    | 'verified_publisher_list'
+    | 'fixed_rate';
+  currency: string;
+  existing_prices_unchanged: boolean;
+  models: Array<{
+    provider_id: string;
+    provider_name: string;
+    provider_slug: string;
+    canonical_model_id: string;
+    display_name: string;
+    currency: string;
+    offer_prompt_per_million: string;
+    offer_completion_per_million: string;
+    is_standard_text: boolean;
+  }>;
+};
+
+export function listCommercialSellingPolicies(
+  token: string,
+  signal?: AbortSignal,
+): Promise<{
+  data: CommercialSellingPolicyRecord[];
+  proposals: CommercialSellingPolicyProposal[];
+  workspaces: WorkspaceSellingTarget[];
+  platform_currency: string;
+}> {
+  return request(token, '/api/v1/admin/pricing/policies', 'GET', undefined, signal);
+}
+
+export function createCommercialSellingPolicy(
+  token: string,
+  input: {
+    scope_type: 'workspace' | 'platform_standard';
+    workspace_id?: string;
+    organization_id?: string;
+    provider_id?: string;
+    scope_kind?: 'standard_text' | 'models' | 'all_discovered_account';
+    models?: string[];
+    rule_kind:
+      | 'workspace_waiver'
+      | 'pass_through_verified_upstream'
+      | 'verified_publisher_list'
+      | 'fixed_rate';
+    currency?: string;
+    prompt_rate_per_million?: string;
+    completion_rate_per_million?: string;
+    statement_summary?: string;
+  },
+  options?: { idempotencyKey?: string; signal?: AbortSignal },
+): Promise<{ data: CommercialSellingPolicyRecord; reconcile_queued: boolean }> {
+  return request(
+    token,
+    '/api/v1/admin/pricing/policies',
+    'POST',
+    input,
+    options?.signal,
+    options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  );
+}
+
+export function revokeCommercialSellingPolicy(
+  token: string,
+  policyId: string,
+  signal?: AbortSignal,
+): Promise<{ data: { id: string; status: string } }> {
+  return request(
+    token,
+    `/api/v1/admin/pricing/policies/${encodeURIComponent(policyId)}`,
+    'DELETE',
+    undefined,
+    signal,
+  );
+}

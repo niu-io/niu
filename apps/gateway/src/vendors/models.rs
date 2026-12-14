@@ -620,7 +620,13 @@ pub(crate) async fn require_customer_tariff_model(
         .find(|route| route.model.alias == alias)
     {
         Some(route.personal_organization_id)
-    } else if static_models.contains_key(alias) {
+    } else if static_models.contains_key(alias)
+        || state
+            .store
+            .has_shared_canonical_model_route(alias)
+            .await
+            .map_err(ApiError::from_store)?
+    {
         Some(None)
     } else {
         None

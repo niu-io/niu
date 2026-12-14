@@ -223,7 +223,7 @@ impl Store {
             crate::commit_tx(tx).await?;
             return Ok(result);
         }
-        let registered:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vendor_models m WHERE m.alias=$1 AND NOT EXISTS(SELECT 1 FROM personal_vendor_ownership p WHERE p.vendor_id=m.vendor_id) UNION ALL SELECT 1 FROM model_route_pools WHERE alias=$1)")
+        let registered:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vendor_models m WHERE (m.alias=$1 OR m.canonical_model_id=$1) AND NOT EXISTS(SELECT 1 FROM personal_vendor_ownership p WHERE p.vendor_id=m.vendor_id) UNION ALL SELECT 1 FROM model_route_pools WHERE alias=$1)")
             .bind(&input.model_alias).fetch_one(&mut *tx).await?;
         if !registered {
             return Err(StoreError::Conflict);
@@ -267,6 +267,29 @@ impl Store {
         .bind(head)
         .bind(next)
         .bind(revision)
+        .execute(&mut *tx)
+        .await?;
+        // Wake any awaiting-retail discovered models on enabled keys for this canonical model
+        // so the readiness worker immediately runs bounded live verification & publishes!
+        sqlx::query(
+            r#"
+            UPDATE vendor_model_readiness r
+            SET
+                stage = 'discovered',
+                error_code = NULL,
+                next_check_at = statement_timestamp(),
+                updated_at = statement_timestamp()
+            FROM vendors v
+            WHERE r.vendor_id = v.id
+              AND v.enabled
+              AND octet_length(v.credential_ciphertext) > 0
+              AND r.credential_version = v.credential_effective_revision
+              AND (r.canonical_model_id = $1 OR r.route_alias = $1 OR r.upstream_model = $1)
+              AND r.stage IN ('pricing_required', 'awaiting_pricing', 'discovered')
+              AND r.pricing_status IN ('quoted', 'contract_applied', 'existing_offer')
+            "#,
+        )
+        .bind(&input.model_alias)
         .execute(&mut *tx)
         .await?;
         crate::commit_tx(tx).await?;

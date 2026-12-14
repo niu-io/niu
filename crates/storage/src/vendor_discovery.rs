@@ -69,6 +69,7 @@ impl DiscoveryReceiptStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ModelReadinessStage {
     Discovered,
+    AwaitingPricing,
     CheckingPricing,
     Verifying,
     Ready,
@@ -83,6 +84,7 @@ impl ModelReadinessStage {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Discovered => "discovered",
+            Self::AwaitingPricing => "awaiting_pricing",
             Self::CheckingPricing => "checking_pricing",
             Self::Verifying => "verifying",
             Self::Ready => "ready",
@@ -96,6 +98,7 @@ impl ModelReadinessStage {
 
     pub fn from_db(raw: &str) -> Self {
         match raw {
+            "awaiting_pricing" => Self::AwaitingPricing,
             "checking_pricing" => Self::CheckingPricing,
             "verifying" => Self::Verifying,
             "ready" => Self::Ready,
@@ -118,13 +121,59 @@ impl ModelReadinessStage {
     pub fn is_unavailable(self) -> bool {
         matches!(
             self,
-            Self::PricingRequired
+            Self::AwaitingPricing
+                | Self::PricingRequired
                 | Self::Restricted
                 | Self::MismatchSuspended
                 | Self::VerificationFailed
                 | Self::Paused
         )
     }
+}
+
+/// Result of synchronizing a `provider_managed` canonical pool (S1 / .68).
+#[derive(Debug, Clone, Default)]
+pub struct SyncCanonicalPoolOutcome {
+    pub pool_synced: bool,
+    pub conflicting_aliases: Vec<String>,
+}
+
+/// Commercial snapshot for a discovered model used by the automatic readiness reconciler.
+#[derive(Debug, Clone)]
+pub struct ModelCommercialSnapshot {
+    pub provider_slug: String,
+    pub existing_route_alias: Option<String>,
+    pub existing_route_revision: Option<i64>,
+    pub canonical_alias_owner: Option<Uuid>,
+    pub has_active_offer: bool,
+    pub active_offer_currency: Option<String>,
+    pub active_offer_prompt_rate: Option<i64>,
+    pub active_offer_completion_rate: Option<i64>,
+    pub retail_currency: Option<String>,
+    pub retail_prompt_rate: Option<i64>,
+    pub retail_completion_rate: Option<i64>,
+    pub has_sustainable_workspace_tariff: bool,
+}
+
+/// One discovered model claimed by the durable readiness reconciler for
+/// automatic pricing resolution, route/offer/retail materialization, and live probing.
+#[derive(Debug, Clone)]
+pub struct ModelReadinessWorkItem {
+    pub vendor_id: Uuid,
+    pub provider_id: Uuid,
+    pub credential_version: i64,
+    pub lease_generation: i64,
+    pub upstream_model: String,
+    pub canonical_model_id: String,
+    pub route_alias: Option<String>,
+    pub display_name: Option<String>,
+    pub stage: ModelReadinessStage,
+    pub pricing_status: String,
+    pub pricing_attempt_count: i32,
+    pub probe_attempt_count: i32,
+    pub observed_model_version: Option<String>,
+    pub catalog_metadata: Value,
+    pub is_personal: bool,
 }
 
 /// Single model returned by an authenticated, complete upstream catalog response.
@@ -273,6 +322,24 @@ impl Store {
                 lease_expires_at = NULL,
                 generation = generation + 1,
                 status = CASE WHEN status = 'running' THEN 'unknown' ELSE status END,
+                updated_at = statement_timestamp()
+            WHERE vendor_id = $1
+            "#,
+        )
+        .bind(vendor_id)
+        .execute(&self.pool)
+        .await?;
+        // Also cancel any in-flight or scheduled model readiness probes on this paused key.
+        sqlx::query(
+            r#"
+            UPDATE vendor_model_readiness
+            SET
+                next_check_at = NULL,
+                pricing_next_check_at = NULL,
+                probe_next_check_at = NULL,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                lease_generation = lease_generation + 1,
                 updated_at = statement_timestamp()
             WHERE vendor_id = $1
             "#,
@@ -508,7 +575,17 @@ impl Store {
                 vm.enabled AS route_enabled,
                 COALESCE(
                     CASE WHEN NOT $2 AND NOT (vm.capabilities ? 'video_schema')
-                        THEN niu_public_model_id(v.api_base, vm.upstream_model)
+                        THEN COALESCE(
+                            niu_public_model_id(v.api_base, vm.upstream_model),
+                            vm.canonical_model_id,
+                            (
+                                SELECT mrp.alias
+                                FROM model_route_pools mrp
+                                WHERE mrp.provider_managed
+                                  AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                LIMIT 1
+                            )
+                        )
                     END,
                     vm.alias
                 ) AS canonical_id,
@@ -519,10 +596,54 @@ impl Store {
                       AND f.active
                       AND niu_offer_qualification_current(f.provider_id, f.id, f.current_revision)
                 ) AS offer_ready,
-                EXISTS(
-                    SELECT 1 FROM platform_retail_price_heads pr
-                    WHERE pr.model_alias = COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.alias)
-                       OR pr.model_alias = vm.alias
+                (
+                    EXISTS(
+                        SELECT 1 FROM platform_retail_price_heads pr
+                        WHERE pr.current_revision IS NOT NULL
+                          AND (
+                              pr.model_alias = COALESCE(
+                                  niu_public_model_id(v.api_base, vm.upstream_model),
+                                  vm.canonical_model_id,
+                                  (
+                                      SELECT mrp.alias
+                                      FROM model_route_pools mrp
+                                      WHERE mrp.provider_managed
+                                        AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                      LIMIT 1
+                                  ),
+                                  vm.alias
+                              )
+                              OR pr.model_alias = vm.alias
+                          )
+                    )
+                    OR EXISTS(
+                        SELECT 1
+                        FROM customer_tariffs ct
+                        JOIN customer_tariff_revisions ctr ON ctr.id = ct.current_revision
+                        JOIN provider_offers f2
+                          ON f2.vendor_id = vm.vendor_id
+                         AND f2.model_alias = vm.alias
+                         AND f2.active
+                        JOIN provider_offer_revisions fr2 ON fr2.id = f2.current_revision
+                        WHERE (
+                                ct.model_alias = COALESCE(
+                                    niu_public_model_id(v.api_base, vm.upstream_model),
+                                    vm.canonical_model_id,
+                                    (
+                                        SELECT mrp.alias
+                                        FROM model_route_pools mrp
+                                        WHERE mrp.provider_managed
+                                          AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                        LIMIT 1
+                                    ),
+                                    vm.alias
+                                )
+                                OR ct.model_alias = vm.alias
+                              )
+                          AND ctr.currency = fr2.currency
+                          AND ctr.prompt_rate >= fr2.prompt_rate
+                          AND ctr.completion_rate >= fr2.completion_rate
+                    )
                 ) AS has_retail_price,
                 (
                     EXISTS(
@@ -679,6 +800,20 @@ impl Store {
                 json!({})
             };
 
+            // Never copy the 6-hour catalog refresh schedule (`next_check_after_seconds`)
+            // onto `vendor_model_readiness` (.59). Newly discovered unready models become
+            // immediately due (`statement_timestamp()`) for the real pricing & probe
+            // reconciler, while already-settled states (`awaiting_pricing`, `ready`,
+            // `mismatch_suspended`) on the SAME credential version preserve their real
+            // pricing/probe timestamps and schedules!
+            let needs_immediate_reconcile = vendor_enabled
+                && matches!(
+                    stage,
+                    ModelReadinessStage::Discovered
+                        | ModelReadinessStage::CheckingPricing
+                        | ModelReadinessStage::Verifying
+                );
+
             sqlx::query(
                 r#"
                 INSERT INTO vendor_model_readiness (
@@ -700,10 +835,7 @@ impl Store {
                     $1, $2, $3, $4, $5, $6, $7, $8, $9,
                     statement_timestamp(),
                     CASE WHEN $7 = 'ready' THEN statement_timestamp() ELSE NULL END,
-                    CASE
-                        WHEN $10::double precision IS NULL THEN NULL
-                        ELSE statement_timestamp() + make_interval(secs => $10::double precision)
-                    END,
+                    CASE WHEN $10 THEN statement_timestamp() ELSE NULL END,
                     $11
                 )
                 ON CONFLICT (vendor_id, upstream_model) DO UPDATE SET
@@ -712,17 +844,61 @@ impl Store {
                     route_alias = COALESCE(EXCLUDED.route_alias, vendor_model_readiness.route_alias),
                     display_name = COALESCE(EXCLUDED.display_name, vendor_model_readiness.display_name),
                     stage = CASE
-                        WHEN vendor_model_readiness.stage = 'mismatch_suspended'
-                             AND vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                         AND vendor_model_readiness.stage IN ('mismatch_suspended', 'awaiting_pricing', 'ready', 'verification_failed', 'restricted')
                         THEN vendor_model_readiness.stage
                         ELSE EXCLUDED.stage
                     END,
                     credential_version = EXCLUDED.credential_version,
                     error_code = CASE
-                        WHEN vendor_model_readiness.stage = 'mismatch_suspended'
-                             AND vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                         AND vendor_model_readiness.stage IN ('mismatch_suspended', 'awaiting_pricing', 'ready', 'verification_failed', 'restricted')
                         THEN vendor_model_readiness.error_code
                         ELSE EXCLUDED.error_code
+                    END,
+                    pricing_status = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.pricing_status
+                        ELSE 'not_started'
+                    END,
+                    pricing_checked_at = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.pricing_checked_at
+                        ELSE NULL
+                    END,
+                    pricing_next_check_at = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.pricing_next_check_at
+                        ELSE NULL
+                    END,
+                    pricing_attempt_count = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.pricing_attempt_count
+                        ELSE 0
+                    END,
+                    probe_attempt_count = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.probe_attempt_count
+                        ELSE 0
+                    END,
+                    last_probe_at = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.last_probe_at
+                        ELSE NULL
+                    END,
+                    probe_next_check_at = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                        THEN vendor_model_readiness.probe_next_check_at
+                        ELSE NULL
                     END,
                     last_checked_at = statement_timestamp(),
                     last_verified_at = CASE
@@ -746,7 +922,13 @@ impl Store {
                         THEN vendor_model_readiness.previous_attempts
                         ELSE '[]'::jsonb
                     END,
-                    next_check_at = EXCLUDED.next_check_at,
+                    next_check_at = CASE
+                        WHEN vendor_model_readiness.credential_version = EXCLUDED.credential_version
+                         AND vendor_model_readiness.provider_id = EXCLUDED.provider_id
+                         AND vendor_model_readiness.stage IN ('mismatch_suspended', 'awaiting_pricing', 'ready', 'verification_failed', 'restricted')
+                        THEN vendor_model_readiness.next_check_at
+                        ELSE EXCLUDED.next_check_at
+                    END,
                     catalog_metadata = EXCLUDED.catalog_metadata,
                     updated_at = statement_timestamp()
                 WHERE vendor_model_readiness.credential_version <= EXCLUDED.credential_version
@@ -761,11 +943,7 @@ impl Store {
             .bind(stage.as_str())
             .bind(credential_version)
             .bind(error_code.as_deref())
-            .bind(if stage.is_preparing() {
-                next_check_after_seconds.map(|s| s.max(1) as f64)
-            } else {
-                None
-            })
+            .bind(needs_immediate_reconcile)
             .bind(&metadata_obj)
             .execute(&mut *tx)
             .await?;
@@ -1013,6 +1191,7 @@ impl Store {
         let model_rows = self.load_admin_model_source_rows().await?;
         let mut by_provider_canonical: BTreeMap<Uuid, BTreeMap<String, ModelReadinessStage>> =
             BTreeMap::new();
+        let mut by_provider_models: BTreeMap<Uuid, BTreeMap<String, Value>> = BTreeMap::new();
         let mut ready_by_vendor: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
         for src in &model_rows {
             let entry = by_provider_canonical
@@ -1021,6 +1200,26 @@ impl Store {
                 .entry(src.canonical_model_id.clone())
                 .or_insert(src.effective_stage);
             *entry = stronger_stage(*entry, src.effective_stage);
+            by_provider_models
+                .entry(src.provider_id)
+                .or_default()
+                .entry(src.canonical_model_id.clone())
+                .or_insert_with(|| {
+                    json!({
+                        "upstream_model": src.upstream_model,
+                        "canonical_model_id": src.canonical_model_id,
+                        "display_name": src.display_name,
+                        "stage": src.effective_stage.as_str(),
+                        "pricing_status": src.pricing_status,
+                        "pricing_checked_at": src.pricing_checked_at,
+                        "pricing_next_check_at": src.pricing_next_check_at,
+                        "pricing_attempt_count": src.pricing_attempt_count,
+                        "pricing_source": src.pricing_source,
+                        "probe_attempt_count": src.probe_attempt_count,
+                        "last_probe_at": src.last_probe_at,
+                        "error_code": src.error_code,
+                    })
+                });
             if src.effective_stage == ModelReadinessStage::Ready {
                 ready_by_vendor
                     .entry(src.vendor_id)
@@ -1075,6 +1274,8 @@ impl Store {
         for (provider_id, keys) in grouped {
             let canonical_stages = by_provider_canonical.get(&provider_id);
             let mut ready_models = 0usize;
+            let mut awaiting_pricing_models = 0usize;
+            let mut pricing_required_models = 0usize;
             let mut checking_pricing_models = 0usize;
             let mut verifying_models = 0usize;
             let mut discovered_pending_models = 0usize;
@@ -1084,11 +1285,18 @@ impl Store {
                 for stage in stages.values() {
                     match stage {
                         ModelReadinessStage::Ready => ready_models += 1,
+                        ModelReadinessStage::AwaitingPricing => {
+                            awaiting_pricing_models += 1;
+                            unavailable_models += 1;
+                        }
                         ModelReadinessStage::CheckingPricing => checking_pricing_models += 1,
                         ModelReadinessStage::Verifying => verifying_models += 1,
                         ModelReadinessStage::Discovered => discovered_pending_models += 1,
-                        ModelReadinessStage::PricingRequired
-                        | ModelReadinessStage::Restricted
+                        ModelReadinessStage::PricingRequired => {
+                            pricing_required_models += 1;
+                            unavailable_models += 1;
+                        }
+                        ModelReadinessStage::Restricted
                         | ModelReadinessStage::MismatchSuspended
                         | ModelReadinessStage::VerificationFailed
                         | ModelReadinessStage::Paused => unavailable_models += 1,
@@ -1300,12 +1508,19 @@ impl Store {
                 })
                 .collect();
 
+            let discovered_models_detail: Vec<Value> = by_provider_models
+                .get(&provider_id)
+                .map(|m| m.values().cloned().collect())
+                .unwrap_or_default();
+
             summaries.insert(
                 provider_id,
                 json!({
                     "status": status,
                     "ready_models": ready_models,
                     "preparing_models": preparing_models,
+                    "awaiting_pricing_models": awaiting_pricing_models,
+                    "pricing_required_models": pricing_required_models,
                     "checking_pricing_models": checking_pricing_models,
                     "verifying_models": verifying_models,
                     "unavailable_models": unavailable_models,
@@ -1327,6 +1542,7 @@ impl Store {
                     "error_code": top_error_code,
                     "http_status": top_http_status,
                     "receipts": receipts_json,
+                    "discovered_models_detail": discovered_models_detail,
                 }),
             );
         }
@@ -1371,6 +1587,7 @@ impl Store {
 
         let all_sources = self.load_admin_model_source_rows().await?;
         let discovery_map = self.provider_discovery_summaries().await?;
+        let observed_serving_map = self.observed_latest_serving_providers().await?;
 
         // Track which providers serve each canonical model as verified ready globally.
         let mut global_ready_providers: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
@@ -1457,7 +1674,8 @@ impl Store {
                     total_verifying += 1;
                 }
                 ModelReadinessStage::Discovered => total_preparing += 1,
-                ModelReadinessStage::PricingRequired
+                ModelReadinessStage::AwaitingPricing
+                | ModelReadinessStage::PricingRequired
                 | ModelReadinessStage::Restricted
                 | ModelReadinessStage::MismatchSuspended
                 | ModelReadinessStage::VerificationFailed
@@ -1502,6 +1720,13 @@ impl Store {
                         "route_alias": s.route_alias,
                         "observed_model_version": s.observed_model_version,
                         "stage": s.effective_stage.as_str(),
+                        "pricing_status": s.pricing_status,
+                        "pricing_checked_at": s.pricing_checked_at,
+                        "pricing_next_check_at": s.pricing_next_check_at,
+                        "pricing_attempt_count": s.pricing_attempt_count,
+                        "pricing_source": s.pricing_source,
+                        "probe_attempt_count": s.probe_attempt_count,
+                        "last_probe_at": s.last_probe_at,
                         "error_code": s.error_code,
                         "last_checked_at": s.last_checked_at,
                         "last_verified_at": s.last_verified_at,
@@ -1517,7 +1742,7 @@ impl Store {
                 ModelReadinessStage::Verifying
                 | ModelReadinessStage::CheckingPricing
                 | ModelReadinessStage::Discovered => 1,
-                ModelReadinessStage::PricingRequired => 2,
+                ModelReadinessStage::AwaitingPricing | ModelReadinessStage::PricingRequired => 2,
                 ModelReadinessStage::Restricted | ModelReadinessStage::MismatchSuspended => 3,
                 ModelReadinessStage::VerificationFailed => 4,
                 ModelReadinessStage::Paused => 5,
@@ -1538,6 +1763,7 @@ impl Store {
                     "billing_summary": billing_summary,
                     "currency": retail_currency,
                     "capabilities": capabilities,
+                    "observed_active_provider": observed_serving_map.get(&canonical_id).cloned(),
                     "sources": sources_json,
                 }),
             ));
@@ -1767,10 +1993,50 @@ impl Store {
                       AND octet_length(v.credential_ciphertext) > 0
                       AND niu_model_has_enabled_vendor(vm.alias)
                       AND niu_offer_qualification_current(f.provider_id, f.id, f.current_revision)
-                      AND EXISTS (
-                          SELECT 1 FROM platform_retail_price_heads pr
-                          WHERE pr.model_alias = COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.alias)
-                             OR pr.model_alias = vm.alias
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM platform_retail_price_heads pr
+                              WHERE pr.current_revision IS NOT NULL
+                                AND (
+                                    pr.model_alias = COALESCE(
+                                        niu_public_model_id(v.api_base, vm.upstream_model),
+                                        vm.canonical_model_id,
+                                        (
+                                            SELECT mrp.alias
+                                            FROM model_route_pools mrp
+                                            WHERE mrp.provider_managed
+                                              AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                            LIMIT 1
+                                        ),
+                                        vm.alias
+                                    )
+                                    OR pr.model_alias = vm.alias
+                                )
+                          )
+                          OR EXISTS (
+                              SELECT 1
+                              FROM customer_tariffs ct
+                              JOIN customer_tariff_revisions ctr ON ctr.id = ct.current_revision
+                              JOIN provider_offer_revisions fr ON fr.id = f.current_revision
+                              WHERE (
+                                      ct.model_alias = COALESCE(
+                                          niu_public_model_id(v.api_base, vm.upstream_model),
+                                          vm.canonical_model_id,
+                                          (
+                                              SELECT mrp.alias
+                                              FROM model_route_pools mrp
+                                              WHERE mrp.provider_managed
+                                                AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                              LIMIT 1
+                                          ),
+                                          vm.alias
+                                      )
+                                      OR ct.model_alias = vm.alias
+                                    )
+                                AND ctr.currency = fr.currency
+                                AND ctr.prompt_rate >= fr.prompt_rate
+                                AND ctr.completion_rate >= fr.completion_rate
+                          )
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM vendor_model_health mh
@@ -1865,7 +2131,18 @@ impl Store {
                     COALESCE(
                         CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
                                   AND NOT (vm.capabilities ? 'video_schema')
-                            THEN niu_public_model_id(v.api_base, vm.upstream_model)
+                            THEN COALESCE(
+                                niu_public_model_id(v.api_base, vm.upstream_model),
+                                vm.canonical_model_id,
+                                vmr.canonical_model_id,
+                                (
+                                    SELECT mrp.alias
+                                    FROM model_route_pools mrp
+                                    WHERE mrp.provider_managed
+                                      AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                    LIMIT 1
+                                )
+                            )
                         END,
                         vm.alias
                     ) AS canonical_model_id,
@@ -1879,21 +2156,113 @@ impl Store {
                           AND f.active
                           AND niu_offer_qualification_current(f.provider_id, f.id, f.current_revision)
                     ) AS offer_ready,
-                    (
-                        SELECT pr.currency
-                        FROM platform_retail_price_heads pr
-                        WHERE pr.model_alias = COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.alias)
-                           OR pr.model_alias = vm.alias
-                        ORDER BY (pr.rate_kind = 'text') DESC, pr.id ASC
-                        LIMIT 1
+                    COALESCE(
+                        (
+                            SELECT pr.currency
+                            FROM platform_retail_price_heads pr
+                            WHERE pr.current_revision IS NOT NULL
+                              AND (
+                                  pr.model_alias = COALESCE(
+                                      niu_public_model_id(v.api_base, vm.upstream_model),
+                                      vm.canonical_model_id,
+                                      vmr.canonical_model_id,
+                                      (
+                                          SELECT mrp.alias
+                                          FROM model_route_pools mrp
+                                          WHERE mrp.provider_managed
+                                            AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                          LIMIT 1
+                                      ),
+                                      vm.alias
+                                  )
+                                  OR pr.model_alias = vm.alias
+                              )
+                            ORDER BY (pr.rate_kind = 'text') DESC, pr.id ASC
+                            LIMIT 1
+                        ),
+                        (
+                            SELECT ctr.currency
+                            FROM customer_tariffs ct
+                            JOIN customer_tariff_revisions ctr ON ctr.id = ct.current_revision
+                            LEFT JOIN provider_offers f2
+                              ON f2.vendor_id = vm.vendor_id
+                             AND f2.model_alias = vm.alias
+                             AND f2.active
+                            LEFT JOIN provider_offer_revisions fr2 ON fr2.id = f2.current_revision
+                            WHERE (
+                                    ct.model_alias = COALESCE(
+                                        niu_public_model_id(v.api_base, vm.upstream_model),
+                                        vm.canonical_model_id,
+                                        vmr.canonical_model_id,
+                                        (
+                                            SELECT mrp.alias
+                                            FROM model_route_pools mrp
+                                            WHERE mrp.provider_managed
+                                              AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                            LIMIT 1
+                                        ),
+                                        vm.alias
+                                    )
+                                    OR ct.model_alias = vm.alias
+                                  )
+                              AND (
+                                    fr2.id IS NULL
+                                    OR (
+                                        ctr.currency = fr2.currency
+                                        AND ctr.prompt_rate >= fr2.prompt_rate
+                                        AND ctr.completion_rate >= fr2.completion_rate
+                                    )
+                                  )
+                            ORDER BY ct.id ASC
+                            LIMIT 1
+                        )
                     ) AS retail_currency,
-                    (
-                        SELECT pr.rate_kind
-                        FROM platform_retail_price_heads pr
-                        WHERE pr.model_alias = COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.alias)
-                           OR pr.model_alias = vm.alias
-                        ORDER BY (pr.rate_kind = 'text') DESC, pr.id ASC
-                        LIMIT 1
+                    COALESCE(
+                        (
+                            SELECT pr.rate_kind
+                            FROM platform_retail_price_heads pr
+                            WHERE pr.current_revision IS NOT NULL
+                              AND (
+                                  pr.model_alias = COALESCE(
+                                      niu_public_model_id(v.api_base, vm.upstream_model),
+                                      vm.canonical_model_id,
+                                      vmr.canonical_model_id,
+                                      (
+                                          SELECT mrp.alias
+                                          FROM model_route_pools mrp
+                                          WHERE mrp.provider_managed
+                                            AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                          LIMIT 1
+                                      ),
+                                      vm.alias
+                                  )
+                                  OR pr.model_alias = vm.alias
+                              )
+                            ORDER BY (pr.rate_kind = 'text') DESC, pr.id ASC
+                            LIMIT 1
+                        ),
+                        (
+                            SELECT 'text'::text
+                            FROM customer_tariffs ct
+                            JOIN customer_tariff_revisions ctr ON ctr.id = ct.current_revision
+                            WHERE (
+                                    ct.model_alias = COALESCE(
+                                        niu_public_model_id(v.api_base, vm.upstream_model),
+                                        vm.canonical_model_id,
+                                        vmr.canonical_model_id,
+                                        (
+                                            SELECT mrp.alias
+                                            FROM model_route_pools mrp
+                                            WHERE mrp.provider_managed
+                                              AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                                            LIMIT 1
+                                        ),
+                                        vm.alias
+                                    )
+                                    OR ct.model_alias = vm.alias
+                                  )
+                            LIMIT 1
+                        )
                     ) AS retail_rate_kind,
                     (
                         SELECT mh.status
@@ -1952,6 +2321,13 @@ impl Store {
                         )
                     ) AS has_execution_evidence,
                     vmr.stage AS readiness_stage,
+                    COALESCE(vmr.pricing_status, 'not_started') AS pricing_status,
+                    to_char(vmr.pricing_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS pricing_checked_at,
+                    to_char(vmr.pricing_next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS pricing_next_check_at,
+                    COALESCE(vmr.pricing_attempt_count, 0) AS pricing_attempt_count,
+                    vmr.pricing_source,
+                    COALESCE(vmr.probe_attempt_count, 0) AS probe_attempt_count,
+                    to_char(vmr.last_probe_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_probe_at,
                     vmr.observed_model_version,
                     vmr.error_code AS readiness_error_code,
                     to_char(vmr.last_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_checked_at,
@@ -2010,6 +2386,13 @@ impl Store {
                     ) AS cooldown_until,
                     (vmr.last_verified_at IS NOT NULL) AS has_execution_evidence,
                     vmr.stage AS readiness_stage,
+                    COALESCE(vmr.pricing_status, 'not_started') AS pricing_status,
+                    to_char(vmr.pricing_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS pricing_checked_at,
+                    to_char(vmr.pricing_next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS pricing_next_check_at,
+                    COALESCE(vmr.pricing_attempt_count, 0) AS pricing_attempt_count,
+                    vmr.pricing_source,
+                    COALESCE(vmr.probe_attempt_count, 0) AS probe_attempt_count,
+                    to_char(vmr.last_probe_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_probe_at,
                     vmr.observed_model_version,
                     vmr.error_code AS readiness_error_code,
                     to_char(vmr.last_checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_checked_at,
@@ -2112,11 +2495,12 @@ impl Store {
                             .filter(|s| {
                                 matches!(
                                     s,
-                                    ModelReadinessStage::CheckingPricing
+                                    ModelReadinessStage::AwaitingPricing
+                                        | ModelReadinessStage::CheckingPricing
                                         | ModelReadinessStage::PricingRequired
                                 )
                             })
-                            .unwrap_or(ModelReadinessStage::CheckingPricing),
+                            .unwrap_or(ModelReadinessStage::AwaitingPricing),
                         readiness_error_code
                             .or_else(|| Some("missing_procurement_basis".to_owned())),
                         "awaiting_procurement_basis",
@@ -2135,6 +2519,7 @@ impl Store {
                     other => other,
                 };
                 let reason = match stage {
+                    ModelReadinessStage::AwaitingPricing => "awaiting_pricing",
                     ModelReadinessStage::CheckingPricing => "checking_pricing",
                     ModelReadinessStage::PricingRequired => "awaiting_pricing",
                     ModelReadinessStage::Verifying => "verifying_live_call",
@@ -2173,6 +2558,13 @@ impl Store {
                 display_name: row.get("display_name"),
                 catalog_metadata: row.get("catalog_metadata"),
                 effective_stage,
+                pricing_status: row.get("pricing_status"),
+                pricing_checked_at: row.get("pricing_checked_at"),
+                pricing_next_check_at: row.get("pricing_next_check_at"),
+                pricing_attempt_count: row.get("pricing_attempt_count"),
+                pricing_source: row.get("pricing_source"),
+                probe_attempt_count: row.get("probe_attempt_count"),
+                last_probe_at: row.get("last_probe_at"),
                 observed_model_version: row.get("observed_model_version"),
                 error_code,
                 last_checked_at: row.get("last_checked_at"),
@@ -2185,6 +2577,256 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// Exclusively claim due discovered/pricing/verifying models on enabled keys using
+    /// `FOR UPDATE SKIP LOCKED` + bounded lease + monotonic `lease_generation` so concurrent
+    /// workers or API triggers NEVER double-process or duplicate billable probes (.59).
+    pub async fn claim_due_model_readiness_work(
+        &self,
+        lease_owner: &str,
+        lease_seconds: i64,
+        provider_filter: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<ModelReadinessWorkItem>, StoreError> {
+        let rows = sqlx::query(
+            r#"
+            WITH due AS (
+                SELECT r.vendor_id, r.upstream_model
+                FROM vendor_model_readiness r
+                JOIN vendors v ON v.id = r.vendor_id
+                JOIN vendor_supplier_ownership own
+                  ON own.vendor_id = v.id AND own.provider_id = r.provider_id
+                JOIN provider_businesses p
+                  ON p.id = own.provider_id AND p.deleted_at IS NULL
+                WHERE v.enabled
+                  AND octet_length(v.credential_ciphertext) > 0
+                  AND r.credential_version = v.credential_effective_revision
+                  AND ($3::uuid IS NULL OR r.provider_id = $3::uuid)
+                  AND r.stage IN ('discovered', 'checking_pricing', 'verifying')
+                  AND (r.next_check_at IS NULL OR r.next_check_at <= statement_timestamp())
+                  AND (r.lease_expires_at IS NULL OR r.lease_expires_at <= statement_timestamp())
+                ORDER BY r.next_check_at ASC NULLS FIRST, r.updated_at ASC, r.vendor_id, r.upstream_model
+                LIMIT $4
+                FOR UPDATE OF r SKIP LOCKED
+            )
+            UPDATE vendor_model_readiness r
+            SET
+                lease_owner = $1,
+                lease_expires_at = statement_timestamp() + make_interval(secs => $2::double precision),
+                lease_generation = r.lease_generation + 1,
+                updated_at = statement_timestamp()
+            FROM due
+            WHERE r.vendor_id = due.vendor_id
+              AND r.upstream_model = due.upstream_model
+            RETURNING
+                r.vendor_id,
+                r.provider_id,
+                r.credential_version,
+                r.lease_generation,
+                r.upstream_model,
+                r.canonical_model_id,
+                r.route_alias,
+                r.display_name,
+                r.stage,
+                r.pricing_status,
+                r.pricing_attempt_count,
+                r.probe_attempt_count,
+                r.observed_model_version,
+                COALESCE(r.catalog_metadata, '{}'::jsonb) AS catalog_metadata,
+                EXISTS(SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = r.vendor_id) AS is_personal
+            "#,
+        )
+        .bind(lease_owner)
+        .bind(lease_seconds.clamp(15, 300) as f64)
+        .bind(provider_filter)
+        .bind(limit.clamp(1, 32))
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| ModelReadinessWorkItem {
+                vendor_id: row.get("vendor_id"),
+                provider_id: row.get("provider_id"),
+                credential_version: row.get("credential_version"),
+                lease_generation: row.get("lease_generation"),
+                upstream_model: row.get("upstream_model"),
+                canonical_model_id: row.get("canonical_model_id"),
+                route_alias: row.get("route_alias"),
+                display_name: row.get("display_name"),
+                stage: ModelReadinessStage::from_db(row.get::<String, _>("stage").as_str()),
+                pricing_status: row.get("pricing_status"),
+                pricing_attempt_count: row.get("pricing_attempt_count"),
+                probe_attempt_count: row.get("probe_attempt_count"),
+                observed_model_version: row.get("observed_model_version"),
+                catalog_metadata: row.get("catalog_metadata"),
+                is_personal: row.get("is_personal"),
+            })
+            .collect())
+    }
+
+    /// Record a truthful pricing-stage outcome for `(vendor_id, upstream_model)`,
+    /// strictly guarded by current `credential_effective_revision`, `lease_generation`, and ownership.
+    /// When `keep_lease = true` (continuing directly into live probing in the same worker),
+    /// keeps the exclusive lease held; otherwise clears `lease_owner` & `lease_expires_at`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_model_pricing_outcome(
+        &self,
+        vendor_id: Uuid,
+        provider_id: Uuid,
+        credential_version: i64,
+        expected_lease_generation: i64,
+        upstream_model: &str,
+        route_alias: Option<&str>,
+        stage: ModelReadinessStage,
+        pricing_status: &str,
+        pricing_source: Option<&str>,
+        pricing_evidence_revision: Option<i64>,
+        recorded_real_check: bool,
+        error_code: Option<&str>,
+        next_pricing_retry_secs: Option<i64>,
+        next_work_secs: Option<i64>,
+        keep_lease: bool,
+    ) -> Result<bool, StoreError> {
+        let affected = sqlx::query(
+            r#"
+            UPDATE vendor_model_readiness r
+            SET
+                route_alias = COALESCE($6, r.route_alias),
+                stage = $7,
+                pricing_status = $8,
+                pricing_source = COALESCE($9, r.pricing_source),
+                pricing_evidence_revision = COALESCE($10, r.pricing_evidence_revision),
+                pricing_checked_at = CASE WHEN $11 THEN statement_timestamp() ELSE r.pricing_checked_at END,
+                pricing_attempt_count = CASE WHEN $11 THEN r.pricing_attempt_count + 1 ELSE r.pricing_attempt_count END,
+                pricing_next_check_at = CASE
+                    WHEN $13::double precision IS NULL THEN NULL
+                    ELSE statement_timestamp() + make_interval(secs => $13::double precision)
+                END,
+                error_code = $12,
+                next_check_at = CASE
+                    WHEN $14::double precision IS NULL THEN NULL
+                    ELSE statement_timestamp() + make_interval(secs => $14::double precision)
+                END,
+                lease_owner = CASE WHEN $15 THEN r.lease_owner ELSE NULL END,
+                lease_expires_at = CASE WHEN $15 THEN r.lease_expires_at ELSE NULL END,
+                updated_at = statement_timestamp()
+            FROM vendors v
+            JOIN vendor_supplier_ownership own ON own.vendor_id = v.id
+            WHERE r.vendor_id = $1
+              AND r.provider_id = $2
+              AND r.upstream_model = $5
+              AND r.credential_version = $3
+              AND r.lease_generation = $4
+              AND v.id = r.vendor_id
+              AND own.provider_id = $2
+              AND v.enabled
+              AND v.credential_effective_revision = $3
+            "#,
+        )
+        .bind(vendor_id)
+        .bind(provider_id)
+        .bind(credential_version)
+        .bind(expected_lease_generation)
+        .bind(upstream_model)
+        .bind(route_alias)
+        .bind(stage.as_str())
+        .bind(pricing_status)
+        .bind(pricing_source)
+        .bind(pricing_evidence_revision)
+        .bind(recorded_real_check)
+        .bind(error_code)
+        .bind(next_pricing_retry_secs.map(|s| s.max(1) as f64))
+        .bind(next_work_secs.map(|s| s.max(0) as f64))
+        .bind(keep_lease)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(affected > 0)
+    }
+
+    /// Record the result of one bounded live execution verification probe for
+    /// `(vendor_id, upstream_model)`, strictly guarded by current `credential_effective_revision`
+    /// and `lease_generation`, releasing the exclusive lease atomically.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_model_probe_outcome(
+        &self,
+        vendor_id: Uuid,
+        provider_id: Uuid,
+        credential_version: i64,
+        expected_lease_generation: i64,
+        upstream_model: &str,
+        route_alias: Option<&str>,
+        stage: ModelReadinessStage,
+        observed_model_version: Option<&str>,
+        error_code: Option<&str>,
+        next_probe_retry_secs: Option<i64>,
+        attempt_entry: Value,
+    ) -> Result<bool, StoreError> {
+        let affected = sqlx::query(
+            r#"
+            UPDATE vendor_model_readiness r
+            SET
+                route_alias = COALESCE($6, r.route_alias),
+                stage = $7,
+                observed_model_version = COALESCE($8, r.observed_model_version),
+                error_code = $9,
+                probe_error_code = $9,
+                probe_attempt_count = r.probe_attempt_count + 1,
+                last_probe_at = statement_timestamp(),
+                last_checked_at = statement_timestamp(),
+                last_verified_at = CASE WHEN $7 = 'ready' THEN statement_timestamp() ELSE r.last_verified_at END,
+                probe_next_check_at = CASE
+                    WHEN $10::double precision IS NULL THEN NULL
+                    ELSE statement_timestamp() + make_interval(secs => $10::double precision)
+                END,
+                next_check_at = CASE
+                    WHEN $10::double precision IS NULL THEN NULL
+                    ELSE statement_timestamp() + make_interval(secs => $10::double precision)
+                END,
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                previous_attempts = (
+                    SELECT COALESCE(jsonb_agg(elem), '[]'::jsonb)
+                    FROM (
+                        SELECT elem
+                        FROM jsonb_array_elements(
+                            COALESCE(r.previous_attempts, '[]'::jsonb) || jsonb_build_array($11::jsonb)
+                        ) WITH ORDINALITY AS t(elem, ord)
+                        ORDER BY ord DESC
+                        LIMIT 10
+                    ) sub
+                ),
+                updated_at = statement_timestamp()
+            FROM vendors v
+            JOIN vendor_supplier_ownership own ON own.vendor_id = v.id
+            WHERE r.vendor_id = $1
+              AND r.provider_id = $2
+              AND r.upstream_model = $5
+              AND r.credential_version = $3
+              AND r.lease_generation = $4
+              AND v.id = r.vendor_id
+              AND own.provider_id = $2
+              AND v.enabled
+              AND v.credential_effective_revision = $3
+            "#,
+        )
+        .bind(vendor_id)
+        .bind(provider_id)
+        .bind(credential_version)
+        .bind(expected_lease_generation)
+        .bind(upstream_model)
+        .bind(route_alias)
+        .bind(stage.as_str())
+        .bind(observed_model_version)
+        .bind(error_code)
+        .bind(next_probe_retry_secs.map(|s| s.max(1) as f64))
+        .bind(attempt_entry)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(affected > 0)
     }
 
     /// Return the G1-verified concrete executed model bound to `(vendor_id, upstream_model)`
@@ -2215,6 +2857,726 @@ impl Store {
         .flatten();
         Ok(observed)
     }
+
+    /// Read existing route, offer, and platform retail standard tariff facts for
+    /// `(provider_id, vendor_id, upstream_model, canonical_model_id)` so the readiness
+    /// reconciler can choose a collision-free route alias and honor existing prices.
+    pub async fn model_commercial_readiness_snapshot(
+        &self,
+        provider_id: Uuid,
+        vendor_id: Uuid,
+        upstream_model: &str,
+        canonical_model_id: &str,
+    ) -> Result<Option<ModelCommercialSnapshot>, StoreError> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                p.slug AS provider_slug,
+                (
+                    SELECT vm.alias FROM vendor_models vm
+                    WHERE vm.vendor_id = $2 AND vm.upstream_model = $3
+                    ORDER BY vm.enabled DESC, vm.alias ASC
+                    LIMIT 1
+                ) AS existing_route_alias,
+                (
+                    SELECT vm.revision FROM vendor_models vm
+                    WHERE vm.vendor_id = $2 AND vm.upstream_model = $3
+                    ORDER BY vm.enabled DESC, vm.alias ASC
+                    LIMIT 1
+                ) AS existing_route_revision,
+                (
+                    SELECT vm.vendor_id FROM vendor_models vm
+                    WHERE vm.alias = $4
+                    LIMIT 1
+                ) AS canonical_alias_owner,
+                (off.currency IS NOT NULL) AS has_active_offer,
+                off.currency AS active_offer_currency,
+                off.prompt_rate AS active_offer_prompt_rate,
+                off.completion_rate AS active_offer_completion_rate,
+                ret.currency AS retail_currency,
+                (ret.schedule->>'prompt_rate')::bigint AS retail_prompt_rate,
+                (ret.schedule->>'completion_rate')::bigint AS retail_completion_rate,
+                EXISTS (
+                    SELECT 1
+                    FROM customer_tariffs ct
+                    JOIN customer_tariff_revisions ctr ON ctr.id = ct.current_revision
+                    WHERE (ct.model_alias = $4 OR ct.model_alias = $3)
+                      AND (
+                          off.currency IS NULL
+                          OR (
+                              ctr.currency = off.currency
+                              AND ctr.prompt_rate >= off.prompt_rate
+                              AND ctr.completion_rate >= off.completion_rate
+                          )
+                      )
+                ) AS has_sustainable_workspace_tariff
+            FROM provider_businesses p
+            LEFT JOIN LATERAL (
+                SELECT fr.currency, fr.prompt_rate, fr.completion_rate
+                FROM provider_offers f
+                JOIN vendor_models vm ON vm.alias = f.model_alias AND vm.vendor_id = f.vendor_id
+                JOIN provider_offer_revisions fr ON fr.id = f.current_revision
+                WHERE f.provider_id = $1
+                  AND f.vendor_id = $2
+                  AND vm.upstream_model = $3
+                  AND f.active
+                  AND niu_offer_qualification_current($1, f.id, f.current_revision)
+                LIMIT 1
+            ) off ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT h.currency, rev.schedule
+                FROM platform_retail_price_heads h
+                JOIN platform_retail_standard_revisions rev ON rev.id = h.current_revision
+                WHERE h.rate_kind = 'text'
+                  AND (h.model_alias = $4 OR h.model_alias = $3)
+                  AND (
+                      NOT EXISTS (SELECT 1 FROM platform_currency WHERE singleton)
+                      OR EXISTS (SELECT 1 FROM platform_currency pc WHERE pc.singleton AND pc.currency = h.currency)
+                  )
+                ORDER BY (h.model_alias = $4) DESC
+                LIMIT 1
+            ) ret ON TRUE
+            WHERE p.id = $1 AND p.deleted_at IS NULL
+            "#,
+        )
+        .bind(provider_id)
+        .bind(vendor_id)
+        .bind(upstream_model)
+        .bind(canonical_model_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| ModelCommercialSnapshot {
+            provider_slug: r.get("provider_slug"),
+            existing_route_alias: r.get("existing_route_alias"),
+            existing_route_revision: r.get("existing_route_revision"),
+            canonical_alias_owner: r.get("canonical_alias_owner"),
+            has_active_offer: r.get("has_active_offer"),
+            active_offer_currency: r.get("active_offer_currency"),
+            active_offer_prompt_rate: r.get("active_offer_prompt_rate"),
+            active_offer_completion_rate: r.get("active_offer_completion_rate"),
+            retail_currency: r.get("retail_currency"),
+            retail_prompt_rate: r.get("retail_prompt_rate"),
+            retail_completion_rate: r.get("retail_completion_rate"),
+            has_sustainable_workspace_tariff: r.get("has_sustainable_workspace_tariff"),
+        }))
+    }
+
+    /// Atomically record verified canonical identity + runtime signature, promote
+    /// `public_catalog`, synchronize the `provider_managed` canonical pool (S1 / .68),
+    /// and publish a new routing registry generation. If another verified route for
+    /// the same `canonical_model_id` already has an incompatible `verified_identity_signature`,
+    /// isolates the conflicting route without touching existing live supply.
+    pub async fn promote_verified_vendor_model_route(
+        &self,
+        vendor_id: Uuid,
+        route_alias: &str,
+        canonical_model_id: &str,
+        verified_identity_signature: &str,
+        public_catalog: bool,
+    ) -> Result<SyncCanonicalPoolOutcome, StoreError> {
+        let mut tx = self.begin_route_write().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niu-route-pool:' || $1, 0))")
+            .bind(canonical_model_id)
+            .execute(&mut *tx)
+            .await?;
+
+        // Check whether any existing verified commercial route under `canonical_model_id`
+        // already carries a DIFFERENT runtime identity signature (S1: never silently merge
+        // incompatible revisions sharing a display name!).
+        let conflicting_existing: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM vendor_models vm
+                JOIN vendors v ON v.id = vm.vendor_id
+                WHERE vm.alias <> $1
+                  AND vm.enabled = TRUE
+                  AND vm.public_catalog = TRUE
+                  AND NOT (vm.capabilities ? 'video_schema')
+                  AND NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
+                  AND COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.canonical_model_id, vm.alias) = $2
+                  AND vm.verified_identity_signature IS NOT NULL
+                  AND vm.verified_identity_signature <> $3
+            )
+            "#,
+        )
+        .bind(route_alias)
+        .bind(canonical_model_id)
+        .bind(verified_identity_signature)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if conflicting_existing {
+            sqlx::query(
+                r#"
+                UPDATE vendor_models
+                SET canonical_model_id = $3,
+                    verified_identity_signature = $4,
+                    public_catalog = FALSE,
+                    enabled = FALSE,
+                    revision = revision + 1
+                WHERE vendor_id = $1 AND alias = $2
+                "#,
+            )
+            .bind(vendor_id)
+            .bind(route_alias)
+            .bind(canonical_model_id)
+            .bind(verified_identity_signature)
+            .execute(&mut *tx)
+            .await?;
+            self.commit_route_write(tx).await?;
+            return Ok(SyncCanonicalPoolOutcome {
+                pool_synced: false,
+                conflicting_aliases: vec![route_alias.to_owned()],
+            });
+        }
+
+        sqlx::query(
+            r#"
+            UPDATE vendor_models
+            SET canonical_model_id = $3,
+                verified_identity_signature = $4,
+                public_catalog = $5,
+                enabled = TRUE,
+                revision = revision + 1
+            WHERE vendor_id = $1 AND alias = $2
+            "#,
+        )
+        .bind(vendor_id)
+        .bind(route_alias)
+        .bind(canonical_model_id)
+        .bind(verified_identity_signature)
+        .bind(public_catalog)
+        .execute(&mut *tx)
+        .await?;
+
+        let static_conflict: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM routing_registry_generations g
+                JOIN routing_registry_active a USING (generation)
+                WHERE (g.compiled->'static_models') ? $1
+            )
+            "#,
+        )
+        .bind(canonical_model_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let mut pool_synced = false;
+        let mut conflicting_aliases: Vec<String> = Vec::new();
+
+        if public_catalog && !static_conflict {
+            let existing_pool: Option<(i64, bool, Value)> = sqlx::query_as(
+                "SELECT revision, provider_managed, candidates FROM model_route_pools WHERE alias = $1 FOR UPDATE",
+            )
+            .bind(canonical_model_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if existing_pool.as_ref().is_none_or(|(_, managed, _)| *managed) {
+                let candidate_rows = sqlx::query(
+                    r#"
+                    SELECT
+                        vm.alias,
+                        vm.verified_identity_signature
+                    FROM vendor_models vm
+                    JOIN vendors v ON v.id = vm.vendor_id
+                    JOIN provider_offers o ON o.model_alias = vm.alias AND o.vendor_id = v.id
+                    JOIN provider_offer_revisions r ON r.id = o.current_revision
+                    WHERE vm.public_catalog = TRUE
+                      AND r.rate_kind = 'text'
+                      AND NOT (vm.capabilities ? 'video_schema')
+                      AND NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
+                      AND COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.canonical_model_id, vm.alias) = $1
+                    ORDER BY (vm.alias = $1) DESC, vm.alias ASC
+                    "#,
+                )
+                .bind(canonical_model_id)
+                .fetch_all(&mut *tx)
+                .await?;
+
+                let mut canonical_sig: Option<String> = None;
+                let mut eligible_aliases: Vec<String> = Vec::new();
+                for row in candidate_rows {
+                    let alias: String = row.get("alias");
+                    let sig: Option<String> = row.get("verified_identity_signature");
+                    match (&canonical_sig, &sig) {
+                        (None, Some(s)) => {
+                            canonical_sig = Some(s.clone());
+                            eligible_aliases.push(alias);
+                        }
+                        (Some(expected), Some(actual)) if expected != actual => {
+                            conflicting_aliases.push(alias);
+                        }
+                        _ => {
+                            eligible_aliases.push(alias);
+                        }
+                    }
+                }
+
+                let needs_pool = eligible_aliases.len() >= 2
+                    || (eligible_aliases.len() == 1 && eligible_aliases[0] != canonical_model_id)
+                    || existing_pool.is_some();
+
+                if needs_pool && !eligible_aliases.is_empty() {
+                    let new_candidates = Value::Array(
+                        eligible_aliases
+                            .iter()
+                            .map(|alias| {
+                                json!({
+                                    "alias": alias,
+                                    "priority": 0,
+                                    "weight": 1,
+                                    "enabled": true
+                                })
+                            })
+                            .collect(),
+                    );
+                    let unchanged = existing_pool
+                        .as_ref()
+                        .is_some_and(|(_, _, prev)| *prev == new_candidates);
+                    if !unchanged {
+                        let next_revision = existing_pool.as_ref().map_or(1, |(rev, _, _)| rev + 1);
+                        let saved_row = if existing_pool.is_none() {
+                            sqlx::query(
+                                r#"
+                                INSERT INTO model_route_pools (
+                                    alias, public_catalog, billing_mode, enabled, revision, candidates, provider_managed
+                                )
+                                VALUES ($1, TRUE, 'pool_tariff', TRUE, $2, $3, TRUE)
+                                RETURNING slug, billing_mode, rules, default_action
+                                "#,
+                            )
+                            .bind(canonical_model_id)
+                            .bind(next_revision)
+                            .bind(&new_candidates)
+                            .fetch_one(&mut *tx)
+                            .await?
+                        } else {
+                            sqlx::query(
+                                r#"
+                                UPDATE model_route_pools
+                                SET candidates = $2,
+                                    revision = $3,
+                                    public_catalog = TRUE,
+                                    billing_mode = 'pool_tariff',
+                                    enabled = TRUE
+                                WHERE alias = $1
+                                RETURNING slug, billing_mode, rules, default_action
+                                "#,
+                            )
+                            .bind(canonical_model_id)
+                            .bind(&new_candidates)
+                            .bind(next_revision)
+                            .fetch_one(&mut *tx)
+                            .await?
+                        };
+                        let slug: Option<String> = saved_row.get("slug");
+                        let billing_mode: String = saved_row.get("billing_mode");
+                        let rules: Value = saved_row.get("rules");
+                        let default_action: String = saved_row.get("default_action");
+                        sqlx::query(
+                            r#"
+                            INSERT INTO model_route_pool_history (
+                                alias, revision, slug, public_catalog, billing_mode, enabled, candidates, rules, default_action
+                            )
+                            VALUES ($1, $2, $3, TRUE, $4, TRUE, $5, $6, $7)
+                            "#,
+                        )
+                        .bind(canonical_model_id)
+                        .bind(next_revision)
+                        .bind(slug)
+                        .bind(billing_mode)
+                        .bind(&new_candidates)
+                        .bind(&rules)
+                        .bind(default_action)
+                        .execute(&mut *tx)
+                        .await?;
+                        pool_synced = true;
+                    }
+                }
+            }
+        }
+
+        self.commit_route_write(tx).await?;
+        Ok(SyncCanonicalPoolOutcome {
+            pool_synced,
+            conflicting_aliases,
+        })
+    }
+
+    /// Find enabled commercial routes that already have verified readiness (`stage = 'ready'`)
+    /// but are missing `vendor_models.canonical_model_id` / `verified_identity_signature` or
+    /// are not yet attached to a `provider_managed` canonical pool (upgrade reconciliation for .68/.72).
+    pub async fn list_unpooled_verified_canonical_routes(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(Uuid, String, String, String, String, Value)>, StoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                vm.vendor_id,
+                vm.alias AS route_alias,
+                vmr.canonical_model_id,
+                COALESCE(vmr.observed_model_version, vm.upstream_model) AS observed_version,
+                v.adapter,
+                COALESCE(vmr.catalog_metadata, '{}'::jsonb) AS catalog_metadata
+            FROM vendor_models vm
+            JOIN vendors v ON v.id = vm.vendor_id
+            JOIN vendor_model_readiness vmr
+              ON vmr.vendor_id = vm.vendor_id
+             AND vmr.upstream_model = vm.upstream_model
+             AND vmr.credential_version = v.credential_effective_revision
+            JOIN provider_offers o
+              ON o.vendor_id = vm.vendor_id
+             AND o.model_alias = vm.alias
+             AND o.active = TRUE
+            WHERE vm.enabled = TRUE
+              AND v.enabled = TRUE
+              AND vmr.stage = 'ready'
+              AND NOT (vm.capabilities ? 'video_schema')
+              AND NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = vm.vendor_id)
+              AND (
+                  vm.canonical_model_id IS NULL
+                  OR vm.verified_identity_signature IS NULL
+                  OR (
+                      vm.alias <> vmr.canonical_model_id
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM model_route_pools mrp
+                          WHERE mrp.alias = vmr.canonical_model_id
+                            AND mrp.provider_managed = TRUE
+                            AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias))
+                      )
+                  )
+              )
+            ORDER BY vmr.canonical_model_id ASC, vm.alias ASC
+            LIMIT $1
+            "#,
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get("vendor_id"),
+                    r.get("route_alias"),
+                    r.get("canonical_model_id"),
+                    r.get("observed_version"),
+                    r.get("adapter"),
+                    r.get("catalog_metadata"),
+                )
+            })
+            .collect())
+    }
+
+    /// Check whether a shared (non-personal) commercial route exists for `canonical_model_id`
+    /// even when its concrete `vendor_models.alias` uses a collision-free internal prefix.
+    pub async fn has_shared_canonical_model_route(
+        &self,
+        canonical_model_id: &str,
+    ) -> Result<bool, StoreError> {
+        let exists: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM vendor_models vm
+                JOIN vendors v ON v.id = vm.vendor_id
+                WHERE NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
+                  AND (
+                      vm.alias = $1
+                      OR vm.canonical_model_id = $1
+                      OR niu_public_model_id(v.api_base, vm.upstream_model) = $1
+                  )
+            )
+            "#,
+        )
+        .bind(canonical_model_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists)
+    }
+
+    /// Record explicit verified canonical model identity and runtime identity
+    /// signature (`observed_version|protocol|modality`) on a concrete route row (S1 / .68)
+    /// inside a protected routing-registry write transaction (.72).
+    pub async fn set_vendor_model_verified_identity(
+        &self,
+        vendor_id: Uuid,
+        route_alias: &str,
+        canonical_model_id: &str,
+        verified_identity_signature: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin_route_write().await?;
+        let res = sqlx::query(
+            r#"
+            UPDATE vendor_models
+            SET canonical_model_id = $3,
+                verified_identity_signature = COALESCE($4, verified_identity_signature),
+                revision = revision + 1
+            WHERE vendor_id = $1 AND alias = $2
+            "#,
+        )
+        .bind(vendor_id)
+        .bind(route_alias)
+        .bind(canonical_model_id)
+        .bind(verified_identity_signature)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() > 0 {
+            self.commit_route_write(tx).await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(())
+    }
+
+    /// Synchronize the `provider_managed` canonical route pool (`billing_mode = 'pool_tariff'`)
+    /// for `canonical_model_id` across all enabled commercial non-video routes whose verified
+    /// runtime identity signatures agree (S1 / .68). Incompatible signatures are isolated and
+    /// returned in `conflicting_aliases` rather than silently merged.
+    pub async fn sync_provider_managed_canonical_pool(
+        &self,
+        canonical_model_id: &str,
+    ) -> Result<SyncCanonicalPoolOutcome, StoreError> {
+        let mut tx = self.begin_route_write().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niu-route-pool:' || $1, 0))")
+            .bind(canonical_model_id)
+            .execute(&mut *tx)
+            .await?;
+
+        // Never collide with static models or operator-owned custom route pools.
+        let static_conflict: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM routing_registry_generations g
+                JOIN routing_registry_active a USING (generation)
+                WHERE (g.compiled->'static_models') ? $1
+            )
+            "#,
+        )
+        .bind(canonical_model_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if static_conflict {
+            tx.rollback().await?;
+            return Ok(SyncCanonicalPoolOutcome::default());
+        }
+
+        let existing_pool: Option<(i64, bool, Value)> = sqlx::query_as(
+            "SELECT revision, provider_managed, candidates FROM model_route_pools WHERE alias = $1 FOR UPDATE",
+        )
+        .bind(canonical_model_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((_, provider_managed, _)) = existing_pool
+            && !provider_managed
+        {
+            tx.rollback().await?;
+            return Ok(SyncCanonicalPoolOutcome::default());
+        }
+
+        let candidate_rows = sqlx::query(
+            r#"
+            SELECT
+                vm.alias,
+                vm.verified_identity_signature,
+                (vm.alias = $1) AS is_primary_alias
+            FROM vendor_models vm
+            JOIN vendors v ON v.id = vm.vendor_id
+            JOIN provider_offers o ON o.model_alias = vm.alias AND o.vendor_id = v.id
+            JOIN provider_offer_revisions r ON r.id = o.current_revision
+            WHERE vm.public_catalog = TRUE
+              AND r.rate_kind = 'text'
+              AND NOT (vm.capabilities ? 'video_schema')
+              AND NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = v.id)
+              AND COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.canonical_model_id, vm.alias) = $1
+            ORDER BY (vm.alias = $1) DESC, vm.alias ASC
+            "#,
+        )
+        .bind(canonical_model_id)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut canonical_sig: Option<String> = None;
+        let mut eligible_aliases: Vec<String> = Vec::new();
+        let mut conflicting_aliases: Vec<String> = Vec::new();
+
+        for row in candidate_rows {
+            let alias: String = row.get("alias");
+            let sig: Option<String> = row.get("verified_identity_signature");
+            match (&canonical_sig, &sig) {
+                (None, Some(s)) => {
+                    canonical_sig = Some(s.clone());
+                    eligible_aliases.push(alias);
+                }
+                (Some(expected), Some(actual)) if expected != actual => {
+                    conflicting_aliases.push(alias);
+                }
+                _ => {
+                    eligible_aliases.push(alias);
+                }
+            }
+        }
+
+        // Create or update the `provider_managed` pool whenever >= 2 compatible routes exist,
+        // or whenever a single compatible route uses an internal alias different from `canonical_model_id`,
+        // or whenever a managed pool already exists and needs its candidate list refreshed.
+        let needs_pool = eligible_aliases.len() >= 2
+            || (eligible_aliases.len() == 1 && eligible_aliases[0] != canonical_model_id)
+            || existing_pool.is_some();
+
+        if !needs_pool || eligible_aliases.is_empty() {
+            tx.rollback().await?;
+            return Ok(SyncCanonicalPoolOutcome {
+                pool_synced: false,
+                conflicting_aliases,
+            });
+        }
+
+        let new_candidates = Value::Array(
+            eligible_aliases
+                .iter()
+                .map(|alias| {
+                    json!({
+                        "alias": alias,
+                        "priority": 0,
+                        "weight": 1,
+                        "enabled": true
+                    })
+                })
+                .collect(),
+        );
+
+        let unchanged = existing_pool
+            .as_ref()
+            .is_some_and(|(_, _, prev)| *prev == new_candidates);
+        if unchanged {
+            tx.rollback().await?;
+            return Ok(SyncCanonicalPoolOutcome {
+                pool_synced: false,
+                conflicting_aliases,
+            });
+        }
+
+        let next_revision = existing_pool.as_ref().map_or(1, |(rev, _, _)| rev + 1);
+        let saved_row = if existing_pool.is_none() {
+            sqlx::query(
+                r#"
+                INSERT INTO model_route_pools (
+                    alias, public_catalog, billing_mode, enabled, revision, candidates, provider_managed
+                )
+                VALUES ($1, TRUE, 'pool_tariff', TRUE, $2, $3, TRUE)
+                RETURNING slug, billing_mode, rules, default_action
+                "#,
+            )
+            .bind(canonical_model_id)
+            .bind(next_revision)
+            .bind(&new_candidates)
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            sqlx::query(
+                r#"
+                UPDATE model_route_pools
+                SET candidates = $2,
+                    revision = $3,
+                    public_catalog = TRUE,
+                    billing_mode = 'pool_tariff',
+                    enabled = TRUE
+                WHERE alias = $1
+                RETURNING slug, billing_mode, rules, default_action
+                "#,
+            )
+            .bind(canonical_model_id)
+            .bind(&new_candidates)
+            .bind(next_revision)
+            .fetch_one(&mut *tx)
+            .await?
+        };
+
+        let slug: Option<String> = saved_row.get("slug");
+        let billing_mode: String = saved_row.get("billing_mode");
+        let rules: Value = saved_row.get("rules");
+        let default_action: String = saved_row.get("default_action");
+
+        sqlx::query(
+            r#"
+            INSERT INTO model_route_pool_history (
+                alias, revision, slug, public_catalog, billing_mode, enabled, candidates, rules, default_action
+            )
+            VALUES ($1, $2, $3, TRUE, $4, TRUE, $5, $6, $7)
+            "#,
+        )
+        .bind(canonical_model_id)
+        .bind(next_revision)
+        .bind(slug)
+        .bind(billing_mode)
+        .bind(&new_candidates)
+        .bind(&rules)
+        .bind(default_action)
+        .execute(&mut *tx)
+        .await?;
+
+        self.commit_route_write(tx).await?;
+        Ok(SyncCanonicalPoolOutcome {
+            pool_synced: true,
+            conflicting_aliases,
+        })
+    }
+
+    /// Observe the most recent confirmed completed serving provider for `canonical_model_id`
+    /// from actual attempt routing history (S1 183: never claim takeover from eligibility alone).
+    pub async fn observed_latest_serving_providers(
+        &self,
+    ) -> Result<BTreeMap<String, Value>, StoreError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT DISTINCT ON (a.resource_id)
+                a.resource_id AS canonical_model_id,
+                pb.id AS provider_id,
+                pb.name AS provider_name,
+                pb.slug AS provider_slug,
+                m.vendor_id,
+                to_char(COALESCE(a.completed_at, a.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS observed_at
+            FROM attempts a
+            JOIN managed_attempt_routes m ON m.attempt_id = a.id
+            JOIN vendor_supplier_ownership own ON own.vendor_id = m.vendor_id
+            JOIN provider_businesses pb ON pb.id = own.provider_id AND pb.deleted_at IS NULL
+            WHERE a.execution = 'confirmed_completed'
+            ORDER BY a.resource_id, COALESCE(a.completed_at, a.created_at) DESC, a.id DESC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let model_id: String = row.get("canonical_model_id");
+            let provider_id: Uuid = row.get("provider_id");
+            let provider_name: String = row.get("provider_name");
+            let provider_slug: String = row.get("provider_slug");
+            let vendor_id: Uuid = row.get("vendor_id");
+            let observed_at: Option<String> = row.get("observed_at");
+            out.insert(
+                model_id,
+                json!({
+                    "provider_id": provider_id,
+                    "provider_name": provider_name,
+                    "provider_slug": provider_slug,
+                    "vendor_id": vendor_id,
+                    "observed_at": observed_at,
+                }),
+            );
+        }
+        Ok(out)
+    }
 }
 
 struct AdminModelSourceRow {
@@ -2230,6 +3592,13 @@ struct AdminModelSourceRow {
     display_name: Option<String>,
     catalog_metadata: Value,
     effective_stage: ModelReadinessStage,
+    pricing_status: String,
+    pricing_checked_at: Option<String>,
+    pricing_next_check_at: Option<String>,
+    pricing_attempt_count: i32,
+    pricing_source: Option<String>,
+    probe_attempt_count: i32,
+    last_probe_at: Option<String>,
     observed_model_version: Option<String>,
     error_code: Option<String>,
     last_checked_at: Option<String>,
@@ -2246,10 +3615,11 @@ struct AdminModelSourceRow {
 fn stronger_stage(a: ModelReadinessStage, b: ModelReadinessStage) -> ModelReadinessStage {
     fn rank(s: ModelReadinessStage) -> u8 {
         match s {
-            ModelReadinessStage::Ready => 9,
-            ModelReadinessStage::Verifying => 8,
-            ModelReadinessStage::CheckingPricing => 7,
-            ModelReadinessStage::Discovered => 6,
+            ModelReadinessStage::Ready => 10,
+            ModelReadinessStage::Verifying => 9,
+            ModelReadinessStage::CheckingPricing => 8,
+            ModelReadinessStage::Discovered => 7,
+            ModelReadinessStage::AwaitingPricing => 6,
             ModelReadinessStage::PricingRequired => 5,
             ModelReadinessStage::Restricted => 4,
             ModelReadinessStage::MismatchSuspended => 3,

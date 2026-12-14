@@ -613,6 +613,16 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn conflict_message(message: &'static str) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::CONFLICT,
+            kind: "conflict",
+            message: Cow::Borrowed(message),
+            retry_after_seconds: None,
+        }
+    }
+
     pub fn forbidden() -> Self {
         Self {
             failure: None,

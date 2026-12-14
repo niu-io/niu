@@ -39,11 +39,21 @@ pub struct KeyMutationStatus {
     pub action: String,
 }
 
+/// Authenticated session actor for direct workspace-session inference without
+/// creating or minting any long-lived workspace API key (P0 .79).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInvocationAuth {
+    pub operator_id: Option<Uuid>,
+    pub session_id: Option<Uuid>,
+    pub actor_label: String,
+}
+
 /// Constructed only by successful database authentication. Every dispatch
 /// revalidates expiry, revocation and model permission in its transaction.
 #[derive(Clone)]
 pub struct Principal {
     key_id: Uuid,
+    session_auth: Option<SessionInvocationAuth>,
     scope: TenantScope,
     allowed_models: Vec<String>,
     invocation_allowed: bool,
@@ -51,6 +61,45 @@ pub struct Principal {
 }
 
 impl Principal {
+    /// Construct a principal backed by an authenticated workspace session rather
+    /// than a workspace API key (`key_id = Uuid::nil()`, `attempts.api_key_id = NULL`).
+    /// Transactional dispatch re-verifies workspace existence, operator role/scope,
+    /// and session liveness before authorizing upstream execution.
+    pub fn for_workspace_session(
+        scope: TenantScope,
+        session_auth: SessionInvocationAuth,
+    ) -> Self {
+        Self {
+            key_id: Uuid::nil(),
+            session_auth: Some(session_auth),
+            scope,
+            allowed_models: vec!["*".to_owned()],
+            invocation_allowed: true,
+            invocation_protocols: vec![
+                "chat".to_owned(),
+                "responses".to_owned(),
+                "messages".to_owned(),
+                "content".to_owned(),
+            ],
+        }
+    }
+
+    pub fn is_session(&self) -> bool {
+        self.session_auth.is_some()
+    }
+
+    pub fn session_auth(&self) -> Option<&SessionInvocationAuth> {
+        self.session_auth.as_ref()
+    }
+
+    pub fn api_key_id(&self) -> Option<Uuid> {
+        if self.session_auth.is_some() || self.key_id.is_nil() {
+            None
+        } else {
+            Some(self.key_id)
+        }
+    }
+
     pub fn invocation_allowed(&self) -> bool {
         self.invocation_allowed
     }
@@ -447,6 +496,7 @@ impl Store {
             invocation_allowed: row.get("invocation_allowed"),
             invocation_protocols: row.get("invocation_protocols"),
             key_id: row.get("id"),
+            session_auth: None,
             scope: TenantScope {
                 organization_id: row.get("organization_id"),
                 project_id: row.get("project_id"),
@@ -494,6 +544,7 @@ impl Store {
             invocation_allowed: row.get("invocation_allowed"),
             invocation_protocols: row.get("invocation_protocols"),
             key_id: row.get("id"),
+            session_auth: None,
             scope: TenantScope {
                 organization_id: row.get("organization_id"),
                 project_id: row.get("project_id"),
@@ -521,6 +572,7 @@ impl Store {
         let row = row.ok_or(StoreError::Unauthorized)?;
         Ok(Principal {
             key_id: id,
+            session_auth: None,
             scope,
             allowed_models: row.get("allowed_models"),
             invocation_allowed: row.get("invocation_allowed"),
@@ -557,6 +609,7 @@ impl Store {
         }
         Ok(Principal {
             key_id: id,
+            session_auth: None,
             scope,
             allowed_models: row.get("allowed_models"),
             invocation_allowed: row.get("invocation_allowed"),
@@ -595,6 +648,7 @@ impl Store {
         Ok((
             Principal {
                 key_id: id,
+                session_auth: None,
                 scope: TenantScope {
                     organization_id: row.get("organization_id"),
                     project_id: row.get("project_id"),
@@ -605,6 +659,23 @@ impl Store {
             },
             ip_allowed,
         ))
+    }
+
+    /// Resolve a workspace ID to its tenant scope so a logged-in member session
+    /// can invoke models in that workspace without minting an API key (P0 .79).
+    pub async fn workspace_scope_by_id(
+        &self,
+        workspace_id: Uuid,
+    ) -> Result<Option<TenantScope>, StoreError> {
+        let row: Option<(Uuid, Uuid)> =
+            sqlx::query_as("SELECT organization_id, id FROM projects WHERE id = $1")
+                .bind(workspace_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(organization_id, project_id)| TenantScope {
+            organization_id,
+            project_id,
+        }))
     }
 
     /// Self-introspection for `GET /v1/key`. Exposes key label, model grants,
@@ -1732,16 +1803,30 @@ impl Store {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('niu-guardrails:'||$1::text||':'||$2::text,0))")
             .bind(scope.organization_id).bind(scope.project_id).execute(&mut **tx).await?;
 
-        let key = sqlx::query("SELECT k.id,k.invocation_allowed FROM api_keys k JOIN projects p ON p.organization_id=k.organization_id AND p.id=k.project_id WHERE k.id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() FOR SHARE OF k, p")
-            .bind(principal.key_id).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?;
-        let Some(key) = key else {
-            // The composite key foreign key guarantees that a valid key also
-            // has its project. Locking both rows together keeps key revocation
-            // and budget creation ordered with dispatch in a single query.
-            return Err(StoreError::Unauthorized);
-        };
-        if !key.get::<bool, _>("invocation_allowed") {
-            return Err(StoreError::InvocationDenied);
+        if let Some(session_auth) = principal.session_auth() {
+            sqlx::query(
+                "SELECT public.niu_assert_session_invocation_authorized($1, $2, $3, $4, $5)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(session_auth.operator_id)
+            .bind(session_auth.session_id)
+            .bind(&session_auth.actor_label)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::accounting::map_gateway_admission_error)?;
+        } else {
+            let key = sqlx::query("SELECT k.id,k.invocation_allowed FROM api_keys k JOIN projects p ON p.organization_id=k.organization_id AND p.id=k.project_id WHERE k.id=$1 AND k.organization_id=$2 AND k.project_id=$3 AND k.revoked_at IS NULL AND k.expires_at > clock_timestamp() FOR SHARE OF k, p")
+                .bind(principal.key_id).bind(scope.organization_id).bind(scope.project_id).fetch_optional(&mut **tx).await?;
+            let Some(key) = key else {
+                // The composite key foreign key guarantees that a valid key also
+                // has its project. Locking both rows together keeps key revocation
+                // and budget creation ordered with dispatch in a single query.
+                return Err(StoreError::Unauthorized);
+            };
+            if !key.get::<bool, _>("invocation_allowed") {
+                return Err(StoreError::InvocationDenied);
+            }
         }
         let account_eligible = sqlx::query_scalar::<_, bool>("SELECT a.health='ready' AND a.refresh_owner IS NULL AND a.credential_revision=s.credential_revision FROM account_assignments s JOIN supplier_accounts a ON a.organization_id=s.organization_id AND a.project_id=s.project_id AND a.id=s.account_id WHERE s.organization_id=$1 AND s.project_id=$2 AND s.attempt_id=$3 FOR SHARE OF a")
             .bind(scope.organization_id).bind(scope.project_id).bind(id).fetch_optional(&mut **tx).await?;
@@ -1772,7 +1857,20 @@ impl Store {
         if retry_deadline_expired {
             return Err(StoreError::GatewayRequestDeadlineExceeded);
         }
-        let changed: i64 =
+        let changed: i64 = if let Some(session_auth) = principal.session_auth() {
+            sqlx::query_scalar(
+                "SELECT public.niu_mark_dispatched_session_with_guardrail_audit($1,$2,$3,$4,$5,$6)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(id)
+            .bind(session_auth.operator_id)
+            .bind(session_auth.session_id)
+            .bind(&session_auth.actor_label)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::accounting::map_gateway_admission_error)?
+        } else {
             sqlx::query_scalar("SELECT niu_mark_dispatched_with_guardrail_audit($1,$2,$3,$4,$5)")
                 .bind(scope.organization_id)
                 .bind(scope.project_id)
@@ -1781,7 +1879,8 @@ impl Store {
                 .bind(record_rate_denial)
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(crate::accounting::map_gateway_admission_error)?;
+                .map_err(crate::accounting::map_gateway_admission_error)?
+        };
         Ok(changed)
     }
 }

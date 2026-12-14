@@ -230,9 +230,20 @@ pub use asset_group_intents::{
 pub use asset_management::AssetManagementCredentialRevision;
 mod vendor_credentials;
 mod vendor_discovery;
+mod procurement_terms;
+pub use procurement_terms::{
+    NewProviderProcurementTerms, ProviderDiscoveredModelForTerms, ProviderProcurementTerms,
+    term_scope_match_rank, vendor_account_scope_key,
+};
+mod selling_policies;
+pub use selling_policies::{
+    CommercialSellingPolicy, ModelAwaitingSellingAuthorization, NewCommercialSellingPolicy,
+    WorkspaceSellingTarget,
+};
 pub use vendor_discovery::{
-    AdminModelsResponse, DiscoveredCatalogModel, DiscoveryReceiptStatus, ModelReadinessStage,
-    VendorDiscoveryClaim, WorkspaceCatalogState,
+    AdminModelsResponse, DiscoveredCatalogModel, DiscoveryReceiptStatus, ModelCommercialSnapshot,
+    ModelReadinessStage, ModelReadinessWorkItem, SyncCanonicalPoolOutcome, VendorDiscoveryClaim,
+    WorkspaceCatalogState,
 };
 pub use vendor_credentials::{
     ActiveModelVerificationTarget, BUDGET_EXCEEDED_ERROR_CODE, BUDGET_EXCEEDED_REPLACE_MESSAGE,
@@ -333,7 +344,8 @@ mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};
 mod keys;
 pub use keys::{
-    KeyMetadataUpdate, KeyRateLimitSnapshot, KeySpendingLimitUpdate, UnifiedKeyPoliciesInput,
+    KeyMetadataUpdate, KeyRateLimitSnapshot, KeySpendingLimitUpdate, SessionInvocationAuth,
+    UnifiedKeyPoliciesInput,
 };
 mod media_liability_qualifications;
 mod media_pricing;

@@ -378,7 +378,7 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(customerShared).toContain('aria-pressed={trimmedTrial === preset}');
     expect(customerShared).not.toContain("variant={!trialAmount.trim() ? 'secondary' : 'outline'}");
   });
-  it('reserves Not published (未发布) for uncallable commercial models, uses concise Try (试用) on model cards, and never stamps Capabilities not published (能力未发布)', () => {
+  it('reserves Not published (未发布) for uncallable commercial models, uses concise Use (使用) on model cards, and never stamps Capabilities not published (能力未发布)', () => {
     const modelTable = readFileSync(join(appDir, 'features/models/components/ModelTable.tsx'), 'utf8');
     expect(modelTable).not.toContain('Capabilities not published');
     expect(modelTable).not.toContain('capabilities have not been published');
@@ -386,7 +386,7 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(modelTable).not.toContain('Try in Video');
     expect(modelTable).not.toContain('Open Generations');
     expect(modelTable).toContain('uiT("Not published")');
-    expect(modelTable).toContain('uiT("Try")');
+    expect(modelTable).toContain("uiT('Use', '使用')");
   });
   it('shows unit spread in standard price rows and keeps publication time in the detail sheet', () => {
     const page = readFileSync(join(appDir, 'features/retail-pricing/page.tsx'), 'utf8');

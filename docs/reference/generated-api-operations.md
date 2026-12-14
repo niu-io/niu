@@ -16900,6 +16900,109 @@ HTTP 403: Platform administration required
 
 HTTP 409: Price or promotion cursor unavailable; restart pagination
 
+## List authorized commercial selling policies and genuine missing-authorization proposals
+
+`GET /api/v1/admin/pricing/policies`
+
+Platform administration only. Returns active platform-standard and workspace-scoped selling policies plus genuine proposals ONLY when verified models genuinely lack selling authorization. Never seeds default tariffs or exposes procurement costs to customers.
+
+Implementation: `implemented`. Operation: `listCommercialSellingPolicies`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Responses
+
+HTTP 200: Active selling policies, genuine proposals, and selectable workspaces.
+
+HTTP 401: Unauthorized.
+
+HTTP 403: Platform administration required.
+
+## Authorize a platform-standard or workspace-scoped selling policy
+
+`POST /api/v1/admin/pricing/policies`
+
+Platform administration only. Persists an explicit selling authorization atomically with Idempotency-Key deduplication, wakes covered models for automatic tariff materialization, bounded live verification, and routing publication, and returns 201 immediately. Workspace waivers are strictly scoped to one workspace and apply only to contractually verified zero-upstream-fee models; never creates a globally free price.
+
+Implementation: `implemented`. Operation: `createCommercialSellingPolicy`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object"
+}
+```
+
+### Responses
+
+HTTP 201: Selling policy authorized and reconciliation queued.
+
+HTTP 400: Invalid scope, rule kind, or missing workspace.
+
+## Revoke an authorized selling policy without harming existing service
+
+`DELETE /api/v1/admin/pricing/policies/{policy}`
+
+Platform administration only. Marks the policy revoked for future models while keeping all already-published standard and workspace tariffs intact.
+
+Implementation: `implemented`. Operation: `revokeCommercialSellingPolicy`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`policy` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Policy revoked.
+
+HTTP 404: Active policy not found.
+
 ## Supplement missing native request usage from captured OpenRouter evidence
 
 `POST /api/v1/workspaces/{workspace}/requests/{attempt}/usage-reconciliation`
@@ -27145,6 +27248,143 @@ HTTP 409: Configuration changed concurrently
 
 HTTP 503: Storage unavailable
 
+## List versioned account procurement terms and awaiting-pricing models
+
+`GET /api/v1/admin/providers/{provider}/terms`
+
+Platform administration only. Read-only view of account-scoped, effective-window versioned procurement terms (active, scheduled future, and historical) and models currently awaiting procurement basis. Never exposes procurement details to customer APIs.
+
+Implementation: `implemented`. Operation: `listProviderProcurementTerms`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Account procurement terms and discovered model status.
+
+HTTP 401: Unauthorized.
+
+HTTP 403: Platform administration required.
+
+## Parse and preview account-level procurement terms without writing
+
+`POST /api/v1/admin/providers/{provider}/terms/preview`
+
+Platform administration only. Parses natural-language clauses or structured rates locally on the Niu server without external parser calls. Saves valid discount agreements independently without requiring manual per-model conversion, preserves existing customer retail prices, never invents a default markup, and reports only specific missing or ambiguous clause facts.
+
+Implementation: `implemented`. Operation: `previewProviderProcurementTerms`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object"
+}
+```
+
+### Responses
+
+HTTP 200: Read-only preview of parsed scope, basis, and missing facts.
+
+## Authorize account-level procurement terms and automatically reconcile covered models
+
+`POST /api/v1/admin/providers/{provider}/terms`
+
+Platform administration only. Persists a versioned, server-account-scoped, time-bounded procurement agreement without prematurely invalidating non-overlapping future contracts, preserves existing customer retail prices without silently modifying them, and triggers automatic route materialization, bounded live verification, and routing registry publication.
+
+Implementation: `implemented`. Operation: `authorizeProviderProcurementTerms`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`provider` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object"
+}
+```
+
+### Responses
+
+HTTP 201: Terms authorized and automatic readiness reconciliation initiated.
+
+HTTP 400: Incomplete or ambiguous pricing terms.
+
+HTTP 409: Effective window overlaps an existing scheduled future contract.
+
 ## Read the retired Provider portal membership directory
 
 `GET /api/v1/admin/providers/memberships`
@@ -31760,6 +32000,83 @@ HTTP 404: Unknown provider preset.
 HTTP 409: Concurrent state change superseded this request.
 
 HTTP 422: Upstream provider definitively rejected the API key; no record was created.
+
+## Connect a custom endpoint with only endpoint URL and API key
+
+`POST /api/v1/admin/providers/custom/connect`
+
+Platform administrators only. Validates endpoint safety, routes official preset URLs to their canonical preset identity, derives a readable provider name and unique slug atomically for custom origins, deduplicates by scoped credential fingerprint and Idempotency-Key, verifies against only the exact authorized destination without redirects, never leaves an orphan provider on failure, and starts background model discovery.
+
+Implementation: `implemented`. Operation: `connectCustomEndpoint`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`Idempotency-Key` (header, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 120
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_base",
+    "api_key"
+  ],
+  "properties": {
+    "api_base": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "api_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "provider_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Duplicate credential or idempotent replay.
+
+HTTP 201: Custom provider and credential saved atomically.
+
+HTTP 202: Saved and queued for background verification.
+
+HTTP 400: Invalid endpoint URL or API key.
+
+HTTP 422: Endpoint blocked or credential rejected; no provider was created.
 
 ## Verify and atomically replace one saved provider API key
 

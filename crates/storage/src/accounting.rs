@@ -1553,20 +1553,23 @@ impl Store {
         .await?;
         // Attribute the attempt to the calling key (when valid in this scope)
         // before reserving customer balance so key spending limits are enforced
-        // even without guardrail or retry-policy bindings.
-        sqlx::query(
-            "UPDATE attempts a SET api_key_id = k.id \
-             FROM api_keys k \
-             WHERE a.organization_id = $1 AND a.project_id = $2 AND a.id = $3 \
-               AND a.execution = 'not_sent' AND a.api_key_id IS NULL \
-               AND k.organization_id = $1 AND k.project_id = $2 AND k.id = $4",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.project_id)
-        .bind(attempt_id)
-        .bind(principal.key_id())
-        .execute(&mut **tx)
-        .await?;
+        // even without guardrail or retry-policy bindings. Session invocations
+        // intentionally keep `api_key_id = NULL` (P0 .79).
+        if let Some(api_key_id) = principal.api_key_id() {
+            sqlx::query(
+                "UPDATE attempts a SET api_key_id = k.id \
+                 FROM api_keys k \
+                 WHERE a.organization_id = $1 AND a.project_id = $2 AND a.id = $3 \
+                   AND a.execution = 'not_sent' AND a.api_key_id IS NULL \
+                   AND k.organization_id = $1 AND k.project_id = $2 AND k.id = $4",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(attempt_id)
+            .bind(api_key_id)
+            .execute(&mut **tx)
+            .await?;
+        }
         // Account-enabled organizations use customer retail rates, independently
         // of the procurement budget. Hold and dispatch commit atomically.
         let prepaid: bool = sqlx::query_scalar(
@@ -1737,21 +1740,41 @@ impl Store {
                 }
             }
         }
-        let outcome: i64 = sqlx::query_scalar(
-            "SELECT niu_reserve_and_dispatch_gateway_audited($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE)",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.project_id)
-        .bind(principal.key_id())
-        .bind(attempt_id)
-        .bind(reservation.price_revision_id)
-        .bind(&reservation.resource_id)
-        .bind(&reservation.offer_revision)
-        .bind(reservation.prompt_bound)
-        .bind(reservation.completion_bound)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(map_gateway_admission_error)?;
+        let outcome: i64 = if let Some(session_auth) = principal.session_auth() {
+            sqlx::query_scalar(
+                "SELECT public.niu_reserve_and_dispatch_gateway_session_audited($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(session_auth.operator_id)
+            .bind(session_auth.session_id)
+            .bind(&session_auth.actor_label)
+            .bind(attempt_id)
+            .bind(reservation.price_revision_id)
+            .bind(&reservation.resource_id)
+            .bind(&reservation.offer_revision)
+            .bind(reservation.prompt_bound)
+            .bind(reservation.completion_bound)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(map_gateway_admission_error)?
+        } else {
+            sqlx::query_scalar(
+                "SELECT niu_reserve_and_dispatch_gateway_audited($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(principal.key_id())
+            .bind(attempt_id)
+            .bind(reservation.price_revision_id)
+            .bind(&reservation.resource_id)
+            .bind(&reservation.offer_revision)
+            .bind(reservation.prompt_bound)
+            .bind(reservation.completion_bound)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(map_gateway_admission_error)?
+        };
         if outcome != 1 {
             // The denial and the release of its unsent hold commit together.
             sqlx::query(

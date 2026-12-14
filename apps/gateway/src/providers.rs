@@ -1,5 +1,6 @@
 //! Provider-only business APIs. Installation configuration is a separate authority.
 pub(crate) mod adapters;
+pub(crate) mod procurement_terms;
 use crate::{
     error::ApiError,
     state::{AdminAuthorization, AppState},

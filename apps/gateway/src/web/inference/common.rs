@@ -1820,6 +1820,9 @@ pub(super) async fn apply_key_rate_limit_headers(
     key_id: Uuid,
     headers: &mut HeaderMap,
 ) {
+    if key_id.is_nil() {
+        return;
+    }
     let Ok(Ok(Some(snapshot))) = tokio::time::timeout(
         std::time::Duration::from_millis(150),
         state.store.key_rate_limit_snapshot(scope, key_id),

@@ -11,6 +11,21 @@ import {
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import type { ProviderConnection, ProviderCredentialJobSummary } from '../api';
 import { formatKeyIdentity, isKeyVerifying } from './key-display';
+import { isScheduledTimeDue } from '../useScheduledDueRefresh';
+
+export type ProviderDiscoveredModelDetail = {
+  canonical_model_id: string;
+  upstream_model: string;
+  display_name?: string | null;
+  stage: string;
+  pricing_status: string;
+  pricing_checked_at?: string | null;
+  pricing_next_check_at?: string | null;
+  pricing_attempt_count?: number;
+  probe_attempt_count?: number;
+  last_probe_at?: string | null;
+  error_code?: string | null;
+};
 
 export type ProviderDiscoveryReceipt = {
   vendor_id: string;
@@ -47,10 +62,13 @@ export type ProviderDiscoverySummary = {
     | 'unknown';
   ready_models: number;
   preparing_models: number;
+  awaiting_pricing_models?: number;
+  pricing_required_models?: number;
   checking_pricing_models: number;
   verifying_models: number;
   unavailable_models: number;
   discovered_models: number | null;
+  discovered_models_detail?: ProviderDiscoveredModelDetail[];
   has_confirmed_receipt: boolean;
   credential_status:
     | 'verified'
@@ -79,7 +97,7 @@ export type ProviderDiscoverySummary = {
 
 export type ProviderDiscoveryPresentation = {
   subtitle: string;
-  actionKind: 'models' | 'result' | 'progress';
+  actionKind: 'models' | 'result' | 'progress' | 'add_terms' | 'review_proposal';
   actionLabel: string;
   modelsHref: string;
 };
@@ -161,6 +179,7 @@ export function formatShortDiscoveryTime(
 export function resolveProviderDiscoveryPresentation({
   providerSlugOrId,
   discovery,
+  authorizedWorkspaceName,
   readyModelsFallback,
   recoveringModelsFallback,
   configuredKeysFallback,
@@ -171,6 +190,7 @@ export function resolveProviderDiscoveryPresentation({
 }: {
   providerSlugOrId: string;
   discovery?: ProviderDiscoverySummary | null;
+  authorizedWorkspaceName?: string | null;
   readyModelsFallback?: number;
   recoveringModelsFallback?: number;
   configuredKeysFallback?: number;
@@ -184,6 +204,8 @@ export function resolveProviderDiscoveryPresentation({
     (pendingJobs?.length ?? 0) > 0 || keys.some(k => isKeyVerifying(k));
   const readyCount = discovery?.ready_models ?? readyModelsFallback ?? 0;
   const preparingCount = discovery?.preparing_models ?? 0;
+  const awaitingPricingCount = discovery?.awaiting_pricing_models ?? 0;
+  const pricingRequiredCount = discovery?.pricing_required_models ?? 0;
   const checkingPricingCount = discovery?.checking_pricing_models ?? 0;
   const verifyingCount = discovery?.verifying_models ?? 0;
   const unavailableCount = discovery?.unavailable_models ?? 0;
@@ -262,10 +284,11 @@ export function resolveProviderDiscoveryPresentation({
     };
   }
 
-  // 4. Models exist in preparing stages.
+  // 4. Models exist in preparing stages (W1 211: show authorized workspace + verifying).
   if (preparingCount > 0) {
-    const subtitle =
-      checkingPricingCount > 0
+    const subtitle = authorizedWorkspaceName
+      ? format('Authorized {0} · Verifying models', [authorizedWorkspaceName])
+      : checkingPricingCount > 0
         ? format('{0} checking pricing', [checkingPricingCount])
         : verifyingCount > 0
           ? format('{0} verifying', [verifyingCount])
@@ -278,7 +301,24 @@ export function resolveProviderDiscoveryPresentation({
     };
   }
 
-  // 5. Known models exist in unavailable states.
+  // 5. Known models needing purchase agreement or selling authorization (W1 207 / 212 / .77).
+  //    Never present missing procurement terms as "Awaiting pricing" ("等待报价") or "Preparing"!
+  if (pricingRequiredCount > 0 && awaitingPricingCount === 0) {
+    return {
+      subtitle: t('Purchase price saved · Authorization needed', '采购价已保存 · 待授权使用'),
+      actionKind: 'review_proposal',
+      actionLabel: t('Review proposal', '查看方案'),
+      modelsHref,
+    };
+  }
+  if (awaitingPricingCount > 0) {
+    return {
+      subtitle: t('Models discovered · Purchase price needed', '已查到模型 · 缺少采购价'),
+      actionKind: 'add_terms',
+      actionLabel: t('Add purchase price', '补充采购价'),
+      modelsHref,
+    };
+  }
   if (unavailableCount > 0) {
     return {
       subtitle: format('{0} unavailable', [unavailableCount]),
@@ -524,6 +564,7 @@ export default function ProviderDiscoveryDialog({
   providerName,
   providerSlugOrId,
   discovery,
+  nowMs,
   onClose,
   onCloseAutoFocus,
 }: {
@@ -531,18 +572,27 @@ export default function ProviderDiscoveryDialog({
   providerName: string;
   providerSlugOrId: string;
   discovery: ProviderDiscoverySummary | null | undefined;
+  nowMs?: number;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
+  const effectiveNow = nowMs ?? Date.now();
   const receipts = discovery?.receipts ?? [];
   const multiKey = receipts.length > 1;
   const singleReceipt = receipts.length === 1 ? receipts[0] : null;
   const showPreparingRow = (discovery?.preparing_models ?? 0) > 0;
+  const awaitingPricingCount = discovery?.awaiting_pricing_models ?? 0;
+  const pricingRequiredCount = discovery?.pricing_required_models ?? 0;
+  const isAwaitingProcurement = awaitingPricingCount > 0;
+  const isAwaitingSelling = pricingRequiredCount > 0 && awaitingPricingCount === 0;
+  const discoveredDetail = discovery?.discovered_models_detail ?? [];
   const modelsHref = adminModelsHrefForProvider(providerSlugOrId);
+  const usageTermsHref = `/admin/providers/${encodeURIComponent(providerSlugOrId)}/usage?open=${isAwaitingProcurement ? 'terms' : 'selling'}`;
 
   // Single-key authoritative event values (strictly from that single key's receipt).
   // Paused keys NEVER promise an upcoming automatic check (.57 / M1 140–141).
+  // Past scheduled timestamps retire future tense immediately (O1 152–157).
   const singlePaused = singleReceipt ? !singleReceipt.enabled : discovery?.credential_status === 'paused';
   const singleLatestIso = singleReceipt?.last_attempt_at ?? discovery?.last_attempt_at ?? null;
   const singleCompletedIso =
@@ -550,9 +600,21 @@ export default function ProviderDiscoveryDialog({
   const singleNextIso = singlePaused
     ? null
     : (singleReceipt?.next_check_at ?? discovery?.next_check_at ?? null);
+  const singleNextIsDue = isScheduledTimeDue(singleNextIso, effectiveNow);
   const latestAt = formatDiscoveryTimestamp(singleLatestIso, locale, uiT);
   const lastCompletedAt = formatDiscoveryTimestamp(singleCompletedIso, locale, uiT);
-  const nextCheckAt = formatDiscoveryTimestamp(singleNextIso, locale, uiT);
+  const nextCheckAt = singleNextIsDue
+    ? null
+    : formatDiscoveryTimestamp(singleNextIso, locale, uiT);
+  const pricingCheckedIso =
+    discoveredDetail.find(m => m.pricing_checked_at)?.pricing_checked_at ?? null;
+  const pricingNextIso =
+    discoveredDetail.find(m => m.pricing_next_check_at)?.pricing_next_check_at ?? null;
+  const pricingCheckedAt = formatDiscoveryTimestamp(pricingCheckedIso, locale, uiT);
+  const pricingNextIsDue = isScheduledTimeDue(pricingNextIso, effectiveNow);
+  const pricingNextAt = pricingNextIsDue
+    ? null
+    : formatDiscoveryTimestamp(pricingNextIso, locale, uiT);
   const outcomeSuffix = discoveryAttemptOutcomeSuffix(discovery, uiT);
   const latestValue = latestAt
     ? outcomeSuffix
@@ -611,9 +673,13 @@ export default function ProviderDiscoveryDialog({
                   uiT,
                 );
                 // Paused keys NEVER show a promised upcoming automatic check (.57 / M1 141).
-                const nextAt = receipt.enabled
-                  ? formatDiscoveryTimestamp(receipt.next_check_at, locale, uiT)
-                  : null;
+                // Past due timestamps retire future tense immediately (O1 152–157).
+                const receiptDue =
+                  receipt.enabled && isScheduledTimeDue(receipt.next_check_at, effectiveNow);
+                const nextAt =
+                  receipt.enabled && !receiptDue
+                    ? formatDiscoveryTimestamp(receipt.next_check_at, locale, uiT)
+                    : null;
                 const historicalVerifiedAt =
                   receipt.status === 'credential_rejected'
                     ? formatDiscoveryTimestamp(receipt.last_verified_at, locale, uiT)
@@ -660,12 +726,14 @@ export default function ProviderDiscoveryDialog({
                         </div>
                       )}
 
-                      {nextAt && (
+                      {(nextAt || receiptDue) && (
                         <div className="flex items-baseline justify-between gap-4 py-2.5">
                           <dt className="text-muted-foreground">
                             {uiT('Next automatic check', '下次自动查询')}
                           </dt>
-                          <dd className="text-right font-medium text-foreground">{nextAt}</dd>
+                          <dd className="text-right font-medium text-foreground">
+                            {receiptDue ? uiT('Checking for update', '等待更新') : nextAt}
+                          </dd>
                         </div>
                       )}
                     </dl>
@@ -699,6 +767,57 @@ export default function ProviderDiscoveryDialog({
                   </div>
                 )}
 
+                {(isAwaitingProcurement || isAwaitingSelling) && (
+                  <>
+                    <div className="flex items-baseline justify-between gap-4 py-3">
+                      <dt className="text-muted-foreground">
+                        {uiT('Discovered models', '已查到模型')}
+                      </dt>
+                      <dd className="text-right font-medium text-foreground">
+                        {discoveredDetail.length === 1
+                          ? discoveredDetail[0].canonical_model_id
+                          : discoveredDetail.length > 1
+                            ? uiF('{0} models count', [discoveredDetail.length])
+                            : String(awaitingPricingCount + pricingRequiredCount)}
+                      </dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-4 py-3">
+                      <dt className="text-muted-foreground">
+                        {isAwaitingProcurement
+                          ? uiT('Purchase price', '采购价')
+                          : uiT('Selling authorization', '售价授权')}
+                      </dt>
+                      <dd className="text-right font-medium text-foreground">
+                        {isAwaitingProcurement
+                          ? uiT('Not provided by provider', '供应商未提供')
+                          : uiT('Authorization required', '待确认授权')}
+                      </dd>
+                    </div>
+                    {pricingCheckedAt && (
+                      <div className="flex items-baseline justify-between gap-4 py-3">
+                        <dt className="text-muted-foreground">
+                          {uiT('Last price check', '上次询价')}
+                        </dt>
+                        <dd className="text-right font-medium text-foreground">
+                          {pricingCheckedAt}
+                        </dd>
+                      </div>
+                    )}
+                    {(pricingNextAt || pricingNextIsDue) && (
+                      <div className="flex items-baseline justify-between gap-4 py-3">
+                        <dt className="text-muted-foreground">
+                          {uiT('Next price check', '下次询价')}
+                        </dt>
+                        <dd className="text-right font-medium text-foreground">
+                          {pricingNextIsDue
+                            ? uiT('Checking for update', '等待更新')
+                            : pricingNextAt}
+                        </dd>
+                      </div>
+                    )}
+                  </>
+                )}
+
                 {showPreparingRow && (
                   <div className="flex items-baseline justify-between gap-4 py-3">
                     <dt className="text-muted-foreground">
@@ -707,7 +826,9 @@ export default function ProviderDiscoveryDialog({
                     <dd className="text-right font-medium text-foreground">
                       {(discovery?.checking_pricing_models ?? 0) > 0
                         ? uiF('{0} checking pricing', [discovery?.checking_pricing_models ?? 0])
-                        : uiF('{0} preparing', [discovery?.preparing_models ?? 0])}
+                        : (discovery?.verifying_models ?? 0) > 0
+                          ? uiF('{0} verifying', [discovery?.verifying_models ?? 0])
+                          : uiF('{0} preparing', [discovery?.preparing_models ?? 0])}
                     </dd>
                   </div>
                 )}
@@ -732,12 +853,14 @@ export default function ProviderDiscoveryDialog({
                   </div>
                 )}
 
-                {nextCheckAt && (
+                {!isAwaitingProcurement && !isAwaitingSelling && (nextCheckAt || singleNextIsDue) && (
                   <div className="flex items-baseline justify-between gap-4 py-3">
                     <dt className="text-muted-foreground">
                       {uiT('Next automatic check', '下次自动查询')}
                     </dt>
-                    <dd className="text-right font-medium text-foreground">{nextCheckAt}</dd>
+                    <dd className="text-right font-medium text-foreground">
+                      {singleNextIsDue ? uiT('Checking for update', '等待更新') : nextCheckAt}
+                    </dd>
                   </div>
                 )}
               </dl>
@@ -764,6 +887,15 @@ export default function ProviderDiscoveryDialog({
         </div>
 
         <DialogFooter className="shrink-0 gap-2 pt-2 sm:justify-end">
+          {(isAwaitingProcurement || isAwaitingSelling) && (
+            <Button asChild variant="outline" onClick={onClose}>
+              <Link to={usageTermsHref}>
+                {isAwaitingProcurement
+                  ? uiT('Add purchase price', '补充采购价')
+                  : uiT('Review proposal', '查看方案')}
+              </Link>
+            </Button>
+          )}
           {showPreparingRow && (
             <Button asChild variant="outline" onClick={onClose}>
               <Link to={modelsHref}>{uiT('View models', '查看模型')}</Link>

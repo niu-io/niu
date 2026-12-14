@@ -93,7 +93,14 @@ async fn call_json(
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 #[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
 async fn discovery_receipts_separate_empty_timeout_451_and_multikey_mixed_l1(pool: PgPool) {
-    let (state, app) = setup_resale_state(&pool);
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
 
     // 0. Before any keys are configured: admin /api/v1/models reports no_configured_sources.
     let (st, models_empty) = call_json(&app, Method::GET, "/api/v1/models", None).await;
@@ -357,7 +364,14 @@ async fn discovery_receipts_separate_empty_timeout_451_and_multikey_mixed_l1(poo
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 #[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
 async fn discovery_stale_write_guards_and_current_version_execution_evidence(pool: PgPool) {
-    let (state, app) = setup_resale_state(&pool);
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
     let (api_base, _mock) = DiscoveryMock::new(|_| {
         (
             StatusCode::OK,
@@ -515,17 +529,30 @@ async fn discovery_stale_write_guards_and_current_version_execution_evidence(poo
         .execute(&pool)
         .await
         .unwrap();
-    let retail_head_id = Uuid::new_v4();
-    sqlx::query(
-        r#"
-        INSERT INTO platform_retail_price_heads (id, model_alias, currency, rate_kind, dimensions, meter, version)
-        VALUES ($1, 'demo-model-v1', 'USD', 'text', '{}'::jsonb, '', 0)
-        "#,
-    )
-    .bind(retail_head_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    state
+        .store
+        .publish_retail_standard(
+            niu_storage::RetailStandardPublication {
+                model_alias: "demo-model-v1".into(),
+                currency: "USD".into(),
+                schedule: niu_storage::RetailSchedule::Text(niu_storage::TextRetailSchedule {
+                    prompt_rate: "100000000".into(),
+                    completion_rate: "200000000".into(),
+                    cached_prompt_rate: None,
+                    cache_write_prompt_rate: None,
+                    reasoning_completion_rate: None,
+                    minimum_charge_nanos: "0".into(),
+                    request_fee_nanos: "0".into(),
+                    context_tiers: Vec::new(),
+                }),
+                expected_version: "0".into(),
+                idempotency_key: Uuid::new_v4(),
+                reason: "test".into(),
+            },
+            niu_storage::OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
 
     // Without execution evidence on rev 2, model MUST NOT report ready!
     let (st, before_exec) = call_json(
@@ -600,4 +627,1224 @@ async fn discovery_stale_write_guards_and_current_version_execution_evidence(poo
         after_rotate["data"][0]["sources"][0]["last_verified_at"].is_null(),
         "rev 3 must not inherit rev 2 last_verified_at: {after_rotate}"
     );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
+async fn custom_connect_terms_waiver_dual_source_takeover_and_restart_end_to_end(pool: PgPool) {
+    use axum::routing::post;
+    use std::sync::atomic::AtomicUsize;
+
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // Seed two isolated workspaces (Org/Workspace 1 and Org/Workspace 2) + workspace API keys
+    // so we verify strict R1/V1 two-workspace isolation (never globally free!).
+    let (st, org1_resp) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/organizations",
+        Some(json!({ "name": "Alpha Studio" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{org1_resp}");
+    let org1_id: Uuid = org1_resp["id"].as_str().unwrap().parse().unwrap();
+    let (st, ws1_resp) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "organization_id": org1_id, "name": "Alpha Workspace" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ws1_resp}");
+    let ws1_id: Uuid = ws1_resp["id"].as_str().unwrap().parse().unwrap();
+    let (st, key1_resp) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{ws1_id}/keys"),
+        Some(json!({ "name": "Alpha Key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{key1_resp}");
+    let ws1_api_key = key1_resp["token"].as_str().unwrap().to_owned();
+
+    let (st, org2_resp) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/organizations",
+        Some(json!({ "name": "Beta Studio" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{org2_resp}");
+    let org2_id: Uuid = org2_resp["id"].as_str().unwrap().parse().unwrap();
+    let (st, ws2_resp) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "organization_id": org2_id, "name": "Beta Workspace" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ws2_resp}");
+    let ws2_id: Uuid = ws2_resp["id"].as_str().unwrap().parse().unwrap();
+    let (st, key2_resp) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{ws2_id}/keys"),
+        Some(json!({ "name": "Beta Key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{key2_resp}");
+    let ws2_api_key = key2_resp["token"].as_str().unwrap().to_owned();
+
+    // Spawn 3 real local OpenAI-compatible HTTP servers:
+    // - Server A & Server B: exact same verified model `Qwen2.5-0.5B-Instruct`
+    // - Server C: same display/upstream name `Qwen2.5-0.5B-Instruct`, but DIFFERENT observed model revision!
+    let spawn_qwen_server = |expected_bearer: &'static str,
+                             reply_text: &'static str,
+                             observed_model: &'static str| async move {
+        let chat_calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = chat_calls.clone();
+        let router = Router::new()
+            .route(
+                "/v1/models",
+                get(move |headers: HeaderMap| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != expected_bearer {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            [("content-type", "application/json")],
+                            r#"{"error":{"message":"invalid api key"}}"#,
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |headers: HeaderMap| {
+                    let calls = calls_ref.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth != expected_bearer {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                [("content-type", "application/json")],
+                                r#"{"error":{"message":"invalid api key"}}"#,
+                            )
+                                .into_response();
+                        }
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let body = json!({
+                            "id": "chatcmpl-test",
+                            "object": "chat.completion",
+                            "model": observed_model,
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": reply_text },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {
+                                "prompt_tokens": 42,
+                                "completion_tokens": 6,
+                                "total_tokens": 48
+                            }
+                        })
+                        .to_string();
+                        (
+                            StatusCode::OK,
+                            [("content-type", "application/json")],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (format!("http://{addr}/v1"), chat_calls)
+    };
+
+    let (base_a, calls_a) =
+        spawn_qwen_server("Bearer sk-qwen-server-a-1111", "FROM_A", "Qwen2.5-0.5B-Instruct").await;
+    let (base_b, calls_b) =
+        spawn_qwen_server("Bearer sk-qwen-server-b-2222", "FROM_B", "Qwen2.5-0.5B-Instruct").await;
+    let (base_c, _calls_c) = spawn_qwen_server(
+        "Bearer sk-qwen-server-c-3333",
+        "FROM_C",
+        "Qwen2.5-0.5B-Instruct-incompatible-rev2",
+    )
+    .await;
+
+    // 1. One-step custom connect (.60): wrong key MUST fail cleanly with ZERO orphan provider!
+    let (st, bad_conn) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": base_a, "api_key": "sk-wrong-key" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{bad_conn}");
+    let prov_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provider_businesses WHERE deleted_at IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(prov_count, 0, "failed custom connect must not leave orphan provider");
+
+    // 2. Connect Server A via one-step custom connect + run discovery -> awaiting_pricing (.59) + known_model_names (.43).
+    let (st, conn_a) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": base_a, "api_key": "sk-qwen-server-a-1111" })),
+    )
+    .await;
+    assert!(st.is_success(), "connect A failed ({st}): {conn_a}");
+    let prov_a_id: Uuid = conn_a["provider_id"].as_str().unwrap().parse().unwrap();
+    let vendor_a_id: Uuid = conn_a["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Run discovery + readiness pass -> MUST land in awaiting_pricing with NO fake pricing timestamp!
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+
+    let (st, providers_list) = call_json(&app, Method::GET, "/api/v1/admin/providers", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let prov_a_item = providers_list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == prov_a_id.to_string())
+        .unwrap();
+    assert!(
+        prov_a_item["known_model_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "Qwen2.5-0.5B-Instruct"),
+        ".43: known_model_names must include discovered model: {prov_a_item}"
+    );
+    assert_eq!(prov_a_item["discovery"]["awaiting_pricing_models"], 1, "{prov_a_item}");
+    assert_eq!(prov_a_item["discovery"]["checking_pricing_models"], 0, "{prov_a_item}");
+    assert!(
+        prov_a_item["discovery"]["discovered_models_detail"][0]["pricing_checked_at"].is_null(),
+        ".59: pricing_checked_at must be NULL when no price feed exists: {prov_a_item}"
+    );
+
+    // 3. P1 (.64) + I1 (.45) + Q1 (.65) + R1 (.66/.59):
+    //    Preview zero-fee clause -> returns selling_authorization_proposal with both workspaces!
+    let (st, preview_a) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms/preview"),
+        Some(json!({ "clause_text": "本地自建无上游费用" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{preview_a}");
+    assert_eq!(preview_a["data"]["ready_to_authorize"], true, "{preview_a}");
+    assert_eq!(
+        preview_a["data"]["selling_authorization_proposal"]["recommended_rule_kind"],
+        "workspace_waiver",
+        "{preview_a}"
+    );
+
+    //    P0 .78 / W1 209–210: Reject broad `standard_text` waiver AND stale non-discovered model scope!
+    let (st_broad, broad_err) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms"),
+        Some(json!({
+            "clause_text": "这台自建服务不收取费用。",
+            "selling_authorization": {
+                "scope_type": "workspace",
+                "workspace_id": ws2_id,
+                "scope_kind": "standard_text",
+                "rule_kind": "workspace_waiver"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_broad, StatusCode::BAD_REQUEST, "standard_text waiver must be rejected: {broad_err}");
+
+    let (st_stale, stale_err) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_a_id}/terms"),
+        Some(json!({
+            "clause_text": "这台自建服务不收取费用。",
+            "selling_authorization": {
+                "scope_type": "workspace",
+                "workspace_id": ws2_id,
+                "scope_kind": "models",
+                "models": ["nonexistent/stale-model"],
+                "rule_kind": "workspace_waiver"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::CONFLICT, "stale model scope must be rejected: {stale_err}");
+
+    //    Authorize procurement terms + explicit exact-model workspace_waiver for Workspace 2 ONLY!
+    let req_terms = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/admin/providers/{prov_a_id}/terms"))
+        .header("authorization", format!("Bearer {ADMIN}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", "terms-qwen-a-1")
+        .body(axum::body::Body::from(
+            json!({
+                "clause_text": "这台自建服务不收取费用。",
+                "selling_authorization": {
+                    "scope_type": "workspace",
+                    "workspace_id": ws2_id,
+                    "scope_kind": "models",
+                    "models": ["Qwen2.5-0.5B-Instruct"],
+                    "rule_kind": "workspace_waiver"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp_terms = app.clone().oneshot(req_terms).await.unwrap();
+    assert_eq!(resp_terms.status(), StatusCode::CREATED);
+    let terms_body: Value =
+        serde_json::from_slice(&resp_terms.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(terms_body["reconcile_queued"], true);
+    assert!(terms_body["selling_policy"]["id"].is_string(), "{terms_body}");
+    assert_eq!(
+        terms_body["selling_policy"]["model_scope"]["kind"],
+        "models",
+        "W1 .78: inline waiver MUST stay exact model scope, never standard_text: {terms_body}"
+    );
+    assert_eq!(
+        terms_body["selling_policy"]["model_scope"]["models"],
+        json!(["Qwen2.5-0.5B-Instruct"]),
+        "{terms_body}"
+    );
+
+    //    Replay same Idempotency-Key -> returns identical term id without creating duplicate!
+    let req_terms_replay = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/admin/providers/{prov_a_id}/terms"))
+        .header("authorization", format!("Bearer {ADMIN}"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", "terms-qwen-a-1")
+        .body(axum::body::Body::from(
+            json!({
+                "clause_text": "这台自建服务不收取费用。",
+                "selling_authorization": {
+                    "scope_type": "workspace",
+                    "workspace_id": ws2_id,
+                    "scope_kind": "models",
+                    "models": ["Qwen2.5-0.5B-Instruct"],
+                    "rule_kind": "workspace_waiver"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp_replay = app.clone().oneshot(req_terms_replay).await.unwrap();
+    assert_eq!(resp_replay.status(), StatusCode::CREATED);
+    let replay_body: Value =
+        serde_json::from_slice(&resp_replay.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(replay_body["data"]["id"], terms_body["data"]["id"]);
+
+    // Run readiness reconciler -> materializes route + 0/0 offer + Workspace 2 customer_tariffs + runs ONE live probe!
+    let worked = crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    assert!(worked >= 1);
+    assert_eq!(calls_a.load(Ordering::SeqCst), 1, "must execute exactly ONE live probe on A");
+
+    // 4. Verify GET /api/v1/admin/pricing/policies (.73 / V1) returns enriched ready waiver!
+    let (st, pols) = call_json(&app, Method::GET, "/api/v1/admin/pricing/policies", None).await;
+    assert_eq!(st, StatusCode::OK, "{pols}");
+    assert_eq!(pols["data"][0]["effective_state"], "ready", "{pols}");
+    assert_eq!(pols["data"][0]["callable_models"][0], "Qwen2.5-0.5B-Instruct", "{pols}");
+
+    // 5. Connect Server B (compatible Qwen) + authorize zero-fee procurement ONLY (NO second selling auth!) -> S1 (.68)!
+    let (st, conn_b) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": base_b, "api_key": "sk-qwen-server-b-2222" })),
+    )
+    .await;
+    assert!(st.is_success(), "connect B failed ({st}): {conn_b}");
+    let prov_b_id: Uuid = conn_b["provider_id"].as_str().unwrap().parse().unwrap();
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+    let (st, terms_b) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_b_id}/terms"),
+        Some(json!({ "clause_text": "本地自建无上游费用" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{terms_b}");
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    assert_eq!(calls_b.load(Ordering::SeqCst), 1, "must execute exactly ONE live probe on B");
+
+    // 6. Connect Server C (incompatible observed revision!) -> MUST be isolated as `mismatch_suspended`, NOT merged!
+    let (st, conn_c) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": base_c, "api_key": "sk-qwen-server-c-3333" })),
+    )
+    .await;
+    assert!(st.is_success(), "connect C failed ({st}): {conn_c}");
+    let prov_c_id: Uuid = conn_c["provider_id"].as_str().unwrap().parse().unwrap();
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+    let (st, terms_c) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_c_id}/terms"),
+        Some(json!({ "clause_text": "本地自建无上游费用" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{terms_c}");
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+
+    // Admin models MUST show ONE canonical `Qwen2.5-0.5B-Instruct` with 2 ready sources (A & B) and C suspended!
+    let (st, admin_models) = call_json(&app, Method::GET, "/api/v1/admin/models", None).await;
+    assert_eq!(st, StatusCode::OK, "{admin_models}");
+    assert_eq!(admin_models["data"].as_array().unwrap().len(), 1, "S1: must be ONE canonical model: {admin_models}");
+    assert_eq!(admin_models["data"][0]["canonical_model_id"], "Qwen2.5-0.5B-Instruct");
+    assert_eq!(admin_models["data"][0]["ready_provider_count"], 2, "{admin_models}");
+    assert!(
+        admin_models["data"][0]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["provider_id"] == prov_c_id.to_string() && s["stage"] == "mismatch_suspended"),
+        "S1: incompatible Server C must be mismatch_suspended: {admin_models}"
+    );
+
+    // 7. SIMULATE FULL GATEWAY RESTART (brand-new AppState + Router on the SAME PG17 pool)!
+    let (mut _restarted_state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut _restarted_state).await;
+    let restarted_app = router(_restarted_state.clone());
+
+    //    Workspace 1 (Alpha, NOT granted waiver) -> `/v1/models` MUST be EMPTY (never globally free!).
+    let ws1_models_resp = restarted_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/models")
+                .header("authorization", format!("Bearer {ws1_api_key}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ws1_models_resp.status(), StatusCode::OK);
+    let ws1_models: Value = serde_json::from_slice(
+        &ws1_models_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        ws1_models["data"].as_array().unwrap().len(),
+        0,
+        "R1/V1: unauthorized Workspace 1 must NOT see Workspace 2's waived model: {ws1_models}"
+    );
+
+    //    Workspace 2 (Beta, authorized waiver) -> `/v1/models` MUST show EXACTLY ONE `Qwen2.5-0.5B-Instruct`!
+    let ws2_models_resp = restarted_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/models")
+                .header("authorization", format!("Bearer {ws2_api_key}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ws2_models_resp.status(), StatusCode::OK);
+    let ws2_models: Value = serde_json::from_slice(
+        &ws2_models_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(ws2_models["data"].as_array().unwrap().len(), 1, "{ws2_models}");
+    assert_eq!(ws2_models["data"][0]["id"], "Qwen2.5-0.5B-Instruct");
+
+    //    Workspace 2 executes a REAL chat completion after restart -> 200 OK!
+    let chat_req = || {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/v1/chat/completions")
+            .header("authorization", format!("Bearer {ws2_api_key}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "model": "Qwen2.5-0.5B-Instruct",
+                    "messages": [{ "role": "user", "content": "ping" }]
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+    let chat1 = restarted_app.clone().oneshot(chat_req()).await.unwrap();
+    let chat1_status = chat1.status();
+    let chat1_bytes = chat1.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        chat1_status,
+        StatusCode::OK,
+        "chat1 failed: {}",
+        String::from_utf8_lossy(&chat1_bytes)
+    );
+
+    // 8. Pause Server A -> pause impact MUST show automatic takeover by Server B (`has_interruption == false`),
+    //    AND Workspace 2 chat completion MUST seamlessly route to Server B (`FROM_B`) with 200 OK!
+    let (st, impact_a) = call_json(
+        &restarted_app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{vendor_a_id}/impact"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{impact_a}");
+    assert_eq!(impact_a["data"]["automatic_takeover"], true, "S1 182: {impact_a}");
+    assert_eq!(impact_a["data"]["has_interruption"], false, "S1 182: {impact_a}");
+    let rev_a = impact_a["data"]["revision"].as_i64().unwrap();
+    let (st, pause_a) = call_json(
+        &restarted_app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_a_id}/pause"),
+        Some(json!({ "expected_revision": rev_a })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pause_a}");
+
+    let chat_after_pause = restarted_app.clone().oneshot(chat_req()).await.unwrap();
+    let chat_after_pause_status = chat_after_pause.status();
+    let chat_after_pause_bytes = chat_after_pause
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    assert_eq!(
+        chat_after_pause_status,
+        StatusCode::OK,
+        "chat_after_pause failed: {}",
+        String::from_utf8_lossy(&chat_after_pause_bytes)
+    );
+    let chat_after_pause_body: Value = serde_json::from_slice(&chat_after_pause_bytes).unwrap();
+    assert_eq!(
+        chat_after_pause_body["choices"][0]["message"]["content"],
+        "FROM_B",
+        "S1: pausing A must transparently serve from B: {chat_after_pause_body}"
+    );
+
+    // Admin models `observed_active_provider` MUST now report Server B (real observed traffic, S1 183)!
+    let (st, admin_after_pause) =
+        call_json(&restarted_app, Method::GET, "/api/v1/admin/models", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        admin_after_pause["data"][0]["observed_active_provider"]["provider_id"],
+        prov_b_id.to_string(),
+        "S1 183: observed_active_provider must reflect real winning traffic on B: {admin_after_pause}"
+    );
+
+    // 9. P0 .79 (W1 213–214 / V1 206): Direct workspace-session invocation with ZERO API keys!
+    //    Create a 3rd org/workspace with 0 API keys, grant exact-model waiver to it, and verify:
+    //    - Entitled owner session sends via X-Niu-Workspace-Id -> 200 OK, 0 keys minted, durable audit & $0.00 settlement!
+    //    - Read-only viewer in same org -> 403 Forbidden!
+    //    - Owner targeting unauthorized Workspace 1 -> 403 Forbidden!
+    //    - After session revocation -> 401 Unauthorized!
+    let (st, org3_resp) = call_json(
+        &restarted_app,
+        Method::POST,
+        "/api/v1/organizations",
+        Some(json!({ "name": "ZeroKey Studio" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{org3_resp}");
+    let org3_id: Uuid = org3_resp["id"].as_str().unwrap().parse().unwrap();
+    let (st, ws3_resp) = call_json(
+        &restarted_app,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "organization_id": org3_id, "name": "ZeroKey Workspace" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ws3_resp}");
+    let ws3_id: Uuid = ws3_resp["id"].as_str().unwrap().parse().unwrap();
+
+    // Grant exact-model waiver to ZeroKey Studio's workspace (ws3_id) — still ZERO API keys!
+    let (st, pol3) = call_json(
+        &restarted_app,
+        Method::POST,
+        "/api/v1/admin/pricing/policies",
+        Some(json!({
+            "scope_type": "workspace",
+            "workspace_id": ws3_id,
+            "scope_kind": "models",
+            "models": ["Qwen2.5-0.5B-Instruct"],
+            "rule_kind": "workspace_waiver"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{pol3}");
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &_restarted_state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+
+    let owner_session = _restarted_state
+        .store
+        .create_operator(
+            niu_storage::OperatorScope {
+                organization_id: org3_id,
+                project_id: Some(ws3_id),
+            },
+            "ZeroKey Owner",
+            niu_storage::OperatorRole::Owner,
+            3600,
+            niu_storage::OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let viewer_session = _restarted_state
+        .store
+        .create_operator(
+            niu_storage::OperatorScope {
+                organization_id: org3_id,
+                project_id: Some(ws3_id),
+            },
+            "ZeroKey Viewer",
+            niu_storage::OperatorRole::Viewer,
+            3600,
+            niu_storage::OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    let session_chat_req = |bearer: &str, target_ws: Uuid| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/v1/chat/completions")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("x-niu-workspace-id", target_ws.to_string())
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "model": "Qwen2.5-0.5B-Instruct",
+                    "messages": [{ "role": "user", "content": "hello zero keys" }]
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+
+    // Entitled owner succeeds with 0 API keys!
+    let ws3_resp = restarted_app
+        .clone()
+        .oneshot(session_chat_req(&owner_session.token, ws3_id))
+        .await
+        .unwrap();
+    let ws3_status = ws3_resp.status();
+    let ws3_attempt_hdr = ws3_resp
+        .headers()
+        .get("x-niu-attempt-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let ws3_bytes = ws3_resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        ws3_status,
+        StatusCode::OK,
+        "zero-key workspace session call failed: {}",
+        String::from_utf8_lossy(&ws3_bytes)
+    );
+    let ws3_attempt_id: Uuid = ws3_attempt_hdr.unwrap().parse().unwrap();
+    let ws3_body: Value = serde_json::from_slice(&ws3_bytes).unwrap();
+    assert_eq!(ws3_body["choices"][0]["message"]["content"], "FROM_B");
+
+    // Verify ZERO API keys were minted in ZeroKey Studio, AND durable audit + $0.00 settlement exist!
+    let ws3_key_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM api_keys WHERE organization_id = $1 AND project_id = $2",
+    )
+    .bind(org3_id)
+    .bind(ws3_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ws3_key_count, 0, "P0 .79: must NEVER silently mint a durable API key");
+
+    let (attempt_key_id, attempt_op_id, attempt_sess_id, attempt_actor): (
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT api_key_id, session_operator_id, session_id, session_actor FROM attempts WHERE id = $1",
+    )
+    .bind(ws3_attempt_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attempt_key_id, None);
+    assert_eq!(attempt_op_id, Some(owner_session.operator_id));
+    assert_eq!(attempt_sess_id, Some(owner_session.session.id));
+    assert_eq!(
+        attempt_actor.as_deref(),
+        Some(format!("operator:{}", owner_session.operator_id).as_str())
+    );
+
+    let ws3_charge: (i64, String) = sqlx::query_as(
+        "SELECT amount_nanos, currency FROM customer_charges WHERE attempt_id = $1",
+    )
+    .bind(ws3_attempt_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ws3_charge.0, 0, "waived session call must settle at $0.00");
+
+    // Read-only viewer MUST be rejected (403 Forbidden — no privilege escalation!)
+    let viewer_resp = restarted_app
+        .clone()
+        .oneshot(session_chat_req(&viewer_session.token, ws3_id))
+        .await
+        .unwrap();
+    assert_eq!(viewer_resp.status(), StatusCode::FORBIDDEN);
+
+    // Owner targeting another org's workspace MUST be rejected (403 Forbidden!)
+    let cross_ws_resp = restarted_app
+        .clone()
+        .oneshot(session_chat_req(&owner_session.token, ws1_id))
+        .await
+        .unwrap();
+    assert_eq!(cross_ws_resp.status(), StatusCode::FORBIDDEN);
+
+    // Revoke owner's session -> MUST be rejected immediately (401 Unauthorized!)
+    _restarted_state
+        .store
+        .revoke_operator_session(
+            owner_session.operator_id,
+            owner_session.session.id,
+            niu_storage::OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+    let revoked_resp = restarted_app
+        .clone()
+        .oneshot(session_chat_req(&owner_session.token, ws3_id))
+        .await
+        .unwrap();
+    assert_eq!(revoked_resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL; run with scripts/test-postgres.py"]
+async fn same_endpoint_unpriced_second_key_never_borrows_first_key_offer_p0_86(pool: PgPool) {
+    use axum::routing::post;
+    use std::sync::atomic::AtomicUsize;
+
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // Two distinct live keys with the EXACT SAME suffix ("AAAA") pointing to the SAME endpoint!
+    let key1_secret = "sk-same-endpoint-key1-AAAA";
+    let key2_secret = "sk-same-endpoint-key2-AAAA";
+    let key1_chat_hits = Arc::new(AtomicUsize::new(0));
+    let key2_chat_hits = Arc::new(AtomicUsize::new(0));
+    let k1_ref = key1_chat_hits.clone();
+    let k2_ref = key2_chat_hits.clone();
+
+    let upstream = Router::new()
+        .route(
+            "/v1/models",
+            get(move |headers: HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != format!("Bearer {key1_secret}")
+                    && auth != format!("Bearer {key2_secret}")
+                {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        [("content-type", "application/json")],
+                        r#"{"error":{"message":"invalid key"}}"#,
+                    )
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |headers: HeaderMap| {
+                let k1 = k1_ref.clone();
+                let k2 = k2_ref.clone();
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let served_by = if auth == format!("Bearer {key1_secret}") {
+                        k1.fetch_add(1, Ordering::SeqCst);
+                        "KEY1"
+                    } else if auth == format!("Bearer {key2_secret}") {
+                        k2.fetch_add(1, Ordering::SeqCst);
+                        "KEY2"
+                    } else {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            [("content-type", "application/json")],
+                            r#"{"error":{"message":"invalid key"}}"#,
+                        )
+                            .into_response();
+                    };
+                    (
+                        StatusCode::OK,
+                        [("content-type", "application/json")],
+                        json!({
+                            "id": format!("chatcmpl-{}", Uuid::new_v4()),
+                            "object": "chat.completion",
+                            "created": 1_700_000_000,
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": served_by },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 42, "completion_tokens": 6, "total_tokens": 48 }
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    // Create two workspaces: Paid (with standard retail price + funds) and Waived ($0.00 waiver).
+    let (st, org_paid) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/organizations",
+        Some(json!({ "name": "Paid Org" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{org_paid}");
+    let org_paid_id: Uuid = org_paid["id"].as_str().unwrap().parse().unwrap();
+    let (st, ws_paid) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "organization_id": org_paid_id, "name": "Paid WS" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ws_paid}");
+    let ws_paid_id: Uuid = ws_paid["id"].as_str().unwrap().parse().unwrap();
+    state
+        .store
+        .create_budget(
+            niu_storage::TenantScope {
+                organization_id: org_paid_id,
+                project_id: ws_paid_id,
+            },
+            "USD",
+            1_000_000_000,
+        )
+        .await
+        .unwrap();
+    let (st, pol_paid) = call_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/organizations/{org_paid_id}/billing/accounts/USD/policy"),
+        Some(json!({ "unlimited_credit": true, "expected_revision": "0" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pol_paid}");
+    let (st, k_paid) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{ws_paid_id}/keys"),
+        Some(json!({ "name": "Paid Key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{k_paid}");
+    let paid_token = k_paid["token"].as_str().unwrap().to_owned();
+
+    let (st, org_waived) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/organizations",
+        Some(json!({ "name": "Waived Org" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{org_waived}");
+    let org_waived_id: Uuid = org_waived["id"].as_str().unwrap().parse().unwrap();
+    let (st, ws_waived) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "organization_id": org_waived_id, "name": "Waived WS" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ws_waived}");
+    let ws_waived_id: Uuid = ws_waived["id"].as_str().unwrap().parse().unwrap();
+    let (st, k_waived) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{ws_waived_id}/keys"),
+        Some(json!({ "name": "Waived Key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{k_waived}");
+    let waived_token = k_waived["token"].as_str().unwrap().to_owned();
+
+    // 1. Connect Key #1 -> authorize zero-fee purchase terms + waived workspace + standard paid price ($1/$2 per M).
+    let (st, conn1) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key1_secret })),
+    )
+    .await;
+    assert!(st.is_success(), "connect key1 failed ({st}): {conn1}");
+    let prov_id: Uuid = conn1["provider_id"].as_str().unwrap().parse().unwrap();
+    let key1_id: Uuid = conn1["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+    let (st, t1) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": key1_id,
+            "clause_text": "这台自建服务不收取费用",
+            "selling_authorization": {
+                "scope_type": "workspace",
+                "workspace_id": ws_waived_id,
+                "scope_kind": "models",
+                "models": ["Qwen2.5-0.5B-Instruct"],
+                "rule_kind": "workspace_waiver"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{t1}");
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+
+    // Publish $1 / $2 per 1M token standard retail price for Paid workspace.
+    state
+        .store
+        .publish_retail_standard(
+            niu_storage::RetailStandardPublication {
+                model_alias: "Qwen2.5-0.5B-Instruct".into(),
+                currency: "USD".into(),
+                schedule: niu_storage::RetailSchedule::Text(niu_storage::TextRetailSchedule {
+                    prompt_rate: "1000000000".into(),
+                    completion_rate: "2000000000".into(),
+                    cached_prompt_rate: None,
+                    cache_write_prompt_rate: None,
+                    reasoning_completion_rate: None,
+                    minimum_charge_nanos: "0".into(),
+                    request_fee_nanos: "0".into(),
+                    context_tiers: Vec::new(),
+                }),
+                expected_version: "0".into(),
+                idempotency_key: Uuid::new_v4(),
+                reason: "p0-86-test".into(),
+            },
+            niu_storage::OperatorAuditActor::Installation,
+        )
+        .await
+        .unwrap();
+
+    // 2. Add Key #2 on the EXACT SAME provider & SAME api_base — leave Key #2 in awaiting_pricing (0 active offers)!
+    let (st, conn2) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({ "api_base": api_base, "api_key": key2_secret, "provider_id": prov_id })),
+    )
+    .await;
+    assert!(st.is_success(), "connect key2 failed ({st}): {conn2}");
+    let key2_id: Uuid = conn2["data"]["id"].as_str().unwrap().parse().unwrap();
+    assert_ne!(key1_id, key2_id);
+
+    crate::vendors::discovery::reconcile_due_once(&state, "test-worker").await;
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    let key2_offer_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM provider_offers WHERE vendor_id = $1 AND active")
+            .bind(key2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(key2_offer_count, 0, "Key #2 must have 0 active offers before terms");
+    assert_eq!(key2_chat_hits.load(Ordering::SeqCst), 0, "unpriced Key #2 must not be probed");
+
+    // Reset Key #1 counter (1 live probe already ran) before real customer workload.
+    key1_chat_hits.store(0, Ordering::SeqCst);
+
+    // 3. Execute 6 Paid calls + 3 Waived calls (exact .86 reproduction!) ->
+    //    ALL 9 MUST dispatch ONLY to Key #1 and bind ONLY Key #1's offer!
+    for (idx, tok) in [
+        paid_token.as_str(),
+        paid_token.as_str(),
+        paid_token.as_str(),
+        paid_token.as_str(),
+        paid_token.as_str(),
+        paid_token.as_str(),
+        waived_token.as_str(),
+        waived_token.as_str(),
+        waived_token.as_str(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/chat/completions")
+                    .header("authorization", format!("Bearer {tok}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({
+                            "model": "Qwen2.5-0.5B-Instruct",
+                            "messages": [{ "role": "user", "content": format!("call {idx}") }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "call {idx} failed: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            parsed["choices"][0]["message"]["content"], "KEY1",
+            "P0 .86: unpriced Key #2 MUST NEVER receive traffic (call {idx})"
+        );
+    }
+
+    assert_eq!(key1_chat_hits.load(Ordering::SeqCst), 9);
+    assert_eq!(
+        key2_chat_hits.load(Ordering::SeqCst),
+        0,
+        "P0 .86: unpriced Key #2 must receive ZERO live dispatches"
+    );
+
+    // Verify 100% 1-to-1 match between managed_attempt_routes.vendor_id and provider_offers.vendor_id!
+    let mismatched_rows: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM managed_attempt_routes mar
+        JOIN provider_attempt_offers pao ON pao.attempt_id = mar.attempt_id
+        JOIN provider_offers po ON po.id = pao.offer_id
+        WHERE mar.vendor_id IS DISTINCT FROM po.vendor_id
+        "#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mismatched_rows, 0,
+        "P0 .86: managed_attempt_routes.vendor_id MUST ALWAYS equal provider_offers.vendor_id"
+    );
+
+    // Pause impact on Key #1 MUST warn of interruption because unpriced Key #2 cannot take over!
+    let (st, impact_before) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{key1_id}/impact"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{impact_before}");
+    assert_eq!(
+        impact_before["data"]["has_interruption"], true,
+        "P0 .86: unpriced Key #2 must not promise automatic takeover: {impact_before}"
+    );
+
+    // 4. Now authorize Key #2's OWN procurement terms -> Key #2 gets its OWN route + active offer + probe
+    //    and joins canonical pool! Pausing Key #1 then routes to Key #2 with Key #2's OWN offer!
+    let (st, t2) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": key2_id,
+            "clause_text": "这台自建服务不收取费用"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{t2}");
+    crate::vendors::discovery::reconcile_model_readiness_once(
+        &state,
+        "test-worker",
+        None,
+        16,
+        niu_storage::OperatorAuditActor::Installation,
+    )
+    .await;
+    assert_eq!(key2_chat_hits.load(Ordering::SeqCst), 1, "Key #2 should run 1 live verification probe");
+
+    // Pause Key #1 -> impact NOW confirms automatic takeover by authorized Key #2!
+    let (st, impact_after) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{key1_id}/impact"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{impact_after}");
+    assert_eq!(impact_after["data"]["automatic_takeover"], true, "{impact_after}");
+    let rev1 = impact_after["data"]["revision"].as_i64().unwrap();
+    let (st, _) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{key1_id}/pause"),
+        Some(json!({ "expected_revision": rev1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let resp_k2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/chat/completions")
+                .header("authorization", format!("Bearer {paid_token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": "Qwen2.5-0.5B-Instruct",
+                        "messages": [{ "role": "user", "content": "after pause k1" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let st_k2 = resp_k2.status();
+    let bytes_k2 = resp_k2.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(st_k2, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes_k2));
+    let parsed_k2: Value = serde_json::from_slice(&bytes_k2).unwrap();
+    assert_eq!(parsed_k2["choices"][0]["message"]["content"], "KEY2");
+
+    // Verify PostgreSQL records Key #2 on BOTH managed_attempt_routes AND provider_attempt_offers!
+    let k2_bound_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM managed_attempt_routes mar
+        JOIN provider_attempt_offers pao ON pao.attempt_id = mar.attempt_id
+        JOIN provider_offers po ON po.id = pao.offer_id
+        WHERE mar.vendor_id = $1 AND po.vendor_id = $1
+        "#,
+    )
+    .bind(key2_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        k2_bound_count, 1,
+        "P0 .86: dispatch on Key #2 MUST bind Key #2's own offer"
+    );
+
+    let mismatched_after: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM managed_attempt_routes mar
+        JOIN provider_attempt_offers pao ON pao.attempt_id = mar.attempt_id
+        JOIN provider_offers po ON po.id = pao.offer_id
+        WHERE mar.vendor_id IS DISTINCT FROM po.vendor_id
+        "#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mismatched_after, 0);
 }

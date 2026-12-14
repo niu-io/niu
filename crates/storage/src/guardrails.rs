@@ -42,7 +42,7 @@ impl Store {
         &self,
         scope: TenantScope,
     ) -> Result<Vec<Value>, StoreError> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('detector',d.detector_name,'configuration_fingerprint',d.configuration_fingerprint,'stage','input','coverage','local_text','enforcer_version','external-input-v1','outcome',d.outcome,'reason',d.reason,'elapsed_ms',d.elapsed_ms,'key_name',k.name,'workspace_revision',d.workspace_revision,'key_policy_revision',d.key_policy_revision,'key_assignment_revision',d.key_assignment_revision,'recorded_at',d.recorded_at) FROM input_detector_decisions d JOIN api_keys k ON k.organization_id=d.organization_id AND k.project_id=d.project_id AND k.id=d.key_id WHERE d.organization_id=$1 AND d.project_id=$2 ORDER BY d.recorded_at DESC,d.id DESC LIMIT 100")
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('detector',d.detector_name,'configuration_fingerprint',d.configuration_fingerprint,'stage','input','coverage','local_text','enforcer_version','external-input-v1','outcome',d.outcome,'reason',d.reason,'elapsed_ms',d.elapsed_ms,'key_name',k.name,'workspace_revision',d.workspace_revision,'key_policy_revision',d.key_policy_revision,'key_assignment_revision',d.key_assignment_revision,'recorded_at',d.recorded_at) FROM input_detector_decisions d LEFT JOIN api_keys k ON k.organization_id=d.organization_id AND k.project_id=d.project_id AND k.id=d.key_id WHERE d.organization_id=$1 AND d.project_id=$2 ORDER BY d.recorded_at DESC,d.id DESC LIMIT 100")
             .bind(scope.organization_id).bind(scope.project_id).fetch_all(&self.pool).await?)
     }
 
@@ -54,8 +54,9 @@ impl Store {
         decision: &Value,
     ) -> Result<uuid::Uuid, StoreError> {
         let id = uuid::Uuid::new_v4();
+        let key_opt = (!key.is_nil()).then_some(key);
         sqlx::query("INSERT INTO input_detector_decisions(id,organization_id,project_id,key_id,workspace_revision,key_policy_revision,key_assignment_revision,detector_name,configuration_fingerprint,outcome,reason,elapsed_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
-            .bind(id).bind(scope.organization_id).bind(scope.project_id).bind(key)
+            .bind(id).bind(scope.organization_id).bind(scope.project_id).bind(key_opt)
             .bind(snapshot.workspace_revision).bind(snapshot.key_policy_revision).bind(snapshot.key_assignment_revision)
             .bind(decision["detector"].as_str()).bind(decision["configuration_fingerprint"].as_str())
             .bind(decision["outcome"].as_str()).bind(decision["reason"].as_str()).bind(decision["elapsed_ms"].as_i64())
@@ -118,7 +119,7 @@ impl Store {
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
-        .bind(key)
+        .bind((!key.is_nil()).then_some(key))
         .bind(snapshot.workspace_revision)
         .bind(snapshot.key_policy_revision)
         .bind(snapshot.key_assignment_revision)
@@ -183,8 +184,9 @@ impl Store {
     where
         E: sqlx::Executor<'e, Database = sqlx::Postgres>,
     {
+        let key_opt = (!key.is_nil()).then_some(key);
         sqlx::query("INSERT INTO inspected_guardrail_bindings(organization_id,project_id,attempt_id,key_id,workspace_revision,key_policy_revision,key_assignment_revision,input_outcome,input_elapsed_ms,input_detector_decision_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-            .bind(scope.organization_id).bind(scope.project_id).bind(attempt).bind(key)
+            .bind(scope.organization_id).bind(scope.project_id).bind(attempt).bind(key_opt)
             .bind(snapshot.workspace_revision).bind(snapshot.key_policy_revision).bind(snapshot.key_assignment_revision)
             .bind(&snapshot.input_outcome).bind(snapshot.input_elapsed_ms).bind(&snapshot.input_detector_decision_ids)
             .execute(executor).await?;
@@ -198,8 +200,9 @@ impl Store {
         snapshot: &GuardrailSnapshot,
         reason: &str,
     ) -> Result<(), StoreError> {
+        let key_opt = (!key.is_nil()).then_some(key);
         sqlx::query("INSERT INTO guardrail_preparation_denials(id,organization_id,project_id,key_id,workspace_revision,key_policy_revision,key_assignment_revision,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(uuid::Uuid::new_v4()).bind(scope.organization_id).bind(scope.project_id).bind(key)
+            .bind(uuid::Uuid::new_v4()).bind(scope.organization_id).bind(scope.project_id).bind(key_opt)
             .bind(snapshot.workspace_revision).bind(snapshot.key_policy_revision).bind(snapshot.key_assignment_revision)
             .bind(reason).execute(&self.pool).await?;
         Ok(())
@@ -210,7 +213,7 @@ impl Store {
         &self,
         scope: TenantScope,
     ) -> Result<Vec<Value>, StoreError> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('stage','preparation','outcome','blocked','coverage',CASE WHEN d.reason LIKE 'detector_%' THEN 'external_input' WHEN d.reason='output_incompatible' THEN 'output_configuration' WHEN d.reason LIKE 'input_%' THEN 'local_input' ELSE 'model_provider_access' END,'enforcer_version',CASE WHEN d.reason LIKE 'detector_%' THEN 'external-input-v1' WHEN d.reason='output_incompatible' THEN 'buffer-mode-v1' WHEN d.reason LIKE 'input_%' THEN 'local-input-v1' ELSE 'access-v1' END,'reason',d.reason,'key_name',a.name,'workspace_policy_name',w.policy->>'name','key_policy_name',k.policy->>'name','workspace_revision',d.workspace_revision,'key_policy_revision',d.key_policy_revision,'key_assignment_revision',d.key_assignment_revision,'recorded_at',d.recorded_at) FROM guardrail_preparation_denials d JOIN api_keys a ON a.id=d.key_id LEFT JOIN workspace_guardrail_revisions w ON w.organization_id=d.organization_id AND w.project_id=d.project_id AND w.revision=d.workspace_revision LEFT JOIN workspace_guardrail_revisions k ON k.organization_id=d.organization_id AND k.project_id=d.project_id AND k.revision=d.key_policy_revision WHERE d.organization_id=$1 AND d.project_id=$2 ORDER BY d.recorded_at DESC,d.id DESC LIMIT 100")
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('stage','preparation','outcome','blocked','coverage',CASE WHEN d.reason LIKE 'detector_%' THEN 'external_input' WHEN d.reason='output_incompatible' THEN 'output_configuration' WHEN d.reason LIKE 'input_%' THEN 'local_input' ELSE 'model_provider_access' END,'enforcer_version',CASE WHEN d.reason LIKE 'detector_%' THEN 'external-input-v1' WHEN d.reason='output_incompatible' THEN 'buffer-mode-v1' WHEN d.reason LIKE 'input_%' THEN 'local-input-v1' ELSE 'access-v1' END,'reason',d.reason,'key_name',a.name,'workspace_policy_name',w.policy->>'name','key_policy_name',k.policy->>'name','workspace_revision',d.workspace_revision,'key_policy_revision',d.key_policy_revision,'key_assignment_revision',d.key_assignment_revision,'recorded_at',d.recorded_at) FROM guardrail_preparation_denials d LEFT JOIN api_keys a ON a.id=d.key_id LEFT JOIN workspace_guardrail_revisions w ON w.organization_id=d.organization_id AND w.project_id=d.project_id AND w.revision=d.workspace_revision LEFT JOIN workspace_guardrail_revisions k ON k.organization_id=d.organization_id AND k.project_id=d.project_id AND k.revision=d.key_policy_revision WHERE d.organization_id=$1 AND d.project_id=$2 ORDER BY d.recorded_at DESC,d.id DESC LIMIT 100")
             .bind(scope.organization_id).bind(scope.project_id).fetch_all(&self.pool).await?)
     }
     /// Recorded dispatch exceptions only; excludes per-row eligibility statuses.
@@ -218,7 +221,7 @@ impl Store {
         &self,
         scope: TenantScope,
     ) -> Result<Vec<Value>, StoreError> {
-        Ok(sqlx::query_scalar("WITH denials AS (SELECT id,organization_id,project_id,key_id,reason,workspace_revision,key_policy_revision,key_assignment_revision,recorded_at,'dispatch'::text AS stage FROM dispatch_guardrail_rejections WHERE organization_id=$1 AND project_id=$2 UNION ALL SELECT id,organization_id,project_id,key_id,reason,workspace_revision,key_policy_revision,key_assignment_revision,recorded_at,'batch_admission'::text AS stage FROM batch_guardrail_rejections WHERE organization_id=$1 AND project_id=$2) SELECT jsonb_build_object('stage',d.stage,'outcome','blocked','coverage',CASE WHEN d.reason='access_denied' THEN 'model_provider_access' ELSE 'policy_binding' END,'reason',d.reason,'key_name',a.name,'workspace_policy_name',w.policy->>'name','key_policy_name',k.policy->>'name','workspace_revision',d.workspace_revision,'key_policy_revision',d.key_policy_revision,'key_assignment_revision',d.key_assignment_revision,'recorded_at',d.recorded_at) FROM denials d JOIN api_keys a ON a.organization_id=d.organization_id AND a.project_id=d.project_id AND a.id=d.key_id LEFT JOIN workspace_guardrail_revisions w ON w.organization_id=d.organization_id AND w.project_id=d.project_id AND w.revision=d.workspace_revision LEFT JOIN workspace_guardrail_revisions k ON k.organization_id=d.organization_id AND k.project_id=d.project_id AND k.revision=d.key_policy_revision ORDER BY d.recorded_at DESC,d.id DESC LIMIT 100")
+        Ok(sqlx::query_scalar("WITH denials AS (SELECT id,organization_id,project_id,key_id,reason,workspace_revision,key_policy_revision,key_assignment_revision,recorded_at,'dispatch'::text AS stage FROM dispatch_guardrail_rejections WHERE organization_id=$1 AND project_id=$2 UNION ALL SELECT id,organization_id,project_id,key_id,reason,workspace_revision,key_policy_revision,key_assignment_revision,recorded_at,'batch_admission'::text AS stage FROM batch_guardrail_rejections WHERE organization_id=$1 AND project_id=$2) SELECT jsonb_build_object('stage',d.stage,'outcome','blocked','coverage',CASE WHEN d.reason='access_denied' THEN 'model_provider_access' ELSE 'policy_binding' END,'reason',d.reason,'key_name',a.name,'workspace_policy_name',w.policy->>'name','key_policy_name',k.policy->>'name','workspace_revision',d.workspace_revision,'key_policy_revision',d.key_policy_revision,'key_assignment_revision',d.key_assignment_revision,'recorded_at',d.recorded_at) FROM denials d LEFT JOIN api_keys a ON a.organization_id=d.organization_id AND a.project_id=d.project_id AND a.id=d.key_id LEFT JOIN workspace_guardrail_revisions w ON w.organization_id=d.organization_id AND w.project_id=d.project_id AND w.revision=d.workspace_revision LEFT JOIN workspace_guardrail_revisions k ON k.organization_id=d.organization_id AND k.project_id=d.project_id AND k.revision=d.key_policy_revision ORDER BY d.recorded_at DESC,d.id DESC LIMIT 100")
             .bind(scope.organization_id).bind(scope.project_id).fetch_all(&self.pool).await?)
     }
     pub async fn guardrail_snapshot(
@@ -226,6 +229,9 @@ impl Store {
         scope: TenantScope,
         key: uuid::Uuid,
     ) -> Result<Option<GuardrailSnapshot>, StoreError> {
+        if key.is_nil() {
+            return Self::workspace_guardrail_snapshot_using(&self.pool, scope).await;
+        }
         if let Some(cached) = self.hot_cache.get_guardrail(scope, key) {
             return Ok(Some(cached));
         }
@@ -236,6 +242,30 @@ impl Store {
             self.hot_cache.put_guardrail(scope, key, found.clone());
         }
         Ok(snapshot)
+    }
+
+    pub(crate) async fn workspace_guardrail_snapshot_using<'e, E>(
+        executor: E,
+        scope: TenantScope,
+    ) -> Result<Option<GuardrailSnapshot>, StoreError>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        Ok(sqlx::query_as::<_, GuardrailSnapshot>(
+            "SELECT w.revision AS workspace_revision, w.policy AS workspace_policy, \
+                    NULL::bigint AS key_assignment_revision, \
+                    NULL::bigint AS key_policy_revision, NULL::jsonb AS key_policy \
+             FROM projects p \
+             LEFT JOIN workspace_guardrail_heads h \
+               ON h.organization_id = p.organization_id AND h.project_id = p.id \
+             LEFT JOIN workspace_guardrail_revisions w \
+               ON w.organization_id = h.organization_id AND w.project_id = h.project_id AND w.revision = h.revision \
+             WHERE p.organization_id = $1 AND p.id = $2",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(executor)
+        .await?)
     }
     pub(crate) async fn guardrail_snapshot_using<'e, E>(
         executor: E,

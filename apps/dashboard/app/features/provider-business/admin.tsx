@@ -23,6 +23,7 @@ import { cachedGet, peekCachedGet, request, writeMayHaveCommitted, ProviderReque
 import { formatBalanceMoney, money } from "@/lib/money";
 import MediaRateHistory from "./MediaRateHistory";
 import MediaRatePublisher from "./MediaRatePublisher";
+import AccountProcurementTermsSection from "./AccountProcurementTermsSection";
 import type { ProviderOffer } from "@niu-io/sdk/admin";
 
 import { type ProviderSetup } from '@/features/providers/provider-setup';
@@ -611,15 +612,24 @@ function Administration({ token }: { token: string }) {
         />
       )}
       {section === "usage" && selectedBusiness && (
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
-            <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
-              {selectedBusiness.name}
-            </h1>
-            {sectionDescription && !emptyAnalytics && !emptySettlements && (
-              <p className="text-xs text-muted-foreground">{uiT(sectionDescription)}</p>
-            )}
+        <div className="mb-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
+                {selectedBusiness.name}
+              </h1>
+              {sectionDescription && !emptyAnalytics && !emptySettlements && (
+                <p className="text-xs text-muted-foreground">{uiT(sectionDescription)}</p>
+              )}
+            </div>
           </div>
+          <AccountProcurementTermsSection
+            token={token}
+            providerId={selectedBusiness.id}
+            providerSlugOrId={providerPathSegment(selectedBusiness)}
+            providerName={selectedBusiness.name}
+            onReconcileQueued={() => setRevision(value => value + 1)}
+          />
         </div>
       )}
       {section !== "usage" && sectionDescription && !emptyAnalytics && !emptySettlements && (
