@@ -493,8 +493,12 @@ async fn fetch_vendor_catalog_for_discovery(
     };
 
     let is_openrouter = integration.effective_type == "openrouter";
+    let is_typesafe = integration.effective_type == "typesafe"
+        || crate::typesafe::matches(&vendor.api_base);
     let catalog_adapter = if is_openrouter {
         "openrouter"
+    } else if is_typesafe {
+        "typesafe"
     } else {
         vendor.adapter.as_str()
     };
@@ -780,6 +784,32 @@ async fn fetch_vendor_catalog_for_discovery(
                     };
                 }
             }
+        } else if catalog_adapter == "typesafe" {
+            let Some(models_arr) = doc.get("models").and_then(Value::as_array) else {
+                return DiscoveryFetchOutcome::Failed {
+                    status: DiscoveryReceiptStatus::Incomplete,
+                    error_code: "invalid_catalog_response",
+                    http_status: None,
+                    retry_after_secs: None,
+                };
+            };
+            for item in models_arr {
+                let Some(id) = item
+                    .get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && id.len() <= 200)
+                else {
+                    continue;
+                };
+                raw_models.push(json!({
+                    "id": id,
+                    "name": item.get("name").or_else(|| item.get("id")),
+                    "description": item.get("description"),
+                }));
+            }
+            break;
         } else {
             let Some(models_arr) = doc.get("data").and_then(Value::as_array) else {
                 return DiscoveryFetchOutcome::Failed {

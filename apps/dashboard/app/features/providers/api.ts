@@ -1,5 +1,9 @@
 import type { VideoSchema } from './video-schema';
 import type { CatalogMetadata } from '@/shell/dashboard-context';
+export function connectionProtocolLabel(base: string, adapter: ProviderAdapter) {
+  return base.replace(/\/+$/, '') === 'https://api.typesafe.ai/v1' ? 'System One' : providerAdapterApiLabels[adapter];
+}
+
 export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn' | 'typesafe';
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;

@@ -300,3 +300,7 @@ Never nest `<form>`, `<Input>`, or `<Textarea>` controls inside an `<Alert>` ban
 - Use the public model identity for discovery and standard pricing. Keep concrete route keys for dispatch and accounting. A second Provider must preserve the existing selling price. Check cost before enabling supply.
 - Keep management actions reachable on narrow screens even when section tabs move into the page header. Check desktop light and dark themes and 390 × 844 in a browser.
 - Dialog grids use a zero-minimum column. Scroll wide data tables within the table region so the title, fields and confirmation stay in view. File inputs triggered by a visible button must not contribute invisible scroll width.
+
+### Structured decision providers
+
+TypeSafe onboarding asks for the API key alone. Show System One on connection details and use the shared manufacturer/model ID for Jev. Keep discovery, verified inference and published pricing separate.

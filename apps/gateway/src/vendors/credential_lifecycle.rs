@@ -107,6 +107,7 @@ enum VerificationProfile {
     DeepSeek,
     Gemini,
     Anthropic,
+    TypeSafe,
     AuthenticatedModels,
     ModelsRequiresAuthProbe,
 }
@@ -238,6 +239,12 @@ fn select_verification_profile(
     if protocol == "anthropic" || integration_type == "anthropic" {
         return VerificationProfile::Anthropic;
     }
+    if integration_type == "typesafe"
+        || host == "api.typesafe.ai"
+        || crate::typesafe::matches(api_base)
+    {
+        return VerificationProfile::TypeSafe;
+    }
     if matches!(
         integration_type,
         "openai"
@@ -248,7 +255,6 @@ fn select_verification_profile(
             | "volcengine"
             | "minimax"
             | "minimax-cn"
-            | "typesafe"
     ) {
         return VerificationProfile::AuthenticatedModels;
     }
@@ -917,28 +923,35 @@ enum BillableProbeDispatch {
     },
 }
 
-fn check_typesafe_decision_proof(expected_model: &str, json: &Value) -> bool {
-    let Some(resp_model) = json
+fn check_typesafe_decision_proof(
+    expected_model: &str,
+    verified_binding: Option<&str>,
+    json: &Value,
+) -> Option<String> {
+    let resp_model = json
         .get("model")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return false;
-    };
+        .filter(|s| !s.is_empty())?;
     let expected = expected_model.trim();
-    if expected.is_empty() || !resp_model.eq_ignore_ascii_case(expected) {
-        return false;
+    if expected.is_empty() {
+        return None;
+    }
+    let model_matches = match verified_binding.map(str::trim).filter(|s| !s.is_empty()) {
+        // When G1 already recorded the concrete executed model bound to this alias,
+        // require exact match to that verified binding to prevent silent version drift.
+        Some(bound) => resp_model.eq_ignore_ascii_case(bound),
+        None => resp_model.eq_ignore_ascii_case(expected),
+    };
+    if !model_matches {
+        return None;
     }
 
-    let Some(answer) = json
+    let answer = json
         .get("answers")
         .and_then(Value::as_object)
         .and_then(|answers| answers.get("ready"))
-        .and_then(Value::as_object)
-    else {
-        return false;
-    };
+        .and_then(Value::as_object)?;
     // Per https://docs.typesafe.ai/api/system-one, `answers.<name>.type` is required
     // and must match the requested question primitive (`"noul"`).
     if !answer
@@ -946,34 +959,29 @@ fn check_typesafe_decision_proof(expected_model: &str, json: &Value) -> bool {
         .and_then(Value::as_str)
         .is_some_and(|kind| kind.eq_ignore_ascii_case("noul"))
     {
-        return false;
+        return None;
     }
     let has_valid_noul = answer
         .get("noul")
         .and_then(Value::as_f64)
         .is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v));
     if !has_valid_noul {
-        return false;
+        return None;
     }
 
     // Per https://docs.typesafe.ai/api/system-one, both `usage.input_tokens` and
     // `usage.output_tokens` are required non-negative integers.
-    let Some(usage) = json.get("usage").and_then(Value::as_object) else {
-        return false;
-    };
-    let Some(input_tokens) = usage.get("input_tokens").and_then(Value::as_i64) else {
-        return false;
-    };
-    let Some(output_tokens) = usage.get("output_tokens").and_then(Value::as_i64) else {
-        return false;
-    };
-    input_tokens >= 0 && output_tokens >= 0
+    let usage = json.get("usage").and_then(Value::as_object)?;
+    let input_tokens = usage.get("input_tokens").and_then(Value::as_i64)?;
+    let output_tokens = usage.get("output_tokens").and_then(Value::as_i64)?;
+    (input_tokens >= 0 && output_tokens >= 0).then(|| resp_model.to_owned())
 }
 
 fn check_execution_proof(
     probe_kind: &str,
     protocol: &str,
     expected_model: &str,
+    verified_binding: Option<&str>,
     json: &Value,
 ) -> bool {
     if protocol == "gemini" {
@@ -992,7 +1000,7 @@ fn check_execution_proof(
             .is_some_and(|arr| !arr.is_empty());
     }
     match probe_kind {
-        "decision" => check_typesafe_decision_proof(expected_model, json),
+        "decision" => check_typesafe_decision_proof(expected_model, verified_binding, json).is_some(),
         "embeddings" => json
             .get("data")
             .and_then(Value::as_array)
@@ -1016,6 +1024,7 @@ async fn dispatch_billable_probe_http(
     protocol: &str,
     probe_kind: &str,
     expected_model: &str,
+    verified_binding: Option<&str>,
     allow_max_completion_fallback: bool,
     url: &str,
     api_key: &str,
@@ -1176,7 +1185,7 @@ async fn dispatch_billable_probe_http(
         };
     }
 
-    if check_execution_proof(probe_kind, protocol, expected_model, &json) {
+    if check_execution_proof(probe_kind, protocol, expected_model, verified_binding, &json) {
         let usage = extract_probe_token_usage(&json);
         BillableProbeDispatch::Verified {
             http_status: status_code,
@@ -1218,6 +1227,23 @@ fn classify_http_error(
         vec![text]
     };
     classify_error_signals(status, None, &signals, retry_after, attempt)
+}
+
+fn extract_typesafe_model_ids(json: &Value) -> Option<BTreeSet<String>> {
+    // Per https://docs.typesafe.ai/api/list-models, TypeSafe returns `{"models": [{"name": "..."}]}`.
+    let items = json.get("models")?.as_array()?;
+    let mut ids = BTreeSet::new();
+    for item in items {
+        if let Some(name) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ids.insert(name.to_owned());
+        }
+    }
+    Some(ids)
 }
 
 fn extract_model_ids(json: &Value, gemini: bool) -> Option<BTreeSet<String>> {
@@ -1660,6 +1686,53 @@ pub(crate) async fn verify_upstream_credential(
             .await
         }
 
+        VerificationProfile::TypeSafe => {
+            // Per https://docs.typesafe.ai/api/list-models, TypeSafe returns `models[].name`
+            // and requires Bearer auth (401 on invalid key; 451 on regional restriction).
+            let url = format!("{base}/models");
+            let json = match execute_json_probe(state, "openai", &url, api_key, &[], attempt).await
+            {
+                JsonProbeResponse::Ok { json } => json,
+                JsonProbeResponse::HttpError {
+                    status,
+                    is_waf_challenge,
+                    retry_after,
+                    body,
+                } => {
+                    return classify_http_error(
+                        status,
+                        is_waf_challenge,
+                        retry_after,
+                        &body,
+                        attempt,
+                    );
+                }
+                JsonProbeResponse::Outcome(outcome) => return outcome,
+            };
+            let Some(available) = extract_typesafe_model_ids(&json) else {
+                return VerifyOutcome::TransientError {
+                    code: "upstream_unexpected_response",
+                    message: "TypeSafe verification did not return a valid model inventory; automatic retry has been scheduled.",
+                    retry_after_seconds: backoff_seconds_for_attempt(attempt),
+                };
+            };
+            if required_models.is_empty() {
+                return VerifyOutcome::Verified;
+            }
+            let missing: Vec<&str> = required_models
+                .iter()
+                .map(String::as_str)
+                .filter(|m| !model_covered(&available, m, false))
+                .collect();
+            if missing.is_empty() {
+                return VerifyOutcome::Verified;
+            }
+            VerifyOutcome::DefinitiveRejection {
+                code: "credential_scope_insufficient",
+                message: "The candidate key does not list all models currently served by this connection; the existing key remains active.",
+            }
+        }
+
         VerificationProfile::AuthenticatedModels | VerificationProfile::ModelsRequiresAuthProbe => {
             let url = format!("{base}/models");
             let json = match execute_json_probe(state, protocol, &url, api_key, &[], attempt).await
@@ -2047,11 +2120,19 @@ async fn verify_single_model_execution_durable(
             }
         }
 
+        let verified_binding = state
+            .store
+            .verified_observed_model_version(vendor_id, &model.upstream_model)
+            .await
+            .ok()
+            .flatten();
+
         let dispatch = dispatch_billable_probe_http(
             &client,
             &spec.protocol,
             spec.probe_kind,
             &model.upstream_model,
+            verified_binding.as_deref(),
             allow_fallback,
             &spec.url,
             api_key,
@@ -4505,6 +4586,7 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"ok": true})
         ));
         // Missing model MUST fail.
@@ -4512,6 +4594,7 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"answers":{"ready":{"type":"noul","noul":0.95}},"usage":{"input_tokens":10,"output_tokens":0}})
         ));
         // Wrong model MUST fail.
@@ -4519,6 +4602,7 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"model":"gpt-4o","answers":{"ready":{"type":"noul","noul":0.95}},"usage":{"input_tokens":10,"output_tokens":0}})
         ));
         // Missing required `answers.ready.type` MUST fail.
@@ -4526,6 +4610,7 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"model":"jev-1.15","answers":{"ready":{"noul":0.95}},"usage":{"input_tokens":10,"output_tokens":0}})
         ));
         // Wrong answer type MUST fail.
@@ -4533,6 +4618,7 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"model":"jev-1.15","answers":{"ready":{"type":"choice","choice":"yes"}},"usage":{"input_tokens":10,"output_tokens":0}})
         ));
         // Missing usage MUST fail.
@@ -4540,6 +4626,7 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"model":"jev-1.15","answers":{"ready":{"type":"noul","noul":0.95}}})
         ));
         // Missing required `usage.output_tokens` MUST fail.
@@ -4547,22 +4634,58 @@ mod tests {
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"model":"jev-1.15","answers":{"ready":{"type":"noul","noul":0.95}},"usage":{"input_tokens":10}})
         ));
-        // Prefix-only version mismatch MUST NOT silently equate two versions.
+        // Without a G1-verified alias binding, prefix-only version mismatch MUST NOT silently equate two versions.
         assert!(!check_execution_proof(
             "decision",
             "openai",
             "jev-latest",
+            None,
             &json!({"model":"jev-1.15","answers":{"ready":{"type":"noul","noul":0.98}},"usage":{"input_tokens":14,"output_tokens":0}})
+        ));
+        // With a G1-verified binding for the alias (`jev-latest` -> `jev-1.15`), exact bound model passes,
+        // while silent drift to `jev-2.0` MUST fail!
+        assert!(check_execution_proof(
+            "decision",
+            "openai",
+            "jev-latest",
+            Some("jev-1.15"),
+            &json!({"model":"jev-1.15","answers":{"ready":{"type":"noul","noul":0.98}},"usage":{"input_tokens":14,"output_tokens":0}})
+        ));
+        assert!(!check_execution_proof(
+            "decision",
+            "openai",
+            "jev-latest",
+            Some("jev-1.15"),
+            &json!({"model":"jev-2.0","answers":{"ready":{"type":"noul","noul":0.98}},"usage":{"input_tokens":14,"output_tokens":0}})
         ));
         // Valid response with matching model, required typed noul answer, and complete usage passes.
         assert!(check_execution_proof(
             "decision",
             "openai",
             "jev-1.15",
+            None,
             &json!({"model":"jev-1.15","answers":{"ready":{"type":"noul","noul":0.98}},"usage":{"input_tokens":14,"output_tokens":0}})
         ));
+
+        // TypeSafe `/models` parsing reads `models[].name` (per https://docs.typesafe.ai/api/list-models)
+        // and does NOT misparse OpenAI-only `data[].id` payloads.
+        assert_eq!(
+            select_verification_profile("typesafe", "openai", "https://api.typesafe.ai/v1"),
+            VerificationProfile::TypeSafe
+        );
+        let ts_models = extract_typesafe_model_ids(&json!({
+            "models": [
+                { "name": "jev-1.15", "description": "Decision model" },
+                { "name": "jev-latest", "description": "Latest alias" }
+            ]
+        }))
+        .expect("TypeSafe models[].name payload must parse");
+        assert!(ts_models.contains("jev-1.15"));
+        assert!(ts_models.contains("jev-latest"));
+        assert!(extract_typesafe_model_ids(&json!({ "data": [{ "id": "jev-1.15" }] })).is_none());
 
         // Gemini usage extraction reuses `parse_usage_metadata` so `thoughtsTokenCount`
         // is counted and missing usage returns `None` instead of `(0, 0)`.

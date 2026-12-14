@@ -18,3 +18,5 @@ These files are distinct from the MIT-licensed Lobe Icons assets described above
 ## Xiaomi model-developer mark
 
 `xiaomi.png`: https://i02.appmifile.com/i18n/scm/favicon.png, linked by https://www.mi.com/global/ as its 192px favicon. Retrieved 2026-11-02, unmodified. The Xiaomi brand mark replaces the dense MiMo wordmark for Xiaomi model-developer identities. Xiaomi retains ownership of its trademark and artwork.
+
+The [TypeSafe favicon](https://framerusercontent.com/images/aNFzSFxM4fjICmnibw7npfZjcQ.png) is bundled unchanged from the official TypeSafe website for identification.

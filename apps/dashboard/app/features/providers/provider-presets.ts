@@ -9,6 +9,7 @@ import anthropic from '@/assets/providers/anthropic.svg';
 import qwen from '@/assets/providers/qwen-color.svg';
 import zai from '@/assets/providers/zai.svg';
 import volcengine from '@/assets/providers/volcengine-color.svg';
+import typesafe from '@/assets/providers/typesafe.png';
 import minimax from '@/assets/providers/minimax-color.svg';
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { catalogTitle, modelDeveloper } from '@/lib/providers';
@@ -27,6 +28,7 @@ const brands: Record<string, { logo: string; monochrome?: boolean }> = {
   qwen: { logo: qwen },
   glm: { logo: zai, monochrome: true },
   volcengine: { logo: volcengine },
+  typesafe: { logo: typesafe },
   minimax: { logo: minimax },
   'minimax-cn': { logo: minimax },
 };
@@ -71,7 +73,7 @@ const defaultModelFamilies: Record<string, readonly string[]> = {
   anthropic: ['anthropic', 'claude'],
   deepseek: ['deepseek'],
   openai: ['openai', 'gpt', 'chatgpt', 'o1', 'o3', 'o4', 'sora', 'dall-e', 'whisper'],
-  typesafe: ['typesafe', 'jev', 'systemone'],
+  typesafe: ['typesafe', 'jev', 'systemone', 'system one'],
   qwen: ['qwen', 'qwq', 'qvq', 'wan', 'wanx', 'dashscope', 'alibaba'],
   glm: ['glm', 'chatglm', 'zhipu', 'zai', 'z-ai', 'cogview', 'cogvideo'],
   volcengine: ['volcengine', 'doubao', 'seedance', 'seedream', 'ark', 'bytedance'],
@@ -95,6 +97,7 @@ const developerToPresetIds: Record<string, readonly string[]> = {
   volcengine: ['volcengine'],
   minimax: ['minimax', 'minimax-cn'],
   qiniu: ['qiniu'],
+  typesafe: ['typesafe'],
 };
 
 const distributorNamespaces = new Set(['openrouter', 'qiniu', 'fastrouter', 'babelark']);
@@ -110,6 +113,10 @@ export function normalizeSearchText(value: string): string {
     .replace(/^models\//, '')
     .replace(/[-_/:.\s]+/g, ' ')
     .trim();
+}
+
+export function compactSearchText(value: string): string {
+  return normalizeSearchText(value).replace(/\s+/g, '');
 }
 
 function tokenMatchesFamily(token: string, family: string): boolean {
@@ -168,6 +175,7 @@ export function matchesProviderOrModelQuery(
   if (!trimmed) return true;
   const lowered = trimmed.toLowerCase();
   const normalizedQuery = normalizeSearchText(trimmed);
+  const compactQuery = compactSearchText(trimmed);
 
   const presetId = candidate.preset?.id ?? candidate.integrationType ?? candidate.slug;
   const familyHint = presetFamilyHint(presetId);
@@ -198,10 +206,11 @@ export function matchesProviderOrModelQuery(
     const fieldLower = field.toLowerCase();
     if (fieldLower.includes(lowered)) return true;
     if (normalizedQuery && normalizeSearchText(field).includes(normalizedQuery)) return true;
+    if (compactQuery.length >= 3 && compactSearchText(field).includes(compactQuery)) return true;
   }
 
   // Version-agnostic family & official-developer matching for full model IDs / names
-  // (e.g. `google/gemini-3.8-flash`, `gemini-3.8-flash`, `Gemini 3.8 Flash`).
+  // (e.g. `google/gemini-3.8-flash`, `gemini-3.8-flash`, `Gemini 3.8 Flash`, `System One` / `SystemOne`).
   const families = new Set<string>([
     ...(candidate.preset?.modelFamilies ?? []),
     ...(presetId && defaultModelFamilies[presetId] ? defaultModelFamilies[presetId] : []),
@@ -209,6 +218,14 @@ export function matchesProviderOrModelQuery(
 
   if (queryReferencesFamily(trimmed, families)) {
     return true;
+  }
+  if (compactQuery.length >= 3) {
+    for (const family of families) {
+      const compactFamily = compactSearchText(family);
+      if (compactFamily && (compactFamily === compactQuery || compactFamily.includes(compactQuery) || compactQuery.startsWith(compactFamily))) {
+        return true;
+      }
+    }
   }
 
   // Also resolve via shared developer identifier (handles e.g. `doubao-seed-2.0` -> `volcengine`,

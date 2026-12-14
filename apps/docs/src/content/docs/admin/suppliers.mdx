@@ -20,7 +20,7 @@ Set `NIU_VENDOR_ENCRYPTION_KEY` in the deployment secret store before saving cre
 
 ## Connect model supply
 
-1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**, **Google AI Studio**, **OpenAI**, **Anthropic**, **Qwen**, **GLM**, **Volcengine Ark**, **MiniMax (minimax.io)**, **MiniMax (minimax.cn)**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint. MiniMax runs separate platforms: pick **MiniMax (minimax.cn)** for mainland China accounts and **MiniMax (minimax.io)** for international accounts; the API key and balance of one platform do not work on the other.
+1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**, **Google AI Studio**, **OpenAI**, **Anthropic**, **Qwen**, **GLM**, **Volcengine Ark**, **MiniMax (minimax.io)**, **MiniMax (minimax.cn)**, **TypeSafe**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint. MiniMax runs separate platforms: pick **MiniMax (minimax.cn)** for mainland China accounts and **MiniMax (minimax.io)** for international accounts; the API key and balance of one platform do not work on the other.
 2. For a prepared preset, enter your upstream API key and click **Connect and import models** to create the Provider, save the encrypted credential, verify the upstream catalog, and import discovered model routes in one step. Or open an existing Provider's **API keys** section to add a credential manually.
 3. Configure or review the upstream models exposed by that credential and the public model aliases you intend to offer. Select only capabilities supported by the actual model and adapter.
 4. Check the connection and inspect its result. Saving a credential or seeing a model in a catalog does not establish successful generation.
@@ -116,3 +116,26 @@ OpenRouter 建议使用 `https://openrouter.ai/api/v1`。New API 和 LiteLLM 应
 [REST 规范](/docs/api/rest/)与 [NiuAdminClient](/docs/api/sdk/niuadminclient/) 提供了确切的模型供应商管理接口定义。
 
 </div>
+
+## TypeSafe Jev
+
+Choose **TypeSafe** and paste a [TypeSafe key](https://console.typesafe.ai/keys).
+Niu imports the [models available to the key](https://docs.typesafe.ai/api/list-models).
+Review [purchase rates](https://typesafe.ai/pricing), publish customer prices and verify a live decision before enabling traffic.
+
+Jev answers structured questions. Send one user message containing a JSON-encoded
+[System One request](https://docs.typesafe.ai/api/system-one) through
+`POST /v1/chat/completions`. Use the published model ID. For example:
+
+```json
+{
+  "model": "typesafe/jev-latest",
+  "messages": [{
+    "role": "user",
+    "content": "{\"state\":\"I was charged twice.\",\"questions\":{\"billing\":{\"type\":\"noul\",\"instructions\":\"Is this a billing issue?\"}}}"
+  }]
+}
+```
+
+Parse `choices[0].message.content` as JSON to read answers by question name.
+The gateway sets the upstream model. Omit streaming, tools and Chat response formats.

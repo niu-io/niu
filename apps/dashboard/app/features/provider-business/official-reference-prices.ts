@@ -338,7 +338,7 @@ export const OFFICIAL_PROVIDER_CATALOGS: Record<OfficialProviderId, OfficialRefe
 
 export const OFFICIAL_PROVIDER_IDS = new Set<string>(Object.keys(OFFICIAL_PROVIDER_CATALOGS));
 
-const OFFICIAL_MANUAL_PRICING_IDS = new Set<string>([...OFFICIAL_PROVIDER_IDS, 'minimax', 'minimax-cn']);
+const OFFICIAL_MANUAL_PRICING_IDS = new Set<string>([...OFFICIAL_PROVIDER_IDS, 'minimax', 'minimax-cn', 'typesafe']);
 
 export function isOfficialManualPricingProvider(idOrSlug: string | null | undefined): boolean {
   if (!idOrSlug) return false;

@@ -97,6 +97,7 @@ impl Store {
                         | "volcengine"
                         | "minimax"
                         | "minimax-cn"
+                        | "typesafe"
                 )
             })
         {

@@ -619,3 +619,60 @@ it('shows API key not configured when no API key is configured and distinguishes
   expect(within(babelarkSection).getByText('API key not configured')).toBeTruthy();
   expect(within(babelarkSection).queryByText(/paused/i)).toBeNull();
 });
+
+it('finds TypeSafe preset via TypeSafe, Jev, System One, and SystemOne with Set up accessible name (H1 .58/.61)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse({
+        data: String(input).endsWith('/presets')
+          ? [
+              {
+                id: 'typesafe',
+                name: 'TypeSafe',
+                protocol: 'openai',
+                api_base: 'https://api.typesafe.ai/v1',
+                website: 'https://console.typesafe.ai/keys',
+                api_key_url: 'https://console.typesafe.ai/keys',
+                api_key_url_kind: 'direct',
+                model_families: ['typesafe', 'jev', 'systemone', 'system one'],
+                price_support: 'official_catalog_unqualified',
+                price_source: 'https://typesafe.ai/pricing',
+                adapter_version: '1',
+                capabilities: ['models'],
+                price_currency: null,
+              },
+              {
+                id: 'google',
+                name: 'Google AI Studio',
+                protocol: 'gemini',
+                api_base: 'https://generativelanguage.googleapis.com/v1beta',
+                website: 'https://aistudio.google.com/apikey',
+                api_key_url: 'https://aistudio.google.com/apikey',
+                api_key_url_kind: 'direct',
+                model_families: ['google', 'gemini'],
+                price_support: 'official_catalog_unqualified',
+                price_source: 'https://aistudio.google.com/docs/pricing',
+                adapter_version: '1',
+                capabilities: ['models'],
+                price_currency: null,
+              },
+            ]
+          : [],
+        pending_connect_jobs: [],
+      }),
+    ),
+  );
+  render(
+    <MemoryRouter>
+      <ProviderList />
+    </MemoryRouter>,
+  );
+  const search = await screen.findByRole('searchbox');
+  for (const term of ['TypeSafe', 'Jev', 'System One', 'SystemOne']) {
+    fireEvent.change(search, { target: { value: term } });
+    const availableList = await screen.findByRole('list', { name: 'Available Providers' });
+    expect(within(availableList).getByRole('button', { name: 'Set up TypeSafe' })).toBeTruthy();
+    expect(within(availableList).queryByRole('button', { name: 'Set up Google AI Studio' })).toBeNull();
+  }
+});

@@ -2186,6 +2186,35 @@ impl Store {
         }
         Ok(out)
     }
+
+    /// Return the G1-verified concrete executed model bound to `(vendor_id, upstream_model)`
+    /// for its currently active credential version, if any.
+    pub async fn verified_observed_model_version(
+        &self,
+        vendor_id: Uuid,
+        upstream_model: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let observed: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT r.observed_model_version
+            FROM vendor_model_readiness r
+            JOIN vendors v ON v.id = r.vendor_id
+            WHERE r.vendor_id = $1
+              AND r.upstream_model = $2
+              AND r.credential_version = v.credential_effective_revision
+              AND r.observed_model_version IS NOT NULL
+              AND r.last_verified_at IS NOT NULL
+              AND r.stage = 'ready'
+            LIMIT 1
+            "#,
+        )
+        .bind(vendor_id)
+        .bind(upstream_model)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        Ok(observed)
+    }
 }
 
 struct AdminModelSourceRow {

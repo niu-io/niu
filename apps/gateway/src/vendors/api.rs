@@ -65,13 +65,16 @@ fn model_catalog_request(
 /// Native resource names become model IDs accepted by GenerateContent; no
 /// upstream price automatically enables a billing capability.
 fn catalog_models(catalog: &Value, adapter: &str) -> Option<Vec<Value>> {
-    let field = if adapter == "gemini" {
+    let field = if matches!(adapter, "gemini" | "typesafe") {
         "models"
     } else {
         "data"
     };
     let models = catalog.get(field)?.as_array()?;
     Some(models.iter().map(|model| {
+        if adapter == "typesafe" {
+            return json!({"id":model.get("name"),"name":model.get("name"),"description":model.get("description")});
+        }
         if adapter != "gemini" { return model.clone(); }
         json!({
             "id": model.get("name").and_then(Value::as_str).and_then(|name| name.strip_prefix("models/")),
@@ -2063,7 +2066,9 @@ pub(crate) async fn read_vendor_catalog_internal(
         }
         // Identity may include confidential usage/budget fields. Never return it.
     }
-    let catalog_adapter = if credential_filtered {
+    let catalog_adapter = if crate::typesafe::matches(&vendor.api_base) {
+        "typesafe"
+    } else if credential_filtered {
         "openrouter"
     } else {
         vendor.adapter.as_str()
@@ -2518,7 +2523,14 @@ pub async fn check_model(
             started,
         ));
     };
-    let Some(models) = catalog_models(&catalog, &route.vendor.adapter) else {
+    let Some(models) = catalog_models(
+        &catalog,
+        if crate::typesafe::matches(&route.vendor.api_base) {
+            "typesafe"
+        } else {
+            &route.vendor.adapter
+        },
+    ) else {
         return Ok(check_response(
             "invalid_model_catalog",
             "unknown",
@@ -3675,7 +3687,7 @@ pub async fn probe_model_health(
             let endpoint = match adapter.as_str() {
                 "anthropic" => format!("{base}/messages"),
                 "gemini" => format!("{base}/models/{}:generateContent", model.upstream_model),
-                _ => format!("{base}/chat/completions"),
+                _ => crate::typesafe::chat_endpoint(&base),
             };
             let client =
                 match crate::upstream::configured_client_for_endpoint(&state, &endpoint, timeout)
@@ -3693,6 +3705,9 @@ pub async fn probe_model_health(
                     }
                 };
             let req = match adapter.as_str() {
+                _ if crate::typesafe::matches(&base) => client.post(&endpoint).bearer_auth(api_key.as_str()).json(&json!({
+                    "model":model.upstream_model,"state":"blue","questions":{"color":{"type":"noul","instructions":"Is this a color?"}}
+                })),
                 "anthropic" => client
                     .post(&endpoint)
                     .header("x-api-key", api_key.as_str())
