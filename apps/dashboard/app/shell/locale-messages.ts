@@ -5677,4 +5677,5 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "No need to send again.": "无需重新发送。",
   "Minimum charge adjustment": "最低消费补差",
   "Billing adjustment": "账务调整",
+  "View latest reply": "查看最新回答",
 };

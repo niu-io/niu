@@ -42,16 +42,21 @@
 .generations-toolbar :where(h1) { min-width:0; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:16px; font-weight:600; }
 .generations-toolbar-actions { display:flex; align-items:center; gap:8px; min-width:0; }
 .generations-toolbar .playground-toolbar-actions { display:flex; }
-.generations-session .playground-chat-main { grid-template-rows:minmax(0,1fr) auto; }
+.generations-session .playground-chat-main { grid-template-rows:minmax(0,1fr) auto; overflow:hidden; }
 .generations-session .playground-chat-main.is-first-run { grid-template-rows:minmax(0,1fr); }
-.generations-session .playground-transcript { grid-area:1 / 1; padding-bottom:24px; }
+.generations-session .playground-transcript { grid-area:1 / 1; min-height:0; overflow-y:auto; overflow-x:hidden; padding-bottom:24px; scroll-padding-bottom:24px; }
 .generations-session .playground-chat-main.is-first-run .playground-transcript { display:flex; flex-direction:column; justify-content:center; padding-top:16px; padding-bottom:32px; }
+.generations-session .playground-composer-dock { position:relative; grid-area:2 / 1; z-index:2; min-width:0; width:100%; background:var(--background); padding-bottom:max(10px, env(safe-area-inset-bottom, 0px)); }
+.generations-session .playground-jump-to-latest { position:absolute; left:50%; bottom:calc(100% + 8px); transform:translateX(-50%); z-index:3; pointer-events:none; }
+.generations-session .playground-jump-to-latest > * { pointer-events:auto; }
 .generations-session .playground-composer { grid-area:2 / 1; }
 .generations-layout { --generation-reading-width:880px; }
 .generations-layout .playground-comparison-thread, .generations-layout .playground-composer-surface { width:100%; max-width:var(--generation-reading-width); margin-inline:auto; }
 /* Unified GenerationComposer shared by Chat, New Video, and Video Session. */
-.generations-layout .generation-composer { grid-area:2 / 1; align-self:end; flex-shrink:0; width:100%; padding:12px clamp(14px, 3vw, 36px) 16px; border:0; background:transparent; pointer-events:none; }
+.generations-layout .generation-composer { grid-area:2 / 1; align-self:end; flex-shrink:0; width:100%; padding:10px clamp(14px, 3vw, 36px) 6px; border:0; background:transparent; pointer-events:none; }
+.generations-layout .playground-composer-footer { width:100%; max-width:var(--generation-reading-width); margin-inline:auto; padding:6px clamp(14px, 3vw, 36px) 2px; }
 .generations-layout .playground-chat-main.is-first-run .generation-composer { grid-area:auto; align-self:stretch; padding:0; }
+.generations-layout .playground-chat-main.is-first-run .playground-composer-footer { padding-inline:0; }
 .generations-layout .generation-composer-surface { position:relative; display:flex; flex-direction:column; gap:8px; width:100%; max-width:var(--generation-reading-width); margin-inline:auto; padding:14px 16px 10px; border:0; border-radius:20px; background:var(--popover); box-shadow:var(--shadow-composer); overflow:hidden; pointer-events:auto; transition:box-shadow 160ms ease; }
 .generations-layout .generation-composer-surface:focus-within { box-shadow:var(--shadow-composer), 0 0 0 2px color-mix(in oklab, var(--ring) 28%, transparent); }
 .generations-layout .generation-composer-textarea { width:100%; min-height:54px; max-height:200px; padding:2px 2px 4px; border:0; border-radius:0; background:transparent; box-shadow:none; resize:none; font-size:var(--generation-body-size); line-height:var(--generation-body-leading); }
@@ -87,7 +92,8 @@
 .composer-cover :where(p) { margin:0; }
 .composer-cover-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; flex-shrink:0; }
 @media (max-width: 680px) {
-  .generations-layout .generation-composer { padding:8px 10px 10px; }
+  .generations-layout .generation-composer { padding:8px 10px 6px; }
+  .generations-layout .playground-composer-footer { padding:6px 10px 2px; }
   .generations-layout .generation-composer-surface:not(.is-blocked) { padding:12px 12px 8px; border-radius:18px; }
   .composer-key-banner { margin:-12px -12px 2px; padding:10px 12px; }
 }

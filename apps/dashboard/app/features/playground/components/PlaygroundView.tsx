@@ -20,7 +20,7 @@ import { SidebarMenuAction, useSidebar } from '@/components/ui/sidebar';
 import { Textarea } from '@/components/ui/textarea';
 import { Table as ShadcnTable, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNewChatAction } from '../useNewChatAction';
 import { useDraftNavigation } from '../useDraftNavigation';
 import {
@@ -592,7 +592,14 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const location = useLocation();
   const comparisonController = useRef<AbortController | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  const transcriptContentRef = useRef<HTMLDivElement>(null);
+  const composerDockRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLFormElement>(null);
+  const followLatestRef = useRef(true);
+  const lastProgrammaticScrollTopRef = useRef<number | null>(null);
+  const pendingScrollToLatestRef = useRef<'none' | 'auto' | 'smooth'>('none');
+  const savedReceiptScrollTopRef = useRef<number | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const historyToggleRef = useRef<HTMLButtonElement>(null);
   const apiKeyTriggerRef = useRef<HTMLButtonElement>(null);
   const historyDialogOpener = useRef<HTMLButtonElement | null>(null);
@@ -1472,6 +1479,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     submittingComparisonRef.current = false;
     activeComparisonIdRef.current = null;
     canonicalConversationPathRef.current = null;
+    followLatestRef.current = true;
+    pendingScrollToLatestRef.current = 'none';
+    setShowJumpToLatest(false);
     if (attachmentInput.current) attachmentInput.current.value = '';
     comparisonController.current?.abort();
     if (transcriptRef.current) transcriptRef.current.scrollTop = 0;
@@ -1500,6 +1510,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   }, [requestedSession, startWithNewChat, historyLoading, history, activeComparisonId]);
 
   function openComparison(item: SavedComparison) {
+    const isSwitchingConversation = activeComparisonIdRef.current !== item.id;
     comparisonGeneration.current += 1;
     attachmentGeneration.current += 1;
     submittingComparisonRef.current = false;
@@ -1526,6 +1537,21 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setResults(item.results);
     setNotice('');
     setError('');
+    // BK1 (.149 / 420–421): Direct open or reload without an explicit earlier turn hash
+    // lands on the latest exchange; re-hydrating the already-open conversation must NEVER
+    // hijack a reader who has scrolled up to read earlier turns.
+    if (isSwitchingConversation) {
+      const explicitEarlierHash = /^#generation-turn-(\d+)$/.exec(latestLocationRef.current.hash);
+      const totalTurns = item.turns?.length ?? 1;
+      if (explicitEarlierHash && Number(explicitEarlierHash[1]) < totalTurns) {
+        followLatestRef.current = false;
+        pendingScrollToLatestRef.current = 'none';
+      } else {
+        followLatestRef.current = true;
+        pendingScrollToLatestRef.current = 'auto';
+        setShowJumpToLatest(false);
+      }
+    }
   }
 
   function selectSingleModel(model: string) {
@@ -1652,6 +1678,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     // BI1 (.146 / 408): Lock draft URL syncing synchronously BEFORE awaiting `draft.flush()`
     // so the draft save cannot write `?draft=...` over `/generations/chat-...`.
     submittingComparisonRef.current = true;
+    // BK1 (.149 / 420): An intentional send always lands at the newly submitted exchange.
+    followLatestRef.current = true;
+    pendingScrollToLatestRef.current = 'auto';
+    setShowJumpToLatest(false);
     let persistenceStarted = false;
     let draftConsumed = false;
     let consumedDraftTicket: { id: string; revision: number } | null = null;
@@ -1923,6 +1953,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   function openChargeReceipt(result: ComparisonResult, trigger: HTMLButtonElement | null) {
     chargeReceiptOpener.current = trigger;
+    savedReceiptScrollTopRef.current = transcriptRef.current?.scrollTop ?? null;
     chargeReceiptController.current?.abort();
     const initialBreakdown = result.customerChargeBreakdown ?? null;
     setChargeReceipt({
@@ -1981,6 +2012,164 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const isFirstRunEmpty = Boolean(
     initialScope && !results && !activeComparison && !keyBlocked && !restoringPersistedConversation,
   );
+  const lastTurn = activeTurns[activeTurns.length - 1];
+  const lastTurnSignature = lastTurn
+    ? lastTurn.results
+        .map(
+          r =>
+            `${r.phase}:${r.content.length}:${r.reasoning?.length ?? 0}:${r.customerChargeStatus}:${r.customerChargeNanos ?? ''}`,
+        )
+        .join('|')
+    : '';
+
+  const isLatestReplyInView = useCallback((scroller: HTMLDivElement): boolean => {
+    const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    return distanceFromBottom <= 40;
+  }, []);
+
+  const alignTranscriptToLatest = useCallback(
+    (mode: 'auto' | 'smooth' = 'auto', preferStartIfLong = true) => {
+      const scroller = transcriptRef.current;
+      if (!scroller) return;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const latestTurnEl =
+        activeTurns.length > 0
+          ? scroller.querySelector<HTMLElement>(`#generation-turn-${activeTurns.length}`)
+          : null;
+      let target = maxScroll;
+      if (
+        preferStartIfLong &&
+        latestTurnEl &&
+        scroller.clientHeight > 0 &&
+        latestTurnEl.offsetHeight > Math.max(0, scroller.clientHeight - 24)
+      ) {
+        target = Math.max(0, Math.min(maxScroll, latestTurnEl.offsetTop - 16));
+      }
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      const behavior: ScrollBehavior =
+        mode === 'smooth' && !prefersReducedMotion ? 'smooth' : 'auto';
+      lastProgrammaticScrollTopRef.current = target;
+      if (behavior === 'auto') {
+        scroller.scrollTop = target;
+        lastProgrammaticScrollTopRef.current = scroller.scrollTop;
+      } else if (typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: target, behavior: 'smooth' });
+      } else {
+        scroller.scrollTop = target;
+        lastProgrammaticScrollTopRef.current = scroller.scrollTop;
+      }
+      setShowJumpToLatest(false);
+      requestAnimationFrame(() => {
+        if (lastProgrammaticScrollTopRef.current === target || lastProgrammaticScrollTopRef.current === scroller.scrollTop) {
+          lastProgrammaticScrollTopRef.current = null;
+        }
+      });
+    },
+    [activeTurns.length],
+  );
+
+  const handleTranscriptScroll = useCallback(() => {
+    const scroller = transcriptRef.current;
+    if (!scroller || isFirstRunEmpty || activeTurns.length === 0) return;
+    if (
+      lastProgrammaticScrollTopRef.current !== null &&
+      Math.abs(scroller.scrollTop - lastProgrammaticScrollTopRef.current) <= 2
+    ) {
+      lastProgrammaticScrollTopRef.current = null;
+      return;
+    }
+    lastProgrammaticScrollTopRef.current = null;
+    const atEnd = isLatestReplyInView(scroller);
+    followLatestRef.current = atEnd;
+    setShowJumpToLatest(!atEnd);
+  }, [activeTurns.length, isFirstRunEmpty, isLatestReplyInView]);
+
+  const jumpToLatestReply = useCallback(() => {
+    followLatestRef.current = true;
+    pendingScrollToLatestRef.current = 'none';
+    alignTranscriptToLatest('smooth', true);
+  }, [alignTranscriptToLatest]);
+
+  // BK1 (.149 / 420–421): Land on the latest reply on intentional send, direct open, or reload,
+  // and keep following while at the end without stealing position from readers who scrolled up.
+  useLayoutEffect(() => {
+    const scroller = transcriptRef.current;
+    if (!scroller || isFirstRunEmpty || activeTurns.length === 0) {
+      setShowJumpToLatest(false);
+      return;
+    }
+    const explicitHash = /^#generation-turn-(\d+)$/.exec(location.hash);
+    if (explicitHash) {
+      const requestedTurn = Number(explicitHash[1]);
+      if (requestedTurn >= 1 && requestedTurn < activeTurns.length) {
+        const targetEl = scroller.querySelector<HTMLElement>(`#generation-turn-${requestedTurn}`);
+        if (targetEl) {
+          followLatestRef.current = false;
+          pendingScrollToLatestRef.current = 'none';
+          const targetTop = Math.max(0, targetEl.offsetTop - 16);
+          lastProgrammaticScrollTopRef.current = targetTop;
+          scroller.scrollTop = targetTop;
+          requestAnimationFrame(() => {
+            lastProgrammaticScrollTopRef.current = null;
+          });
+          setShowJumpToLatest(!isLatestReplyInView(scroller));
+          return;
+        }
+      }
+    }
+    if (pendingScrollToLatestRef.current !== 'none') {
+      const mode = pendingScrollToLatestRef.current;
+      pendingScrollToLatestRef.current = 'none';
+      alignTranscriptToLatest(mode, true);
+      const raf = requestAnimationFrame(() => {
+        if (followLatestRef.current) alignTranscriptToLatest('auto', true);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    if (followLatestRef.current) {
+      alignTranscriptToLatest('auto', false);
+    } else {
+      setShowJumpToLatest(!isLatestReplyInView(scroller));
+    }
+  }, [
+    activeComparisonId,
+    activeTurns.length,
+    lastTurnSignature,
+    isFirstRunEmpty,
+    location.hash,
+    alignTranscriptToLatest,
+    isLatestReplyInView,
+  ]);
+
+  // BK1 (420): Respond to actual layout and visual viewport changes (composer resize, attachments,
+  // wrapped lines, streaming, late settlement, IME / mobile keyboard) without timed focus tricks.
+  useEffect(() => {
+    if (isFirstRunEmpty || activeTurns.length === 0) return;
+    const syncLayoutScroll = () => {
+      const scroller = transcriptRef.current;
+      if (!scroller) return;
+      if (followLatestRef.current) {
+        alignTranscriptToLatest('auto', false);
+      } else {
+        setShowJumpToLatest(!isLatestReplyInView(scroller));
+      }
+    };
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncLayoutScroll);
+      if (transcriptRef.current) observer.observe(transcriptRef.current);
+      if (transcriptContentRef.current) observer.observe(transcriptContentRef.current);
+      if (composerDockRef.current) observer.observe(composerDockRef.current);
+    }
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', syncLayoutScroll);
+    return () => {
+      observer?.disconnect();
+      vv?.removeEventListener('resize', syncLayoutScroll);
+    };
+  }, [isFirstRunEmpty, activeTurns.length, alignTranscriptToLatest, isLatestReplyInView]);
   const explicitModelParam = useMemo(
     () => new URLSearchParams(location.search).get('model')?.trim() || '',
     [location.search],
@@ -2198,14 +2387,16 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               actions={session?.permissions.write !== false && <>{keyChoices.length > 0 && <Button type="button" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button>}<Button type="button" disabled={quickKey.busy} onClick={() => { quickKey.setError(''); setQuickKeyDialogOpen(true); }}>{uiT("Auto-create key", "自动创建试用密钥")}</Button></>} /> : null}
           />
           <p role="note" aria-label={uiT("Usage billing")} className="sr-only">{billingSummary}</p>
-          {/* BC1 (.138 / 374–379): Quiet composer draft status & multi-draft switcher */}
+          {/* BC1 (.138 / 374–379) + BK1 (.149 / 420): Composer footer shares input side insets */}
           {draft.offlinePending ? (
-            <p role="status" className="mt-2 text-xs text-muted-foreground">
-              {uiT(
-                'Connection interrupted. Draft not saved yet — will save automatically when reconnected.',
-                '网络中断，草稿尚未保存。恢复连接后会自动保存。',
-              )}
-            </p>
+            <div className="playground-composer-footer">
+              <p role="status" className="text-xs text-muted-foreground">
+                {uiT(
+                  'Connection interrupted. Draft not saved yet — will save automatically when reconnected.',
+                  '网络中断，草稿尚未保存。恢复连接后会自动保存。',
+                )}
+              </p>
+            </div>
           ) : (draft.draftCount >= 2 ||
               (draft.draftCount >= 1 && (!draft.activeDraftId || !isFirstRunEmpty)) ||
               draft.saving ||
@@ -2217,7 +2408,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                   attachments,
                   settings: { systemPrompt, maxTokens, temperature, logPayloads },
                 }))) ? (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="playground-composer-footer flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <div className="flex flex-wrap items-center gap-2">
                 {(draft.draftCount >= 2 ||
                   (draft.draftCount >= 1 && (!draft.activeDraftId || !isFirstRunEmpty))) && (
@@ -2261,12 +2452,14 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               )}
             </div>
           ) : singleTrialRate && !explicitModelParam ? (
-            <Link
-              className="block text-center text-xs text-muted-foreground hover:underline"
-              to={`${workspaceRoot}/models/${selectedModels[0].split('/').map(encodeURIComponent).join('/')}`}
-            >
-              {singleTrialRate}
-            </Link>
+            <div className="playground-composer-footer">
+              <Link
+                className="block text-center text-xs text-muted-foreground hover:underline"
+                to={`${workspaceRoot}/models/${selectedModels[0].split('/').map(encodeURIComponent).join('/')}`}
+              >
+                {singleTrialRate}
+              </Link>
+            </div>
           ) : null}
 
                 <PopoverContent side="top" align="end" sideOffset={12} collisionPadding={12} aria-labelledby="chat-settings-title" className="w-[min(24rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto space-y-4">
@@ -2393,7 +2586,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               </DropdownMenu>);})}} onArchive={trigger => { historyDialogOpener.current = trigger; archiveFromMobileHistory.current = isMobile; setArchiveOpen(true); }} />
 
       <section className={`playground-chat-main${isFirstRunEmpty ? ' is-first-run' : ''}`} aria-label={uiT("Model comparison chat")}>
-        <div ref={transcriptRef} className="playground-transcript" aria-live="polite">
+        <div ref={transcriptRef} onScroll={handleTranscriptScroll} className="playground-transcript" aria-live="polite">
+          <div ref={transcriptContentRef} className={isFirstRunEmpty ? 'flex min-w-0 flex-1 flex-col justify-center gap-4' : 'flex min-w-0 flex-col gap-4'}>
           {error && !results && <p role="alert" className="playground-chat-error">{uiT(error)}</p>}
           {quickKey.error && !quickKeyDialogOpen && <p role="alert" className="playground-chat-error">{uiT(quickKey.error)}</p>}
           {selectedModels.some(model => unverifiedModels.includes(model)) && <Alert role="status"><AlertDescription>{uiT("Chat support is unverified for")}{" "}{selectedModels.filter(model => unverifiedModels.includes(model)).join(', ')}{uiT(". Confirm support with your platform administrator before sending.")}</AlertDescription></Alert>}
@@ -2524,6 +2718,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           {notice && <p className="playground-result-notice" role="status">{uiT(notice)}</p>}
           {draftNavigation.pending && <p className="playground-result-notice" role="status">{uiT("Saving draft before leaving…")}</p>}
           {draft.loadFailed && draft.error && <div role="alert" className="playground-chat-error">{uiT(draft.error)}<Button type="button" variant="ghost" onClick={draft.retry}>{uiT("Retry loading draft")}</Button></div>}
+          </div>
         </div>
 
         <Dialog open={draftNavigation.failed} onOpenChange={open => {if (!open) draftNavigation.stay();}}>
@@ -2538,7 +2733,20 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         </Dialog>
 
         {!isFirstRunEmpty && !restoringPersistedConversation && (
-          <div className="w-full space-y-2">
+          <div ref={composerDockRef} className="playground-composer-dock space-y-2">
+            {showJumpToLatest && (
+              <div className="playground-jump-to-latest">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="rounded-full bg-popover shadow-xs"
+                  onClick={jumpToLatestReply}
+                >
+                  {uiT('View latest reply', '查看最新回答')}
+                </Button>
+              </div>
+            )}
             {activeComparisonCard && <div className="px-4 sm:px-6">{activeComparisonCard}</div>}
             {composerElement}
           </div>
@@ -2767,9 +2975,16 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       <DialogContent
         className="sm:max-w-md"
         onCloseAutoFocus={event => {
-          applyFocusReturnOnClose(event, () =>
-            chargeReceiptOpener.current?.isConnected ? chargeReceiptOpener.current : null,
-          );
+          event.preventDefault();
+          const opener = chargeReceiptOpener.current;
+          if (opener?.isConnected) {
+            opener.focus({ preventScroll: true });
+          }
+          const savedScroll = savedReceiptScrollTopRef.current;
+          if (transcriptRef.current && savedScroll !== null) {
+            transcriptRef.current.scrollTop = savedScroll;
+          }
+          savedReceiptScrollTopRef.current = null;
         }}
       >
         <DialogHeader>
