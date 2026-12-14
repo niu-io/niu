@@ -83,9 +83,10 @@ it('discovers models under the unified workflow and links directly to Provider c
   const { user } = show();
   await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
   await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Configure Provider' });
+  const nextLink = await screen.findByRole('link', { name: 'Sync models' });
   expect(nextLink.getAttribute('href')).toBe('/admin/providers/deepseek?autosync=1');
-  expect(screen.getByRole('status').textContent).toContain('2 models discovered');
+  expect(screen.getByText('Discovered 2 models · added 2')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toContain('Sync applies access rules');
   expect(vi.mocked(request).mock.calls.filter(([, path]) => path.endsWith('/import'))).toHaveLength(1);
   expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('personal_organization_id');
   expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('access_scope');
@@ -149,10 +150,37 @@ it('guides official manual-pricing providers to review and publish prices instea
     </MemoryRouter>,
   );
   const user = userEvent.setup();
-  expect(screen.getByText(/do not publish machine-readable prices/i)).toBeTruthy();
+  expect(screen.getByText('Connection settings')).toBeTruthy();
   await user.type(screen.getByLabelText('Provider API key'), 'sk-ant-synthetic');
   await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Review & publish prices' });
+  const nextLink = await screen.findByRole('link', { name: 'Review prices' });
   expect(nextLink.getAttribute('href')).toBe('/admin/providers/anthropic?openPricing=1');
-  expect(screen.getByRole('status').textContent).toContain('Review and publish model prices');
+  expect(screen.getByText('Discovered 5 models · added 5')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toContain('Review purchase costs and customer prices before publishing');
+});
+
+it('keeps Connection settings consistently available inside a collapsed details disclosure for Google AI Studio too', async () => {
+  render(
+    <MemoryRouter>
+      <ProviderConnectDialog
+        preset={providerPreset({
+          id: 'google',
+          name: 'Google AI Studio',
+          protocol: 'gemini',
+          api_base: 'https://generativelanguage.googleapis.com/v1beta',
+          website: 'https://aistudio.google.com/apikey',
+          price_source: 'https://ai.google.dev/gemini-api/docs/pricing',
+          price_support: 'official_catalog_unqualified',
+        })}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  const dialog = screen.getByRole('dialog');
+  const details = dialog.querySelector('details');
+  expect(details).toBeTruthy();
+  expect(details?.open).toBe(false);
+  await userEvent.setup().click(within(dialog).getByText('Connection settings'));
+  expect((within(dialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://generativelanguage.googleapis.com/v1beta');
 });

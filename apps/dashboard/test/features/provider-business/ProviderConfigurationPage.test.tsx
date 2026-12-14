@@ -271,9 +271,11 @@ describe('Unified single-page Provider configuration', () => {
     const { calls } = setupUnifiedProvider('/admin/providers/qiniu');
     const user = userEvent.setup();
 
-    await screen.findByRole('heading', { name: 'Business profile' });
     await screen.findByText('Qiniu Primary Key');
-    await screen.findByRole('heading', { name: 'Models & discounts' });
+    await screen.findByRole('heading', { name: 'Models' });
+    // Profile and integration are tucked under a collapsed details disclosure at the bottom
+    await user.click(screen.getByText('Profile and integration'));
+    await screen.findByRole('heading', { name: 'Business profile' });
     // Built-in brand Providers lock their integration and never offer Edit integration to rival brands
     expect(await screen.findByText(/Qiniu · Built-in preset/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Edit integration' })).toBeNull();
@@ -281,6 +283,7 @@ describe('Unified single-page Provider configuration', () => {
     // Models are NOT listed on the page by default when All models is selected
     expect(screen.queryByText('qiniu/deepseek-v3')).toBeNull();
     expect(screen.queryByText('qiniu/qwen-max')).toBeNull();
+    await user.click(screen.getByText('Access rules and purchase discount'));
     expect(screen.getByText('No discount')).toBeTruthy();
     expect(calls.some(c => c.path.includes('/members'))).toBe(false);
 
@@ -290,7 +293,8 @@ describe('Unified single-page Provider configuration', () => {
     expect(await within(browserDialog).findByText('qiniu/deepseek-v3')).toBeTruthy();
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
 
-    await user.click(within(browserDialog).getAllByRole('button', { name: 'Discount' })[0]);
+    await user.click(within(browserDialog).getByRole('button', { name: 'More actions for qiniu/deepseek-v3' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Discount' }));
     expect(await within(browserDialog).findByRole('button', { name: /Back to models/ })).toBeTruthy();
     // Strictly one dialog in the DOM (zero nested modals)
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
@@ -304,20 +308,21 @@ describe('Unified single-page Provider configuration', () => {
     const { calls } = setupUnifiedProvider('/admin/providers/qiniu');
     const user = userEvent.setup();
 
-    await screen.findByRole('heading', { name: 'Models & discounts' });
+    await screen.findByRole('heading', { name: 'Models' });
+    await user.click(screen.getByText('Access rules and purchase discount'));
     await user.click(screen.getByLabelText('Model access'));
     await user.click(await screen.findByRole('menuitemradio', { name: 'Blocklist (exclude selected)' }));
 
-    await screen.findByText('No blocked models. All available models are currently enabled.');
+    await screen.findByText('No models excluded.');
     await user.click(screen.getByRole('button', { name: 'Add blocked models' }));
     const picker = await screen.findByRole('dialog', { name: 'Add blocked models' });
-    await user.click(within(picker).getByText('qiniu/qwen-max'));
+    await user.click(within(picker).getByText('qwen-max'));
     await user.click(within(picker).getByRole('button', { name: 'Add (1)' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // Only the blocked model appears inline on the page
-    expect(await screen.findByText('qiniu/qwen-max')).toBeTruthy();
-    expect(screen.queryByText('qiniu/deepseek-v3')).toBeNull();
+    expect(await screen.findByText('qwen-max')).toBeTruthy();
+    expect(screen.queryByText('deepseek-v3')).toBeNull();
 
     // Update default purchase discount to 80%
     await user.click(screen.getByRole('button', { name: 'Edit discount' }));

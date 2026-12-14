@@ -12,7 +12,22 @@ export const integrationLabels: Record<ProviderIntegrationType, string> = {
 };
 export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'babelark', 'fastrouter'] as const;
 export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[number];
+const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
+  'google-ai-studio': 'google',
+  'google-gemini': 'google',
+  'qwen-alibaba-cloud-model-studio': 'qwen',
+  'glm-zhipu-ai': 'glm',
+  'volcengine-ark': 'volcengine',
+};
 export const gatewayIntegrationTypes: ProviderIntegrationType[] = ['custom', 'newapi', 'litellm'];
+export function resolveBuiltinBrandSlug(value: string | null | undefined): BuiltinBrandIntegrationType | null {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return null;
+  if ((builtinBrandIntegrations as readonly string[]).includes(normalized)) {
+    return normalized as BuiltinBrandIntegrationType;
+  }
+  return builtinBrandSlugAliases[normalized] ?? null;
+}
 export function isBuiltinBrandIntegration(value: string | null | undefined): value is BuiltinBrandIntegrationType {
   return Boolean(value && (builtinBrandIntegrations as readonly string[]).includes(value));
 }

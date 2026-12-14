@@ -126,7 +126,8 @@ it('applies a 70% discount off upstream standard price and activates atomically'
   render(<MemoryRouter><ProviderModels {...props} token="discount-70" /></MemoryRouter>);
   await screen.findByText('$2.00 / $8.00');
   const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'Discount', exact: true }));
+  await openRowMenu(user);
+  await user.click(screen.getByRole('menuitem', { name: 'Discount', exact: true }));
   const dialog = await screen.findByRole('dialog');
   await user.click(within(dialog).getByRole('button', { name: '70%' }));
   await user.click(within(dialog).getByRole('button', { name: 'Save & enable' }));
@@ -242,7 +243,7 @@ it('imports discovered models and shows a clear alert when all API keys are disa
   render(<MemoryRouter><ProviderModels {...props} token="import-ok" /></MemoryRouter>);
   await screen.findByText('team/chat');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Import models', exact: true }));
-  expect(await screen.findByText('Imported 2 of 3 discovered models.')).toBeTruthy();
+  expect(await screen.findByText('Discovered 3 models · added 2')).toBeTruthy();
   expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith('/import') && init?.method === 'POST')).toBe(true);
 });
 
@@ -271,7 +272,7 @@ it('keeps the first model on an owner-funded credential private', async () => {
   await openAddModel(user);
   expect(screen.getByText('Private model. Available only to the account that owns this API key.')).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: /Show in public catalog/ })).toBeNull();
-  await user.type(screen.getByLabelText('Niu model alias'), 'private/first');
+  await user.type(screen.getByLabelText('Route ID'), 'private/first');
   await user.click(screen.getByLabelText('Upstream model'));
   await user.type(screen.getByRole('textbox', { name: 'Search provider models' }), 'model-first');
   await user.click(screen.getByRole('menuitem', { name: 'Use model ID “model-first”' }));

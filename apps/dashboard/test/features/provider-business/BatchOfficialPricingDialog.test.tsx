@@ -169,7 +169,7 @@ describe('BatchOfficialPricingDialog', () => {
     expect(screen.getByText(/snapshot 2026-12-01/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Publish & activate (2)' })).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: /Customer selling markup/i }));
+    await user.click(screen.getByRole('button', { name: /Selling price multiplier on upstream list price/i }));
     await user.click(await screen.findByRole('menuitemradio', { name: '+20% markup' }));
     await user.click(screen.getByRole('button', { name: 'Publish & activate (2)' }));
 

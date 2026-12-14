@@ -89,16 +89,16 @@ describe('provider API key administration workflow', () => {
     await user.type(screen.getByRole('textbox', {name:'Search provider models'}), 'Second');
     expect(screen.queryByRole('menuitemradio', {name:/First model/})).toBeNull();
     await user.click(screen.getByRole('menuitemradio', {name:/Second model/}));
-    expect((screen.getByLabelText('Niu model alias') as HTMLInputElement).value).toBe('provider/second');
+    expect((screen.getByLabelText('Route ID') as HTMLInputElement).value).toBe('provider/second');
     expect(screen.getByLabelText('Upstream model').textContent).toContain('provider/second');
     expect(screen.queryByRole('menu')).toBeNull();
-    await user.clear(screen.getByLabelText('Niu model alias'));
-    await user.type(screen.getByLabelText('Niu model alias'), 'team/custom');
+    await user.clear(screen.getByLabelText('Route ID'));
+    await user.type(screen.getByLabelText('Route ID'), 'team/custom');
     await user.click(screen.getByLabelText('Upstream model'));
     await user.type(screen.getByRole('textbox', {name:'Search provider models'}), 'First');
     await user.keyboard('{ArrowDown}{Enter}');
     expect(screen.getByLabelText('Upstream model').textContent).toContain('provider/first');
-    expect((screen.getByLabelText('Niu model alias') as HTMLInputElement).value).toBe('team/custom');
+    expect((screen.getByLabelText('Route ID') as HTMLInputElement).value).toBe('team/custom');
   });
 
   it('clears the previous model facts when the upstream mapping changes', async () => {
@@ -139,7 +139,8 @@ describe('provider API key administration workflow', () => {
     expect(screen.queryByRole('button', { name: /Model routes/ })).toBeNull();
     expect(api.calls.some(call => call.path.endsWith('/models') || call.path.endsWith('/check') || call.path.endsWith('/catalog'))).toBe(false);
 
-    await user.click(screen.getByRole('button', { name: 'Limits & health' }));
+    await user.click(screen.getByRole('button', { name: `Actions for ${openRouter.name}` }));
+    await user.click(screen.getByRole('menuitem', { name: 'Limits & health' }));
     const dialog = await screen.findByRole('dialog');
     expect(await within(dialog).findByText('Unlimited')).toBeTruthy();
     expect(await within(dialog).findByText('No active cooldown')).toBeTruthy();
@@ -150,8 +151,8 @@ describe('provider API key administration workflow', () => {
   });
 
   it('enables a disabled API key in one click and prompts for a new key when credential was erased', async () => {
-    const disabledWithKey = { ...openRouter, id: 'vendor-disabled', name: 'BabelArk key', enabled: false, has_credential: true };
-    const erasedKey = { ...openRouter, id: 'vendor-erased', name: 'Disconnected key', enabled: false, has_credential: false };
+    const disabledWithKey = { ...openRouter, id: 'vendor-disabled', name: 'BabelArk key', adapter: 'openai' as const, api_base: 'https://api.babelark.ai/v1', enabled: false, has_credential: true };
+    const erasedKey = { ...openRouter, id: 'vendor-erased', name: 'Disconnected key', adapter: 'openai' as const, api_base: 'https://api.babelark.ai/v1', enabled: false, has_credential: false };
     const api = stubVendorApi({ existing: [disabledWithKey, erasedKey] });
     const user = userEvent.setup();
     renderView(<MemoryRouter initialEntries={['/providers?supplier=babelark']}><ProvidersView token="installation-token" session={installationSession} refreshWorkspace={async () => {}} providerSlug="babelark" /></MemoryRouter>);
@@ -214,7 +215,7 @@ describe('provider API key administration workflow', () => {
     expect(api.calls.some(call => call.path.endsWith('/models'))).toBe(false);
   });
 
-  it('rotates the credential and confirms disabling', async () => {
+  it('scopes Edit key strictly to key name and secret rotation, and disables via the row menu confirmation', async () => {
     const api = stubVendorApi({ existing: [openRouter] });
     const user = userEvent.setup();
     const refreshWorkspace = vi.fn(async () => {});
@@ -222,22 +223,41 @@ describe('provider API key administration workflow', () => {
 
     await screen.findByRole('heading', { name: openRouter.name });
     await user.click(screen.getByRole('button', { name: 'Edit key' }));
-    await user.type(screen.getByLabelText('Replace provider API key (optional)'), 'vendor-secret-rotation');
-    await user.click(screen.getByRole('checkbox', { name: /Enabled for inference/ }));
-    await user.click(screen.getByRole('button', { name: 'Review disable' }));
-    expect(await screen.findByRole('alertdialog', { name: 'Disable this API key?' })).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Confirm disable' }));
+    const editDialog = await screen.findByRole('dialog');
+    expect(within(editDialog).getByLabelText('API key name')).toBeTruthy();
+    expect(within(editDialog).getByLabelText('Replace provider API key (optional)')).toBeTruthy();
+    expect(within(editDialog).queryByLabelText('API format')).toBeNull();
+    expect(within(editDialog).queryByLabelText('API base URL')).toBeNull();
+    expect(within(editDialog).queryByRole('checkbox', { name: /Enabled for inference/ })).toBeNull();
 
-    const updateVendor = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter' && call.method === 'PUT');
-    expect(updateVendor?.body).toMatchObject({
+    await user.type(within(editDialog).getByLabelText('Replace provider API key (optional)'), 'vendor-secret-rotation');
+    await user.click(within(editDialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const rotateCall = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter' && call.method === 'PUT');
+    expect(rotateCall?.body).toMatchObject({
       name: 'OpenRouter primary',
       api_base: 'https://openrouter.ai/api/v1',
-      enabled: false,
+      enabled: true,
       api_key: 'vendor-secret-rotation',
       expected_revision: 1,
     });
-    expect(refreshWorkspace).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: `Actions for ${openRouter.name}` }));
+    await user.click(screen.getByRole('menuitem', { name: 'Disable' }));
+    const disableDialog = await screen.findByRole('dialog', { name: 'Disable this API key?' });
+    await user.click(within(disableDialog).getByRole('button', { name: 'Disable' }));
+
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const putCalls = api.calls.filter(call => call.path === '/api/v1/admin/providers/connections/vendor-openrouter' && call.method === 'PUT');
+    expect(putCalls).toHaveLength(2);
+    expect(putCalls[1]?.body).toMatchObject({
+      name: 'OpenRouter primary',
+      api_base: 'https://openrouter.ai/api/v1',
+      enabled: false,
+      expected_revision: 2,
+    });
+    expect(refreshWorkspace).toHaveBeenCalledTimes(2);
     expect(localStorage.length).toBe(0);
   }, 20_000);
 
@@ -282,7 +302,7 @@ describe('provider API key administration workflow', () => {
     await user.click(screen.getByRole('button', { name: 'Create provider' }));
     expect(await screen.findByText(/API key saved/)).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh API keys' }));
     expect(api.calls.filter(call => call.method === 'POST' && call.path === '/api/v1/admin/providers/connections')).toHaveLength(1);
   });
 
@@ -308,7 +328,7 @@ describe('provider API key administration workflow', () => {
     expect(await screen.findByText(/API key creation could not be confirmed/)).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByLabelText('Provider API key')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh API keys' }));
     expect(await screen.findByRole('heading', { name: 'Possibly saved Provider' })).toBeTruthy();
     expect(api.calls.filter(call => call.method === 'POST' && call.path === '/api/v1/admin/providers/connections')).toHaveLength(1);
     expect(localStorage.length).toBe(0);
@@ -426,8 +446,8 @@ describe('provider API key administration workflow', () => {
     expect(screen.queryByText('Responses API')).toBeNull();
     expect(screen.queryByText('Embeddings')).toBeNull();
 
-    await user.click(screen.getByLabelText('Niu model alias'));
-    await user.type(screen.getByLabelText('Niu model alias'), 'google/gemini-2.5-flash');
+    await user.click(screen.getByLabelText('Route ID'));
+    await user.type(screen.getByLabelText('Route ID'), 'google/gemini-2.5-flash');
     await user.click(screen.getByLabelText('Upstream model'));
     await user.type(screen.getByRole('textbox', { name: 'Search provider models' }), 'gemini-2.5-flash');
     await user.click(screen.getByRole('menuitem', { name: /Use model ID “/i }));
@@ -516,15 +536,16 @@ describe('provider API key administration workflow', () => {
     expect(screen.getAllByText('Pooled · 2 active keys')).toHaveLength(2);
 
     // Disable dialog on a pooled key tells the truth: 1 remaining key keeps serving traffic.
-    const disableButtons = screen.getAllByRole('button', { name: 'Disable' });
-    await user.click(disableButtons[0]);
+    await user.click(screen.getByRole('button', { name: 'Actions for DeepSeek Primary' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Disable' }));
     expect(
       await screen.findByText(/Other enabled API keys on this endpoint \(1 remaining\) will continue serving traffic automatically/),
     ).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     // Disable dialog on the isolated endpoint warns it is the last enabled key.
-    await user.click(disableButtons[2]);
+    await user.click(screen.getByRole('button', { name: 'Actions for DeepSeek Beta Endpoint' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Disable' }));
     expect(
       await screen.findByText(/This is the last enabled key for this endpoint/),
     ).toBeTruthy();
@@ -563,20 +584,44 @@ describe('provider API key administration workflow', () => {
     const keyList = screen.getByRole('list', { name: 'Provider API keys' });
     expect(keyList.querySelectorAll('img')).toHaveLength(0);
 
-    // Edit key dialog omits per-key Connection integration overrides
+    // Edit key dialog shows strictly key name + optional key replacement (never API format, API base URL, Enabled checkbox, or Connection integration)
     await user.click(screen.getByRole('button', { name: 'Edit key' }));
     const editDialog = await screen.findByRole('dialog');
+    expect(within(editDialog).getByLabelText('API key name')).toBeTruthy();
+    expect(within(editDialog).getByLabelText('Replace provider API key (optional)')).toBeTruthy();
+    expect(within(editDialog).queryByLabelText('API format')).toBeNull();
+    expect(within(editDialog).queryByLabelText('API base URL')).toBeNull();
+    expect(within(editDialog).queryByRole('checkbox', { name: /Enabled for inference/ })).toBeNull();
     expect(within(editDialog).queryByText('Connection integration')).toBeNull();
     expect(api.calls.some(call => call.path.endsWith('/integration'))).toBe(false);
-    await user.click(within(editDialog).getByRole('button', { name: 'Close dialog' }));
+    await user.click(within(editDialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    // Add API key dialog hides Provider selector, pre-fills Qiniu's adapter + api_base, and hides OpenRouter API
+    // Endpoint editing lives in its own dedicated dialog via the row menu
+    await user.click(screen.getByRole('button', { name: 'Actions for Qiniu Primary' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Edit endpoint' }));
+    const endpointDialog = await screen.findByRole('dialog', { name: 'Edit endpoint' });
+    expect((within(endpointDialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.qnaigc.com/v1');
+    expect(within(endpointDialog).queryByLabelText('API key name')).toBeNull();
+    expect(within(endpointDialog).queryByLabelText('Replace provider API key (optional)')).toBeNull();
+    await user.clear(within(endpointDialog).getByLabelText('API base URL'));
+    await user.type(within(endpointDialog).getByLabelText('API base URL'), 'https://api.qnaigc.com/v2');
+    await user.click(within(endpointDialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const endpointPut = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/qiniu-key-1' && call.method === 'PUT');
+    expect(endpointPut?.body).toMatchObject({ name: 'Qiniu Primary', api_base: 'https://api.qnaigc.com/v2', enabled: true, expected_revision: 1 });
+
+    // Add API key dialog hides Provider selector, collapses inherited Endpoint settings by default, pre-fills Qiniu's adapter + api_base, and hides OpenRouter API
     await user.click(screen.getByRole('button', { name: 'Add API key' }));
     const addDialog = await screen.findByRole('dialog');
     expect(within(addDialog).queryByLabelText('Provider')).toBeNull();
+    const endpointDetails = addDialog.querySelector('details');
+    expect(endpointDetails).toBeTruthy();
+    expect(endpointDetails?.open).toBe(false);
+    await user.click(within(addDialog).getByText('Endpoint settings'));
+    expect(endpointDetails?.open).toBe(true);
     expect(within(addDialog).getByLabelText('API format').textContent).toBe('OpenAI-compatible API');
-    expect((within(addDialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.qnaigc.com/v1');
+    expect((within(addDialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.qnaigc.com/v2');
 
     await user.click(within(addDialog).getByLabelText('API format'));
     expect(screen.queryByRole('menuitemradio', { name: 'OpenRouter API' })).toBeNull();
@@ -592,13 +637,67 @@ describe('provider API key administration workflow', () => {
       expect(post?.body).toEqual({
         name: 'Qiniu Backup',
         adapter: 'openai',
-        api_base: 'https://api.qnaigc.com/v1',
+        api_base: 'https://api.qnaigc.com/v2',
         api_key: 'qiniu-secret-2',
         enabled: true,
         supplier_id: qiniuUuid,
       });
     });
     expect(container).toBeTruthy();
+  });
+
+  it('applies the same key-only Edit key dialog (with editable name) and preset prefill to official slug aliases like google-ai-studio', async () => {
+    const googleUuid = '4f2b7114-d969-4dfe-aa3c-06afea28a2b5';
+    const googleKey: ProviderConnection = {
+      id: 'google-key-1',
+      name: 'Google AI Studio',
+      adapter: 'gemini',
+      api_base: 'https://generativelanguage.googleapis.com/v1beta',
+      enabled: true,
+      revision: 1,
+      has_credential: true,
+      provider: { id: googleUuid, name: 'Google AI Studio' },
+      supplier: { id: googleUuid, name: 'Google AI Studio' },
+    };
+    const api = stubVendorApi({ existing: [googleKey] });
+    const user = userEvent.setup();
+    renderView(
+      <MemoryRouter initialEntries={['/admin/providers/google-ai-studio']}>
+        <ProvidersView
+          embedded
+          token="installation-token-google"
+          session={installationSession}
+          refreshWorkspace={async () => {}}
+          providerId={googleUuid}
+          providerSlug="google-ai-studio"
+        />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('heading', { name: 'Google AI Studio' });
+    // Shows endpoint context on the row and uses uniform "Edit key" label
+    expect(screen.getByText('https://generativelanguage.googleapis.com/v1beta')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Edit key' }));
+    const editDialog = await screen.findByRole('dialog', { name: 'Edit key' });
+    const nameInput = within(editDialog).getByLabelText('API key name') as HTMLInputElement;
+    expect(nameInput.value).toBe('Google AI Studio');
+    expect(within(editDialog).getByLabelText('Replace provider API key (optional)')).toBeTruthy();
+    expect(within(editDialog).queryByLabelText('API format')).toBeNull();
+    expect(within(editDialog).queryByLabelText('API base URL')).toBeNull();
+    expect(within(editDialog).queryByRole('checkbox', { name: /Enabled for inference/ })).toBeNull();
+
+    // Users can rename a Google AI Studio key without being forced to enter a new secret
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Google AI Studio Primary');
+    await user.click(within(editDialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const renamePut = api.calls.find(call => call.path === '/api/v1/admin/providers/connections/google-key-1' && call.method === 'PUT');
+    expect(renamePut?.body).toEqual({
+      name: 'Google AI Studio Primary',
+      api_base: 'https://generativelanguage.googleapis.com/v1beta',
+      enabled: true,
+      expected_revision: 1,
+    });
   });
 
   it('prefills backend preset endpoint for a 0-key built-in Provider and leaves custom 0-key Provider api_base blank rather than OpenRouter', async () => {
