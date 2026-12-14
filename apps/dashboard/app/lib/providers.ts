@@ -9,6 +9,7 @@ const definitions = [
   ['mistral', 'Mistral', 'mistral-color', ['mistral', 'mistralai', 'mixtral', 'codestral', 'devstral', 'pixtral']],
   ['moonshot', 'Moonshot AI', 'moonshot', ['moonshot', 'moonshotai', 'kimi']],
   ['zai', 'Z.ai', 'zai', ['z-ai', 'zai', 'z.ai', 'glm', 'chatglm']],
+  ['typesafe', 'TypeSafe', 'typesafe', ['typesafe', 'jev']],
   ['minimax', 'MiniMax', 'minimax-color', ['minimax']],
   ['xai', 'xAI', 'xai', ['x-ai', 'xai', 'grok']],
   ['cohere', 'Cohere', 'cohere-color', ['cohere', 'command']],
@@ -73,7 +74,7 @@ const modelFamilyTokens = new Set([
   'deepseek', 'claude', 'gpt', 'chatgpt', 'gemini', 'gemma',
   'qwen', 'qvq', 'qwq', 'wan', 'wanx', 'llama',
   'mixtral', 'codestral', 'devstral', 'pixtral',
-  'kimi', 'moonshot', 'glm', 'chatglm', 'minimax', 'grok',
+  'kimi', 'moonshot', 'glm', 'chatglm', 'minimax', 'jev', 'grok',
   'nemotron', 'seedance', 'seedream', 'doubao',
   'longcat', 'hunyuan', 'ernie', 'kling', 'conatus',
 ]);
@@ -113,7 +114,7 @@ export function modelProviderName(model: { provider_name?: string | null }): str
 export function connectionIdentity(vendor: { name: string; api_base: string; adapter: string }): ProviderIdentity {
   let host = '';
   try { host = new URL(vendor.api_base).hostname.toLowerCase(); } catch { /* Invalid endpoints keep the neutral mark. */ }
-  const domains: Record<string, string> = { 'openai.com': 'openai', 'anthropic.com': 'anthropic', 'openrouter.ai': 'openrouter', 'wecitytech.com': 'fastrouter', 'babelark.ai': 'babelark', 'deepseek.com': 'deepseek', 'dashscope.aliyuncs.com': 'qwen', 'dashscope-intl.aliyuncs.com': 'qwen', 'googleapis.com': 'google', 'moonshot.cn': 'moonshot', 'moonshot.ai': 'moonshot', 'mistral.ai': 'mistral', 'bigmodel.cn': 'zai', 'z.ai': 'zai', 'minimax.io': 'minimax', 'minimaxi.com': 'minimax', 'minimax.cn': 'minimax', 'x.ai': 'xai', 'volces.com': 'volcengine', 'qiniu.com': 'qiniu', 'qnaigc.com': 'qiniu' };
+  const domains: Record<string, string> = { 'openai.com': 'openai', 'anthropic.com': 'anthropic', 'openrouter.ai': 'openrouter', 'wecitytech.com': 'fastrouter', 'babelark.ai': 'babelark', 'deepseek.com': 'deepseek', 'dashscope.aliyuncs.com': 'qwen', 'dashscope-intl.aliyuncs.com': 'qwen', 'googleapis.com': 'google', 'moonshot.cn': 'moonshot', 'moonshot.ai': 'moonshot', 'mistral.ai': 'mistral', 'bigmodel.cn': 'zai', 'z.ai': 'zai', 'typesafe.ai': 'typesafe', 'minimax.io': 'minimax', 'minimaxi.com': 'minimax', 'minimax.cn': 'minimax', 'x.ai': 'xai', 'volces.com': 'volcengine', 'qiniu.com': 'qiniu', 'qnaigc.com': 'qiniu' };
   const id = Object.entries(domains).find(([domain]) => host === domain || host.endsWith(`.${domain}`))?.[1];
   return providers.find(provider => provider.id === id) ?? { id: 'custom', name: vendor.adapter === 'openrouter' ? 'OpenRouter-compatible' : 'OpenAI-compatible' };
 }
@@ -122,7 +123,7 @@ const catalogWords: Record<string, string> = {
   deepseek: 'DeepSeek', qwen: 'Qwen', kimi: 'Kimi', glm: 'GLM', wan: 'Wan', seedance: 'Seedance',
   gemma: 'Gemma', mistral: 'Mistral', conatus: 'Conatus', moonshot: 'Moonshot', gpt: 'GPT',
   claude: 'Claude', gemini: 'Gemini', llama: 'Llama', doubao: 'Doubao', seedream: 'Seedream',
-  minimax: 'MiniMax', grok: 'Grok',
+  jev: 'Jev', minimax: 'MiniMax', grok: 'Grok',
 };
 
 function formatCatalogModelSlug(model: string, stripTrailingDate: boolean): string {

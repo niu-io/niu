@@ -2107,7 +2107,8 @@ async fn provider_service_registry_and_native_identity_preserve_unknown_prices(p
             "glm",
             "volcengine",
             "minimax",
-            "minimax-cn"
+            "minimax-cn",
+            "typesafe"
         ]
     );
     let (status, created) = call(

@@ -26603,6 +26603,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom",
             null
           ]
@@ -26625,6 +26626,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom"
           ]
         },
@@ -26777,6 +26779,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom",
             null
           ]
@@ -26799,6 +26802,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom"
           ]
         },
@@ -26908,6 +26912,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom",
             null
           ]
@@ -26930,6 +26935,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom"
           ]
         },
@@ -27086,6 +27092,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom",
             null
           ]
@@ -27108,6 +27115,7 @@ Content type: `application/json`.
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom"
           ]
         },

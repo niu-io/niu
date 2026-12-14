@@ -11,6 +11,7 @@ import gemini from '@/assets/providers/gemini-color.svg';
 import qwen from '@/assets/providers/qwen-color.svg';
 import zai from '@/assets/providers/zai.svg';
 import volcengine from '@/assets/providers/volcengine-color.svg';
+import typesafe from '@/assets/providers/typesafe.png';
 import minimax from '@/assets/providers/minimax-color.svg';
 
 // Stable, versioned URLs fit the existing persisted logo_url contract. Recognized
@@ -31,7 +32,7 @@ export const providerLogoPresets = [
   { name: 'Azure', file: 'azure-color', src: azure },
   { name: 'AWS', file: 'aws', src: aws },
   { name: 'Google Cloud', file: 'googlecloud-color', src: googlecloud },
-].map(preset => ({ ...preset, url: `${upstream}/${preset.file}.svg` }));
+].map(preset => ({ ...preset, url: `${upstream}/${preset.file}.svg` })).concat({name: 'TypeSafe', file: 'typesafe', src: typesafe, url: 'https://framerusercontent.com/images/aNFzSFxM4fjICmnibw7npfZjcQ.png'});
 export const supplierLogoPresets = providerLogoPresets;
 
 export function providerLogoSource(url: string) {

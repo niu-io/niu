@@ -27,7 +27,7 @@ pub(crate) trait ProviderAdapter: Sync {
     }
     fn pricing(&self, document: &Value) -> Pricing;
 }
-pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 13] {
+pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 14] {
     [
         &openrouter::ADAPTER,
         &fastrouter::ADAPTER,
@@ -42,6 +42,7 @@ pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 13] {
         &official::VOLCENGINE,
         &official::MINIMAX,
         &official::MINIMAX_CN,
+        &official::TYPESAFE,
     ]
 }
 pub(crate) fn find(id: &str) -> Option<&'static dyn ProviderAdapter> {
@@ -314,6 +315,7 @@ mod tests {
             "volcengine",
             "minimax",
             "minimax-cn",
+            "typesafe",
             "custom",
             "newapi",
         ] {

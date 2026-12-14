@@ -16,7 +16,7 @@ import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { invalidateForMutation } from '@/lib/query-cache';
 import type { AdminSession } from '@/shell/dashboard-context';
 import { Button } from '@/components/ui/button';
-import { cachedGet, defaultApiBase, peekCachedGet, ProviderRequestError, writeMayHaveCommitted, request, resolveBuiltinBrandSlug, providerAdapterApiLabels, type ProviderConnection, type ProviderConnectionWrite } from '../api';
+import { cachedGet, defaultApiBase, peekCachedGet, ProviderRequestError, writeMayHaveCommitted, request, resolveBuiltinBrandSlug, connectionProtocolLabel, type ProviderConnection, type ProviderConnectionWrite } from '../api';
 import ProviderEditor, { type ProviderConnectionCreate } from './ProviderEditor';
 import CredentialRequestLimit from './CredentialRequestLimit';
 import CredentialCooldown from './CredentialCooldown';
@@ -529,7 +529,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       )}
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {uiT(providerAdapterApiLabels[connection.adapter])} · <span className="font-mono break-all">{connection.api_base}</span>
+                      {uiT(connectionProtocolLabel(connection.api_base, connection.adapter))} · <span className="font-mono break-all">{connection.api_base}</span>
                     </p>
                   </div>
                 </div>
@@ -703,7 +703,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             <DialogHeader>
               <DialogTitle>{uiT("Edit key")}</DialogTitle>
               <DialogDescription>
-                {uiT(providerAdapterApiLabels[activeConnection.adapter])} · <span className="font-mono break-all">{activeConnection.api_base}</span>
+                {uiT(connectionProtocolLabel(activeConnection.api_base, activeConnection.adapter))} · <span className="font-mono break-all">{activeConnection.api_base}</span>
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={event => void submitEditKey(event)} className="space-y-4">
@@ -762,7 +762,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             <DialogHeader>
               <DialogTitle>{uiT("Edit endpoint", "修改接口地址")}</DialogTitle>
               <DialogDescription>
-                {activeConnection.name} · {uiT(providerAdapterApiLabels[activeConnection.adapter])}
+                {activeConnection.name} · {uiT(connectionProtocolLabel(activeConnection.api_base, activeConnection.adapter))}
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={event => void submitEditEndpoint(event)} className="space-y-4">

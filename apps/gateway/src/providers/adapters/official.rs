@@ -124,6 +124,16 @@ pub static MINIMAX_CN: Official = Official {
     capabilities: CAPS,
 };
 
+pub static TYPESAFE: Official = Official {
+    id: "typesafe",
+    name: "TypeSafe",
+    protocol: "openai",
+    api_base: crate::typesafe::BASE,
+    website: "https://console.typesafe.ai/keys",
+    price_source: "https://typesafe.ai/pricing",
+    capabilities: CAPS,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +149,7 @@ mod tests {
             &VOLCENGINE,
             &MINIMAX,
             &MINIMAX_CN,
+            &TYPESAFE,
         ] {
             let descriptor = adapter.descriptor();
             assert!(
