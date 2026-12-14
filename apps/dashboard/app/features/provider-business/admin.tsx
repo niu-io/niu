@@ -6,12 +6,13 @@ import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useProviderParams, providerPathSegment } from '@/shell/provider-route';
 import { IconBuildings as Building2, IconChevronDown as ChevronDown, IconPlus as Plus, IconReceipt, IconShieldCheck as ShieldCheck, IconX as X } from "@tabler/icons-react";
 import { Table as ShadcnTable, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { useDashboardContext } from "@/shell/dashboard-context";
 import ProviderEditor, { type ProviderConnectionCreate } from "@/features/providers/components/ProviderEditor";
-import PageHeader from "@/components/PageHeader";
+import PageHeader, { PageHeaderTabsTargetContext } from "@/components/PageHeader";
 import { ListRowsSkeleton, WorkspaceShellSkeleton } from "@/components/PageSkeletons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cachedGet, peekCachedGet, request, writeMayHaveCommitted, ProviderRequestError, type ProviderConnection, type ProviderModel } from "@/features/providers/api";
-import { money } from "@/lib/money";
+import { formatBalanceMoney, money } from "@/lib/money";
 import MediaRateHistory from "./MediaRateHistory";
 import MediaRatePublisher from "./MediaRatePublisher";
 import type { ProviderOffer } from "@niu-io/sdk/admin";
@@ -51,6 +52,27 @@ type SettlementResult = {
   entry_count?: number;
   remaining_unpaid_nanos?: string;
 };
+
+type ConsumptionRow = AdminData["consumption"][number];
+
+/** True when a monetary nanounit figure has sub-4-decimal precision that summary rounding truncates. */
+function isApproxSummaryAmount(nanos: string): boolean {
+  try {
+    const val = BigInt(nanos || "0");
+    return val !== 0n && val % 100_000n !== 0n;
+  } catch {
+    return false;
+  }
+}
+
+/** Never renders a nonzero amount as zero; flags rounded summary amounts cleanly. */
+function formatSummaryAmount(nanos: string, currency: string): { text: string; approx: boolean } {
+  const approx = isApproxSummaryAmount(nanos);
+  return {
+    text: formatBalanceMoney(nanos, currency),
+    approx,
+  };
+}
 
 function defaultSettlementCutoff() {
   const now = new Date();
@@ -94,11 +116,14 @@ export default function ProviderAdministration() {
 }
 function Administration({ token }: { token: string }) {
   const { t: uiT, format: uiF } = useUILocale();
+  const navigate = useNavigate();
   const { session, organization } = useDashboardContext();
   const internal = false;
   const { section: rawSection, providerId, supplierId } = useProviderParams();
   const section = !rawSection || rawSection === "overview" ? "models" : rawSection;
   const routeProviderId = providerId ?? supplierId;
+  const [consumptionDetail, setConsumptionDetail] = useState<ConsumptionRow | null>(null);
+  const consumptionDetailTrigger = useRef<HTMLButtonElement | null>(null);
   const initialBusinesses = token ? peekCachedGet<{ data: Business[] }>(token, "/api/v1/admin/providers")?.data ?? null : null;
   const [loading, setLoading] = useState(() => Boolean(token && !initialBusinesses));
   const [businesses, setBusinesses] = useState<Business[]>(() => initialBusinesses ?? []);
@@ -374,10 +399,35 @@ function Administration({ token }: { token: string }) {
   }
 
   const selectedBusiness = businesses.find(item => item.id === selected);
-  const sectionTitle = uiT({ overview: "Models & discounts", usage: "Analytics", models: internal ? "Models" : "Models & discounts", settlements: "Settlements" }[section] ?? "Providers");
-  const sectionAction = !internal && (section === "usage" || section === "settlements") ? (
-    <Button variant="outline" className="header-icon-action" aria-label={uiT("Record payment")} title={uiT("Record payment")} disabled={!data} onClick={() => open("settlement")}><Plus size={16} /><span>{uiT("Record payment")}</span></Button>
-  ) : null;
+  const navSegment = selectedBusiness ? providerPathSegment(selectedBusiness) : selected;
+  const hasConfiguredKey = Boolean(
+    selectedBusiness &&
+      ((selectedBusiness.configured_api_keys ?? 0) > 0 || (selectedBusiness.api_keys ?? 0) > 0),
+  );
+  const sectionTitle =
+    section === "usage" && selectedBusiness?.name
+      ? selectedBusiness.name
+      : uiT({ overview: "Models & discounts", usage: "Usage & settlement", models: internal ? "Models" : "Models & discounts", settlements: "Settlements" }[section] ?? "Providers");
+  const payableBalances = (data?.balances ?? []).filter(
+    balance =>
+      /^[A-Z]{3}$/.test(balance.currency) &&
+      /^[0-9]+$/.test(balance.unpaid_nanos) &&
+      BigInt(balance.unpaid_nanos) > 0n,
+  );
+  const sectionAction =
+    !internal && (section === "usage" || section === "settlements") && payableBalances.length > 0 ? (
+      <Button
+        variant="outline"
+        className="header-icon-action"
+        aria-label={uiT("Record payment")}
+        title={uiT("Record payment")}
+        disabled={!data}
+        onClick={() => open("settlement")}
+      >
+        <Plus size={16} />
+        <span>{uiT("Record payment")}</span>
+      </Button>
+    ) : null;
   function nanos(value: string) {
     if (!/^\d+(\.\d{1,9})?$/.test(value.trim()))
       throw new Error(
@@ -521,12 +571,6 @@ function Administration({ token }: { token: string }) {
     usage: internal ? 'Provider usage over the last 90 days.' : 'Provider usage and accrued purchase charges over the last 90 days.',
     settlements: 'Outstanding balances and confirmed payments to this provider.',
   }[section];
-  const payableBalances = (data?.balances ?? []).filter(
-    balance =>
-      /^[A-Z]{3}$/.test(balance.currency) &&
-      /^[0-9]+$/.test(balance.unpaid_nanos) &&
-      BigInt(balance.unpaid_nanos) > 0n,
-  );
   const settlementBalance = payableBalances.find(balance => balance.currency === settlementCurrency);
   const settlementCutoffValue = settlementCutoffMs(settlementCutoff);
   const settlementReady =
@@ -539,13 +583,49 @@ function Administration({ token }: { token: string }) {
     settlementPreview.entry_count > 0;
   return (
     <>
-      {sectionDescription && !emptyAnalytics && !emptySettlements && <div className="supplier-section-heading"><p>{uiT(sectionDescription)}</p></div>}
-      <PageHeader
-        title={sectionTitle}
-        action={businesses.length > 0 && <div className="provider-header-actions">
-          {sectionAction}
-        </div>}
-      />
+      {section === "usage" && navSegment ? (
+        <Tabs
+          value="usage"
+          onValueChange={next => {
+            if (next === "keys") {
+              navigate(`/admin/providers/${encodeURIComponent(navSegment)}`);
+            }
+          }}
+        >
+          <PageHeader
+            title={sectionTitle}
+            syncRouteTitle={Boolean(selectedBusiness?.name)}
+            tabs={
+              <TabsList variant="line" aria-label={uiT("Provider sections")}>
+                <TabsTrigger value="keys">{uiT("Keys")}</TabsTrigger>
+                <TabsTrigger value="usage">{uiT("Usage & settlement")}</TabsTrigger>
+              </TabsList>
+            }
+            action={businesses.length > 0 && sectionAction ? <div className="provider-header-actions">{sectionAction}</div> : undefined}
+          />
+        </Tabs>
+      ) : (
+        <PageHeader
+          title={sectionTitle}
+          action={businesses.length > 0 && sectionAction ? <div className="provider-header-actions">{sectionAction}</div> : undefined}
+        />
+      )}
+      {section === "usage" && selectedBusiness && (
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
+              {selectedBusiness.name}
+            </h1>
+            {sectionDescription && !emptyAnalytics && !emptySettlements && (
+              <p className="text-xs text-muted-foreground">{uiT(sectionDescription)}</p>
+            )}
+          </div>
+        </div>
+      )}
+      {section !== "usage" && sectionDescription && !emptyAnalytics && !emptySettlements && (
+        <div className="supplier-section-heading"><p>{uiT(sectionDescription)}</p></div>
+      )}
+      <PageHeaderTabsTargetContext.Provider value="">
 
       {notice && (
         <p role="status" className="provider-message">
@@ -622,36 +702,263 @@ function Administration({ token }: { token: string }) {
           {emptyAnalytics || emptySettlements ? (
             <Empty className="supplier-ledger-empty"><EmptyHeader>
               <EmptyMedia variant="icon"><IconReceipt aria-hidden="true" /></EmptyMedia>
-              <EmptyTitle>{emptySettlements ? uiT("No charges or payments yet", "暂无应付或付款记录") : uiT("No provider activity yet", "暂无供应商活动")}</EmptyTitle>
+              <EmptyTitle>{emptySettlements ? uiT("No charges or payments yet") : uiT("No business usage recorded yet")}</EmptyTitle>
+              {emptyAnalytics && hasConfiguredKey && (
+                <EmptyDescription>
+                  {uiT("No business calls in the last 90 days. Automated key verification does not count as customer usage.")}
+                </EmptyDescription>
+              )}
             </EmptyHeader></Empty>
           ) : <>
           {section === "usage" && <>
             {(Boolean(data?.consumption?.length) || (Array.isArray(data?.media_consumption) && data.media_consumption.length === 0)) && <div className="provider-admin-section-heading"><h2>{uiT("Consumption by model")}</h2><span>{uiT("Last 90 days")}</span></div>}
-            {data?.consumption?.length ? <div className="table-wrap"><ShadcnTable className="provider-ledger"><TableHeader><TableRow><TableHead>{uiT("Model")}</TableHead><TableHead className="text-right">{uiT("Requests")}</TableHead><TableHead className="text-right">{uiT("Input / output tokens")}</TableHead>{!internal && <><TableHead className="text-right">{uiT("Accrued charges")}</TableHead><TableHead className="text-right">{uiT("Unpaid")}</TableHead></>}</TableRow></TableHeader><TableBody>
-              {data.consumption.map(row => <TableRow key={row.revision}><TableCell>{row.model_alias}</TableCell><TableCell className="text-right tabular-nums">{Number(row.requests).toLocaleString(readUILocale())}</TableCell><TableCell className="text-right tabular-nums">{(BigInt(row.prompt_tokens) + BigInt(row.completion_tokens)).toLocaleString(readUILocale())} ({BigInt(row.prompt_tokens).toLocaleString(readUILocale())} / {BigInt(row.completion_tokens).toLocaleString(readUILocale())})</TableCell>{!internal && <><TableCell className="text-right tabular-nums">{money(row.amount_nanos,row.currency)}</TableCell><TableCell className="text-right tabular-nums">{money(row.unpaid_nanos,row.currency)}</TableCell></>}</TableRow>)}
-            </TableBody></ShadcnTable></div> : Array.isArray(data?.media_consumption) && data.media_consumption.length === 0 ? <Empty className="supplier-ledger-empty"><EmptyHeader><EmptyMedia variant="icon"><Building2 size={18} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT("No consumption in the last 90 days")}</EmptyTitle></EmptyHeader></Empty> : null}
+            {data?.consumption?.length ? (
+              <>
+                <div className="hidden md:block table-wrap">
+                  <ShadcnTable className="provider-ledger">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{uiT("Model")}</TableHead>
+                        <TableHead className="text-right">{uiT("Requests")}</TableHead>
+                        <TableHead className="text-right">{uiT("Input / output tokens")}</TableHead>
+                        {!internal && (
+                          <>
+                            <TableHead className="text-right">{uiT("Payable")}</TableHead>
+                            <TableHead className="text-right">{uiT("Unpaid")}</TableHead>
+                            <TableHead className="text-right">{uiT("Details")}</TableHead>
+                          </>
+                        )}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.consumption.map(row => {
+                        const payableFmt = formatSummaryAmount(row.amount_nanos, row.currency);
+                        const unpaidFmt = formatSummaryAmount(row.unpaid_nanos, row.currency);
+                        return (
+                          <TableRow key={row.revision}>
+                            <TableCell className="font-medium break-words">{row.model_alias}</TableCell>
+                            <TableCell className="text-right tabular-nums">{Number(row.requests).toLocaleString(readUILocale())}</TableCell>
+                            <TableCell className="text-right tabular-nums">
+                              {(BigInt(row.prompt_tokens) + BigInt(row.completion_tokens)).toLocaleString(readUILocale())} ({BigInt(row.prompt_tokens).toLocaleString(readUILocale())} / {BigInt(row.completion_tokens).toLocaleString(readUILocale())})
+                            </TableCell>
+                            {!internal && (
+                              <>
+                                <TableCell className="text-right tabular-nums" title={money(row.amount_nanos, row.currency)}>
+                                  {payableFmt.approx ? uiF("approx. {0}", [payableFmt.text]) : payableFmt.text}
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums" title={money(row.unpaid_nanos, row.currency)}>
+                                  {unpaidFmt.approx ? uiF("approx. {0}", [unpaidFmt.text]) : unpaidFmt.text}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={event => {
+                                      consumptionDetailTrigger.current = event.currentTarget;
+                                      setConsumptionDetail(row);
+                                    }}
+                                  >
+                                    {uiT("View exact")}
+                                  </Button>
+                                </TableCell>
+                              </>
+                            )}
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </ShadcnTable>
+                </div>
+
+                <ul className="md:hidden divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
+                  {data.consumption.map(row => {
+                    const payableFmt = formatSummaryAmount(row.amount_nanos, row.currency);
+                    const unpaidFmt = formatSummaryAmount(row.unpaid_nanos, row.currency);
+                    return (
+                      <li key={row.revision} className="space-y-2 px-4 py-3.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-foreground break-words">{row.model_alias}</p>
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              {uiF("{0} requests", [Number(row.requests).toLocaleString(readUILocale())])}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={event => {
+                              consumptionDetailTrigger.current = event.currentTarget;
+                              setConsumptionDetail(row);
+                            }}
+                          >
+                            {uiT("View exact")}
+                          </Button>
+                        </div>
+                        {!internal && (
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs">
+                            <span className="text-muted-foreground">
+                              {payableFmt.approx ? uiT("Payable approx.") : uiT("Payable")}:{" "}
+                              <strong className="font-medium text-foreground tabular-nums">{payableFmt.text}</strong>
+                            </span>
+                            <span className="text-muted-foreground">
+                              {unpaidFmt.approx ? uiT("Unpaid approx.") : uiT("Unpaid")}:{" "}
+                              <strong className="font-medium text-foreground tabular-nums">{unpaidFmt.text}</strong>
+                            </span>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            ) : Array.isArray(data?.media_consumption) && data.media_consumption.length === 0 ? <Empty className="supplier-ledger-empty"><EmptyHeader><EmptyMedia variant="icon"><Building2 size={18} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT("No consumption in the last 90 days")}</EmptyTitle></EmptyHeader></Empty> : null}
             <MediaConsumption records={data?.media_consumption} administrator internal={internal} />
           </>}
           {!internal && (section === "overview" || section === "usage" || section === "settlements") && <div className="provider-admin-block">
             <div className="provider-admin-section-heading"><h2>{uiT("Provider payables")}</h2></div>
             <div className="provider-balance-list">
-              {data?.balances?.length ? data.balances.map(balance => <div className="provider-balance-row" key={balance.currency}>
-                <div><span>{uiT("Accrued ·")}{" "}{balance.currency}</span><strong>{money(balance.earned_nanos,balance.currency)}</strong></div>
-                <div><span>{uiT("Unpaid")}</span><strong>{money(balance.unpaid_nanos,balance.currency)}</strong></div>
-                <div><span>{uiT("Paid")}</span><strong>{money(balance.paid_nanos,balance.currency)}</strong></div>
-              </div>) : <Empty className="provider-inline-empty min-h-28 py-6"><EmptyHeader><EmptyMedia variant="icon"><Building2 size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No provider charges recorded yet.")}</EmptyDescription></EmptyHeader></Empty>}
+              {data?.balances?.length ? data.balances.map(balance => {
+                const earnedFmt = formatSummaryAmount(balance.earned_nanos, balance.currency);
+                const unpaidFmt = formatSummaryAmount(balance.unpaid_nanos, balance.currency);
+                const paidFmt = formatSummaryAmount(balance.paid_nanos, balance.currency);
+                return (
+                  <div className="provider-balance-row" key={balance.currency}>
+                    <div title={money(balance.earned_nanos, balance.currency)}>
+                      <span>{earnedFmt.approx ? uiF("Payable approx. · {0}", [balance.currency]) : `${uiT("Accrued ·")} ${balance.currency}`}</span>
+                      <strong className="tabular-nums">{earnedFmt.text}</strong>
+                    </div>
+                    <div title={money(balance.unpaid_nanos, balance.currency)}>
+                      <span>{unpaidFmt.approx ? uiT("Unpaid approx.") : uiT("Unpaid")}</span>
+                      <strong className="tabular-nums">{unpaidFmt.text}</strong>
+                    </div>
+                    <div title={money(balance.paid_nanos, balance.currency)}>
+                      <span>{paidFmt.approx ? uiT("Paid approx.") : uiT("Paid")}</span>
+                      <strong className="tabular-nums">{paidFmt.text}</strong>
+                    </div>
+                  </div>
+                );
+              }) : <Empty className="provider-inline-empty min-h-28 py-6"><EmptyHeader><EmptyMedia variant="icon"><Building2 size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No provider charges recorded yet.")}</EmptyDescription></EmptyHeader></Empty>}
             </div>
           </div>}
           {!internal && (section === "usage" || section === "settlements") && <>
             <div className="provider-admin-section-heading"><h2>{uiT("Payment history")}</h2></div>
-            {data?.settlements?.length ? <div className="table-wrap"><ShadcnTable className="provider-ledger"><TableHeader><TableRow><TableHead>{uiT("Date")}</TableHead><TableHead>{uiT("Payment reference")}</TableHead><TableHead className="text-right">{uiT("Amount")}</TableHead></TableRow></TableHeader><TableBody>
-              {data.settlements.map(row => <TableRow key={row.id}><TableCell>{new Date(row.created_at).toLocaleDateString(readUILocale())}</TableCell><TableCell>{row.payment_reference}</TableCell><TableCell className="text-right tabular-nums">{money(row.amount_nanos,row.currency)}</TableCell></TableRow>)}
-            </TableBody></ShadcnTable></div> : <Empty className="supplier-ledger-empty"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT("No payments recorded")}</EmptyTitle></EmptyHeader></Empty>}
+            {data?.settlements?.length ? (
+              <>
+                <div className="hidden md:block table-wrap">
+                  <ShadcnTable className="provider-ledger">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{uiT("Date")}</TableHead>
+                        <TableHead>{uiT("Payment reference")}</TableHead>
+                        <TableHead className="text-right">{uiT("Amount")}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.settlements.map(row => (
+                        <TableRow key={row.id}>
+                          <TableCell>{new Date(row.created_at).toLocaleDateString(readUILocale())}</TableCell>
+                          <TableCell className="break-words">{row.payment_reference}</TableCell>
+                          <TableCell className="text-right tabular-nums">{money(row.amount_nanos, row.currency)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </ShadcnTable>
+                </div>
+                <ul className="md:hidden divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
+                  {data.settlements.map(row => (
+                    <li key={row.id} className="space-y-1 px-4 py-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-sm font-medium text-foreground break-words">{row.payment_reference}</span>
+                        <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
+                          {money(row.amount_nanos, row.currency)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {new Date(row.created_at).toLocaleDateString(readUILocale())}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : <Empty className="supplier-ledger-empty"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT("No payments recorded")}</EmptyTitle></EmptyHeader></Empty>}
           </>}
           </>}
         </section>
       )}
       {mediaRateModel !== null && <MediaRatePublisher key={`${selected}:${mediaRateModel}`} token={token} supplier={selected} initialModel={mediaRateModel} onClose={() => setMediaRateModel(null)} onSaved={() => { setMediaRateModel(null); setRevision(value => value + 1); setMediaRateVersion(value => value + 1); setNotice(uiT("Media rate saved.")); }} />}
+      <Dialog
+        open={Boolean(consumptionDetail)}
+        onOpenChange={open => {
+          if (!open) setConsumptionDetail(null);
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-[420px]"
+          onCloseAutoFocus={event => {
+            if (consumptionDetailTrigger.current?.isConnected) {
+              event.preventDefault();
+              consumptionDetailTrigger.current.focus();
+            }
+          }}
+        >
+          {consumptionDetail && (() => {
+            const totalNanos = BigInt(consumptionDetail.amount_nanos || "0");
+            const unpaidNanos = BigInt(consumptionDetail.unpaid_nanos || "0");
+            const paidNanos = totalNanos > unpaidNanos ? totalNanos - unpaidNanos : 0n;
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="break-words">{consumptionDetail.model_alias}</DialogTitle>
+                  <DialogDescription>
+                    {uiF("{0} requests · Last 90 days", [
+                      Number(consumptionDetail.requests).toLocaleString(readUILocale()),
+                    ])}
+                  </DialogDescription>
+                </DialogHeader>
+                <dl className="divide-y divide-border text-sm">
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT("Input")}</dt>
+                    <dd className="font-medium tabular-nums">
+                      {BigInt(consumptionDetail.prompt_tokens).toLocaleString(readUILocale())} {uiT("tokens")}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT("Output")}</dt>
+                    <dd className="font-medium tabular-nums">
+                      {BigInt(consumptionDetail.completion_tokens).toLocaleString(readUILocale())} {uiT("tokens")}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT("Payable")}</dt>
+                    <dd className="font-semibold tabular-nums">
+                      {money(consumptionDetail.amount_nanos, consumptionDetail.currency)}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT("Paid")}</dt>
+                    <dd className="font-medium tabular-nums">
+                      {money(paidNanos.toString(), consumptionDetail.currency)}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{uiT("Unpaid")}</dt>
+                    <dd className="font-medium tabular-nums">
+                      {money(consumptionDetail.unpaid_nanos, consumptionDetail.currency)}
+                    </dd>
+                  </div>
+                </dl>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setConsumptionDetail(null)}>
+                    {uiT("Close")}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
       <Dialog open={Boolean(dialog)} onOpenChange={(value) => {
           if (!value && !busy) { offerRequest.current?.abort(); offerReadSequence.current += 1; setDialog(""); setSearch(current => { current.delete("create"); return current; }, { replace: true }); }
         }}>
@@ -856,6 +1163,7 @@ function Administration({ token }: { token: string }) {
         </form>)}
       </DialogContent>
     </Dialog>
+      </PageHeaderTabsTargetContext.Provider>
     </>
   );
 }

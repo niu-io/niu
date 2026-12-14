@@ -1,6 +1,6 @@
 import type { VideoSchema } from './video-schema';
 import type { CatalogMetadata } from '@/shell/dashboard-context';
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn' | 'typesafe';
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
   effective_type: ProviderIntegrationType;
@@ -8,9 +8,9 @@ export type ProviderIntegration = {
   revision: number;
 };
 export const integrationLabels: Record<ProviderIntegrationType, string> = {
-  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark', minimax: 'MiniMax (minimax.io)', 'minimax-cn': 'MiniMax (minimax.cn)',
+  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark', minimax: 'MiniMax (minimax.io)', 'minimax-cn': 'MiniMax (minimax.cn)', typesafe: 'TypeSafe',
 };
-export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'minimax', 'minimax-cn', 'babelark', 'fastrouter'] as const;
+export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'minimax', 'minimax-cn', 'babelark', 'fastrouter', 'typesafe'] as const;
 export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[number];
 const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
   'google-ai-studio': 'google',
@@ -20,6 +20,8 @@ const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
   'volcengine-ark': 'volcengine',
   'minimax-minimax-io': 'minimax',
   'minimax-minimax-cn': 'minimax-cn',
+  'typesafe-jev': 'typesafe',
+  jev: 'typesafe',
 };
 export const gatewayIntegrationTypes: ProviderIntegrationType[] = ['custom', 'newapi', 'litellm'];
 export function resolveBuiltinBrandSlug(value: string | null | undefined): BuiltinBrandIntegrationType | null {
@@ -48,6 +50,27 @@ export const providerAdapterApiLabels: Record<ProviderAdapter, string> = {
 };
 export const vendorAdapterApiLabels = providerAdapterApiLabels;
 
+export type ProviderCredentialJobSummary = {
+  id: string;
+  idempotency_key?: string | null;
+  vendor_id?: string | null;
+  provider_id?: string | null;
+  preset_id?: string | null;
+  operation: 'connect' | 'replace' | 'resume' | 'revalidate';
+  status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'transient_error' | 'canceled';
+  stage: 'verify_credential' | 'discover_models' | 'resolve_pricing' | 'live_probe' | 'publish' | 'completed';
+  candidate_hint?: string | null;
+  ready_count: number;
+  recovering_count: number;
+  failed_count: number;
+  last_error_code?: string | null;
+  last_error?: string | null;
+  attempt_count: number;
+  next_attempt_at?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+};
+
 export type ProviderConnection = {
   id: string;
   name: string;
@@ -56,14 +79,90 @@ export type ProviderConnection = {
   enabled: boolean;
   revision: number;
   has_credential: boolean;
+  integration_type?: ProviderIntegrationType | string;
+  key_ordinal?: number | null;
+  credential_hint?: string | null;
+  credential_effective_revision?: number;
+  credential_rotated_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  verification_status?: 'unverified' | 'verifying' | 'verified' | 'failed' | 'transient_error';
+  verification_started_at?: string | null;
+  last_verified_at?: string | null;
+  last_verification_error_code?: string | null;
+  last_verification_error?: string | null;
+  next_verification_at?: string | null;
+  pending_operation?: 'connect' | 'replace' | 'resume' | null;
+  pending_started_at?: string | null;
+  pending_error_code?: string | null;
+  pending_error?: string | null;
+  pending_next_check_at?: string | null;
+  last_used_at?: string | null;
   cooling_down?: boolean;
   cooldown_until?: string | null;
   owner_funded?: boolean;
   access_scope?: 'commercial' | 'personal' | 'internal';
-  provider?: { id: string; name: string } | null;
-  supplier?: { id: string; name: string } | null;
+  provider?: { id: string; slug?: string; name: string } | null;
+  supplier?: { id: string; slug?: string; name: string } | null;
+  active_job?: ProviderCredentialJobSummary | null;
 };
 export type Vendor = ProviderConnection;
+
+export type ProviderPauseImpactModel = {
+  alias: string;
+  model_id: string;
+  takeover_source?: 'sibling_key' | 'alternative_provider';
+};
+
+export type ProviderPauseImpact = {
+  connection_id: string;
+  name?: string;
+  key_ordinal?: number | null;
+  credential_hint?: string | null;
+  enabled: boolean;
+  revision: number;
+  remaining_active_keys: number;
+  automatic_takeover: boolean;
+  has_interruption?: boolean;
+  automatic_takeover_keys?: Array<{ id: string; key_ordinal?: number | null; credential_hint?: string | null }>;
+  taken_over_models: ProviderPauseImpactModel[];
+  interrupted_models: ProviderPauseImpactModel[];
+  total_impacted_models: number;
+};
+
+export type PresetKeyConnectResponse = {
+  outcome: 'created' | 'duplicate' | 'idempotent' | 'in_progress' | 'pending_verification' | 'verification_uncertain';
+  duplicate?: boolean;
+  data?: ProviderConnection | null;
+  job?: ProviderCredentialJobSummary | null;
+  job_id?: string;
+  provider_id?: string;
+  error?: { type?: string; message?: string };
+};
+
+export type ReplaceKeyResponse = {
+  outcome: 'replaced' | 'duplicate' | 'idempotent' | 'in_progress' | 'pending_verification' | 'verification_uncertain';
+  duplicate?: boolean;
+  data?: ProviderConnection | null;
+  job?: ProviderCredentialJobSummary | null;
+  job_id?: string;
+  reauthorized_offers?: number;
+  error?: { type?: string; message?: string };
+};
+
+export type PauseKeyResponse = {
+  data: ProviderConnection;
+};
+
+export type ResumeKeyResponse = {
+  outcome: 'resumed' | 'idempotent' | 'in_progress' | 'pending_verification' | 'verification_uncertain';
+  data?: ProviderConnection | null;
+  job?: ProviderCredentialJobSummary | null;
+  job_id?: string;
+  reauthorized_offers?: number;
+  recovered_models?: string[];
+  error?: { type?: string; message?: string };
+};
 
 export type ModelCapabilities = {
   catalog?: CatalogMetadata;
@@ -230,4 +329,157 @@ export function defaultCapabilitiesForAdapter(
     supports_streaming_tool_calls: true,
     supports_structured_output: true,
   };
+}
+
+/** True when a connection belongs to a built-in provider preset whose endpoint
+ *  and protocol are server-managed (endpoint controls must NEVER appear, and
+ *  custom endpoints must NEVER borrow official preset key-acquisition links). */
+export function isBuiltinPresetConnection(
+  connection: Pick<ProviderConnection, 'integration_type' | 'adapter' | 'api_base'> | null | undefined,
+  providerSlugOrIntegration?: string | null,
+  expectedPresetApiBase?: string | null,
+): boolean {
+  if (!connection) return false;
+  if (
+    connection.integration_type &&
+    ['custom', 'newapi', 'litellm'].includes(connection.integration_type.toLowerCase())
+  ) {
+    return false;
+  }
+  const matchedBrand =
+    resolveBuiltinBrandSlug(connection.integration_type) ??
+    resolveBuiltinBrandSlug(providerSlugOrIntegration);
+  if (!matchedBrand) return false;
+  if (expectedPresetApiBase && connection.api_base) {
+    const normalizeUrl = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase();
+    if (normalizeUrl(connection.api_base) !== normalizeUrl(expectedPresetApiBase)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function createIdempotencyKey(prefix: string): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  return `${prefix}-${random}`.slice(0, 128);
+}
+
+export function connectPresetKey(
+  token: string,
+  presetId: string,
+  apiKey: string,
+  options?: { providerId?: string; idempotencyKey?: string; signal?: AbortSignal },
+): Promise<PresetKeyConnectResponse> {
+  return request<PresetKeyConnectResponse>(
+    token,
+    `/api/v1/admin/providers/presets/${encodeURIComponent(presetId)}/keys`,
+    'POST',
+    {
+      api_key: apiKey,
+      ...(options?.providerId ? { provider_id: options.providerId } : {}),
+    },
+    options?.signal,
+    options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  );
+}
+
+export function replaceVendorKey(
+  token: string,
+  connectionId: string,
+  apiKey: string,
+  expectedRevision: number,
+  options?: { idempotencyKey?: string; signal?: AbortSignal },
+): Promise<ReplaceKeyResponse> {
+  return request<ReplaceKeyResponse>(
+    token,
+    `/api/v1/admin/providers/connections/${encodeURIComponent(connectionId)}/replace`,
+    'POST',
+    {
+      api_key: apiKey,
+      expected_revision: expectedRevision,
+    },
+    options?.signal,
+    options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  );
+}
+
+export function getVendorPauseImpact(
+  token: string,
+  connectionId: string,
+  signal?: AbortSignal,
+): Promise<{ data: ProviderPauseImpact }> {
+  return request<{ data: ProviderPauseImpact }>(
+    token,
+    `/api/v1/admin/providers/connections/${encodeURIComponent(connectionId)}/impact`,
+    'GET',
+    undefined,
+    signal,
+  );
+}
+
+export function pauseVendorKey(
+  token: string,
+  connectionId: string,
+  input: {
+    expected_revision: number;
+    allow_interruption?: boolean;
+    confirmed_interrupted_models?: string[];
+  },
+  signal?: AbortSignal,
+): Promise<PauseKeyResponse> {
+  return request<PauseKeyResponse>(
+    token,
+    `/api/v1/admin/providers/connections/${encodeURIComponent(connectionId)}/pause`,
+    'POST',
+    input,
+    signal,
+  );
+}
+
+export function resumeVendorKey(
+  token: string,
+  connectionId: string,
+  expectedRevision: number,
+  options?: { idempotencyKey?: string; signal?: AbortSignal },
+): Promise<ResumeKeyResponse> {
+  return request<ResumeKeyResponse>(
+    token,
+    `/api/v1/admin/providers/connections/${encodeURIComponent(connectionId)}/resume`,
+    'POST',
+    { expected_revision: expectedRevision },
+    options?.signal,
+    options?.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  );
+}
+
+export type CredentialJobLookupResponse = {
+  data: ProviderCredentialJobSummary;
+  vendor?: ProviderConnection | null;
+};
+
+export function lookupCredentialJob(
+  token: string,
+  params: {
+    operation: 'connect' | 'replace' | 'resume';
+    idempotencyKey: string;
+    preset?: string;
+    connectionId?: string;
+  },
+  signal?: AbortSignal,
+): Promise<CredentialJobLookupResponse> {
+  const qs = new URLSearchParams({
+    operation: params.operation,
+    idempotency_key: params.idempotencyKey,
+  });
+  if (params.preset) qs.set('preset', params.preset);
+  if (params.connectionId) qs.set('connection_id', params.connectionId);
+  return request<CredentialJobLookupResponse>(
+    token,
+    `/api/v1/admin/providers/jobs?${qs.toString()}`,
+    'GET',
+    undefined,
+    signal,
+  );
 }

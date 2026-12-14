@@ -228,6 +228,20 @@ pub use asset_group_intents::{
     AssetGroupCreateIntent, AssetGroupReconciliationCandidate, ClaimedAssetGroupCreate,
 };
 pub use asset_management::AssetManagementCredentialRevision;
+mod vendor_credentials;
+pub use vendor_credentials::{
+    ActiveModelVerificationTarget, BUDGET_EXCEEDED_ERROR_CODE, BUDGET_EXCEEDED_REPLACE_MESSAGE,
+    BUDGET_EXCEEDED_RESUME_MESSAGE, ClaimedCredentialJob, ConnectBeginInput, ConnectBeginOutcome,
+    DEFAULT_FALLBACK_PROBE_COST_NANOS, JobCandidateValidationRow, MAX_CREDENTIAL_JOB_ATTEMPTS,
+    MAX_EXECUTION_PROBES_PER_BATCH, MAX_JOB_VERIFICATION_COST_NANOS, ModelProbeFinalizeInput,
+    ModelProbePrepareInput, PauseVendorOutcome, PresetConnectCommit, PresetConnectCommitInput,
+    ProbeReservation, RETRY_EXHAUSTED_CONNECT_MESSAGE, RETRY_EXHAUSTED_ERROR_CODE,
+    RETRY_EXHAUSTED_REPLACE_MESSAGE, RETRY_EXHAUSTED_RESUME_MESSAGE, ReplaceBeginInput,
+    ReplaceBeginOutcome, ReplaceSwapOutcome, ResumeBeginOutcome, ResumeOutcome,
+    UNCERTAIN_PROBE_ERROR_CODE, UNCERTAIN_PROBE_REPLACE_MESSAGE, UNCERTAIN_PROBE_RESUME_MESSAGE,
+    VendorBackfillRecord, estimated_probe_reserve_nanos, max_verification_cost_nanos_for_currency,
+    settled_probe_cost_nanos,
+};
 mod vendors;
 pub use accounts::{
     AccountHealth, AccountInput, AccountView, AuthMode, BillingMode, QuotaInput, QuotaUnit,

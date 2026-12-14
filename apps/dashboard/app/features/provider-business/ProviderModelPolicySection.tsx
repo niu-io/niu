@@ -26,6 +26,7 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
+import { isBuiltinPresetConnection } from '@/features/providers/api';
 import { formatDiscountBadge, formatPer1MShort } from './upstream-pricing';
 import { ProviderPolicyDialogs } from './ProviderPolicyDialogs';
 import { useProviderModelPolicy } from './useProviderModelPolicy';
@@ -125,6 +126,10 @@ export default function ProviderModelPolicySection({
 
   const hasModelsToActivate = commercialEnabled && counts.unactivatedPricedCount > 0;
   const hasUnpricedModels = commercialEnabled && hasEnabledKey && counts.unpricedCount > 0;
+  // Built-in presets (including OpenRouter) never show manual bulk import once active (screens 86–87).
+  const isActiveBuiltinPreset =
+    connections.length > 0 &&
+    connections.every(c => isBuiltinPresetConnection(c, providerSlug));
   return (
     <section
       className="space-y-4"
@@ -147,7 +152,7 @@ export default function ProviderModelPolicySection({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {importConnections.length === 1 && (
+            {!isActiveBuiltinPreset && importConnections.length === 1 && (
               <Button
                 type="button"
                 size="sm"
@@ -159,7 +164,7 @@ export default function ProviderModelPolicySection({
                 <span>{importing ? uiT('Importing…') : uiT('Import and apply rules', '导入并应用规则')}</span>
               </Button>
             )}
-            {importConnections.length > 1 && (
+            {!isActiveBuiltinPreset && importConnections.length > 1 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button type="button" size="sm" variant="outline" disabled={!canManage || loading || busy || importing}>

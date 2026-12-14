@@ -38,7 +38,6 @@ import RouterPending from './RouterPending';
 import { TabResourceContext } from '@/components/ui/tabs';
 import ShellHeader from './ShellHeader';
 import {
-  AdminProviderTabs,
   GatewayOutageDialog,
   ShellSidebar,
   SignOutFailureDialog,
@@ -696,13 +695,6 @@ export default function AppLayout() {
           {gateway.everConnected && (
             <div className="gateway-route-content" hidden={gatewayStatus !== 'online'}>
               {(!settingsArea || settingsBackground.hasBackground) && <ShellSectionTabs context={context} />}
-              {shown.adminSupplierId && (
-                <AdminProviderTabs
-                  adminSupplierId={shown.adminSupplierId}
-                  operatingMode={session?.operating_mode}
-                  gatewayStatus={gatewayStatus}
-                />
-              )}
                 <div>
                   {token && !supplierArea && !settingsArea && effectiveWorkspaceError ? (
                     <WorkspaceRecovery problem={effectiveWorkspaceError} onRetry={reloadWorkspaces} />

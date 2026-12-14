@@ -320,7 +320,94 @@ impl Store {
     }
 
     pub async fn provider_businesses(&self) -> Result<Vec<Value>, StoreError> {
-        Ok(sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name,'logo_url',p.logo_url,'model_access_mode',p.model_access_mode,'default_discount_bps',p.default_discount_bps,'api_keys',(SELECT COUNT(*) FROM vendor_supplier_ownership o WHERE o.provider_id=p.id),'configured_api_keys',(SELECT COUNT(*) FROM vendors v JOIN vendor_supplier_ownership o ON o.vendor_id=v.id WHERE o.provider_id=p.id AND octet_length(v.credential_ciphertext) > 0),'models',(SELECT COUNT(*) FROM vendor_models vm JOIN vendor_supplier_ownership o ON o.vendor_id=vm.vendor_id WHERE o.provider_id=p.id),'enabled_api_keys',(SELECT COUNT(*) FROM vendors v JOIN vendor_supplier_ownership o ON o.vendor_id=v.id WHERE o.provider_id=p.id AND v.enabled AND octet_length(v.credential_ciphertext) > 0),'enabled_model_routes',(SELECT COUNT(*) FROM vendor_models vm JOIN vendor_supplier_ownership o ON o.vendor_id=vm.vendor_id WHERE o.provider_id=p.id AND vm.enabled AND niu_model_has_enabled_vendor(vm.alias)),'internal_api_keys',(SELECT COUNT(*) FROM vendor_supplier_ownership o JOIN personal_vendor_ownership po ON po.vendor_id=o.vendor_id WHERE o.provider_id=p.id),'internal_model_routes',(SELECT COUNT(*) FROM vendor_models vm JOIN vendor_supplier_ownership o ON o.vendor_id=vm.vendor_id JOIN personal_vendor_ownership po ON po.vendor_id=vm.vendor_id WHERE o.provider_id=p.id),'offers',(SELECT COUNT(*) FROM provider_offers f WHERE f.provider_id=p.id),'ready_offers',(SELECT COUNT(*) FROM provider_offers f JOIN vendor_models vm ON vm.alias=f.model_alias AND vm.vendor_id=f.vendor_id JOIN vendor_supplier_ownership own ON own.vendor_id=vm.vendor_id AND own.provider_id=p.id WHERE f.provider_id=p.id AND f.active AND vm.enabled AND niu_model_has_enabled_vendor(vm.alias) AND niu_offer_qualification_current(p.id,f.id,f.current_revision)),'members',(SELECT COUNT(*) FROM provider_memberships m JOIN admin_operators a ON a.id=m.operator_id WHERE m.provider_id=p.id AND m.active AND a.revoked_at IS NULL)) FROM provider_businesses p WHERE p.deleted_at IS NULL ORDER BY p.name,p.id").fetch_all(&self.pool).await?)
+        let query = format!(
+            "SELECT jsonb_build_object(\
+                'id',p.id,\
+                'slug',p.slug,\
+                'name',p.name,\
+                'logo_url',p.logo_url,\
+                'integration_type',COALESCE(pis.integration_type,'custom'),\
+                'model_access_mode',p.model_access_mode,\
+                'default_discount_bps',p.default_discount_bps,\
+                'api_keys',(SELECT COUNT(*) FROM vendor_supplier_ownership o WHERE o.provider_id=p.id),\
+                'configured_api_keys',(SELECT COUNT(*) FROM vendors v JOIN vendor_supplier_ownership o ON o.vendor_id=v.id WHERE o.provider_id=p.id AND octet_length(v.credential_ciphertext) > 0),\
+                'models',(SELECT COUNT(*) FROM vendor_models vm JOIN vendor_supplier_ownership o ON o.vendor_id=vm.vendor_id WHERE o.provider_id=p.id),\
+                'enabled_api_keys',(SELECT COUNT(*) FROM vendors v JOIN vendor_supplier_ownership o ON o.vendor_id=v.id WHERE o.provider_id=p.id AND v.enabled AND octet_length(v.credential_ciphertext) > 0),\
+                'enabled_model_routes',(SELECT COUNT(*) FROM vendor_models vm JOIN vendor_supplier_ownership o ON o.vendor_id=vm.vendor_id WHERE o.provider_id=p.id AND vm.enabled AND niu_model_has_enabled_vendor(vm.alias)),\
+                'internal_api_keys',(SELECT COUNT(*) FROM vendor_supplier_ownership o JOIN personal_vendor_ownership po ON po.vendor_id=o.vendor_id WHERE o.provider_id=p.id),\
+                'internal_model_routes',(SELECT COUNT(*) FROM vendor_models vm JOIN vendor_supplier_ownership o ON o.vendor_id=vm.vendor_id JOIN personal_vendor_ownership po ON po.vendor_id=vm.vendor_id WHERE o.provider_id=p.id),\
+                'offers',(SELECT COUNT(*) FROM provider_offers f WHERE f.provider_id=p.id),\
+                'ready_offers',(SELECT COUNT(*) FROM provider_offers f JOIN vendor_models vm ON vm.alias=f.model_alias AND vm.vendor_id=f.vendor_id JOIN vendor_supplier_ownership own ON own.vendor_id=vm.vendor_id AND own.provider_id=p.id WHERE f.provider_id=p.id AND f.active AND vm.enabled AND niu_model_has_enabled_vendor(vm.alias) AND niu_offer_qualification_current(p.id,f.id,f.current_revision)),\
+                'ready_models',(SELECT COUNT(DISTINCT COALESCE(CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id) AND NOT (vm.capabilities ? 'video_schema') THEN niu_public_model_id(v.api_base,vm.upstream_model) END, vm.alias)) FROM provider_offers f JOIN vendor_models vm ON vm.alias=f.model_alias AND vm.vendor_id=f.vendor_id JOIN vendors v ON v.id=vm.vendor_id JOIN vendor_supplier_ownership own ON own.vendor_id=v.id AND own.provider_id=p.id WHERE f.provider_id=p.id AND f.active AND vm.enabled AND niu_model_has_enabled_vendor(vm.alias) AND niu_offer_qualification_current(p.id,f.id,f.current_revision) AND EXISTS (SELECT 1 FROM platform_retail_price_heads pr WHERE pr.model_alias = COALESCE(niu_public_model_id(v.api_base,vm.upstream_model), vm.alias) OR pr.model_alias = vm.alias) AND NOT EXISTS (SELECT 1 FROM vendor_model_health mh WHERE mh.vendor_id=v.id AND mh.model_alias=vm.alias AND mh.status <> 'healthy' AND mh.unhealthy_until > statement_timestamp())),\
+                'recovering_models',(SELECT COUNT(DISTINCT vm.alias) FROM vendor_models vm JOIN vendors v ON v.id=vm.vendor_id JOIN vendor_supplier_ownership own ON own.vendor_id=v.id AND own.provider_id=p.id WHERE vm.enabled AND (EXISTS (SELECT 1 FROM vendor_model_health mh WHERE mh.vendor_id=v.id AND mh.model_alias=vm.alias AND mh.status <> 'healthy' AND mh.unhealthy_until > statement_timestamp()) OR EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until > statement_timestamp()))),\
+                'known_model_names',COALESCE((SELECT jsonb_agg(DISTINCT nm) FROM (
+                    SELECT vm.alias AS nm FROM vendor_models vm JOIN vendor_supplier_ownership own ON own.vendor_id=vm.vendor_id WHERE own.provider_id=p.id
+                    UNION
+                    SELECT vm.upstream_model AS nm FROM vendor_models vm JOIN vendor_supplier_ownership own ON own.vendor_id=vm.vendor_id WHERE own.provider_id=p.id
+                    UNION
+                    SELECT niu_public_model_id(v.api_base, vm.upstream_model) AS nm FROM vendor_models vm JOIN vendors v ON v.id=vm.vendor_id JOIN vendor_supplier_ownership own ON own.vendor_id=vm.vendor_id WHERE own.provider_id=p.id AND niu_public_model_id(v.api_base, vm.upstream_model) IS NOT NULL
+                    UNION
+                    SELECT vm.capabilities->'catalog'->>'name' AS nm FROM vendor_models vm JOIN vendor_supplier_ownership own ON own.vendor_id=vm.vendor_id WHERE own.provider_id=p.id AND vm.capabilities->'catalog'->>'name' IS NOT NULL
+                    UNION
+                    SELECT f.model_alias AS nm FROM provider_offers f WHERE f.provider_id=p.id
+                    UNION
+                    SELECT rp.alias AS nm FROM model_route_pools rp WHERE EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(rp.candidates) c
+                        JOIN vendor_models vm ON vm.alias = c->>'alias'
+                        JOIN vendor_supplier_ownership own ON own.vendor_id = vm.vendor_id
+                        WHERE own.provider_id = p.id
+                    )
+                    UNION
+                    SELECT rp.display_name AS nm FROM model_route_pools rp WHERE rp.display_name IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(rp.candidates) c
+                        JOIN vendor_models vm ON vm.alias = c->>'alias'
+                        JOIN vendor_supplier_ownership own ON own.vendor_id = vm.vendor_id
+                        WHERE own.provider_id = p.id
+                    )
+                ) sub WHERE nm IS NOT NULL AND btrim(nm) <> ''),'[]'::jsonb),\
+                'keys',COALESCE((SELECT jsonb_agg(k ORDER BY k_ord NULLS LAST, k_created, k_id) FROM (SELECT {} AS k, v.key_ordinal AS k_ord, v.created_at AS k_created, v.id AS k_id FROM vendors v JOIN vendor_supplier_ownership o ON o.vendor_id=v.id LEFT JOIN vendor_integration_settings vis ON vis.vendor_id=v.id WHERE o.provider_id=p.id AND octet_length(v.credential_ciphertext) > 0) sub),'[]'::jsonb),\
+                'members',(SELECT COUNT(*) FROM provider_memberships m JOIN admin_operators a ON a.id=m.operator_id WHERE m.provider_id=p.id AND m.active AND a.revoked_at IS NULL)\
+             ) FROM provider_businesses p LEFT JOIN provider_integration_settings pis ON pis.provider_id=p.id WHERE p.deleted_at IS NULL ORDER BY p.name,p.id",
+            crate::vendor_credentials::VENDOR_DETAIL_JSON_SQL
+        );
+        Ok(sqlx::query_scalar(&query).fetch_all(&self.pool).await?)
+    }
+
+    /// Distinct model IDs, canonical catalog IDs, route aliases, and display names
+    /// currently present in this deployment's storage (no upstream calls).
+    pub async fn known_deployment_model_names(&self) -> Result<Vec<String>, StoreError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT nm FROM (
+                SELECT vm.alias AS nm FROM vendor_models vm
+                UNION
+                SELECT vm.upstream_model AS nm FROM vendor_models vm
+                UNION
+                SELECT niu_public_model_id(v.api_base, vm.upstream_model) AS nm
+                FROM vendor_models vm
+                JOIN vendors v ON v.id = vm.vendor_id
+                WHERE niu_public_model_id(v.api_base, vm.upstream_model) IS NOT NULL
+                UNION
+                SELECT vm.capabilities->'catalog'->>'name' AS nm
+                FROM vendor_models vm
+                WHERE vm.capabilities->'catalog'->>'name' IS NOT NULL
+                UNION
+                SELECT f.model_alias AS nm FROM provider_offers f
+                UNION
+                SELECT pr.model_alias AS nm FROM platform_retail_price_heads pr
+                UNION
+                SELECT rp.alias AS nm FROM model_route_pools rp
+                UNION
+                SELECT rp.display_name AS nm FROM model_route_pools rp
+                WHERE rp.display_name IS NOT NULL
+            ) sub
+            WHERE nm IS NOT NULL AND btrim(nm) <> ''
+            ORDER BY nm
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 
     pub async fn provider_memberships(

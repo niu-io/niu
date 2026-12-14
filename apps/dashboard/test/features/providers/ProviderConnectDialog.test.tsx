@@ -1,10 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ProviderConnectDialog from '../../../app/features/providers/components/ProviderConnectDialog';
 import { providerPreset } from '../../../app/features/providers/provider-presets';
-import { request, ProviderRequestError } from '../../../app/features/providers/api';
 
 const refreshWorkspace = vi.fn(async () => {});
 vi.mock('../../../app/shell/dashboard-context', () => ({
@@ -15,29 +14,44 @@ vi.mock('../../../app/shell/dashboard-context', () => ({
     refreshWorkspace,
   }),
 }));
-vi.mock('../../../app/features/providers/api', async original => ({
-  ...(await original<typeof import('../../../app/features/providers/api')>()),
-  request: vi.fn(),
-}));
+
+function jsonResponse(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
 
 beforeEach(() => {
-  vi.mocked(request).mockReset();
   refreshWorkspace.mockClear();
 });
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const deepseekDescriptor = {
+  id: 'deepseek' as const,
+  name: 'DeepSeek',
+  protocol: 'openai' as const,
+  api_base: 'https://api.deepseek.com',
+  website: 'https://platform.deepseek.com/api_keys',
+  api_key_url: 'https://platform.deepseek.com/api_keys',
+  api_key_url_kind: 'direct' as const,
+  model_families: ['deepseek'],
+  known_model_names: [],
+  price_source: 'https://api-docs.deepseek.com/quick_start/pricing/',
+  price_support: 'official_markdown' as const,
+  adapter_version: '2026-11-06.1',
+  capabilities: ['official_markdown_prices'],
+  price_currency: 'USD',
+};
 
 function show(onSaved = vi.fn(), onClose = vi.fn()) {
   render(
     <MemoryRouter>
       <ProviderConnectDialog
-        preset={providerPreset({
-          id: 'deepseek',
-          name: 'DeepSeek',
-          protocol: 'openai',
-          api_base: 'https://api.deepseek.com',
-          website: 'https://platform.deepseek.com/api_keys',
-          price_source: 'https://api-docs.deepseek.com/quick_start/pricing/',
-          price_support: 'official_catalog_unqualified',
-        })}
+        preset={providerPreset(deepseekDescriptor)}
         onSaved={onSaved}
         onClose={onClose}
       />
@@ -46,120 +60,112 @@ function show(onSaved = vi.fn(), onClose = vi.fn()) {
   return { user: userEvent.setup(), onSaved, onClose };
 }
 
-it('prefills official settings and cancelling never creates a connection', async () => {
+it('shows only the API key input for built-in presets and cancelling never sends a request', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
   const { user, onClose } = show();
-  await user.click(screen.getByText('Connection settings'));
-  expect((screen.getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com');
-  await user.type(screen.getByLabelText('Provider API key'), 'draft-secret');
-  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).queryByText('Connection settings')).toBeNull();
+  expect(within(dialog).queryByLabelText('API base URL')).toBeNull();
+  expect(within(dialog).getByRole('link', { name: 'Get key' }).getAttribute('href')).toBe(
+    'https://platform.deepseek.com/api_keys',
+  );
+  await user.type(within(dialog).getByLabelText('API key'), 'draft-secret');
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(onClose).toHaveBeenCalledOnce();
-  expect(request).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('blocks blind replay after uncertain key creation and clears the secret', async () => {
-  vi.mocked(request).mockRejectedValue(new TypeError('Network failure'));
-  const { user } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  await screen.findByRole('alert');
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(
-    (within(screen.getByRole('dialog')).getByRole('button', { name: 'Connect and import models' }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  expect(request).toHaveBeenCalledOnce();
-});
-
-it('discovers models under the unified workflow and links directly to Provider configuration with autosync', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) =>
-    path.endsWith('/supplier')
-      ? { data: { id: 'resale-provider', slug: 'deepseek' } }
-      : path.endsWith('/integration')
-        ? { data: { effective_type: 'deepseek', revision: 0 } }
-        : path.endsWith('/import')
-          ? { data: { imported: 2, discovered: 2 } }
-          : { data: { id: 'resale-key', revision: 1 } },
+it('submits strictly to the preset connect endpoint with Idempotency-Key and no manual import or pricing redirect', async () => {
+  const calls: Array<{ path: string; method: string; body?: Record<string, unknown>; idem?: string }> = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const method = init?.method ?? 'GET';
+      const headers = init?.headers as Record<string, string> | undefined;
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ path, method, body, idem: headers?.['Idempotency-Key'] });
+      if (path === '/api/v1/admin/providers/presets/deepseek/keys' && method === 'POST') {
+        return jsonResponse(
+          {
+            outcome: 'created',
+            provider_id: 'prov-deepseek',
+            data: { id: 'vendor-ds-1', key_ordinal: 1, credential_hint: '•••• 1234', enabled: true },
+          },
+          201,
+        );
+      }
+      throw new Error(`Unexpected ${method} ${path}`);
+    }),
   );
-  const { user } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Sync models' });
-  expect(nextLink.getAttribute('href')).toBe('/admin/providers/deepseek?autosync=1');
-  expect(screen.getByText('Discovered 2 models · added 2')).toBeTruthy();
-  expect(screen.getByRole('status').textContent).toContain('Sync applies access rules');
-  expect(vi.mocked(request).mock.calls.filter(([, path]) => path.endsWith('/import'))).toHaveLength(1);
-  expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('personal_organization_id');
-  expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('access_scope');
-});
-
-it('keeps a saved connection recoverable when discovery has no catalog without saving the secret twice', async () => {
-  let imports = 0;
-  vi.mocked(request).mockImplementation(async (_token, path) => {
-    if (path === '/api/v1/admin/providers/connections') return { data: { id: 'saved-resale-key', revision: 1 } };
-    if (path.endsWith('/supplier')) return { data: { id: 'resale-provider' } };
-    if (path.endsWith('/integration')) return { data: { effective_type: 'deepseek', revision: 0 } };
-    if (path.endsWith('/import')) {
-      imports += 1;
-      throw new ProviderRequestError('Catalog unavailable.', 502);
-    }
-    throw new Error('Unexpected request');
-  });
   const { user, onSaved } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Catalog unavailable.');
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Retry model import' })).toBeTruthy();
+  await user.type(screen.getByLabelText('API key'), 'sk-deepseek-synthetic-1234');
+  await user.click(screen.getByRole('button', { name: 'Confirm' }));
+
   expect(onSaved).toHaveBeenCalledOnce();
-  await user.click(screen.getByRole('button', { name: 'Retry model import' }));
-  await waitFor(() => expect(imports).toBe(2));
-  const creates = vi
-    .mocked(request)
-    .mock.calls.filter(([, path, method]) => path === '/api/v1/admin/providers/connections' && method === 'POST');
-  expect(creates).toHaveLength(1);
-  expect(creates[0][3]).toMatchObject({ api_key: 'resale-private-key' });
-  expect(creates[0][3]).not.toHaveProperty('personal_organization_id');
-  expect(creates[0][3]).not.toHaveProperty('access_scope');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].path).toBe('/api/v1/admin/providers/presets/deepseek/keys');
+  expect(calls[0].body).toEqual({ api_key: 'sk-deepseek-synthetic-1234' });
+  expect(calls[0].idem).toBeTruthy();
 });
 
-it('guides official manual-pricing providers to review and publish prices instead of claiming auto-enable', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) =>
-    path.endsWith('/supplier')
-      ? { data: { id: 'anthropic-provider', slug: 'anthropic' } }
-      : path.endsWith('/integration')
-        ? { data: { effective_type: 'anthropic', revision: 0 } }
-        : path.endsWith('/import')
-          ? { data: { imported: 5, discovered: 5 } }
-          : { data: { id: 'anthropic-key', revision: 1 } },
+it('blocks blind replay after an interrupted submission, clears the secret, and reconciles read-only via /jobs', async () => {
+  let posts = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'POST') {
+        posts += 1;
+        throw new TypeError('Network failure');
+      }
+      if (path.startsWith('/api/v1/admin/providers/jobs?')) {
+        return jsonResponse({
+          data: {
+            id: 'job-pending-1',
+            operation: 'connect',
+            status: 'running',
+            attempts: 1,
+            max_attempts: 12,
+          },
+          vendor: null,
+        });
+      }
+      throw new Error(`Unexpected ${method} ${path}`);
+    }),
   );
-  render(
-    <MemoryRouter>
-      <ProviderConnectDialog
-        preset={providerPreset({
-          id: 'anthropic',
-          name: 'Anthropic',
-          protocol: 'anthropic',
-          api_base: 'https://api.anthropic.com/v1',
-          website: 'https://console.anthropic.com/settings/keys',
-          price_source: 'https://docs.anthropic.com/en/docs/about-claude/pricing',
-          price_support: 'official_catalog_unqualified',
-        })}
-        onSaved={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </MemoryRouter>,
-  );
-  const user = userEvent.setup();
-  expect(screen.getByText('Connection settings')).toBeTruthy();
-  await user.type(screen.getByLabelText('Provider API key'), 'sk-ant-synthetic');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Review prices' });
-  expect(nextLink.getAttribute('href')).toBe('/admin/providers/anthropic?openPricing=1');
-  expect(screen.getByText('Discovered 5 models · added 5')).toBeTruthy();
-  expect(screen.getByRole('status').textContent).toContain('Review purchase costs and customer prices before publishing');
+  const { user, onSaved } = show();
+  await user.type(screen.getByLabelText('API key'), 'private-key');
+  await user.click(screen.getByRole('button', { name: 'Confirm' }));
+
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(posts).toBe(1);
 });
 
-it('keeps Connection settings consistently available inside a collapsed details disclosure for Google AI Studio too', async () => {
+it('handles explicit credential rejection by clearing input and focusing the key field without creating a record', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      jsonResponse(
+        { error: { type: 'credential_rejected', message: 'Invalid key' } },
+        422,
+      ),
+    ),
+  );
+  const { user, onSaved } = show();
+  const input = screen.getByLabelText('API key') as HTMLInputElement;
+  await user.type(input, 'sk-invalid-key');
+  await user.click(screen.getByRole('button', { name: 'Confirm' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toMatch(/rejected this API key/i);
+  expect(input.value).toBe('');
+  expect(onSaved).not.toHaveBeenCalled();
+});
+
+it('renders identical single-field key-only form for Google AI Studio without any hidden Connection settings', () => {
   render(
     <MemoryRouter>
       <ProviderConnectDialog
@@ -169,8 +175,15 @@ it('keeps Connection settings consistently available inside a collapsed details 
           protocol: 'gemini',
           api_base: 'https://generativelanguage.googleapis.com/v1beta',
           website: 'https://aistudio.google.com/apikey',
+          api_key_url: 'https://aistudio.google.com/apikey',
+          api_key_url_kind: 'direct',
+          model_families: ['google', 'gemini'],
+          known_model_names: [],
           price_source: 'https://ai.google.dev/gemini-api/docs/pricing',
           price_support: 'official_catalog_unqualified',
+          adapter_version: '2026-11-06.1',
+          capabilities: ['official_endpoint'],
+          price_currency: null,
         })}
         onSaved={vi.fn()}
         onClose={vi.fn()}
@@ -178,9 +191,10 @@ it('keeps Connection settings consistently available inside a collapsed details 
     </MemoryRouter>,
   );
   const dialog = screen.getByRole('dialog');
-  const details = dialog.querySelector('details');
-  expect(details).toBeTruthy();
-  expect(details?.open).toBe(false);
-  await userEvent.setup().click(within(dialog).getByText('Connection settings'));
-  expect((within(dialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://generativelanguage.googleapis.com/v1beta');
+  expect(dialog.querySelector('details')).toBeNull();
+  expect(within(dialog).queryByLabelText('API base URL')).toBeNull();
+  expect(within(dialog).getByLabelText('API key')).toBeTruthy();
+  expect(within(dialog).getByRole('link', { name: 'Get key' }).getAttribute('href')).toBe(
+    'https://aistudio.google.com/apikey',
+  );
 });

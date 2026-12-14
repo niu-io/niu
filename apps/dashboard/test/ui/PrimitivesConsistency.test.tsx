@@ -330,11 +330,9 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(retailPage).not.toMatch(/<\/DialogHeader>\s*<Button[^>]*>[^<]*Refresh history/);
   });
 
-  it('enforces the two-tab Provider detail (Configuration | Analytics), default-collapsed model policy, and zero Provider member UI', () => {
-    const shellSections = readFileSync(join(appDir, 'shell/ShellSections.tsx'), 'utf8');
-    expect(shellSections).not.toMatch(/\['members',\s*t\(/);
-    expect(shellSections).toContain("['config', t('Configuration', '配置')]");
-    expect(shellSections).toContain("['usage', t('Analytics', '统计')]");
+  it('enforces a single unified Provider detail tab bar (Keys | Usage & settlement), zero duplicate AdminProviderTabs, focus restoration from row menus, and zero manual import/member UI', () => {
+    const appLayout = readFileSync(join(appDir, 'shell/AppLayout.tsx'), 'utf8');
+    expect(appLayout).not.toContain('<AdminProviderTabs');
     const providerSettings = readFileSync(join(appDir, 'features/provider-business/ProviderSettings.tsx'), 'utf8');
     expect(providerSettings).not.toContain('../members');
     expect(providerSettings).not.toContain('Provider members');
@@ -342,10 +340,15 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(providerAdmin).not.toContain('/members');
     expect(providerAdmin).not.toContain('Manage Provider membership');
     expect(providerAdmin).not.toContain('No Provider members');
+    expect(providerAdmin).toContain('Usage & settlement');
     const providerConfig = readFileSync(join(appDir, 'features/provider-business/ProviderConfigurationPage.tsx'), 'utf8');
     expect(providerConfig).toContain('<ProviderSettings');
     expect(providerConfig).toContain('<ProvidersView');
-    expect(providerConfig).toContain('<ProviderModelPolicySection');
+    expect(providerConfig).not.toContain('<ProviderModelPolicySection');
+    expect(providerConfig).toContain('Usage & settlement');
+    const keyRow = readFileSync(join(appDir, 'features/providers/components/ProviderKeyRow.tsx'), 'utf8');
+    expect(keyRow).toContain('moreButtonRef.current');
+    expect(keyRow).not.toContain('onPause(connection, null)');
     const providerList = readFileSync(join(appDir, 'features/providers/ProviderList.tsx'), 'utf8');
     expect(providerList).not.toMatch(/API keys, (?:models|offers), or members/);
   });
@@ -530,6 +533,7 @@ describe('Shared UI primitives layout safeguards', () => {
   it('scopes Provider API key forms, icons, and integrations without cross-brand OpenRouter defaults', () => {
     const providerEditor = readFileSync(join(appDir, 'features/providers/components/ProviderEditor.tsx'), 'utf8');
     const providersView = readFileSync(join(appDir, 'features/providers/components/ProvidersView.tsx'), 'utf8');
+    const keyRow = readFileSync(join(appDir, 'features/providers/components/ProviderKeyRow.tsx'), 'utf8');
     const integrationSettings = readFileSync(join(appDir, 'features/providers/components/IntegrationSettings.tsx'), 'utf8');
 
     expect(providerEditor).not.toContain("activeConnection?.adapter ?? 'openrouter'");
@@ -537,7 +541,8 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(providerEditor).toContain('!activeConnection && !isScopedToProvider');
     expect(providerEditor).toContain('allowOpenRouterAdapter');
     expect(providersView).not.toContain('<ProviderLogo');
-    expect(providersView).toContain('<IconKey');
+    expect(providersView).toContain('<ProviderKeyRow');
+    expect(keyRow).toContain('<IconKey');
     expect(integrationSettings).toContain('gatewayIntegrationTypes');
     expect(integrationSettings).not.toContain('Object.entries(integrationLabels).map');
   });
@@ -816,9 +821,15 @@ describe('Provider setup and shared pricing', () => {
     expect(integrationSettings).toContain('resolveBuiltinBrandSlug');
     expect(providerSettings).toContain('resolveBuiltinBrandSlug');
 
-    // Edit key and Edit endpoint are cleanly separated dialogs; duplicate Enabled checkbox is gone from ProviderEditor
-    expect(providersView).toContain("editMode === 'key'");
-    expect(providersView).toContain("editMode === 'endpoint'");
+    // Replacement is strictly separated from custom endpoint editing, presets use verified apiKeyUrl (never website),
+    // and shared Button primitives are used instead of raw <button> tags.
+    expect(providersView).toContain('<PresetKeyDialog');
+    expect(providersView).toContain('<PauseKeyDialog');
+    expect(providersView).toContain('editEndpointTarget');
+    const presetDialog = readFileSync(resolve(process.cwd(), 'app/features/providers/components/PresetKeyDialog.tsx'), 'utf8');
+    expect(presetDialog).toContain('verifiedPresetForHelp?.apiKeyUrl');
+    expect(presetDialog).not.toContain('props.preset.website');
+    expect(providerList).not.toMatch(/<button\b/);
     expect(editor).not.toContain('Enabled for inference');
     expect(editor).not.toContain('vendor-confirm-disable');
     expect(editor).toContain('Endpoint settings');

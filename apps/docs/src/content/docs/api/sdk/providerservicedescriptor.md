@@ -14,6 +14,10 @@ export type ProviderServiceDescriptor = {
     protocol: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark';
     api_base: string;
     website: string;
+    api_key_url?: string | null;
+    api_key_url_kind?: 'direct' | 'guide' | null;
+    model_families?: string[];
+    known_model_names?: string[];
     price_support: 'model_catalog' | 'native_ratios' | 'requires_qualification' | 'official_catalog_unqualified' | 'official_markdown' | 'official_page_json';
     price_source: string;
     adapter_version: string;

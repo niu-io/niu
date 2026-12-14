@@ -74,6 +74,8 @@ pub struct AppState {
     pub failures: Arc<AtomicU64>,
     pub(crate) inference_in_flight: Arc<AtomicUsize>,
     pub usage: Arc<crate::usage::UsageMetrics>,
+    #[cfg(test)]
+    pub(crate) preset_endpoint_overrides: std::collections::BTreeMap<String, String>,
 }
 
 const MAX_CACHED_PRICE_REVISIONS: usize = 4096;
@@ -297,6 +299,11 @@ impl AppState {
             Err(_) => return Err("Invalid NIU_ROUTING_EXPECTED_GENERATION".into()),
         };
         crate::vendors::validate_saved_credentials(&store, vendor_cipher.as_deref()).await?;
+        crate::vendors::credential_lifecycle::backfill_all_credentials(
+            &store,
+            vendor_cipher.as_deref(),
+        )
+        .await;
         crate::payments::validate_saved_configuration(&store, vendor_cipher.as_deref()).await?;
         crate::resource_events::validate_saved_signing_credentials(
             &store,
@@ -446,6 +453,8 @@ impl AppState {
             failures: Arc::new(AtomicU64::new(0)),
             inference_in_flight,
             usage: Arc::new(crate::usage::UsageMetrics::default()),
+            #[cfg(test)]
+            preset_endpoint_overrides: std::collections::BTreeMap::new(),
         }
     }
 

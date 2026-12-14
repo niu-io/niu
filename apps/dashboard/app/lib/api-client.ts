@@ -4,7 +4,12 @@ import { fetchQuery, invalidateForMutation, invalidateQueries, peekQuery, prefet
 import { sanitizeUserFacingErrorText } from './user-facing-error';
 
 export class ApiRequestError extends Error {
-  constructor(message: string, readonly status: number, readonly errorType?: string) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly errorType?: string,
+    readonly payload?: Record<string, unknown> | null,
+  ) {
     super(message);
     this.name = 'ApiRequestError';
   }
@@ -16,6 +21,7 @@ export async function request<T>(
   method = 'GET',
   body?: unknown,
   signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const response = await fetch(path, {
     method,
@@ -24,6 +30,7 @@ export async function request<T>(
     headers: {
       authorization: 'Bearer ' + token,
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...extraHeaders,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -39,7 +46,12 @@ export async function request<T>(
       errorType,
       status: response.status,
     });
-    throw new ApiRequestError(safeMessage, response.status, errorType);
+    throw new ApiRequestError(
+      safeMessage,
+      response.status,
+      errorType,
+      payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null,
+    );
   }
   const upper = method.toUpperCase();
   if (upper !== 'GET' && upper !== 'HEAD') {

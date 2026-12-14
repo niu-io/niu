@@ -12,6 +12,12 @@ impl ProviderAdapter for FastRouter {
             protocol: "openai",
             api_base: "https://fastrouter.wecitytech.com/v1",
             website: "https://fastrouter-docs.wecitytech.com/en/",
+            api_key_url: Some(
+                "https://fastrouter-docs.wecitytech.com/en/docs/quickstart/get-api-key",
+            ),
+            api_key_url_kind: Some(ApiKeyHelpKind::Guide),
+            model_families: &["fastrouter"],
+            known_model_names: Vec::new(),
             price_support: PriceSupport::RequiresQualification,
             price_source: "https://fastrouter.wecitytech.com/api/pricing",
             adapter_version: ADAPTER_VERSION,

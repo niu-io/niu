@@ -738,6 +738,14 @@ fn provider_and_platform_routes(app: Router<AppState>) -> Router<AppState> {
         get(crate::providers::presets),
     )
     .route(
+        "/api/v1/admin/providers/presets/{preset}/keys",
+        post(crate::vendors::connect_preset_key).layer(DefaultBodyLimit::max(16 * 1024)),
+    )
+    .route(
+        "/api/v1/admin/providers/jobs",
+        get(crate::vendors::lookup_credential_job),
+    )
+    .route(
         "/api/v1/admin/providers/{provider}/metadata",
         get(crate::providers::adapter_metadata),
     )
@@ -1456,6 +1464,25 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
         .route(
             "/api/v1/admin/providers/connections/{id}/retire",
             axum::routing::post(crate::vendors::retire),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/replace",
+            axum::routing::post(crate::vendors::replace_vendor_key)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/impact",
+            get(crate::vendors::pause_impact),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/pause",
+            axum::routing::post(crate::vendors::pause_vendor_key)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/admin/providers/connections/{id}/resume",
+            axum::routing::post(crate::vendors::resume_vendor_key)
+                .layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/v1/admin/providers/connections/{id}/supplier",

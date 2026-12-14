@@ -59,6 +59,65 @@ pub(crate) async fn validate_saved_credentials(
             after = Some((credential.vendor_id, credential.revision));
         }
     }
+
+    // Validate open connect/replace job candidate ciphertexts so restart
+    // recovery fails closed if the master key cannot authenticate them.
+    let mut after = None;
+    loop {
+        let candidates = store
+            .job_candidate_validation_page(after)
+            .await
+            .map_err(|_| "Cannot read pending credential job candidates")?;
+        if candidates.is_empty() {
+            break;
+        }
+        let cipher = cipher
+            .ok_or("NIU_VENDOR_ENCRYPTION_KEY is required for pending credential job candidates")?;
+        for candidate in candidates {
+            match candidate {
+                niu_storage::JobCandidateValidationRow::Connect {
+                    id,
+                    access_scope,
+                    personal_organization_id,
+                    preset_id,
+                    api_base,
+                    candidate_ciphertext,
+                } => {
+                    cipher
+                        .open_connect_job_candidate(
+                            id,
+                            access_scope,
+                            personal_organization_id,
+                            &preset_id,
+                            &api_base,
+                            &candidate_ciphertext,
+                        )
+                        .map_err(|_| {
+                            "Cannot decrypt pending connect candidate with the configured encryption key"
+                        })?;
+                    after = Some(id);
+                }
+                niu_storage::JobCandidateValidationRow::Replace {
+                    id,
+                    vendor_id,
+                    expected_vendor_revision,
+                    candidate_ciphertext,
+                } => {
+                    cipher
+                        .open_job_candidate(
+                            id,
+                            vendor_id,
+                            expected_vendor_revision,
+                            &candidate_ciphertext,
+                        )
+                        .map_err(|_| {
+                            "Cannot decrypt pending replace candidate with the configured encryption key"
+                        })?;
+                    after = Some(id);
+                }
+            }
+        }
+    }
     Ok(())
 }
 

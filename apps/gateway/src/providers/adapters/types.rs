@@ -19,6 +19,15 @@ pub enum PriceSupport {
     #[serde(rename = "official_catalog_unqualified")]
     OfficialCatalog,
 }
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyHelpKind {
+    /// Direct console URL where the operator creates or manages API keys.
+    Direct,
+    /// Official documentation page explaining how to obtain an API key.
+    Guide,
+}
+
 #[derive(Serialize)]
 pub struct Descriptor {
     pub id: &'static str,
@@ -26,6 +35,17 @@ pub struct Descriptor {
     pub protocol: &'static str,
     pub api_base: &'static str,
     pub website: &'static str,
+    /// Dedicated verified official URL for obtaining an API key (never `website` or API root).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_url: Option<&'static str>,
+    /// Distinguishes direct key management consoles (`direct`) from how-to guides (`guide`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_url_kind: Option<ApiKeyHelpKind>,
+    /// Structural, version-agnostic model family tokens associated with this preset.
+    pub model_families: &'static [&'static str],
+    /// Live deployment model names/aliases matching this preset (populated from storage, zero upstream I/O).
+    #[serde(default)]
+    pub known_model_names: Vec<String>,
     pub price_support: PriceSupport,
     pub price_source: &'static str,
     /// Version of this adapter's parsing/capability contract, not the source feed.

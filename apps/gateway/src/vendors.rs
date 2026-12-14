@@ -10,6 +10,7 @@ pub(crate) mod asset_updates;
 mod bootstrap;
 mod catalog_compiler;
 pub(crate) mod catalog_sync;
+pub(crate) mod credential_lifecycle;
 pub(crate) mod crypto;
 mod models;
 pub(crate) mod publication;
@@ -23,6 +24,10 @@ pub use api::{
     revoke_asset_management, supplier, update, upsert_model,
 };
 pub(crate) use bootstrap::collect_seeds_from_env;
+pub use credential_lifecycle::{
+    connect_preset_key, lookup_credential_job, pause_impact, pause_vendor_key, replace_vendor_key,
+    resume_vendor_key,
+};
 #[cfg(test)]
 pub(crate) use models::resolve_model;
 pub(crate) use models::{

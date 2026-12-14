@@ -318,6 +318,93 @@ pub struct VendorFilter {
 ///         "has_credential": {
 ///           "type": "boolean"
 ///         },
+///         "integration_type": {
+///           "type": "string",
+///           "readOnly": true
+///         },
+///         "key_ordinal": {
+///           "type": ["integer", "null"],
+///           "minimum": 1,
+///           "readOnly": true
+///         },
+///         "credential_hint": {
+///           "type": ["string", "null"],
+///           "readOnly": true,
+///           "description": "Safe masked suffix for authorized administrators only; null for short or legacy un-hinted keys."
+///         },
+///         "credential_effective_revision": {
+///           "type": "integer",
+///           "minimum": 1,
+///           "readOnly": true
+///         },
+///         "credential_rotated_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "created_at": {
+///           "type": "string",
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "updated_at": {
+///           "type": "string",
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "verification_status": {
+///           "type": "string",
+///           "enum": ["unverified", "verifying", "verified", "failed", "transient_error"],
+///           "readOnly": true
+///         },
+///         "verification_started_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "last_verified_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "last_verification_error": {
+///           "type": ["string", "null"],
+///           "readOnly": true
+///         },
+///         "next_verification_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "pending_operation": {
+///           "type": ["string", "null"],
+///           "enum": ["connect", "replace", "resume", null],
+///           "readOnly": true
+///         },
+///         "pending_started_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "pending_error": {
+///           "type": ["string", "null"],
+///           "readOnly": true
+///         },
+///         "pending_next_check_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true
+///         },
+///         "last_used_at": {
+///           "type": ["string", "null"],
+///           "format": "date-time",
+///           "readOnly": true,
+///           "description": "Most recent dispatched business traffic timestamp for the current key version; excludes verification probes and prior rotated keys."
+///         },
+///         "active_job": {
+///           "type": ["object", "null"],
+///           "readOnly": true
+///         },
 ///         "cooling_down": {
 ///           "type": "boolean",
 ///           "readOnly": true,
@@ -639,9 +726,17 @@ pub async fn create(
     let ciphertext = cipher
         .seal(id, &input.api_key)
         .map_err(ApiError::invalid_request)?;
+    super::credential_lifecycle::backfill_endpoint_credentials(&state, &input.api_base).await?;
+    let credential_hint = super::crypto::CredentialCipher::safe_credential_hint(&input.api_key);
+    let credential_fingerprint = cipher.credential_equality_token(
+        access_scope,
+        personal_owner,
+        &input.api_base,
+        &input.api_key,
+    );
     let vendor = state
         .store
-        .create_vendor_with_access_scope(
+        .create_vendor_with_identity(
             niu_storage::VendorInput {
                 id,
                 name: input.name,
@@ -654,6 +749,8 @@ pub async fn create(
             input.supplier_id,
             personal_owner,
             access_scope,
+            credential_hint,
+            Some(credential_fingerprint),
         )
         .await
         .map_err(ApiError::from_store)?;
@@ -812,12 +909,20 @@ pub async fn update(
         }
     }
 
-    let current = state
+    let (current, _provider_id, personal_owner, access_scope, integration_type) = state
         .store
-        .vendor(id)
+        .vendor_scope_metadata(id)
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+    if integration_type != "custom"
+        && super::crypto::CredentialCipher::canonical_endpoint(&input.api_base)
+            != super::crypto::CredentialCipher::canonical_endpoint(&current.api_base)
+    {
+        return Err(ApiError::invalid_request(
+            "Preset provider endpoints are managed by the server and cannot be changed",
+        ));
+    }
     validate_model(
         "validation",
         make_model(
@@ -828,21 +933,45 @@ pub async fn update(
             None,
         )?,
     )?;
-    let ciphertext = if let Some(key) = input.api_key {
-        Some(
+    super::credential_lifecycle::backfill_endpoint_credentials(&state, &input.api_base).await?;
+    let (ciphertext, credential_hint, credential_fingerprint) = if let Some(key) = input.api_key {
+        let cipher = state
+            .vendor_cipher
+            .as_ref()
+            .ok_or_else(ApiError::unavailable)?;
+        let sealed = cipher.seal(id, &key).map_err(ApiError::invalid_request)?;
+        let hint = super::crypto::CredentialCipher::safe_credential_hint(&key);
+        let fp =
+            cipher.credential_equality_token(access_scope, personal_owner, &input.api_base, &key);
+        (Some(sealed), hint, Some(fp))
+    } else if super::crypto::CredentialCipher::canonical_endpoint(&input.api_base)
+        != super::crypto::CredentialCipher::canonical_endpoint(&current.api_base)
+    {
+        let mut recomputed = None;
+        if let (Some(cipher), Some(existing_ct)) = (
+            state.vendor_cipher.as_ref(),
             state
-                .vendor_cipher
-                .as_ref()
-                .ok_or_else(ApiError::unavailable)?
-                .seal(id, &key)
-                .map_err(ApiError::invalid_request)?,
-        )
+                .store
+                .vendor_credential_ciphertext(id)
+                .await
+                .map_err(ApiError::from_store)?
+                .filter(|b| !b.is_empty()),
+        ) && let Ok(existing_key) = cipher.open(id, &existing_ct)
+        {
+            recomputed = Some(cipher.credential_equality_token(
+                access_scope,
+                personal_owner,
+                &input.api_base,
+                &existing_key,
+            ));
+        }
+        (None, None, recomputed)
     } else {
-        None
+        (None, None, None)
     };
     let (vendor, reauthorized_offers) = state
         .store
-        .update_vendor_with_actor(
+        .update_vendor_with_identity(
             id,
             niu_storage::VendorUpdate {
                 name: input.name,
@@ -853,6 +982,8 @@ pub async fn update(
             },
             actor,
             input.preserve_active_offers,
+            credential_hint,
+            credential_fingerprint,
         )
         .await
         .map_err(ApiError::from_store)?;

@@ -553,26 +553,21 @@ impl Store {
         &self,
         supplier: Option<Uuid>,
     ) -> Result<Vec<Value>, StoreError> {
-        Ok(sqlx::query_scalar(
-            "SELECT jsonb_build_object(\
-                'id',v.id,'name',v.name,'adapter',v.adapter,\
-                'api_base',v.api_base,'enabled',v.enabled,'revision',v.revision,\
-                'has_credential',octet_length(v.credential_ciphertext) > 0,\
-                'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),\
-                'access_scope',COALESCE((SELECT po.access_scope FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),'commercial'),\
-                'cooling_down',EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
-                'cooldown_until',(SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
-                'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
-             ) \
+        let query = format!(
+            "SELECT {} \
              FROM vendors v \
-             LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id \
-             LEFT JOIN provider_businesses p ON p.id=o.provider_id \
-             WHERE ($1::uuid IS NULL OR p.id=$1) \
-             ORDER BY p.name NULLS LAST,v.name,v.id",
-        )
-        .bind(supplier)
-        .fetch_all(&self.pool)
-        .await?)
+             LEFT JOIN vendor_supplier_ownership o ON o.vendor_id = v.id \
+             LEFT JOIN provider_businesses p ON p.id = o.provider_id \
+             LEFT JOIN vendor_integration_settings vis ON vis.vendor_id = v.id \
+             LEFT JOIN provider_integration_settings pis ON pis.provider_id = p.id \
+             WHERE ($1::uuid IS NULL OR p.id = $1) \
+             ORDER BY p.name NULLS LAST, v.key_ordinal NULLS LAST, v.created_at, v.id",
+            crate::vendor_credentials::VENDOR_DETAIL_JSON_SQL
+        );
+        Ok(sqlx::query_scalar(&query)
+            .bind(supplier)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     pub async fn supplier_vendors(&self, supplier: Uuid) -> Result<Vec<VendorView>, StoreError> {
@@ -771,6 +766,32 @@ impl Store {
         personal_owner: Option<Uuid>,
         access_scope: VendorAccessScope,
     ) -> Result<VendorView, StoreError> {
+        self.create_vendor_with_identity(
+            input,
+            create_supplier,
+            existing_supplier,
+            personal_owner,
+            access_scope,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Save a credential configuration with safe masked hint and scoped
+    /// protected equality fingerprint inside the serialized route-write lock,
+    /// rejecting duplicates against both saved credentials and unfinished jobs.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_vendor_with_identity(
+        &self,
+        input: VendorInput,
+        create_supplier: bool,
+        existing_supplier: Option<Uuid>,
+        personal_owner: Option<Uuid>,
+        access_scope: VendorAccessScope,
+        credential_hint: Option<String>,
+        credential_fingerprint: Option<Vec<u8>>,
+    ) -> Result<VendorView, StoreError> {
         validate_vendor(&input)?;
         if create_supplier && existing_supplier.is_some() {
             return Err(StoreError::InvalidVendor);
@@ -778,7 +799,19 @@ impl Store {
         if access_scope.is_internal() && personal_owner.is_none() {
             return Err(StoreError::InvalidVendor);
         }
+        if credential_fingerprint
+            .as_deref()
+            .is_some_and(|fp| fp.len() != 32)
+        {
+            return Err(StoreError::InvalidVendor);
+        }
         let mut transaction = self.begin_route_write().await?;
+        if let Some(fp) = credential_fingerprint.as_deref()
+            && crate::vendor_credentials::check_scoped_duplicate_in_tx(&mut transaction, fp, None)
+                .await?
+        {
+            return Err(StoreError::Conflict);
+        }
         if let Some(id) = existing_supplier {
             let exists: Option<Uuid> =
                 sqlx::query_scalar("SELECT id FROM provider_businesses WHERE id=$1 AND deleted_at IS NULL FOR KEY SHARE")
@@ -805,9 +838,14 @@ impl Store {
         } else {
             existing_supplier
         };
+        let key_ordinal =
+            crate::vendor_credentials::next_key_ordinal_in_tx(&mut transaction, supplier).await?;
         let query = format!(
-            "INSERT INTO vendors(id,name,adapter,api_base,enabled,credential_ciphertext) \
-             VALUES($1,$2,$3,$4,$5,$6) RETURNING {VENDOR_COLUMNS}"
+            "INSERT INTO vendors(\
+                 id,name,adapter,api_base,enabled,credential_ciphertext,\
+                 key_ordinal,credential_hint,credential_fingerprint,\
+                 credential_effective_revision,credential_rotated_at\
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,1,now()) RETURNING {VENDOR_COLUMNS}"
         );
         let vendor = sqlx::query_as::<_, VendorView>(&query)
             .bind(input.id)
@@ -816,9 +854,18 @@ impl Store {
             .bind(&input.api_base)
             .bind(input.enabled)
             .bind(&input.credential_ciphertext)
+            .bind(key_ordinal)
+            .bind(credential_hint.as_deref())
+            .bind(credential_fingerprint.as_deref())
             .fetch_one(&mut *transaction)
             .await
             .map_err(map_vendor_write_error)?;
+        crate::vendor_credentials::record_credential_version_created_in_tx(
+            &mut transaction,
+            vendor.id,
+            credential_hint.as_deref(),
+        )
+        .await?;
         insert_audit(
             &mut transaction,
             vendor.id,
@@ -984,9 +1031,12 @@ impl Store {
         .fetch_one(&mut *transaction)
         .await
         .map_err(map_vendor_write_error)?;
+        crate::vendor_credentials::cancel_open_credential_jobs_in_tx(&mut transaction, id).await?;
+        crate::vendor_credentials::close_credential_version_in_tx(&mut transaction, id, revision)
+            .await?;
         let revision = revision + 1;
         sqlx::query(
-            "UPDATE vendors SET enabled=false,credential_ciphertext=''::bytea,              revision=$2,updated_at=now() WHERE id=$1",
+            "UPDATE vendors SET enabled=false,credential_ciphertext=''::bytea,credential_hint=NULL,credential_fingerprint=NULL,pending_operation=NULL,pending_started_at=NULL,pending_error=NULL,pending_next_check_at=NULL,revision=$2,updated_at=now() WHERE id=$1",
         )
         .bind(id)
         .bind(revision)
@@ -1030,7 +1080,29 @@ impl Store {
         actor: crate::OperatorAuditActor,
         preserve_active_offers: bool,
     ) -> Result<(VendorView, usize), StoreError> {
+        self.update_vendor_with_identity(id, update, actor, preserve_active_offers, None, None)
+            .await
+    }
+
+    /// Update an upstream connection while preserving scoped duplicate
+    /// protection, masked hints, and versioned business usage attribution.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_vendor_with_identity(
+        &self,
+        id: Uuid,
+        update: VendorUpdate,
+        actor: crate::OperatorAuditActor,
+        preserve_active_offers: bool,
+        credential_hint: Option<String>,
+        credential_fingerprint: Option<Vec<u8>>,
+    ) -> Result<(VendorView, usize), StoreError> {
         validate_vendor_update(&update)?;
+        if credential_fingerprint
+            .as_deref()
+            .is_some_and(|fp| fp.len() != 32)
+        {
+            return Err(StoreError::InvalidVendor);
+        }
         let mut transaction = self.begin_route_write().await?;
         let current: Option<(String, i64)> =
             sqlx::query_as("SELECT api_base, revision FROM vendors WHERE id=$1 FOR UPDATE")
@@ -1044,6 +1116,22 @@ impl Store {
             return Err(StoreError::Conflict);
         }
         let key_changed = update.credential_ciphertext.is_some();
+        if let Some(fp) = credential_fingerprint.as_deref() {
+            // When rotating a key, check against all saved credentials (including
+            // self, preventing same-key rotation bypass) and unfinished jobs.
+            // When only moving api_base without rotating the key, exclude self.
+            let exclude_vendor = if key_changed { None } else { Some(id) };
+            if crate::vendor_credentials::check_scoped_duplicate_in_tx(
+                &mut transaction,
+                fp,
+                exclude_vendor,
+            )
+            .await?
+            {
+                return Err(StoreError::Conflict);
+            }
+        }
+        crate::vendor_credentials::cancel_open_credential_jobs_in_tx(&mut transaction, id).await?;
         let key_only_rotation = preserve_active_offers
             && key_changed
             && update.enabled
@@ -1071,23 +1159,42 @@ impl Store {
             Vec::new()
         };
 
+        let new_revision = current_revision + 1;
         let query = format!(
             "UPDATE vendors SET name=$1,api_base=$2,enabled=$3, \
              credential_ciphertext=COALESCE($4,credential_ciphertext), \
-             revision=revision+1,updated_at=now() \
-             WHERE id=$5 AND revision=$6 RETURNING {VENDOR_COLUMNS}"
+             credential_hint=CASE WHEN $4 IS NOT NULL THEN $5 ELSE credential_hint END, \
+             credential_fingerprint=CASE WHEN $4 IS NOT NULL THEN $6 ELSE COALESCE($6, credential_fingerprint) END, \
+             credential_effective_revision=CASE WHEN $4 IS NOT NULL THEN $7 ELSE credential_effective_revision END, \
+             credential_rotated_at=CASE WHEN $4 IS NOT NULL THEN now() ELSE credential_rotated_at END, \
+             pending_operation=NULL,pending_started_at=NULL,pending_error=NULL,pending_next_check_at=NULL, \
+             revision=$7,updated_at=now() \
+             WHERE id=$8 AND revision=$9 RETURNING {VENDOR_COLUMNS}"
         );
         let vendor = sqlx::query_as::<_, VendorView>(&query)
             .bind(&update.name)
             .bind(&update.api_base)
             .bind(update.enabled)
             .bind(update.credential_ciphertext.as_deref())
+            .bind(credential_hint.as_deref())
+            .bind(credential_fingerprint.as_deref())
+            .bind(new_revision)
             .bind(id)
             .bind(update.expected_revision)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(map_vendor_write_error)?
             .ok_or(StoreError::Conflict)?;
+        if key_changed {
+            crate::vendor_credentials::record_credential_version_rotated_in_tx(
+                &mut transaction,
+                id,
+                current_revision,
+                new_revision,
+                credential_hint.as_deref(),
+            )
+            .await?;
+        }
         insert_audit(
             &mut transaction,
             vendor.id,
@@ -2049,8 +2156,8 @@ impl Store {
         }
 
         let query = format!(
-            "INSERT INTO vendors(id,name,bootstrap_name,adapter,api_base,enabled,credential_ciphertext) \
-             VALUES($1,$2,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING \
+            "INSERT INTO vendors(id,name,bootstrap_name,adapter,api_base,enabled,credential_ciphertext,key_ordinal,credential_effective_revision,credential_rotated_at) \
+             VALUES($1,$2,$2,$3,$4,$5,$6,1,1,now()) ON CONFLICT DO NOTHING \
              RETURNING {VENDOR_COLUMNS}"
         );
         let vendor = sqlx::query_as::<_, VendorView>(&query)
@@ -2076,6 +2183,12 @@ impl Store {
             }
             return Ok(false);
         };
+        crate::vendor_credentials::record_credential_version_created_in_tx(
+            transaction,
+            vendor.id,
+            None,
+        )
+        .await?;
         insert_audit(
             transaction,
             vendor.id,

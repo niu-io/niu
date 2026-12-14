@@ -338,11 +338,9 @@ it('shows no settlement form when no unpaid balance exists', async () => {
   setup('1000000000', false, false, 'settlements', null, undefined, false, 'resale', [
     {currency:'USD', earned_nanos:'5000000000', unpaid_nanos:'0', paid_nanos:'5000000000'},
   ]);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', {name:'Record payment'}));
-  await screen.findByText('No unpaid earnings are available to settle.');
-  expect(screen.queryByLabelText('Earnings through')).toBeNull();
-  expect(screen.getByRole('button', {name:'Record confirmed payment'}).hasAttribute('disabled')).toBe(true);
+  await screen.findByText('Provider payables');
+  // Zero unpaid balance hides the Record payment action so admins never open an empty payment modal.
+  expect(screen.queryByRole('button', {name:'Record payment'})).toBeNull();
 });
 
 it('aborts a settlement preview when its dialog closes and ignores the late result', async () => {

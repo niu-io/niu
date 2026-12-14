@@ -49,6 +49,10 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1oauth~1token'
   /api/v1/admin/providers/presets:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1presets'
+  /api/v1/admin/providers/presets/{preset}/keys:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1presets~1{preset}~1keys'
+  /api/v1/admin/providers/jobs:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1jobs'
   /api/v1/admin/providers/{provider}/metadata:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1{provider}~1metadata'
   /api/v1/admin/providers/{provider}/pricing/history:
@@ -862,6 +866,14 @@ paths:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1workspaces~1{workspace}~1guardrails~1denials'
   /api/v1/admin/providers/connections/{id}/retire:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1retire'
+  /api/v1/admin/providers/connections/{id}/replace:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1replace'
+  /api/v1/admin/providers/connections/{id}/impact:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1impact'
+  /api/v1/admin/providers/connections/{id}/pause:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1pause'
+  /api/v1/admin/providers/connections/{id}/resume:
+    $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1resume'
   /api/v1/admin/providers/connections/{id}/supplier:
     $ref: './generated/handler-operations.json#/paths/~1api~1v1~1admin~1providers~1connections~1{id}~1supplier'
   /api/v1/workspaces/{workspace}/requests/{attempt}/guardrails:

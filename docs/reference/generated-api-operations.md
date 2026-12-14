@@ -31556,6 +31556,840 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection does not exist.
 
+## Verify and save one API key for a built-in provider preset
+
+`POST /api/v1/admin/providers/presets/{preset}/keys`
+
+Platform administration required. Server resolves the preset endpoint and protocol. Checks idempotency, existing saved keys (including paused keys), and in-flight reservations under a scoped protected equality key BEFORE calling upstream. Requires adapter-specific private authentication proof; rejects invalid keys without creating orphan records; saves keys experiencing transient upstream failures as disabled pending automatic background verification.
+
+Implementation: `implemented`. Operation: `connectPresetProviderKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`preset` (path, required)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 64
+}
+```
+
+`Idempotency-Key` (header, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 128
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_key"
+  ],
+  "properties": {
+    "api_key": {
+      "type": "string",
+      "writeOnly": true,
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "provider_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 201: Key verified and saved.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome",
+    "data"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "created"
+      ]
+    },
+    "data": {
+      "$ref": "#/components/schemas/Vendor"
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 200: Existing duplicate key or idempotent retry matched without side effects.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "duplicate",
+        "idempotent"
+      ]
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "data": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}
+```
+
+HTTP 202: Verification is in progress or scheduled for automatic background retry.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "pending_verification",
+        "verification_uncertain"
+      ]
+    },
+    "data": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid API key format or header.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Unknown provider preset.
+
+HTTP 409: Concurrent state change superseded this request.
+
+HTTP 422: Upstream provider definitively rejected the API key; no record was created.
+
+## Verify and atomically replace one saved provider API key
+
+`POST /api/v1/admin/providers/connections/{id}/replace`
+
+Platform administration required. Verifies the candidate API key against private provider authentication AND confirms it can serve all currently active models on this connection before mutating the live credential. Preserves the active key, routes, pricing, traffic, and enabled state on definitive rejection or transient upstream failure. Enforces optimistic revision fencing and scoped duplicate checks against both saved credentials and unfinished jobs.
+
+Implementation: `implemented`. Operation: `replaceVendorKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`Idempotency-Key` (header, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 128
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api_key",
+    "expected_revision"
+  ],
+  "properties": {
+    "api_key": {
+      "type": "string",
+      "writeOnly": true,
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Replacement committed, or duplicate/idempotent match returned without changing live state.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome",
+    "data"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "replaced",
+        "duplicate",
+        "idempotent"
+      ]
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "data": {
+      "$ref": "#/components/schemas/Vendor"
+    },
+    "reauthorized_offers": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "job": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}
+```
+
+HTTP 202: Replacement verification is in progress or deferred for automatic retry while the current key continues serving.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "pending_verification",
+        "verification_uncertain"
+      ]
+    },
+    "data": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid API key or revision.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Connection does not exist.
+
+HTTP 409: Stale revision or concurrent modification.
+
+HTTP 422: Candidate API key was definitively rejected or lacks required model access; existing key and service state are unchanged.
+
+## Inspect live model impact and automatic sibling takeover before pausing one API key
+
+`GET /api/v1/admin/providers/connections/{id}/impact`
+
+Platform administration required. Computes real live coverage from remaining active sibling keys and route pools so operators see exact interrupted vs automatically taken-over models before authorizing a pause.
+
+Implementation: `implemented`. Operation: `getVendorPauseImpact`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Live pause impact report wrapped in data.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object",
+      "required": [
+        "connection_id",
+        "enabled",
+        "revision",
+        "remaining_active_keys",
+        "automatic_takeover",
+        "taken_over_models",
+        "interrupted_models",
+        "total_impacted_models"
+      ],
+      "properties": {
+        "connection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "key_ordinal": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "credential_hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "remaining_active_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "automatic_takeover": {
+          "type": "boolean"
+        },
+        "automatic_takeover_keys": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "taken_over_models": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "interrupted_models": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "total_impacted_models": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
+```
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Connection does not exist.
+
+## Pause one provider API key atomically
+
+`POST /api/v1/admin/providers/connections/{id}/pause`
+
+Platform administration required. Disables dispatch on this API key under optimistic revision fencing, cancels any open replace/resume background jobs, and erases pending candidate ciphertext while preserving history and sibling keys.
+
+Implementation: `implemented`. Operation: `pauseVendorKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "allow_interruption": {
+      "type": "boolean",
+      "description": "Set false when preview showed zero interrupted models so concurrent sibling pauses fail closed with 409 and fresh impact."
+    },
+    "confirmed_interrupted_models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Exact interrupted model IDs confirmed by the operator; if live eligibility changed and new models would be interrupted, fails closed with 409."
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Paused connection metadata wrapped in data.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "$ref": "#/components/schemas/Vendor"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid revision.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Connection does not exist.
+
+HTTP 409: Stale revision or live takeover coverage changed concurrently (`pause_impact_changed`).
+
+## Revalidate and resume one paused provider API key
+
+`POST /api/v1/admin/providers/connections/{id}/resume`
+
+Platform administration required. Performs bounded private upstream credential verification and active-model access validation before restoring dispatch. Reports the impacted credential and recovered models on success; keeps the key paused on definitive rejection or schedules automatic background retry on transient failure.
+
+Implementation: `implemented`. Operation: `resumeVendorKey`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`id` (path, required)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+`Idempotency-Key` (header, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 128
+}
+```
+
+### Request body
+
+Required.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expected_revision"
+  ],
+  "properties": {
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
+```
+
+### Responses
+
+HTTP 200: Key revalidated and resumed.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome",
+    "data"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "resumed",
+        "idempotent"
+      ]
+    },
+    "data": {
+      "$ref": "#/components/schemas/Vendor"
+    },
+    "reauthorized_offers": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "recovered_models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "job": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}
+```
+
+HTTP 202: Resume revalidation is in progress or deferred for automatic retry while the key stays paused.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "outcome"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "in_progress",
+        "pending_verification",
+        "verification_uncertain"
+      ]
+    },
+    "data": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
+```
+
+HTTP 400: Invalid revision or operating mode mismatch.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: Connection does not exist.
+
+HTTP 409: Stale revision or missing credential.
+
+HTTP 422: Upstream provider definitively rejected the stored API key; key remains paused.
+
+## Look up one provider credential job by idempotency key for read-only reconciliation
+
+`GET /api/v1/admin/providers/jobs`
+
+Platform administration required. Strictly read-only lookup scoped to the caller's authorized access scope and target preset or connection. Returns queued, running, transient_error, succeeded, failed, or canceled job metadata without mutating state or re-sending probes.
+
+Implementation: `implemented`. Operation: `lookupProviderCredentialJob`.
+
+### Authentication
+
+Each array entry is an alternative; schemes within one entry are required together.
+
+```json
+[
+  {
+    "bearerAuth": []
+  }
+]
+```
+
+### Parameters
+
+`operation` (query, required)
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "connect",
+    "replace",
+    "resume"
+  ]
+}
+```
+
+`idempotency_key` (query, required)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 128
+}
+```
+
+`preset` (query, optional)
+
+```json
+{
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 64
+}
+```
+
+`connection_id` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
+### Responses
+
+HTTP 200: Matched job and associated connection snapshot (if created).
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "required": [
+    "data"
+  ],
+  "properties": {
+    "data": {
+      "type": "object"
+    },
+    "vendor": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}
+```
+
+HTTP 400: Invalid operation, target, or idempotency key.
+
+HTTP 401: Invalid or expired administrative credential.
+
+HTTP 403: Platform administration permission required.
+
+HTTP 404: No matching job recorded in this scope.
+
 ## Read the active routing generation
 
 `GET /api/v1/admin/routing/registry`
@@ -57903,6 +58737,143 @@ Local `#/components/schemas/…` references resolve to these definitions.
     },
     "has_credential": {
       "type": "boolean"
+    },
+    "integration_type": {
+      "type": "string",
+      "readOnly": true
+    },
+    "key_ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "readOnly": true
+    },
+    "credential_hint": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "readOnly": true,
+      "description": "Safe masked suffix for authorized administrators only; null for short or legacy un-hinted keys."
+    },
+    "credential_effective_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "readOnly": true
+    },
+    "credential_rotated_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "readOnly": true
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "readOnly": true
+    },
+    "verification_status": {
+      "type": "string",
+      "enum": [
+        "unverified",
+        "verifying",
+        "verified",
+        "failed",
+        "transient_error"
+      ],
+      "readOnly": true
+    },
+    "verification_started_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true
+    },
+    "last_verified_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true
+    },
+    "last_verification_error": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "readOnly": true
+    },
+    "next_verification_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true
+    },
+    "pending_operation": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "connect",
+        "replace",
+        "resume",
+        null
+      ],
+      "readOnly": true
+    },
+    "pending_started_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true
+    },
+    "pending_error": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "readOnly": true
+    },
+    "pending_next_check_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true
+    },
+    "last_used_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "readOnly": true,
+      "description": "Most recent dispatched business traffic timestamp for the current key version; excludes verification probes and prior rotated keys."
+    },
+    "active_job": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "readOnly": true
     },
     "cooling_down": {
       "type": "boolean",

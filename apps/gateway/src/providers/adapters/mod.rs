@@ -11,7 +11,58 @@ use crate::catalog_metadata::CatalogMetadata;
 pub(crate) use estimate::{Quantity, estimate};
 pub(crate) use qiniu::model_square_metadata as qiniu_model_square_metadata;
 use serde_json::Value;
+#[cfg(test)]
+use types::ApiKeyHelpKind;
 pub(crate) use types::{Descriptor, Pricing, now_ms};
+
+/// True when `model_name` belongs to one of `families` (matching path prefixes
+/// or word/delimiter boundaries such as `google/gemini-3.8-flash`,
+/// `gemini-3.8-flash`, `Gemini 3.8 Flash`, `qwen3-max`, or `openrouter/...`).
+pub(crate) fn model_name_matches_families(model_name: &str, families: &[&str]) -> bool {
+    let trimmed = model_name.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = trimmed.strip_prefix("models/").unwrap_or(&trimmed);
+    for segment in normalized.split('/') {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        for family in families {
+            if matches_family_prefix(seg, family) {
+                return true;
+            }
+        }
+        for token in seg.split(['-', '_', '.', ':', ' ']) {
+            if token.is_empty() {
+                continue;
+            }
+            for family in families {
+                if matches_family_prefix(token, family) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn matches_family_prefix(candidate: &str, family: &str) -> bool {
+    if candidate == family {
+        return true;
+    }
+    let Some(rest) = candidate.strip_prefix(family) else {
+        return false;
+    };
+    let Some(first) = rest.chars().next() else {
+        return true;
+    };
+    if matches!(first, '/' | '-' | '_' | '.' | ':' | ' ') {
+        return true;
+    }
+    family.len() >= 3 && first.is_ascii_digit()
+}
 
 const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const PRICE_SOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -550,6 +601,72 @@ mod transport_tests {
         ] {
             assert!(!fixture(name).is_empty(), "{name}");
         }
+    }
+
+    #[test]
+    fn preset_api_key_urls_are_verified_and_never_point_to_api_roots() {
+        let qiniu = find("qiniu").unwrap().descriptor();
+        assert_eq!(
+            qiniu.api_key_url,
+            Some("https://portal.qiniu.com/ai-inference/api-key")
+        );
+        assert_eq!(qiniu.api_key_url_kind, Some(ApiKeyHelpKind::Direct));
+
+        let fastrouter = find("fastrouter").unwrap().descriptor();
+        assert_eq!(
+            fastrouter.api_key_url,
+            Some("https://fastrouter-docs.wecitytech.com/en/docs/quickstart/get-api-key")
+        );
+        assert_eq!(fastrouter.api_key_url_kind, Some(ApiKeyHelpKind::Guide));
+
+        let babelark = find("babelark").unwrap().descriptor();
+        assert_eq!(babelark.api_key_url, None);
+        assert_eq!(babelark.api_key_url_kind, None);
+
+        for adapter in registry() {
+            let desc = adapter.descriptor();
+            assert!(!desc.model_families.is_empty(), "{}", desc.id);
+            assert_eq!(
+                desc.api_key_url.is_some(),
+                desc.api_key_url_kind.is_some(),
+                "{}",
+                desc.id
+            );
+            if let Some(url) = desc.api_key_url {
+                assert!(url.starts_with("https://"), "{} -> {url}", desc.id);
+                assert_ne!(url, desc.api_base, "{} points to api_base", desc.id);
+                assert!(
+                    !desc.api_base.starts_with(&format!("{url}/")),
+                    "{} points to API root",
+                    desc.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn model_family_matching_covers_catalog_ids_and_display_names() {
+        let google = find("google").unwrap().descriptor();
+        assert!(model_name_matches_families(
+            "google/gemini-3.8-flash",
+            google.model_families
+        ));
+        assert!(model_name_matches_families(
+            "gemini-3.8-flash",
+            google.model_families
+        ));
+        assert!(model_name_matches_families(
+            "Gemini 3.8 Flash",
+            google.model_families
+        ));
+        assert!(model_name_matches_families(
+            "models/gemini-2.5-pro",
+            google.model_families
+        ));
+        assert!(!model_name_matches_families(
+            "anthropic/claude-sonnet-4",
+            google.model_families
+        ));
     }
 }
 

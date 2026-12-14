@@ -1,5 +1,5 @@
 use ring::{
-    aead,
+    aead, hmac,
     rand::{SecureRandom, SystemRandom},
 };
 use sha2::{Digest, Sha256};
@@ -8,7 +8,10 @@ use uuid::Uuid;
 /// Encryption material is supplied by the deployment, never the database.
 /// Do not derive Debug or Serialize for this type.
 #[derive(Clone)]
-pub struct CredentialCipher(std::sync::Arc<aead::LessSafeKey>);
+pub struct CredentialCipher {
+    aead: std::sync::Arc<aead::LessSafeKey>,
+    equality: std::sync::Arc<hmac::Key>,
+}
 
 impl CredentialCipher {
     pub fn new(master_secret: &str) -> Result<Self, &'static str> {
@@ -24,7 +27,206 @@ impl CredentialCipher {
         let key = Sha256::digest(master_secret.as_bytes());
         let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
             .map_err(|_| "vendor encryption is unavailable")?;
-        Ok(Self(std::sync::Arc::new(aead::LessSafeKey::new(unbound))))
+        let mut eq_hasher = Sha256::new();
+        eq_hasher.update(b"niu.vendor-credential-equality-key.v1\0");
+        eq_hasher.update(master_secret.as_bytes());
+        let eq_bytes = eq_hasher.finalize();
+        Ok(Self {
+            aead: std::sync::Arc::new(aead::LessSafeKey::new(unbound)),
+            equality: std::sync::Arc::new(hmac::Key::new(hmac::HMAC_SHA256, &eq_bytes)),
+        })
+    }
+
+    /// Normalize a user-pasted provider API key before equality check, sealing,
+    /// or upstream verification. Rejects empty, oversized, or control-char inputs.
+    pub fn normalize_api_key(raw: &str) -> Result<&str, &'static str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
+            return Err("invalid provider credential");
+        }
+        Ok(trimmed)
+    }
+
+    /// Safe masked hint returned only to authorized administrators.
+    /// Protects short secrets: keys shorter than 8 characters return `None`;
+    /// 8–11 characters reveal only the last 2 characters; 12+ characters reveal
+    /// the last 4 characters. Never returns the full credential or equality token.
+    pub fn safe_credential_hint(normalized_secret: &str) -> Option<String> {
+        let chars: Vec<char> = normalized_secret.chars().collect();
+        let len = chars.len();
+        if len >= 12 {
+            let tail: String = chars[len - 4..].iter().collect();
+            Some(format!("•••• {tail}"))
+        } else if len >= 8 {
+            let tail: String = chars[len - 2..].iter().collect();
+            Some(format!("•••• {tail}"))
+        } else {
+            None
+        }
+    }
+
+    /// Normalize an endpoint URL for scoped duplicate detection and AAD binding.
+    pub fn canonical_endpoint(api_base: &str) -> String {
+        let trimmed = api_base.trim().trim_end_matches('/');
+        match url::Url::parse(trimmed) {
+            Ok(parsed) => parsed.as_str().trim_end_matches('/').to_owned(),
+            Err(_) => trimmed.to_ascii_lowercase(),
+        }
+    }
+
+    /// Compute a 32-byte server-side protected HMAC-SHA256 equality token for
+    /// duplicate detection, strictly scoped to owner/access-scope and effective
+    /// endpoint (adapter-independent and stable before/after provider-row
+    /// creation so concurrent connects, replacements, and legacy endpoints
+    /// share the exact same equality key while never leaking across tenants,
+    /// owners, or endpoints).
+    /// Never serialize or return this value in API responses.
+    pub fn credential_equality_token(
+        &self,
+        access_scope: niu_storage::VendorAccessScope,
+        personal_owner: Option<Uuid>,
+        api_base: &str,
+        normalized_secret: &str,
+    ) -> Vec<u8> {
+        let mut ctx = hmac::Context::with_key(&self.equality);
+        let push = |c: &mut hmac::Context, bytes: &[u8]| {
+            c.update(&(bytes.len() as u64).to_be_bytes());
+            c.update(bytes);
+        };
+        push(&mut ctx, b"niu.vendor-credential-equality.v1");
+        push(&mut ctx, access_scope.as_str().as_bytes());
+        match &personal_owner {
+            Some(id) => push(&mut ctx, id.as_bytes().as_slice()),
+            None => push(&mut ctx, &[]),
+        }
+        let endpoint = Self::canonical_endpoint(api_base);
+        push(&mut ctx, endpoint.as_bytes());
+        push(&mut ctx, normalized_secret.as_bytes());
+        ctx.sign().as_ref().to_vec()
+    }
+
+    fn connect_job_candidate_aad(
+        job_id: Uuid,
+        access_scope: niu_storage::VendorAccessScope,
+        personal_owner: Option<Uuid>,
+        preset_id: &str,
+        api_base: &str,
+    ) -> Result<Vec<u8>, &'static str> {
+        let preset = preset_id.trim();
+        let endpoint = Self::canonical_endpoint(api_base);
+        if preset.is_empty()
+            || preset.len() > 64
+            || preset.chars().any(char::is_control)
+            || endpoint.is_empty()
+            || endpoint.len() > 2048
+        {
+            return Err("invalid connect candidate binding");
+        }
+        let mut aad = b"niu.provider-credential-connect-candidate.v1".to_vec();
+        aad.extend_from_slice(job_id.as_bytes());
+        let scope = access_scope.as_str().as_bytes();
+        aad.extend_from_slice(&(scope.len() as u32).to_be_bytes());
+        aad.extend_from_slice(scope);
+        match &personal_owner {
+            Some(id) => {
+                aad.push(1);
+                aad.extend_from_slice(id.as_bytes());
+            }
+            None => aad.push(0),
+        }
+        aad.extend_from_slice(&(preset.len() as u32).to_be_bytes());
+        aad.extend_from_slice(preset.as_bytes());
+        aad.extend_from_slice(&(endpoint.len() as u32).to_be_bytes());
+        aad.extend_from_slice(endpoint.as_bytes());
+        Ok(aad)
+    }
+
+    /// Seal a confirmed first-time connect candidate bound strictly to
+    /// `(job_id, access_scope, personal_owner, preset_id, canonical_endpoint)`
+    /// so process crashes/restarts resume verification without plaintext on
+    /// disk or orphan vendor records.
+    pub fn seal_connect_job_candidate(
+        &self,
+        job_id: Uuid,
+        access_scope: niu_storage::VendorAccessScope,
+        personal_owner: Option<Uuid>,
+        preset_id: &str,
+        api_base: &str,
+        normalized_secret: &str,
+    ) -> Result<Vec<u8>, &'static str> {
+        let normalized = Self::normalize_api_key(normalized_secret)?;
+        let aad = Self::connect_job_candidate_aad(
+            job_id,
+            access_scope,
+            personal_owner,
+            preset_id,
+            api_base,
+        )?;
+        self.seal_with_aad(&aad, normalized)
+    }
+
+    /// Open a confirmed first-time connect candidate only when the exact job,
+    /// owner scope, preset, and endpoint binding match.
+    pub fn open_connect_job_candidate(
+        &self,
+        job_id: Uuid,
+        access_scope: niu_storage::VendorAccessScope,
+        personal_owner: Option<Uuid>,
+        preset_id: &str,
+        api_base: &str,
+        ciphertext: &[u8],
+    ) -> Result<String, &'static str> {
+        let aad = Self::connect_job_candidate_aad(
+            job_id,
+            access_scope,
+            personal_owner,
+            preset_id,
+            api_base,
+        )?;
+        self.open_with_aad(&aad, ciphertext)
+    }
+
+    fn job_candidate_aad(
+        job_id: Uuid,
+        vendor_id: Uuid,
+        expected_revision: i64,
+    ) -> Result<Vec<u8>, &'static str> {
+        if expected_revision < 1 {
+            return Err("invalid candidate revision binding");
+        }
+        let mut aad = b"niu.provider-credential-job-candidate.v1".to_vec();
+        aad.extend_from_slice(job_id.as_bytes());
+        aad.extend_from_slice(vendor_id.as_bytes());
+        aad.extend_from_slice(&expected_revision.to_be_bytes());
+        Ok(aad)
+    }
+
+    /// Seal a replacement candidate credential bound strictly to one job,
+    /// vendor, and expected vendor revision so transient retries can resume
+    /// safely across restarts without overwriting live traffic or newer edits.
+    pub fn seal_job_candidate(
+        &self,
+        job_id: Uuid,
+        vendor_id: Uuid,
+        expected_revision: i64,
+        normalized_secret: &str,
+    ) -> Result<Vec<u8>, &'static str> {
+        let normalized = Self::normalize_api_key(normalized_secret)?;
+        let aad = Self::job_candidate_aad(job_id, vendor_id, expected_revision)?;
+        self.seal_with_aad(&aad, normalized)
+    }
+
+    /// Open a replacement candidate credential only when job, vendor, and
+    /// expected vendor revision match exactly.
+    pub fn open_job_candidate(
+        &self,
+        job_id: Uuid,
+        vendor_id: Uuid,
+        expected_revision: i64,
+        ciphertext: &[u8],
+    ) -> Result<String, &'static str> {
+        let aad = Self::job_candidate_aad(job_id, vendor_id, expected_revision)?;
+        self.open_with_aad(&aad, ciphertext)
     }
 
     /// Separate domain and exact revision/project binding from inference keys.
@@ -446,13 +648,13 @@ impl CredentialCipher {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| "credential encryption failed")?;
-        let tag_len = self.0.algorithm().tag_len();
+        let tag_len = self.aead.algorithm().tag_len();
         let mut result = Vec::with_capacity(13 + bytes.len() + tag_len);
         result.push(1);
         result.extend_from_slice(&nonce);
         result.extend_from_slice(bytes);
         let tag = self
-            .0
+            .aead
             .seal_in_place_separate_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::from(aad),
@@ -486,7 +688,7 @@ impl CredentialCipher {
             .map_err(|_| "vendor credential could not be decrypted")?;
         let mut encrypted = value[13..].to_vec();
         let plaintext_len = self
-            .0
+            .aead
             .open_in_place(
                 aead::Nonce::assume_unique_for_key(nonce),
                 aead::Aad::from(aad),
@@ -748,5 +950,200 @@ mod tests {
         assert!(cipher.open(id, &[1, 2]).is_err());
         assert!(CredentialCipher::new("short").is_err());
         assert!(cipher.seal(id, "key\n").is_err());
+    }
+
+    #[test]
+    fn credential_hints_protect_short_keys_and_equality_tokens_are_strictly_scoped() {
+        assert_eq!(CredentialCipher::safe_credential_hint("short"), None);
+        assert_eq!(CredentialCipher::safe_credential_hint("1234567"), None);
+        assert_eq!(
+            CredentialCipher::safe_credential_hint("12345678"),
+            Some("•••• 78".to_owned())
+        );
+        assert_eq!(
+            CredentialCipher::safe_credential_hint("AIzaSyA12345678907K2P"),
+            Some("•••• 7K2P".to_owned())
+        );
+
+        let cipher =
+            CredentialCipher::new("a-test-only-master-key-with-at-least-32-characters").unwrap();
+        let o1 = Uuid::new_v4();
+        let o2 = Uuid::new_v4();
+        let s1 = CredentialCipher::normalize_api_key("  sk-first-secret-7K2P  ").unwrap();
+        let s2 = CredentialCipher::normalize_api_key("sk-second-secret-7K2P").unwrap();
+
+        let tok1 = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Commercial,
+            None,
+            "https://generativelanguage.googleapis.com/v1beta/",
+            s1,
+        );
+        let tok1_same = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Commercial,
+            None,
+            "https://GENERATIVELANGUAGE.googleapis.com:443/v1beta",
+            "sk-first-secret-7K2P",
+        );
+        assert_eq!(tok1.len(), 32);
+        assert_eq!(tok1, tok1_same);
+
+        // Distinct secrets with identical last-4 suffix must NOT match.
+        let tok2 = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Commercial,
+            None,
+            "https://generativelanguage.googleapis.com/v1beta",
+            s2,
+        );
+        assert_ne!(tok1, tok2);
+
+        // Same secret across different owners, access scopes, or endpoints must NOT match.
+        let tok_personal_o1 = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Personal,
+            Some(o1),
+            "https://generativelanguage.googleapis.com/v1beta",
+            s1,
+        );
+        let tok_personal_o2 = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Personal,
+            Some(o2),
+            "https://generativelanguage.googleapis.com/v1beta",
+            s1,
+        );
+        let tok_internal_o1 = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Internal,
+            Some(o1),
+            "https://generativelanguage.googleapis.com/v1beta",
+            s1,
+        );
+        let tok_other_endpoint = cipher.credential_equality_token(
+            niu_storage::VendorAccessScope::Commercial,
+            None,
+            "https://custom.example.com/v1beta",
+            s1,
+        );
+        assert_ne!(tok1, tok_personal_o1);
+        assert_ne!(tok_personal_o1, tok_personal_o2);
+        assert_ne!(tok_personal_o1, tok_internal_o1);
+        assert_ne!(tok1, tok_other_endpoint);
+
+        // First-time connect candidate encryption is bound strictly to
+        // (job_id, access_scope, personal_owner, preset_id, canonical_endpoint).
+        let connect_job = Uuid::new_v4();
+        let sealed_connect = cipher
+            .seal_connect_job_candidate(
+                connect_job,
+                niu_storage::VendorAccessScope::Commercial,
+                None,
+                "google",
+                "https://generativelanguage.googleapis.com/v1beta/",
+                s1,
+            )
+            .unwrap();
+        assert!(
+            !sealed_connect
+                .windows(s1.len())
+                .any(|value| value == s1.as_bytes())
+        );
+        assert_eq!(
+            cipher
+                .open_connect_job_candidate(
+                    connect_job,
+                    niu_storage::VendorAccessScope::Commercial,
+                    None,
+                    "google",
+                    "https://GENERATIVELANGUAGE.googleapis.com/v1beta",
+                    &sealed_connect
+                )
+                .unwrap(),
+            s1
+        );
+        assert!(
+            cipher
+                .open_connect_job_candidate(
+                    Uuid::new_v4(),
+                    niu_storage::VendorAccessScope::Commercial,
+                    None,
+                    "google",
+                    "https://generativelanguage.googleapis.com/v1beta",
+                    &sealed_connect
+                )
+                .is_err()
+        );
+        assert!(
+            cipher
+                .open_connect_job_candidate(
+                    connect_job,
+                    niu_storage::VendorAccessScope::Personal,
+                    Some(o1),
+                    "google",
+                    "https://generativelanguage.googleapis.com/v1beta",
+                    &sealed_connect
+                )
+                .is_err()
+        );
+        assert!(
+            cipher
+                .open_connect_job_candidate(
+                    connect_job,
+                    niu_storage::VendorAccessScope::Commercial,
+                    None,
+                    "openai",
+                    "https://generativelanguage.googleapis.com/v1beta",
+                    &sealed_connect
+                )
+                .is_err()
+        );
+        assert!(
+            cipher
+                .open_connect_job_candidate(
+                    connect_job,
+                    niu_storage::VendorAccessScope::Commercial,
+                    None,
+                    "google",
+                    "https://custom.example.com/v1beta",
+                    &sealed_connect
+                )
+                .is_err()
+        );
+        assert!(cipher.open(connect_job, &sealed_connect).is_err());
+
+        // Replace job candidate encryption is bound strictly to (job_id, vendor_id, expected_revision).
+        let job_id = Uuid::new_v4();
+        let vendor_id = Uuid::new_v4();
+        let sealed = cipher.seal_job_candidate(job_id, vendor_id, 3, s1).unwrap();
+        assert_eq!(
+            cipher
+                .open_job_candidate(job_id, vendor_id, 3, &sealed)
+                .unwrap(),
+            s1
+        );
+        assert!(
+            cipher
+                .open_job_candidate(job_id, vendor_id, 4, &sealed)
+                .is_err()
+        );
+        assert!(
+            cipher
+                .open_job_candidate(Uuid::new_v4(), vendor_id, 3, &sealed)
+                .is_err()
+        );
+        assert!(
+            cipher
+                .open_job_candidate(job_id, Uuid::new_v4(), 3, &sealed)
+                .is_err()
+        );
+        assert!(cipher.open(vendor_id, &sealed).is_err());
+        assert!(
+            cipher
+                .open_connect_job_candidate(
+                    job_id,
+                    niu_storage::VendorAccessScope::Commercial,
+                    None,
+                    "google",
+                    "https://generativelanguage.googleapis.com/v1beta",
+                    &sealed
+                )
+                .is_err()
+        );
     }
 }

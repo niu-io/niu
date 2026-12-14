@@ -1476,8 +1476,21 @@ async fn supplier_creation_http_is_atomic_and_legacy_compatible(pool: PgPool) {
         .0,
         StatusCode::CONFLICT
     );
+    // Legacy unassociated POST must not bypass scoped duplicate protection.
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/api/v1/admin/providers/connections",
+            ADMIN,
+            json!({"name":"Legacy duplicate", "adapter":"openrouter", "api_base":"https://openrouter.ai/api/v1", "api_key":"fixture-key"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
     let (status, legacy) = call(&app, Method::POST, "/api/v1/admin/providers/connections", ADMIN,
-        json!({"name":"Legacy setup", "adapter":"openrouter", "api_base":"https://openrouter.ai/api/v1", "api_key":"fixture-key"})).await;
+        json!({"name":"Legacy setup", "adapter":"openrouter", "api_base":"https://openrouter.ai/api/v1", "api_key":"legacy-fixture-key"})).await;
     assert_eq!(status, StatusCode::CREATED);
     let id: Uuid = legacy["data"]["id"].as_str().unwrap().parse().unwrap();
     assert!(store.vendor_supplier(id).await.unwrap().is_none());

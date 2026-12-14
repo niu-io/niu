@@ -108,6 +108,143 @@ Content type: `application/json`.
         "has_credential": {
           "type": "boolean"
         },
+        "integration_type": {
+          "type": "string",
+          "readOnly": true
+        },
+        "key_ordinal": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "readOnly": true
+        },
+        "credential_hint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "readOnly": true,
+          "description": "Safe masked suffix for authorized administrators only; null for short or legacy un-hinted keys."
+        },
+        "credential_effective_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "readOnly": true
+        },
+        "credential_rotated_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "readOnly": true
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "readOnly": true
+        },
+        "verification_status": {
+          "type": "string",
+          "enum": [
+            "unverified",
+            "verifying",
+            "verified",
+            "failed",
+            "transient_error"
+          ],
+          "readOnly": true
+        },
+        "verification_started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true
+        },
+        "last_verified_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true
+        },
+        "last_verification_error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "readOnly": true
+        },
+        "next_verification_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true
+        },
+        "pending_operation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "connect",
+            "replace",
+            "resume",
+            null
+          ],
+          "readOnly": true
+        },
+        "pending_started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true
+        },
+        "pending_error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "readOnly": true
+        },
+        "pending_next_check_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true
+        },
+        "last_used_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "readOnly": true,
+          "description": "Most recent dispatched business traffic timestamp for the current key version; excludes verification probes and prior rotated keys."
+        },
+        "active_job": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "readOnly": true
+        },
         "cooling_down": {
           "type": "boolean",
           "readOnly": true,

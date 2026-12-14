@@ -2100,9 +2100,20 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
-    Ok(Json(
-        json!({"data":state.store.provider_businesses().await.map_err(ApiError::from_store)?}),
-    ))
+    let data = state
+        .store
+        .provider_businesses()
+        .await
+        .map_err(ApiError::from_store)?;
+    let pending_connect_jobs = state
+        .store
+        .open_pending_connect_jobs()
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({
+        "data": data,
+        "pending_connect_jobs": pending_connect_jobs
+    })))
 }
 /// ```openapi
 /// {
@@ -3521,9 +3532,24 @@ pub async fn presets(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     state.authorize_platform_headers(&headers).await?;
-    Ok(Json(
-        json!({"data":adapters::registry().iter().map(|adapter|adapter.descriptor()).collect::<Vec<_>>()}),
-    ))
+    let deployment_models = state
+        .store
+        .known_deployment_model_names()
+        .await
+        .map_err(ApiError::from_store)?;
+    let descriptors: Vec<_> = adapters::registry()
+        .iter()
+        .map(|adapter| {
+            let mut desc = adapter.descriptor();
+            desc.known_model_names = deployment_models
+                .iter()
+                .filter(|name| adapters::model_name_matches_families(name, desc.model_families))
+                .cloned()
+                .collect();
+            desc
+        })
+        .collect();
+    Ok(Json(json!({"data": descriptors})))
 }
 
 /// ```openapi

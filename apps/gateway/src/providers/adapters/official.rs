@@ -12,6 +12,9 @@ pub struct Official {
     protocol: &'static str,
     api_base: &'static str,
     website: &'static str,
+    api_key_url: Option<&'static str>,
+    api_key_url_kind: Option<ApiKeyHelpKind>,
+    model_families: &'static [&'static str],
     price_source: &'static str,
     capabilities: &'static [&'static str],
 }
@@ -24,6 +27,10 @@ impl ProviderAdapter for Official {
             protocol: self.protocol,
             api_base: self.api_base,
             website: self.website,
+            api_key_url: self.api_key_url,
+            api_key_url_kind: self.api_key_url_kind,
+            model_families: self.model_families,
+            known_model_names: Vec::new(),
             // Not fetched: `pricing()` is answered without a source read.
             price_support: PriceSupport::OfficialCatalog,
             price_source: self.price_source,
@@ -53,6 +60,9 @@ pub static GOOGLE: Official = Official {
     protocol: "gemini",
     api_base: "https://generativelanguage.googleapis.com/v1beta",
     website: "https://aistudio.google.com/apikey",
+    api_key_url: Some("https://aistudio.google.com/apikey"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &["google", "gemini", "gemma", "imagen", "veo"],
     price_source: "https://ai.google.dev/gemini-api/docs/pricing",
     capabilities: CAPS,
 };
@@ -62,6 +72,11 @@ pub static OPENAI: Official = Official {
     protocol: "openai",
     api_base: "https://api.openai.com/v1",
     website: "https://platform.openai.com/api-keys",
+    api_key_url: Some("https://platform.openai.com/api-keys"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &[
+        "openai", "gpt", "chatgpt", "o1", "o3", "o4", "sora", "dall-e", "whisper",
+    ],
     price_source: "https://platform.openai.com/docs/pricing",
     capabilities: CAPS,
 };
@@ -71,6 +86,9 @@ pub static ANTHROPIC: Official = Official {
     protocol: "anthropic",
     api_base: "https://api.anthropic.com/v1",
     website: "https://console.anthropic.com/settings/keys",
+    api_key_url: Some("https://console.anthropic.com/settings/keys"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &["anthropic", "claude"],
     price_source: "https://docs.anthropic.com/en/docs/about-claude/pricing",
     capabilities: CAPS,
 };
@@ -82,6 +100,9 @@ pub static QWEN: Official = Official {
     protocol: "openai",
     api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     website: "https://bailian.console.aliyun.com/?tab=model#/api-key",
+    api_key_url: Some("https://bailian.console.aliyun.com/?tab=model#/api-key"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &["qwen", "qwq", "qvq", "wan", "wanx", "dashscope", "alibaba"],
     price_source: "https://help.aliyun.com/zh/model-studio/models",
     capabilities: CAPS,
 };
@@ -92,6 +113,11 @@ pub static GLM: Official = Official {
     protocol: "openai",
     api_base: "https://open.bigmodel.cn/api/paas/v4",
     website: "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+    api_key_url: Some("https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &[
+        "glm", "chatglm", "zhipu", "zai", "z-ai", "cogview", "cogvideo",
+    ],
     price_source: "https://open.bigmodel.cn/pricing",
     capabilities: CAPS,
 };
@@ -102,6 +128,16 @@ pub static VOLCENGINE: Official = Official {
     protocol: "ark",
     api_base: "https://ark.cn-beijing.volces.com/api/v3",
     website: "https://console.volcengine.com/ark/region:ark+cn-beijing/apikey",
+    api_key_url: Some("https://console.volcengine.com/ark/region:ark+cn-beijing/apikey"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &[
+        "volcengine",
+        "doubao",
+        "seedance",
+        "seedream",
+        "ark",
+        "bytedance",
+    ],
     price_source: "https://www.volcengine.com/docs/82379",
     capabilities: CAPS,
 };
@@ -111,6 +147,9 @@ pub static MINIMAX: Official = Official {
     protocol: "openai",
     api_base: "https://api.minimax.io/v1",
     website: "https://platform.minimax.io/user-center/basic-information/interface-key",
+    api_key_url: Some("https://platform.minimax.io/user-center/basic-information/interface-key"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &["minimax", "abab", "hailuo"],
     price_source: "https://platform.minimax.io/docs/pricing/overview",
     capabilities: CAPS,
 };
@@ -120,6 +159,9 @@ pub static MINIMAX_CN: Official = Official {
     protocol: "openai",
     api_base: "https://api.minimax.cn/v1",
     website: "https://platform.minimax.cn/user-center/basic-information/interface-key",
+    api_key_url: Some("https://platform.minimax.cn/user-center/basic-information/interface-key"),
+    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
+    model_families: &["minimax", "abab", "hailuo"],
     price_source: "https://platform.minimax.cn/docs/pricing/overview",
     capabilities: CAPS,
 };
