@@ -10,7 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useLocale } from './ui-locale';
 
-const rawVersion = (import.meta.env.VITE_NIU_VERSION || '0.4.13').replace(/^v/, '');
+const rawVersion = (import.meta.env.VITE_NIU_VERSION || '0.4.14').replace(/^v/, '');
 const mcpPackage = `https://github.com/niu-io/niu/releases/download/v${rawVersion}/niu-io-mcp-${rawVersion}.tgz`;
 
 type AgentTab = 'agent' | 'mcp' | 'claude' | 'codex' | 'cursor';
