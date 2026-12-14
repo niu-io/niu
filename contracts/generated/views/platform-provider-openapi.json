@@ -4314,6 +4314,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom",
                             null
                           ]
@@ -4334,6 +4336,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom"
                           ]
                         },
@@ -4451,6 +4455,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom",
                             null
                           ]
@@ -4471,6 +4477,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom"
                           ]
                         },
@@ -4631,6 +4639,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom",
                             null
                           ]
@@ -4651,6 +4661,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom"
                           ]
                         },
@@ -4767,6 +4779,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom",
                             null
                           ]
@@ -4787,6 +4801,8 @@
                             "qwen",
                             "glm",
                             "volcengine",
+                            "minimax",
+                            "minimax-cn",
                             "custom"
                           ]
                         },

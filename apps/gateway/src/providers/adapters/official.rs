@@ -105,6 +105,24 @@ pub static VOLCENGINE: Official = Official {
     price_source: "https://www.volcengine.com/docs/82379",
     capabilities: CAPS,
 };
+pub static MINIMAX: Official = Official {
+    id: "minimax",
+    name: "MiniMax (minimax.io)",
+    protocol: "openai",
+    api_base: "https://api.minimax.io/v1",
+    website: "https://platform.minimax.io/user-center/basic-information/interface-key",
+    price_source: "https://platform.minimax.io/docs/pricing/overview",
+    capabilities: CAPS,
+};
+pub static MINIMAX_CN: Official = Official {
+    id: "minimax-cn",
+    name: "MiniMax (minimax.cn)",
+    protocol: "openai",
+    api_base: "https://api.minimax.cn/v1",
+    website: "https://platform.minimax.cn/user-center/basic-information/interface-key",
+    price_source: "https://platform.minimax.cn/docs/pricing/overview",
+    capabilities: CAPS,
+};
 
 #[cfg(test)]
 mod tests {
@@ -112,7 +130,16 @@ mod tests {
 
     #[test]
     fn official_endpoints_never_infer_prices() {
-        for adapter in [&GOOGLE, &OPENAI, &ANTHROPIC, &QWEN, &GLM, &VOLCENGINE] {
+        for adapter in [
+            &GOOGLE,
+            &OPENAI,
+            &ANTHROPIC,
+            &QWEN,
+            &GLM,
+            &VOLCENGINE,
+            &MINIMAX,
+            &MINIMAX_CN,
+        ] {
             let descriptor = adapter.descriptor();
             assert!(
                 descriptor.api_base.starts_with("https://"),

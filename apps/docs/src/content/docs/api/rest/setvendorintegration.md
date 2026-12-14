@@ -140,6 +140,8 @@ Content type: `application/json`.
             "qwen",
             "glm",
             "volcengine",
+            "minimax",
+            "minimax-cn",
             "custom",
             null
           ]
@@ -160,6 +162,8 @@ Content type: `application/json`.
             "qwen",
             "glm",
             "volcengine",
+            "minimax",
+            "minimax-cn",
             "custom"
           ]
         },

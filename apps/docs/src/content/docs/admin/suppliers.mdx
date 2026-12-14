@@ -20,7 +20,7 @@ Set `NIU_VENDOR_ENCRYPTION_KEY` in the deployment secret store before saving cre
 
 ## Connect model supply
 
-1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**, **Google AI Studio**, **OpenAI**, **Anthropic**, **Qwen**, **GLM**, **Volcengine Ark**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint.
+1. Open **Admin → Providers** and click **New Provider**. Choose a prepared preset (**OpenRouter**, **FastRouter**, **BabelArk**, **Qiniu**, **DeepSeek**, **Google AI Studio**, **OpenAI**, **Anthropic**, **Qwen**, **GLM**, **Volcengine Ark**, **MiniMax (minimax.io)**, **MiniMax (minimax.cn)**) or **Custom** for any OpenAI-compatible, Anthropic Messages, New API, or LiteLLM endpoint. MiniMax runs separate platforms: pick **MiniMax (minimax.cn)** for mainland China accounts and **MiniMax (minimax.io)** for international accounts; the API key and balance of one platform do not work on the other.
 2. For a prepared preset, enter your upstream API key and click **Connect and import models** to create the Provider, save the encrypted credential, verify the upstream catalog, and import discovered model routes in one step. Or open an existing Provider's **API keys** section to add a credential manually.
 3. Configure or review the upstream models exposed by that credential and the public model aliases you intend to offer. Select only capabilities supported by the actual model and adapter.
 4. Check the connection and inspect its result. Saving a credential or seeing a model in a catalog does not establish successful generation.

@@ -9,6 +9,8 @@ const official = [
   ['qwen', 'Qwen (Alibaba Cloud Model Studio)', 'openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
   ['glm', 'GLM (Zhipu AI)', 'openai', 'https://open.bigmodel.cn/api/paas/v4'],
   ['volcengine', 'Volcengine Ark', 'ark', 'https://ark.cn-beijing.volces.com/api/v3'],
+  ['minimax', 'MiniMax (minimax.io)', 'openai', 'https://api.minimax.io/v1'],
+  ['minimax-cn', 'MiniMax (minimax.cn)', 'openai', 'https://api.minimax.cn/v1'],
 ] as const;
 
 it.each(official)('maps the official %s descriptor to its protocol, brand mark and built-in identity', (id, name, protocol, apiBase) => {
@@ -32,6 +34,8 @@ it('normalizes auto-generated official Provider slugs to canonical built-in bran
   expect(resolveBuiltinBrandSlug('qwen-alibaba-cloud-model-studio')).toBe('qwen');
   expect(resolveBuiltinBrandSlug('glm-zhipu-ai')).toBe('glm');
   expect(resolveBuiltinBrandSlug('volcengine-ark')).toBe('volcengine');
+  expect(resolveBuiltinBrandSlug('minimax-minimax-io')).toBe('minimax');
+  expect(resolveBuiltinBrandSlug('minimax-minimax-cn')).toBe('minimax-cn');
   expect(resolveBuiltinBrandSlug('custom-gateway')).toBeNull();
   expect(resolveBuiltinBrandSlug('openrouter-byok')).toBeNull();
   expect(resolveBuiltinBrandSlug('')).toBeNull();
@@ -44,6 +48,7 @@ it('recognizes every official endpoint host with its brand mark', async () => {
     ['https://generativelanguage.googleapis.com/v1beta', 'google'], ['https://api.openai.com/v1', 'openai'],
     ['https://api.anthropic.com/v1', 'anthropic'], ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen'],
     ['https://open.bigmodel.cn/api/paas/v4', 'zai'], ['https://ark.cn-beijing.volces.com/api/v3', 'volcengine'],
+    ['https://api.minimax.io/v1', 'minimax'], ['https://api.minimax.cn/v1', 'minimax'],
   ];
   for (const [api_base, id] of hosts) {
     const identity = connectionIdentity({ name: 'x', api_base, adapter: 'openai' });
