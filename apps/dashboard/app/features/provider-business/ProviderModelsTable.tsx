@@ -144,6 +144,9 @@ export function ProviderModelsTable({
                           </Badge>
                         ))}
                       </div>
+                      {primary && primary.model.upstream_model !== alias && (
+                        <p className="font-mono text-xs text-muted-foreground break-all">{alias}</p>
+                      )}
                       {currentCheck?.error ? (
                         <p className="text-xs text-destructive" role="alert">{uiT(currentCheck.error)}</p>
                       ) : currentCheck?.result && primary ? (

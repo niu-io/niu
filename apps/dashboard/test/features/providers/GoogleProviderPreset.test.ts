@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { builtinBrandIntegrations, isBuiltinBrandIntegration } from '../../../app/features/providers/api';
+import { builtinBrandIntegrations, isBuiltinBrandIntegration, resolveBuiltinBrandSlug } from '../../../app/features/providers/api';
 import { providerPreset } from '../../../app/features/providers/provider-presets';
 
 const official = [
@@ -22,7 +22,20 @@ it.each(official)('maps the official %s descriptor to its protocol, brand mark a
   expect(preset.apiBase).toBe(apiBase);
   expect(preset.logo).toBeTruthy();
   expect(isBuiltinBrandIntegration(id)).toBe(true);
+  expect(resolveBuiltinBrandSlug(id)).toBe(id);
   expect(builtinBrandIntegrations).toContain(id);
+});
+
+it('normalizes auto-generated official Provider slugs to canonical built-in brand IDs', () => {
+  expect(resolveBuiltinBrandSlug('google-ai-studio')).toBe('google');
+  expect(resolveBuiltinBrandSlug('Google-AI-Studio')).toBe('google');
+  expect(resolveBuiltinBrandSlug('qwen-alibaba-cloud-model-studio')).toBe('qwen');
+  expect(resolveBuiltinBrandSlug('glm-zhipu-ai')).toBe('glm');
+  expect(resolveBuiltinBrandSlug('volcengine-ark')).toBe('volcengine');
+  expect(resolveBuiltinBrandSlug('custom-gateway')).toBeNull();
+  expect(resolveBuiltinBrandSlug('openrouter-byok')).toBeNull();
+  expect(resolveBuiltinBrandSlug('')).toBeNull();
+  expect(resolveBuiltinBrandSlug(null)).toBeNull();
 });
 
 it('recognizes every official endpoint host with its brand mark', async () => {

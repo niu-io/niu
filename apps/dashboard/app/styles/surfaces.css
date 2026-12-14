@@ -279,7 +279,7 @@
 .playground-composer-actions button[type="submit"] { width: 36px; height: 36px; padding: 0; flex: 0 0 36px; }
 
 /* Dialog content owns padding once; form compositions must not add a second inset. */
-.niu-modal .playground-model-picker,.niu-modal .vendor-editor { padding: 0; }
+.niu-modal .playground-model-picker { padding: 0; }
 
 /* Keep model identities readable as the chat canvas narrows. */
 .playground-chat-main { grid-column: -2 / -1; container-type: inline-size; container-name: chat; }

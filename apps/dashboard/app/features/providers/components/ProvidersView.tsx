@@ -1,11 +1,11 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
 import { Link, useSearchParams } from 'react-router';
-import { IconDots, IconKey, IconPencil as Pencil, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert, IconX as X } from '@tabler/icons-react';
+import { IconDots, IconKey, IconPencil as Pencil, IconServer2 as Router, IconPlus, IconPower, IconRefresh, IconShieldExclamation as ShieldAlert } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -16,7 +16,7 @@ import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { invalidateForMutation } from '@/lib/query-cache';
 import type { AdminSession } from '@/shell/dashboard-context';
 import { Button } from '@/components/ui/button';
-import { isBuiltinBrandIntegration, cachedGet, peekCachedGet, ProviderRequestError, writeMayHaveCommitted, request, providerAdapterApiLabels, type ProviderConnection, type ProviderConnectionWrite } from '../api';
+import { cachedGet, defaultApiBase, peekCachedGet, ProviderRequestError, writeMayHaveCommitted, request, resolveBuiltinBrandSlug, providerAdapterApiLabels, type ProviderConnection, type ProviderConnectionWrite } from '../api';
 import ProviderEditor, { type ProviderConnectionCreate } from './ProviderEditor';
 import CredentialRequestLimit from './CredentialRequestLimit';
 import CredentialCooldown from './CredentialCooldown';
@@ -38,6 +38,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const { providerId: routeProviderId, supplierId: routeSupplierId } = useProviderParams();
   const routeScopedId = routeProviderId ?? routeSupplierId;
   const providerId = explicitProviderId ?? routeScopedId ?? search.get('provider') ?? search.get('supplier');
+  const resolvedBrand = resolveBuiltinBrandSlug(providerSlug);
   const connectionsPath = '/api/v1/admin/providers/connections' + (providerId ? '?supplier=' + encodeURIComponent(providerId) : '');
   const canManage = Boolean(session.permissions?.platform_admin || (session.kind === 'installation' && session.permissions?.manage_operators !== false));
   const cachedConnections = canManage && token ? peekCachedGet<{ data: ProviderConnection[] }>(token, connectionsPath)?.data ?? null : null;
@@ -47,13 +48,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [loadingConnections, setLoadingConnections] = useState(() => Boolean(canManage && token && !initialConnections));
   const [busy, setBusy] = useState(false);
   const [addingConnection, setAddingConnection] = useState(false);
-  const [editingConnection, setEditingConnection] = useState(false);
+  const [editMode, setEditMode] = useState<'key' | 'endpoint' | null>(null);
+  const [editKeyName, setEditKeyName] = useState('');
+  const [editKeySecret, setEditKeySecret] = useState('');
+  const [editEndpointBase, setEditEndpointBase] = useState('');
   const [reconnectingConnection, setReconnectingConnection] = useState<ProviderConnection | null>(null);
   const [reconnectApiKey, setReconnectApiKey] = useState('');
   const [disableTarget, setDisableTarget] = useState<ProviderConnection | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<ProviderConnection | null>(null);
   const [rateLimitTarget, setRateLimitTarget] = useState<ProviderConnection | null>(null);
-  const credentialTrigger = useRef<HTMLButtonElement>(null);
+  const credentialTrigger = useRef<HTMLButtonElement | null>(null);
   function restoreCredentialFocus(event: Event) {
     if (credentialTrigger.current?.isConnected) {
       event.preventDefault();
@@ -70,6 +74,33 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   currentScope.current = { activeConnectionId, token, canManage };
 
   const activeConnection = connections.find(connection => connection.id === activeConnectionId) ?? connections[0] ?? null;
+  const editingConnection = editMode !== null;
+
+  function openEditKeyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
+    credentialTrigger.current = trigger;
+    setError('');
+    setActiveConnectionId(connection.id);
+    setEditKeyName(connection.name);
+    setEditKeySecret('');
+    setEditMode('key');
+  }
+
+  function openEditEndpointDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
+    credentialTrigger.current = trigger;
+    setError('');
+    setActiveConnectionId(connection.id);
+    setEditEndpointBase(connection.api_base);
+    setEditMode('endpoint');
+  }
+
+  function closeEditDialog() {
+    if (busy) return;
+    setEditMode(null);
+    setEditKeyName('');
+    setEditKeySecret('');
+    setEditEndpointBase('');
+    setError('');
+  }
 
   const explainError = useCallback((reason: unknown) => {
     if (reason instanceof ProviderRequestError && reason.status === 401) {
@@ -106,7 +137,10 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       setConnections([]);
       setActiveConnectionId('');
       setAddingConnection(false);
-      setEditingConnection(false);
+      setEditMode(null);
+      setEditKeyName('');
+      setEditKeySecret('');
+      setEditEndpointBase('');
       busyRef.current = false;
       setBusy(false);
       return;
@@ -146,6 +180,16 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     };
   }, [canManage, token, explainError, connectionsPath, fixedConnectionId]);
 
+  useEffect(() => {
+    if (!canManage || !token || !providerId || !resolvedBrand || loadingConnections || connections.length > 0) return;
+    if (peekCachedGet(token, '/api/v1/admin/providers/presets')) return;
+    const controller = new AbortController();
+    void cachedGet(token, '/api/v1/admin/providers/presets', { signal: controller.signal }).catch(() => {
+      // Preset prefetch is optional ergonomics; ProviderEditor falls back cleanly if unavailable.
+    });
+    return () => controller.abort();
+  }, [canManage, token, providerId, resolvedBrand, loadingConnections, connections.length]);
+
   const mutate = useCallback(async (action: (signal: AbortSignal, generation: number) => Promise<void>) => {
     const controller = authController.current;
     if (!canManage || !controller || controller.signal.aborted) return;
@@ -178,12 +222,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         if (signal.aborted || generation !== authGeneration.current) throw reason;
         if (!writeMayHaveCommitted(reason)) throw reason;
         setAddingConnection(false);
-        setEditingConnection(false);
+        setEditMode(null);
         throw new Error('API key creation could not be confirmed. Refresh the Provider list before creating another key; the previous request may have saved it.');
       }
       if (signal.aborted || generation !== authGeneration.current || !currentScope.current.canManage || currentScope.current.token !== token) return;
       setAddingConnection(false);
-      setEditingConnection(false);
+      setEditMode(null);
       setActiveConnectionId(result.data.id);
       invalidateForMutation(token, '/api/v1/admin/providers', 'POST');
       window.dispatchEvent(new Event('niu:provider-profile-updated'));
@@ -221,7 +265,10 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       );
       if (signal.aborted || generation !== authGeneration.current || currentScope.current.token !== token) return;
       setConnections(previous => previous.map(connection => connection.id === result.data.id ? { ...result.data, provider: connection.provider ?? connection.supplier, supplier: connection.supplier } : connection));
-      setEditingConnection(false);
+      setEditMode(null);
+      setEditKeyName('');
+      setEditKeySecret('');
+      setEditEndpointBase('');
       setDisableTarget(null);
       setReconnectingConnection(null);
       setReconnectApiKey('');
@@ -236,6 +283,37 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       );
       void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
     });
+  }
+
+  async function submitEditKey(event: FormEvent) {
+    event.preventDefault();
+    if (!activeConnection || !editKeyName.trim()) return;
+    await updateConnection(
+      activeConnection.id,
+      {
+        name: editKeyName.trim(),
+        api_base: activeConnection.api_base,
+        enabled: activeConnection.enabled,
+        ...(editKeySecret.trim() ? { api_key: editKeySecret.trim() } : {}),
+        expected_revision: activeConnection.revision,
+      },
+      'API key saved.',
+    ).catch(() => { /* mutate handler records and displays the error. */ });
+  }
+
+  async function submitEditEndpoint(event: FormEvent) {
+    event.preventDefault();
+    if (!activeConnection || !editEndpointBase.trim()) return;
+    await updateConnection(
+      activeConnection.id,
+      {
+        name: activeConnection.name,
+        api_base: editEndpointBase.trim(),
+        enabled: activeConnection.enabled,
+        expected_revision: activeConnection.revision,
+      },
+      uiT('Endpoint updated.', '接口地址已更新。'),
+    ).catch(() => { /* mutate handler records and displays the error. */ });
   }
 
   async function enableDirect(connection: ProviderConnection) {
@@ -339,13 +417,18 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       : 0;
   const disableRemaining = remainingActiveSiblings(disableTarget);
   const disconnectRemaining = remainingActiveSiblings(disconnectTarget);
+  const editKeyUnchanged = Boolean(
+    activeConnection && editKeyName.trim() === activeConnection.name && !editKeySecret.trim(),
+  );
+  const editEndpointUnchanged = Boolean(
+    activeConnection && editEndpointBase.trim() === activeConnection.api_base,
+  );
 
   return <section className="empty-region min-w-0 space-y-4">
     {embedded ? (
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-[15px] font-semibold">{uiT("API keys", "API 密钥")}</h2>
-
         </div>
         {!fixedConnectionId && canManage && connections.length > 0 && (
           <div className="flex items-center gap-2">
@@ -416,8 +499,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       <ul className="space-y-3" aria-label={uiT("Provider API keys", "供应商 API 密钥")}>
         {connections.map(connection => {
           const needsKey = !connection.has_credential;
-          const legacyAdapter = Boolean(needsKey && providerSlug && (isBuiltinBrandIntegration(providerSlug) || providerSlug === 'google-ai-studio') && providerSlug !== 'openrouter' && connection.adapter === 'openrouter');
-          const googleKey = connection.adapter === 'gemini' && connection.api_base.replace(/\/+$/, '') === 'https://generativelanguage.googleapis.com/v1beta';
+          const legacyAdapter = Boolean(needsKey && resolvedBrand && resolvedBrand !== 'openrouter' && connection.adapter === 'openrouter');
           const isReady = connection.enabled && connection.has_credential;
           const activePoolCount = pooledConnectionsFor(connection, connections).filter(
             candidate => candidate.enabled && candidate.has_credential,
@@ -446,9 +528,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         </Badge>
                       )}
                     </div>
-                    {!googleKey && <p className="mt-0.5 text-xs text-muted-foreground">
+                    <p className="mt-0.5 text-xs text-muted-foreground">
                       {uiT(providerAdapterApiLabels[connection.adapter])} · <span className="font-mono break-all">{connection.api_base}</span>
-                    </p>}
+                    </p>
                   </div>
                 </div>
 
@@ -480,30 +562,29 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <span>{uiT("Enable API key")}</span>
                     </Button>
                   ) : !embedded && modelsHref ? (
-                        <Button asChild size="sm">
-                          <Link to={modelsHref}>{uiT("Select models", "选择可用模型")}</Link>
-                        </Button>
+                    <Button asChild size="sm">
+                      <Link to={modelsHref}>{uiT("Select models", "选择可用模型")}</Link>
+                    </Button>
                   ) : null}
-                  {!legacyAdapter && !(googleKey && needsKey) && <Button
+                  {!legacyAdapter && <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     disabled={busy}
                     onClick={event => {
-                      credentialTrigger.current = event.currentTarget;
-                      setError('');
-                      setActiveConnectionId(connection.id);
-                      setEditingConnection(true);
+                      if (needsKey) openEditEndpointDialog(connection, event.currentTarget);
+                      else openEditKeyDialog(connection, event.currentTarget);
                     }}
                   >
                     <Pencil size={14} aria-hidden="true" />
-                    <span>{needsKey ? uiT("Edit endpoint", "修改接口地址") : googleKey ? uiT("Replace key", "更换密钥") : uiT("Edit key")}</span>
+                    <span>{needsKey ? uiT("Edit endpoint", "修改接口地址") : uiT("Edit key")}</span>
                   </Button>}
                   {(!needsKey || connection.enabled) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button type="button" variant="ghost" size="icon-sm" disabled={busy}
                           aria-label={uiF("Actions for {0}", [connection.name])}
+                          onClick={event => { rateLimitTriggerRef.current = event.currentTarget; }}
                           onFocus={event => { rateLimitTriggerRef.current = event.currentTarget; }}>
                           <IconDots aria-hidden="true" />
                         </Button>
@@ -511,6 +592,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <DropdownMenuContent align="end">
                         {!needsKey && <DropdownMenuItem onSelect={() => setRateLimitTarget(connection)}>
                           {uiT("Limits & health", "限流与健康")}
+                        </DropdownMenuItem>}
+                        {!needsKey && <DropdownMenuItem onSelect={() => openEditEndpointDialog(connection, rateLimitTriggerRef.current)}>
+                          {uiT("Edit endpoint", "修改接口地址")}
                         </DropdownMenuItem>}
                         {isReady && <DropdownMenuItem onSelect={() => { setError(''); setDisableTarget(connection); }}>
                           {uiT("Disable", "停用")}
@@ -611,17 +695,120 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       </DialogContent>
     </Dialog>
 
-    {/* Add / full edit modal */}
-    <Dialog open={addingConnection || editingConnection} onOpenChange={open => { if (!open && !busy) { setAddingConnection(false); setEditingConnection(false); } }}>
-      <DialogContent className="niu-modal vendor-dialog" showCloseButton={false} onCloseAutoFocus={restoreCredentialFocus}>
-        <DialogHeader className="niu-modal-heading flex-row text-left">
-          <div>
-            <DialogTitle>{addingConnection ? uiT("Add Provider API key") : uiF("Edit {0}", [activeConnection?.name ?? uiT("API key")])}</DialogTitle>
-            <DialogDescription>{addingConnection ? uiT("Saving starts model discovery.", "保存后会尝试获取模型列表。") : uiT("Saving replaces the stored values for this connection.", "保存后将更新此连接。")}</DialogDescription>
-          </div>
-          <DialogClose className="niu-modal-close" aria-label={uiT("Close dialog")}><X size={18} /></DialogClose>
+    {/* Dedicated Edit key modal (strictly key name + optional key replacement) */}
+    <Dialog open={editMode === 'key' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
+      <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
+        {activeConnection && (
+          <>
+            <DialogHeader>
+              <DialogTitle>{uiT("Edit key")}</DialogTitle>
+              <DialogDescription>
+                {uiT(providerAdapterApiLabels[activeConnection.adapter])} · <span className="font-mono break-all">{activeConnection.api_base}</span>
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={event => void submitEditKey(event)} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="edit-key-name">{uiT("API key name")}</Label>
+                <Input
+                  id="edit-key-name"
+                  value={editKeyName}
+                  onChange={event => setEditKeyName(event.target.value)}
+                  maxLength={100}
+                  autoComplete="off"
+                  required
+                  disabled={busy}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-key-secret">{uiT("Replace provider API key (optional)")}</Label>
+                <Input
+                  id="edit-key-secret"
+                  type="password"
+                  autoFocus
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  value={editKeySecret}
+                  onChange={event => setEditKeySecret(event.target.value)}
+                  placeholder={uiT("Leave blank to keep the current credential")}
+                  disabled={busy}
+                />
+                {editKeySecret.trim().length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    {uiT(
+                      "Rotating the API key on the same endpoint keeps active commercial offers online atomically and clears stale per-model health flags.",
+                      "在接口地址不变的情况下轮换 API 密钥，会自动保持生效中的商业报价持续在线，并清空旧的单模型健康拦截标记。",
+                    )}
+                  </p>
+                )}
+              </div>
+              {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
+                <Button type="submit" disabled={busy || !editKeyName.trim() || editKeyUnchanged}>
+                  {busy ? uiT("Saving…") : uiT("Save changes")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+
+    {/* Dedicated Edit endpoint modal (separated from key editing) */}
+    <Dialog open={editMode === 'endpoint' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
+      <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
+        {activeConnection && (
+          <>
+            <DialogHeader>
+              <DialogTitle>{uiT("Edit endpoint", "修改接口地址")}</DialogTitle>
+              <DialogDescription>
+                {activeConnection.name} · {uiT(providerAdapterApiLabels[activeConnection.adapter])}
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={event => void submitEditEndpoint(event)} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="edit-endpoint-base">{uiT("API base URL")}</Label>
+                <Input
+                  id="edit-endpoint-base"
+                  type="url"
+                  inputMode="url"
+                  autoFocus
+                  maxLength={2048}
+                  autoComplete="url"
+                  required
+                  value={editEndpointBase}
+                  onChange={event => setEditEndpointBase(event.target.value)}
+                  placeholder={activeConnection.adapter === 'ark' ? 'https://fastrouter.wecitytech.com/doubao/api/v3' : defaultApiBase(activeConnection.adapter)}
+                  disabled={busy}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {uiT(
+                    "Changing the API base URL invalidates active commercial offers and requires re-authorization.",
+                    "修改接口地址将使当前生效的商业报价失效，保存后需重新授权。",
+                  )}
+                </p>
+              </div>
+              {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
+                <Button type="submit" disabled={busy || !editEndpointBase.trim() || editEndpointUnchanged}>
+                  {busy ? uiT("Saving…") : uiT("Save changes")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+
+    {/* Add API key / provider modal */}
+    <Dialog open={addingConnection} onOpenChange={open => { if (!open && !busy) setAddingConnection(false); }}>
+      <DialogContent className={providerId ? "sm:max-w-md" : "sm:max-w-2xl"} onCloseAutoFocus={restoreCredentialFocus}>
+        <DialogHeader>
+          <DialogTitle>{providerId ? uiT("Add Provider API key") : uiT("Add provider")}</DialogTitle>
+          <DialogDescription>{uiT("Saving starts model discovery.", "保存后会尝试获取模型列表。")}</DialogDescription>
         </DialogHeader>
-        {error && <p className="error-text" role="alert">{uiT(error)}</p>}
+        {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
         {addingConnection ? (
           <ProviderEditor
             key="new-vendor"
@@ -635,20 +822,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             disabled={busy}
             onCreate={createConnection}
             onSave={async () => { /* Create mode does not call onSave. */ }}
-          />
-        ) : editingConnection && activeConnection ? (
-          <ProviderEditor
-            key={`${activeConnection.id}:${activeConnection.revision}`}
-            token={token}
-            initialProviderId={providerId}
-            providerSlug={providerSlug}
-            connection={activeConnection}
-            existingConnections={connections}
-            operatingMode={session.operating_mode}
-            organizationId={organizationId}
-            disabled={busy}
-            onCreate={createConnection}
-            onSave={input => updateConnection(activeConnection.id, input, 'API key saved.')}
           />
         ) : null}
       </DialogContent>
@@ -674,7 +847,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
     {/* Disconnect & erase confirmation modal */}
     <Dialog open={Boolean(disconnectTarget)} onOpenChange={open => { if (!open && !busy) setDisconnectTarget(null); }}>
-      <DialogContent className="niu-modal" showCloseButton={false}>
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{uiT("Disconnect this Provider connection?")}</DialogTitle>
           <DialogDescription>

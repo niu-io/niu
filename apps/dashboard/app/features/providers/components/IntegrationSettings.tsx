@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { cachedGet, gatewayIntegrationTypes, integrationLabels, isBuiltinBrandIntegration, peekCachedGet, ProviderRequestError, request, type ProviderIntegration, type ProviderIntegrationType } from '../api';
+import { cachedGet, gatewayIntegrationTypes, integrationLabels, isBuiltinBrandIntegration, peekCachedGet, ProviderRequestError, request, resolveBuiltinBrandSlug, type ProviderIntegration, type ProviderIntegrationType } from '../api';
 
 /** Niu's revision-checked Provider default and connection inheritance workflow. */
 export default function IntegrationSettings({ token, resource, id, providerSlug, compact = false, onSaved }: {
@@ -60,13 +60,13 @@ export default function IntegrationSettings({ token, resource, id, providerSlug,
     return () => { controller.abort(); pending.current?.abort(); pending.current = null; };
   }, [token, path, reload]);
 
-  const normalizedSlug = providerSlug === 'google-ai-studio' ? 'google' : providerSlug?.trim().toLowerCase() ?? '';
+  const normalizedSlug = providerSlug?.trim().toLowerCase() ?? '';
+  const resolvedBrand = resolveBuiltinBrandSlug(normalizedSlug);
   const lockedBrand = !connection
-    ? isBuiltinBrandIntegration(normalizedSlug)
-      ? normalizedSlug
-      : !normalizedSlug && current?.source === 'provider' && isBuiltinBrandIntegration(current.effective_type)
+    ? resolvedBrand ??
+      (!normalizedSlug && current?.source === 'provider' && isBuiltinBrandIntegration(current.effective_type)
         ? current.effective_type
-        : null
+        : null)
     : null;
   const brandMismatch = Boolean(
     lockedBrand && current && current.source === 'provider' && current.effective_type !== lockedBrand,

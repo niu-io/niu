@@ -795,12 +795,37 @@ it('defaults Playground maxTokens to Model default (null) and enforces strict no
 });
 
 describe('Provider setup and shared pricing', () => {
-  it('keeps the official Gemini key flow scoped to its preset', () => {
+  it('separates Provider Edit key strictly from endpoint editing across all Providers without brand hardcoding', () => {
     const editor = readFileSync(resolve(process.cwd(), 'app/features/providers/components/ProviderEditor.tsx'), 'utf8');
-    expect(editor).toContain("rawSlug === 'google-ai-studio' ? 'google'");
-    expect(editor).toContain("google && adapter === 'gemini' && normalizeApiBase(apiBase) === normalizeApiBase(defaultApiBase('gemini'))");
-    expect(editor).toContain('autoFocus={simpleKey}');
-    expect(editor).toContain('activeConnection && !simpleKey &&');
+    const providersView = readFileSync(resolve(process.cwd(), 'app/features/providers/components/ProvidersView.tsx'), 'utf8');
+    const connectDialog = readFileSync(resolve(process.cwd(), 'app/features/providers/components/ProviderConnectDialog.tsx'), 'utf8');
+    const integrationSettings = readFileSync(resolve(process.cwd(), 'app/features/providers/components/IntegrationSettings.tsx'), 'utf8');
+    const providerSettings = readFileSync(resolve(process.cwd(), 'app/features/provider-business/ProviderSettings.tsx'), 'utf8');
+    const providerList = readFileSync(resolve(process.cwd(), 'app/features/providers/ProviderList.tsx'), 'utf8');
+
+    // Never hardcode Google-only special cases across Provider credential surfaces
+    expect(editor).not.toContain('const simpleKey');
+    expect(editor).not.toContain("rawSlug === 'google-ai-studio'");
+    expect(providersView).not.toContain('const googleKey');
+    expect(connectDialog).not.toContain("preset.id !== 'google'");
+    expect(integrationSettings).not.toContain("providerSlug === 'google-ai-studio'");
+
+    // All built-in brand slug aliases normalize through the shared helper
+    expect(editor).toContain('resolveBuiltinBrandSlug');
+    expect(providersView).toContain('resolveBuiltinBrandSlug');
+    expect(integrationSettings).toContain('resolveBuiltinBrandSlug');
+    expect(providerSettings).toContain('resolveBuiltinBrandSlug');
+
+    // Edit key and Edit endpoint are cleanly separated dialogs; duplicate Enabled checkbox is gone from ProviderEditor
+    expect(providersView).toContain("editMode === 'key'");
+    expect(providersView).toContain("editMode === 'endpoint'");
+    expect(editor).not.toContain('Enabled for inference');
+    expect(editor).not.toContain('vendor-confirm-disable');
+    expect(editor).toContain('Endpoint settings');
+
+    // Provider deletion copy must never re-introduce retired Provider member terminology
+    expect(providerList).not.toContain('active members');
+    expect(providerList).not.toContain('有效成员');
   });
 
   it('preserves the public tariff when adding another route', () => {

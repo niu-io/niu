@@ -16,7 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { cachedGet, peekCachedGet, ProviderRequestError, request } from '@/features/providers/api';
+import { cachedGet, peekCachedGet, ProviderRequestError, request, resolveBuiltinBrandSlug } from '@/features/providers/api';
 
 type Profile = { slug?: string; name: string; description: string; website_url: string; logo_url: string; revision: number };
 const empty = { name: '', description: '', website_url: '', logo_url: '' };
@@ -86,9 +86,8 @@ export default function ProviderSettings() {
   )
     .trim()
     .toLowerCase();
-  const builtInBrandIdentity = ['openrouter', 'qiniu', 'deepseek', 'google', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'babelark', 'fastrouter'].includes(resolvedSlug)
-    ? identifyProvider(resolvedSlug)
-    : undefined;
+  const builtInBrandSlug = resolveBuiltinBrandSlug(resolvedSlug);
+  const builtInBrandIdentity = builtInBrandSlug ? identifyProvider(builtInBrandSlug) : undefined;
   const dirty = profile && Object.keys(empty).some(key => draft[key as keyof typeof empty].trim() !== profile[key as keyof typeof empty]);
   function change(key: keyof typeof empty, value: string) { setDraft(current => ({ ...current, [key]: value })); setSaved(false); }
   function openEditDialog() {

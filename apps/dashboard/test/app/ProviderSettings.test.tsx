@@ -128,3 +128,17 @@ it('persists each preset, restores it after reload, and can return to the defaul
   expect(profile.logo_url).toBe('https://example.com/custom.png');
   view.unmount();
 });
+
+it('resolves built-in brand logos for official Provider slug aliases like google-ai-studio', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    data: { slug: 'google-ai-studio', name: 'Google AI Studio', description: '', website_url: '', logo_url: '', revision: 1 },
+  })));
+  render(
+    <MemoryRouter initialEntries={['/admin/providers/google-ai-studio/settings']}>
+      <Routes><Route path="/admin/providers/:providerId/settings" element={<ProviderSettings />} /></Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByText('Google AI Studio');
+  const preview = screen.getByLabelText('Provider logo preview');
+  expect(preview.querySelector('img')).toBeTruthy();
+});

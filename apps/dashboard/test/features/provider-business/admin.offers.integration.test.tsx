@@ -196,7 +196,7 @@ it.each([false, true])('creates atomic Provider setup and handles discovery fail
   expect((screen.getByLabelText('API base URL') as HTMLInputElement).disabled).toBe(false);
   await user.click(screen.getByRole('button', { name: 'Create provider', exact: true }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(writes).toEqual([{ name: 'Test provider', adapter: 'openrouter', api_base: 'https://openrouter.ai/api/v1', api_key: 'fixture-credential', enabled: true, create_supplier: true }]);
+  expect(writes).toEqual([{ name: 'Test provider', adapter: 'openai', api_base: 'https://api.openai.com/v1', api_key: 'fixture-credential', enabled: true, create_supplier: true }]);
   if (discoveryFails) expect(await screen.findByText('API key saved, but Provider details could not be opened. Refresh the Provider list.')).toBeTruthy();
   else {
     expect(await screen.findByText('Provider created. Add models and agreed rates to continue setup.')).toBeTruthy();
