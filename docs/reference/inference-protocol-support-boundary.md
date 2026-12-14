@@ -1,5 +1,12 @@
 # Finite inference protocol support boundary
 
+> **Superseded checkpoint (2026-12-10).** This record describes committed revision
+> `2aa81340d65632b3611694171a7ad0f1c9a2ad16`. Native Gemini `:streamGenerateContent`,
+> client tools, media, cached content and thinking configuration are now implemented;
+> see [native inference protocols](../architecture/native-inference-protocols.md) and the
+> generated contracts in `contracts/generated/handler-operations.json`. The
+> "Explicit unsupported boundaries" table below is historical, not current behaviour.
+
 This record defines the S03-2 matrix without making external account activation a backend readiness requirement. The supported public protocols, their finite implemented modes and actual qualified combinations are separate facts. An implemented adapter is not a claim that every upstream account or optional feature has been exercised.
 
 ## Public contract and available execution evidence

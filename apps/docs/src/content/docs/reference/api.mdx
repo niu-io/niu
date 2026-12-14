@@ -871,12 +871,19 @@ diagnostics for a saved outcome; do not automatically retry the operation.
 
 ## Native Gemini text
 
-`POST /v1beta/models/{alias}:generateContent` is available for explicitly opted-in
-static or managed `gemini` routes. URL-encode the alias, including any slash, and authenticate
-with a Niu workspace key. Supply textual `contents` and a bounded
-`generationConfig.maxOutputTokens`. Native tools, media, cached resources, thinking
-configuration and streaming are unsupported and rejected before dispatch. Existing
-prepaid pricing, permissions and key limits still apply.
+`POST /v1beta/models/{alias}:generateContent` and `:streamGenerateContent` are available for
+explicitly opted-in static or managed `gemini` routes (`capabilities.supports_generate_content`,
+plus `supports_generate_content_streaming` for streaming). URL-encode the alias, including any
+slash, and authenticate with a Niu workspace key (`Authorization: Bearer`, `x-niu-api-key` or
+`x-goog-api-key`; `?key=` query credentials are rejected). Buffered and streaming requests accept
+`contents`, `systemInstruction`, `tools.functionDeclarations`,
+`toolConfig.functionCallingConfig`, `generationConfig` (`maxOutputTokens`, `thinkingConfig`,
+`responseMimeType` / `responseSchema` / `responseJsonSchema`), `inlineData` / `fileData`
+media and `cachedContent` references; unknown fields are forwarded unchanged and the JSON body is
+bounded at 32 MiB. Streaming returns JSON array chunks by default, or SSE with `?alt=sse`. Niu
+rewrites `modelVersion` to the public alias and strips upstream cost fields. Google's Interactions
+API (`POST /v1beta/interactions`) and other native actions such as `:countTokens` are not
+implemented. Existing prepaid pricing, permissions and key limits still apply.
 
 The SDK exposes `client.generateContent(alias, body)` using a base URL ending in
 `/v1`. [Generated contracts](/docs/reference/handler-operations/#generate-native-buffered-gemini-text)
@@ -1337,7 +1344,7 @@ HTTP 401 响应并不能普遍证明模型供应商没有执行任何计算工�
 
 ## 原生 Gemini 文本接口
 
-`POST /v1beta/models/{alias}:generateContent` 可用于已显式启用的静态或受管 `gemini` 路由。请对模型别名（包括其中的斜杠 `/`）进行 URL 编码，并使用 Niu 工作空间密钥进行身份认证。请求需提供文本类型的 `contents` 以及有界的 `generationConfig.maxOutputTokens`。原生工具调用、媒体输入、缓存资源、思考配置（thinking configuration）以及流式传输均不受支持，并在派发前即被拒绝。现有的预付费定价、权限控制与密钥限额仍然生效。
+`POST /v1beta/models/{alias}:generateContent` 与 `:streamGenerateContent` 可用于已显式启用的静态或受管 `gemini` 路由（需 `capabilities.supports_generate_content`；流式还需 `supports_generate_content_streaming`）。请对模型别名（包括其中的斜杠 `/`）进行 URL 编码，并使用 Niu 工作空间密钥进行身份认证（`Authorization: Bearer`、`x-niu-api-key` 或 `x-goog-api-key`；拒绝 `?key=` 查询参数凭证）。缓冲与流式请求均支持 `contents`、`systemInstruction`、`tools.functionDeclarations`、`toolConfig.functionCallingConfig`、`generationConfig`（`maxOutputTokens`、`thinkingConfig`、`responseMimeType` / `responseSchema` / `responseJsonSchema`）、`inlineData` / `fileData` 媒体以及 `cachedContent` 引用；未知字段原样透传，JSON 请求体上限为 32 MiB。流式默认返回 JSON 数组分块，使用 `?alt=sse` 时返回 SSE。Niu 会将 `modelVersion` 改写为公开别名，并剥离上游成本字段。Google 的 Interactions API（`POST /v1beta/interactions`）以及 `:countTokens` 等其他原生动作尚未实现。现有的预付费定价、权限控制与密钥限额仍然生效。
 
 SDK 使用以 `/v1` 结尾的基础 URL 暴露了 `client.generateContent(alias, body)` 方法。[自动生成的契约文档](/docs/reference/handler-operations/#generate-native-buffered-gemini-text) 列出了确切受支持的字段。实际的异常路径、输入脱敏、保留的上游拒绝以及服务重启均已通过验证；成功的 Google 生成调用、输出处理与已结算计费仍有待验证。模型供应商凭据支持 `adapter: "gemini"`；模型映射需要配置 `capabilities.supports_generate_content: true`。模型发现与连通性检查使用原生 Google 认证方式及有界目录读取。详见 [实现与验证边界](https://github.com/niu-io/niu/blob/main/docs/architecture/native-inference-protocols.md#gemini-generatecontent-text)。
 

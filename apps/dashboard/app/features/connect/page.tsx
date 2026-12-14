@@ -160,6 +160,7 @@ export default function ConnectAgent() {
     'events:write': t('Create and change workspace event subscriptions', '创建和修改工作空间事件订阅'),
     'evaluations:read': t('Read workspace evaluation evidence', '读取工作空间评估证据'),
     'evaluations:write': t('Record workspace evaluation evidence', '记录工作空间评估证据'),
+    'activity:read': t('Read workspace request activity and charges', '读取工作空间请求活动与费用'),
   };
   const unsupported = Boolean(grant?.capabilities?.some(capability => !capabilityLabels[capability]));
   const protocolLabels: Record<string, string> = {

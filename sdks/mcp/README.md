@@ -4,9 +4,9 @@
 
 ## Quick start
 
-For a release archive, follow the [installation contract](https://github.com/niu-io/niu/blob/release/0.3/apps/docs/public/install.md) and verify its `SHA256SUMS` checksum and `SOURCE_COMMIT` provenance against the selected release tag before installing.
+For a release archive, follow the [installation contract](https://github.com/niu-io/niu/blob/release/0.4/apps/docs/public/install.md) and verify its `SHA256SUMS` checksum and `SOURCE_COMMIT` provenance against the selected release tag before installing.
 
-To use a source build, check out your selected commit from `release/0.3` and run these commands from the checkout root:
+To use a source build, check out your selected commit from `release/0.4` and run these commands from the checkout root:
 
 ```sh
 pnpm --filter @niu-io/mcp install --frozen-lockfile

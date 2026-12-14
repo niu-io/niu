@@ -1,7 +1,7 @@
 # @niu-io/agent-connect
 
 Niu Agent Connect provides the browser-approval login command (`niu-login`) for
-Niu 0.3 coding agents alongside prototype connectors (`aider route` and legacy
+Niu 0.4 coding agents alongside prototype connectors (`aider route` and legacy
 `claude collect`).
 
 ## Browser login (`niu-login`) and environment profiles (`niu-profile`)
@@ -53,10 +53,10 @@ request activity remains the source for routed model requests.
 
 ## Claude Code collection prototype (legacy pre-0.3 compatibility boundary)
 
-> **Niu 0.3 compatibility notice:** `claude collect` posts sanitized OTLP records
+> **Niu 0.4 compatibility notice:** `claude collect` posts sanitized OTLP records
 > to the legacy `/admin/v1/organizations/{organization}/projects/{project}/executions`
-> ingestion endpoint, which is **not exposed by Niu 0.3 gateways** and returns
-> HTTP 404. Do not use `claude collect` against a Niu 0.3 deployment. For Niu 0.3
+> ingestion endpoint, which is **not exposed by Niu 0.4 gateways** and returns
+> HTTP 404. Do not use `claude collect` against a Niu 0.4 deployment. For Niu 0.4
 > coding-agent integration with Claude Code, Codex, or DeepSeek Harness, use
 > `niu-login` with `@niu-io/mcp` or the native plugin archives documented at
 > [https://niu.io/docs/install.md](https://niu.io/docs/install.md).
