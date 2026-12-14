@@ -29853,6 +29853,69 @@ components:
             - pending
             - unpriced
             - not_charged
+        customer_charge_breakdown:
+          type:
+            - object
+            - "null"
+          description: Authoritative customer-only settlement breakdown derived from the
+            immutable customer tariff revision pinned to this attempt.
+          required:
+            - currency
+            - total_nanos
+            - lines
+            - cached_prompt_rate_separate
+          properties:
+            currency:
+              type: string
+              pattern: ^[A-Z]{3}$
+            total_nanos:
+              type: string
+              pattern: ^-?[0-9]+$
+            cached_prompt_tokens_included_in_input:
+              type: string
+              pattern: ^[0-9]+$
+            cached_prompt_rate_separate:
+              type: boolean
+            context_tier_minimum_input_tokens:
+              type: string
+              pattern: ^[0-9]+$
+            request_fee_nanos:
+              type: string
+              pattern: ^[0-9]+$
+            minimum_charge_nanos:
+              type: string
+              pattern: ^[0-9]+$
+            lines:
+              type: array
+              items:
+                type: object
+                required:
+                  - kind
+                  - amount_nanos
+                properties:
+                  kind:
+                    type: string
+                    enum:
+                      - input
+                      - cached_input
+                      - cache_write_input
+                      - output
+                      - reasoning_output
+                      - request_fee
+                      - minimum_adjustment
+                      - adjustment
+                  tokens:
+                    type: string
+                    pattern: ^[0-9]+$
+                  rate_per_million_nanos:
+                    type: string
+                    pattern: ^[0-9]+$
+                  amount_nanos:
+                    type: string
+                    pattern: ^-?[0-9]+$
+                  cached_tokens_included_at_same_rate:
+                    type: string
+                    pattern: ^[0-9]+$
         timing:
           oneOf:
             - type: "null"
@@ -32590,6 +32653,69 @@ components:
           pattern: ^[0-9]+$
           description: Customer retail charge only. Null is unknown or absent, never an
             upstream expense fallback.
+        customer_charge_breakdown:
+          type:
+            - object
+            - "null"
+          description: Authoritative customer-only settlement breakdown derived from the
+            immutable customer tariff revision pinned to this attempt.
+          required:
+            - currency
+            - total_nanos
+            - lines
+            - cached_prompt_rate_separate
+          properties:
+            currency:
+              type: string
+              pattern: ^[A-Z]{3}$
+            total_nanos:
+              type: string
+              pattern: ^-?[0-9]+$
+            cached_prompt_tokens_included_in_input:
+              type: string
+              pattern: ^[0-9]+$
+            cached_prompt_rate_separate:
+              type: boolean
+            context_tier_minimum_input_tokens:
+              type: string
+              pattern: ^[0-9]+$
+            request_fee_nanos:
+              type: string
+              pattern: ^[0-9]+$
+            minimum_charge_nanos:
+              type: string
+              pattern: ^[0-9]+$
+            lines:
+              type: array
+              items:
+                type: object
+                required:
+                  - kind
+                  - amount_nanos
+                properties:
+                  kind:
+                    type: string
+                    enum:
+                      - input
+                      - cached_input
+                      - cache_write_input
+                      - output
+                      - reasoning_output
+                      - request_fee
+                      - minimum_adjustment
+                      - adjustment
+                  tokens:
+                    type: string
+                    pattern: ^[0-9]+$
+                  rate_per_million_nanos:
+                    type: string
+                    pattern: ^[0-9]+$
+                  amount_nanos:
+                    type: string
+                    pattern: ^-?[0-9]+$
+                  cached_tokens_included_at_same_rate:
+                    type: string
+                    pattern: ^[0-9]+$
         outstanding_hold_nanos:
           type:
             - string

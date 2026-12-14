@@ -34,7 +34,7 @@ import {
   type SavedChatDraft,
   type ChatDraftListSnapshot,
 } from '../useChatDraft';
-import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCoin as CircleDollarSign, IconCopy as ClipboardCopy, IconClock as Clock3, IconHash as Hash, IconKey as KeyRound, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
+import { IconX as X, IconDots as MoreHorizontal, IconPencil as Pencil, IconTrash as Trash, IconArchive as Archive, IconDownload as Download, IconPaperclip as Paperclip, IconFlask as FlaskConical, IconArrowRight as ArrowRight, IconArrowUp as ArrowUp, IconBrain as Brain, IconChevronDown as ChevronDown, IconCopy as ClipboardCopy, IconKey as KeyRound, IconAdjustmentsHorizontal as Settings2, IconSquare as Square, IconStopwatch as Timer, IconMessageChatbot, IconVideo as Video } from "@tabler/icons-react";
 import PlaygroundModelPickerDialog, { type ModelRateDetails } from './PlaygroundModelPickerDialog';
 import PlaygroundArtifactResponse from './WebArtifactPreview';
 import { extractPreviewableWebArtifact } from '../web-preview';
@@ -68,12 +68,41 @@ type Scope = { organizationId: string; workspaceId: string; workspaceName?: stri
 type Usage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 type ChatPart = { content?: unknown; reasoning?: unknown; reasoning_content?: unknown };
 type ChatResponse = { choices?: Array<{ message?: ChatPart; delta?: ChatPart; finish_reason?: unknown }>; usage?: Usage };
+type CustomerChargeLine = {
+  kind:
+    | 'input'
+    | 'cached_input'
+    | 'cache_write_input'
+    | 'output'
+    | 'reasoning_output'
+    | 'request_fee'
+    | 'minimum_adjustment'
+    | 'adjustment';
+  tokens?: string;
+  rate_per_million_nanos?: string;
+  amount_nanos: string;
+  cached_tokens_included_at_same_rate?: string;
+};
+type CustomerChargeBreakdown = {
+  currency: string;
+  total_nanos: string;
+  lines: CustomerChargeLine[];
+  cached_prompt_tokens_included_in_input?: string;
+  cached_prompt_rate_separate: boolean;
+  context_tier_minimum_input_tokens?: string;
+  request_fee_nanos?: string;
+  minimum_charge_nanos?: string;
+};
 type RequestLedgerEntry = {
   attempt_id: string;
   reference?: string;
+  prompt_tokens?: string | null;
+  completion_tokens?: string | null;
+  cached_input_tokens?: string | null;
   customer_charge_nanos: string | null;
   customer_charge_status: string;
   customer_charge_currency: string | null;
+  customer_charge_breakdown?: CustomerChargeBreakdown | null;
 };
 type ComparisonResult = {
   httpStatus?: number;
@@ -92,6 +121,7 @@ type ComparisonResult = {
   customerChargeNanos: string | null;
   customerChargeStatus: string;
   customerChargeCurrency: string | null;
+  customerChargeBreakdown?: CustomerChargeBreakdown | null;
 };
 type SavedTurn = { prompt: string; results: ComparisonResult[]; attachments?: ChatAttachment[] };
 type SavedComparison = SavedTurn & { title?: string; id: string; reference?: string; createdAt: number; turns?: SavedTurn[]; settings?: { systemPrompt: string; maxTokens?: number | null; temperature: number; logPayloads?: boolean } };
@@ -108,14 +138,86 @@ const comparisonMetrics: Array<{ key: ComparisonMetric; label: string }> = [
   { key: 'cash', label: 'Customer charge' },
 ];
 
+function isReadableChatReference(value: string | null | undefined): value is string {
+  return typeof value === 'string' && /^chat-[1-9][0-9]{0,18}$/.test(value);
+}
+
+function singleFollowUpModels(results: ComparisonResult[], usableModels: string[]): string[] {
+  const models = results.map(result => result.model).filter(Boolean);
+  if (models.length === 0) return [];
+  if (usableModels.length > 0) {
+    const firstUsable = models.find(model => usableModels.includes(model));
+    if (firstUsable) return [firstUsable];
+  }
+  return [models[0]];
+}
+
+function hasPositiveSettledCharge(result: ComparisonResult): boolean {
+  if (result.customerChargeStatus !== 'charged' || result.customerChargeNanos == null) return false;
+  try {
+    return BigInt(result.customerChargeNanos) > 0n;
+  } catch {
+    return false;
+  }
+}
+
+function mergeAuthoritativeCharge(
+  prev: ComparisonResult,
+  entry: RequestLedgerEntry | undefined,
+): ComparisonResult {
+  if (!entry) {
+    if (hasPositiveSettledCharge(prev)) return prev;
+    if (prev.phase === 'complete' && prev.attemptId && prev.customerChargeStatus === 'unknown') {
+      return { ...prev, customerChargeStatus: 'pending' };
+    }
+    return prev;
+  }
+  // BI1 (409–410): A positive settled charge must never regress to zero or unknown on navigation/refresh.
+  if (hasPositiveSettledCharge(prev)) {
+    const entryChargedPositive =
+      entry.customer_charge_status === 'charged' &&
+      entry.customer_charge_nanos != null &&
+      (() => {
+        try {
+          return BigInt(entry.customer_charge_nanos) > 0n;
+        } catch {
+          return false;
+        }
+      })();
+    if (!entryChargedPositive) {
+      return {
+        ...prev,
+        attemptReference: entry.reference ?? prev.attemptReference,
+        customerChargeBreakdown: entry.customer_charge_breakdown ?? prev.customerChargeBreakdown ?? null,
+      };
+    }
+  }
+  return {
+    ...prev,
+    attemptReference: entry.reference ?? prev.attemptReference,
+    customerChargeNanos:
+      entry.customer_charge_status === 'charged' ? entry.customer_charge_nanos : null,
+    customerChargeStatus: entry.customer_charge_status ?? prev.customerChargeStatus,
+    customerChargeCurrency: entry.customer_charge_currency ?? prev.customerChargeCurrency,
+    customerChargeBreakdown: entry.customer_charge_breakdown ?? prev.customerChargeBreakdown ?? null,
+  };
+}
+
+function isPendingCharge(result: ComparisonResult): boolean {
+  return (
+    result.customerChargeStatus === 'pending' ||
+    (result.phase === 'complete' && Boolean(result.attemptId) && result.customerChargeStatus === 'unknown')
+  );
+}
+
 function customerCharge(result: ComparisonResult) {
   if (result.customerChargeStatus === 'charged' && result.customerChargeNanos != null && result.customerChargeCurrency) return money(result.customerChargeNanos, result.customerChargeCurrency);
   switch (result.customerChargeStatus) {
     case 'owner_funded': return translateUI('No Niu charge');
-    case 'pending': return translateUI('Unresolved');
+    case 'pending': return translateUI('Checking charge…');
     case 'unpriced': return translateUI('No rate');
     case 'not_charged': return translateUI('Not charged');
-    default: return translateUI('Unknown');
+    default: return result.phase === 'complete' && result.attemptId ? translateUI('Checking charge…') : translateUI('Unknown');
   }
 }
 
@@ -457,10 +559,12 @@ function selectInitialComparison(
   requestedSession: string | null,
   skipHistoryFallback: boolean,
 ): SavedComparison | null {
-  if (skipHistoryFallback) return null;
+  // BI1 (.146 / 408): An explicit persisted conversation URL always resolves to that conversation,
+  // even if stray query parameters were present before canonicalization.
   if (requestedSession) {
     return items.find(item => item.id === requestedSession || item.reference === requestedSession) ?? null;
   }
+  if (skipHistoryFallback) return null;
   if (!draftList) return null;
   const latest = draftList.drafts.find(d => d.payload.models.length <= 1);
   if (latest) {
@@ -511,12 +615,14 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     return match ? decodeURIComponent(match[1]) : null;
   }, [routeParamSession, location.pathname]);
   const requestedSession = pathSession ?? new URLSearchParams(location.search).get('session');
-  const requestedDraftId = new URLSearchParams(location.search).get('draft')?.trim() || null;
-  const startWithNewChat = new URLSearchParams(location.search).get('new') === '1';
+  const requestedDraftId = requestedSession ? null : (new URLSearchParams(location.search).get('draft')?.trim() || null);
+  const startWithNewChat = requestedSession ? false : new URLSearchParams(location.search).get('new') === '1';
   const trialModel = requestedSession ? null : new URLSearchParams(location.search).get('model');
-  const skipHistoryFallback = startWithNewChat || Boolean(trialModel) || Boolean(requestedDraftId);
+  const skipHistoryFallback = !requestedSession && (startWithNewChat || Boolean(trialModel) || Boolean(requestedDraftId));
   const selectionLocationKey = useRef(location.key);
   selectionLocationKey.current = location.key;
+  const latestLocationRef = useRef(location);
+  latestLocationRef.current = location;
   const historyEndpoint = `/api/v1/workspaces/${workspaceId}/chats`;
   const draftEndpoint = `/api/v1/workspaces/${workspaceId}/chats/drafts`;
   const cachedHistory = token ? peekQuery<{data:SavedComparison[]}>(token,historyEndpoint,{persist:true})?.data : undefined;
@@ -539,7 +645,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const modelAliases = useMemo(() => [...new Set(models)], [modelSignature]);
   const [selectedModels, setSelectedModels] = useState<string[]>(() => {
     if (initialDraftPayload) return initialDraftPayload.models;
-    if (initialSelection) return initialSelection.results.map(result => result.model);
+    // BI1 (408): Reopening a historical comparison displays every prior reply while defaulting
+    // the next-turn composer to a single model rather than a paid multi-model comparison.
+    if (initialSelection) return singleFollowUpModels(initialSelection.results, modelAliases);
     return modelAliases.filter(model => !unverifiedModels.includes(model)).slice(0, 1);
   });
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -638,6 +746,24 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const [results, setResults] = useState<ComparisonResult[] | null>(() => initialSelection?.results ?? null);
   const [history, setHistory] = useState<SavedComparison[]>(cachedHistory??[]);
   const [activeComparisonId, setActiveComparisonId] = useState<string | null>(() => initialSelection?.id ?? null);
+  const activeComparisonIdRef = useRef<string | null>(activeComparisonId);
+  activeComparisonIdRef.current = activeComparisonId;
+  const submittingComparisonRef = useRef(false);
+  const canonicalConversationPathRef = useRef<string | null>(
+    isReadableChatReference(initialSelection?.reference)
+      ? `/generations/${encodeURIComponent(initialSelection.reference)}`
+      : null,
+  );
+  const previousHistoryIdentityRef = useRef<string>('');
+  const [historyErrorKind, setHistoryErrorKind] = useState<'none' | 'transient' | 'unavailable'>('none');
+  const [chargeReceipt, setChargeReceipt] = useState<{
+    result: ComparisonResult;
+    breakdown: CustomerChargeBreakdown | null;
+    loading: boolean;
+    error: string;
+  } | null>(null);
+  const chargeReceiptOpener = useRef<HTMLButtonElement | null>(null);
+  const chargeReceiptController = useRef<AbortController | null>(null);
   const [copiedResponse, setCopiedResponse] = useState('');
   const [renamingChat, setRenamingChat] = useState<SavedComparison | null>(null);
   const [chatTitle, setChatTitle] = useState('');
@@ -847,17 +973,66 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     },
   });
 
-  // BH1 (.145 / 404–407): Synchronize `?draft=<readable-reference>` (NEVER an internal UUID!)
-  // ONLY for active single-model drafts so refreshing the same tab restores its own single-model
-  // draft by durable user-scoped reference while multi-model comparisons and fresh `?model=`
-  // entries never implicitly authorize multi-target sends.
+  // BI1 (.146 / 408): Build the canonical conversation URL once the server assigns a readable
+  // chat reference (`chat-...`), retiring `new`, `model`, `draft`, and `session` while keeping
+  // workspace scope (when multi-workspace) and unrelated parameters/hash intact. Never places
+  // internal UUIDs or prompt content in the URL.
+  const buildCanonicalConversationUrl = (
+    reference: string,
+    currentLocation: { pathname: string; search: string; hash: string },
+  ): string | null => {
+    const isGenerationsRoute =
+      currentLocation.pathname === '/generations' ||
+      currentLocation.pathname.startsWith('/generations/');
+    if (!isGenerationsRoute || !isReadableChatReference(reference)) return null;
+    const query = new URLSearchParams(currentLocation.search);
+    query.delete('new');
+    query.delete('model');
+    query.delete('draft');
+    query.delete('session');
+    const wsSeg = workspace ? workspacePathSegment(workspace, workspaces) : workspaceId;
+    if (
+      workspaces.length <= 1 &&
+      wsSeg &&
+      (query.get('workspace') === wsSeg || query.get('workspace') === workspaceId)
+    ) {
+      query.delete('workspace');
+    }
+    const nextSearch = query.toString();
+    return `/generations/${encodeURIComponent(reference)}${nextSearch ? `?${nextSearch}` : ''}${currentLocation.hash}`;
+  };
+
+  const replaceWithCanonicalConversationUrl = (reference: string | null | undefined) => {
+    if (!isReadableChatReference(reference)) return;
+    const currentLocation = latestLocationRef.current;
+    const nextUrl = buildCanonicalConversationUrl(reference, currentLocation);
+    if (!nextUrl) return;
+    canonicalConversationPathRef.current = `/generations/${encodeURIComponent(reference)}`;
+    const currentUrl = `${currentLocation.pathname}${currentLocation.search}${currentLocation.hash}`;
+    if (currentUrl !== nextUrl) {
+      navigate(nextUrl, { replace: true });
+    }
+  };
+
+  // BH1 (.145 / 404–407) + BI1 (.146 / 408): Synchronize `?draft=<readable-reference>` ONLY
+  // for active single-model unsent drafts on `/generations` (never an internal UUID!).
+  // Strictly suppressed once a submission starts or a conversation is active/canonicalized so
+  // an earlier render can NEVER overwrite `/generations/chat-...` back to `/generations?model=...`.
   const syncSingleModelDraftUrl = (readableRef: string | null) => {
-    const isGenerationsUrl =
-      location.pathname === '/generations' ||
-      location.pathname.startsWith('/generations/') ||
-      location.pathname.endsWith('/playground');
-    if (!isGenerationsUrl) return;
-    const params = new URLSearchParams(location.search);
+    if (
+      submittingComparisonRef.current ||
+      activeComparisonIdRef.current !== null ||
+      canonicalConversationPathRef.current !== null
+    ) {
+      return;
+    }
+    const currentLocation = latestLocationRef.current;
+    if (currentLocation.pathname.startsWith('/generations/chat-')) return;
+    const isUnsentGenerationsUrl =
+      currentLocation.pathname === '/generations' ||
+      currentLocation.pathname.endsWith('/playground');
+    if (!isUnsentGenerationsUrl) return;
+    const params = new URLSearchParams(currentLocation.search);
     const currentUrlDraft = params.get('draft')?.trim() || null;
     const safeRef = isReadableDraftReference(readableRef) ? readableRef : null;
     if (currentUrlDraft === safeRef) return;
@@ -868,12 +1043,21 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       params.delete('draft');
     }
     const nextSearch = params.toString();
-    const nextUrl = `${location.pathname}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`;
+    const nextUrl = `${currentLocation.pathname}${nextSearch ? `?${nextSearch}` : ''}${currentLocation.hash}`;
     navigate(nextUrl, { replace: true });
   };
 
   useEffect(() => {
     if (!draft.ready) return;
+    if (
+      submittingComparisonRef.current ||
+      activeComparisonIdRef.current !== null ||
+      activeComparisonId !== null ||
+      canonicalConversationPathRef.current !== null ||
+      location.pathname.startsWith('/generations/chat-')
+    ) {
+      return;
+    }
     const desiredRef =
       draft.activeDraftReference && selectedModels.length === 1 && !activeComparisonId
         ? draft.activeDraftReference
@@ -892,26 +1076,38 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   useEffect(() => {
     const controller = new AbortController();
     const restoringLocationKey = location.key;
+    const sameIdentityRetry = previousHistoryIdentityRef.current === historyIdentity;
+    previousHistoryIdentityRef.current = historyIdentity;
     const cached=token ? peekQuery<{data:SavedComparison[]}>(token,historyEndpoint,{persist:true})?.data : undefined;
     const cachedDrafts=peekCachedDraftList(token, draftEndpoint);
-    setHistory(cached??[]);
-    setHistoryLoading(!cached);
-    setHistoryError('');setSettingsSaving(false);setSettingsSaveError('');
-    const cachedSelection=cached ? selectInitialComparison(cached,cachedDrafts,requestedSession,skipHistoryFallback) : null;
-    if(cachedSelection){
-      openComparison(cachedSelection);
-      const matchedDraft = !requestedSession && !startWithNewChat && !requestedDraftId
-        ? cachedDrafts?.drafts.find(d => d.session_id === cachedSelection.id && d.payload.models.length <= 1)
-        : undefined;
-      if(matchedDraft){
-        customizedModels.current=true;
-        setSelectedModels(matchedDraft.payload.models);setPrompt(matchedDraft.payload.prompt);setAttachments(matchedDraft.payload.attachments);
-        setSystemPrompt(matchedDraft.payload.settings.systemPrompt);setMaxTokens(matchedDraft.payload.settings.maxTokens);
-        setTemperature(matchedDraft.payload.settings.temperature);setTemperatureEnabled(matchedDraft.payload.settings.temperature !== defaultTemperature);setLogPayloads(matchedDraft.payload.settings.logPayloads);
+    if (!sameIdentityRetry) {
+      setHistory(cached??[]);
+      setHistoryLoading(!cached);
+      setHistoryError('');
+      setHistoryErrorKind('none');
+      setSettingsSaving(false);
+      setSettingsSaveError('');
+      const cachedSelection=cached ? selectInitialComparison(cached,cachedDrafts,requestedSession,skipHistoryFallback) : null;
+      if(cachedSelection){
+        openComparison(cachedSelection);
+        const matchedDraft = !requestedSession && !startWithNewChat && !requestedDraftId
+          ? cachedDrafts?.drafts.find(d => d.session_id === cachedSelection.id && d.payload.models.length <= 1)
+          : undefined;
+        if(matchedDraft){
+          customizedModels.current=true;
+          setSelectedModels(matchedDraft.payload.models);setPrompt(matchedDraft.payload.prompt);setAttachments(matchedDraft.payload.attachments);
+          setSystemPrompt(matchedDraft.payload.settings.systemPrompt);setMaxTokens(matchedDraft.payload.settings.maxTokens);
+          setTemperature(matchedDraft.payload.settings.temperature);setTemperatureEnabled(matchedDraft.payload.settings.temperature !== defaultTemperature);setLogPayloads(matchedDraft.payload.settings.logPayloads);
+        }
+      } else {
+        setResults(null);
+        setActiveComparisonId(null);
+        activeComparisonIdRef.current = null;
+        canonicalConversationPathRef.current = null;
       }
     } else {
-      setResults(null);
-      setActiveComparisonId(null);
+      // BI1 (411): Retrying the same scope must keep any already-visible result intact.
+      setHistoryLoading(current => current && !results);
     }
     if (!token || !organization || !workspaceId) return;
     const draftPromise = prefetchChatDrafts(token, draftEndpoint, controller.signal).catch(() => undefined);
@@ -926,8 +1122,14 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           if (response.ok) {
             const saved = await responseData<SavedComparison>(response);
             if (saved && (saved.id === requestedSession || saved.reference === requestedSession)) items.push(saved);
-            else throw new Error('Invalid saved conversation response');
-          } else if (response.status !== 404) throw new Error('Could not load saved conversation');
+            else throw Object.assign(new Error('Invalid saved conversation response'), { status: 502 });
+          } else if (response.status === 401 || response.status === 403 || response.status === 404) {
+            throw Object.assign(new Error('This session is unavailable or you no longer have access.'), {
+              status: response.status,
+            });
+          } else {
+            throw Object.assign(new Error('Could not load saved conversation'), { status: response.status });
+          }
         }
         // One-time migration of history created by the former browser-only implementation.
         // Remove that copy only after PostgreSQL has acknowledged every imported record.
@@ -961,6 +1163,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           turns: item.turns?.map(turn => ({ ...turn, results: restoreResults(turn.results) })),
         }));
         setHistory(restored);
+        setHistoryError('');
+        setHistoryErrorKind('none');
         // History may finish after the user has selected another session or a new chat.
         if (selectionLocationKey.current !== restoringLocationKey) return;
         const latestDraftList=peekCachedDraftList(token, draftEndpoint);
@@ -979,29 +1183,78 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           const isGenerationsRoute = location.pathname === '/generations' || location.pathname.startsWith('/generations/');
           const canonicalSession = initial.reference ?? (requestedSession ? initial.id : null);
           if (isGenerationsRoute && canonicalSession && (requestedSession || initial.reference)) {
-            const query = new URLSearchParams(location.search);
-            query.delete('session');
-            const wsSeg = workspace ? workspacePathSegment(workspace, workspaces) : workspaceId;
-            if (wsSeg && (query.get('workspace') === wsSeg || query.get('workspace') === workspaceId)) {
-              query.delete('workspace');
-            }
-            const nextSearch = query.toString();
-            const nextUrl = `/generations/${encodeURIComponent(canonicalSession)}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`;
-            if (`${location.pathname}${location.search}${location.hash}` !== nextUrl) {
-              navigate(nextUrl, { replace: true });
+            if (isReadableChatReference(canonicalSession)) {
+              replaceWithCanonicalConversationUrl(canonicalSession);
+            } else {
+              const query = new URLSearchParams(location.search);
+              query.delete('session');
+              query.delete('new');
+              query.delete('model');
+              query.delete('draft');
+              const wsSeg = workspace ? workspacePathSegment(workspace, workspaces) : workspaceId;
+              if (workspaces.length <= 1 && wsSeg && (query.get('workspace') === wsSeg || query.get('workspace') === workspaceId)) {
+                query.delete('workspace');
+              }
+              const nextSearch = query.toString();
+              const nextUrl = `/generations/${encodeURIComponent(canonicalSession)}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`;
+              if (`${location.pathname}${location.search}${location.hash}` !== nextUrl) {
+                navigate(nextUrl, { replace: true });
+              }
             }
           } else if (requestedSession && initial.reference && requestedSession !== initial.reference) {
             const query = new URLSearchParams(location.search);
             query.set('session', initial.reference);
+            query.delete('new');
+            query.delete('model');
+            query.delete('draft');
             navigate(`${location.pathname}?${query}${location.hash}`, {replace:true});
           }
         }
-        else if(requestedSession&&!startWithNewChat){startNewComparison();setError('This session is unavailable or you no longer have access.');}
+        else if(requestedSession&&!startWithNewChat){
+          startNewComparison();
+          setHistoryErrorKind('unavailable');
+          setError('This session is unavailable or you no longer have access.');
+        }
       })
-      .catch(() => { clearPrefetchedChatDrafts(token, draftEndpoint); if (!controller.signal.aborted) setHistoryError('Could not load chat history.'); })
+      .catch(reason => {
+        clearPrefetchedChatDrafts(token, draftEndpoint);
+        if (controller.signal.aborted) return;
+        const status =
+          reason && typeof reason === 'object' && 'status' in reason
+            ? Number((reason as { status?: unknown }).status)
+            : null;
+        if (status === 401 || status === 403 || status === 404) {
+          setHistoryErrorKind('unavailable');
+          if (requestedSession) {
+            startNewComparison();
+            setError('This session is unavailable or you no longer have access.');
+          } else {
+            setHistoryError('Could not load chat history.');
+          }
+          return;
+        }
+        // BI1 (411): Temporary interruption keeps any visible result and triggers automatic recovery.
+        setHistoryErrorKind('transient');
+        setHistoryError('Could not load chat history.');
+      })
       .finally(() => { if (!controller.signal.aborted) setHistoryLoading(false); });
     return () => controller.abort();
   }, [token, historyEndpoint, session?.operator?.id, historyRevision]);
+
+  // BI1 (.146 / 411): Automatically recover a persisted conversation after a temporary interruption
+  // when connectivity returns or after a short backoff — never sending a provider request or charge,
+  // and never retrying lost authorization (401/403/404).
+  useEffect(() => {
+    if (historyErrorKind !== 'transient' || !token || !organization || !workspaceId) return;
+    const retryNow = () => setHistoryRevision(value => value + 1);
+    const delayMs = requestedSession ? 1500 : 4000;
+    const timer = requestedSession ? window.setTimeout(retryNow, delayMs) : null;
+    window.addEventListener('online', retryNow);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('online', retryNow);
+    };
+  }, [historyErrorKind, historyRevision, requestedSession, token, organization, workspaceId]);
 
 
   async function closeChatSettings() {
@@ -1216,6 +1469,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   function startNewComparison() {
     comparisonGeneration.current += 1;
     attachmentGeneration.current += 1;
+    submittingComparisonRef.current = false;
+    activeComparisonIdRef.current = null;
+    canonicalConversationPathRef.current = null;
     if (attachmentInput.current) attachmentInput.current.value = '';
     comparisonController.current?.abort();
     if (transcriptRef.current) transcriptRef.current.scrollTop = 0;
@@ -1246,6 +1502,11 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   function openComparison(item: SavedComparison) {
     comparisonGeneration.current += 1;
     attachmentGeneration.current += 1;
+    submittingComparisonRef.current = false;
+    activeComparisonIdRef.current = item.id;
+    canonicalConversationPathRef.current = isReadableChatReference(item.reference)
+      ? `/generations/${encodeURIComponent(item.reference)}`
+      : null;
     if (attachmentInput.current) attachmentInput.current.value = '';
     if (running) comparisonController.current?.abort();
     setRunning(false);
@@ -1259,7 +1520,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setTemperatureEnabled(item.settings?.temperature !== undefined && restoredTemp !== defaultTemperature);
     setLogPayloads(item.settings?.logPayloads ?? true);
     customizedModels.current = true;
-    setSelectedModels(item.results.map(result => result.model));
+    // BI1 (408): Display all prior replies in a historical comparison while defaulting the next
+    // composer submission to a single model unless the user explicitly enters comparison mode.
+    setSelectedModels(singleFollowUpModels(item.results, usableModels));
     setResults(item.results);
     setNotice('');
     setError('');
@@ -1374,17 +1637,21 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     const previousTurns = prior ? prior.turns ?? [{ prompt: prior.prompt, results: prior.results, attachments: prior.attachments }] : [];
     if (previousTurns.length >= 100) { setError('This chat has reached 100 turns. Start a new chat to continue.'); return; }
     const comparisonId = prior?.id ?? (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + '-' + Math.random().toString(36).slice(2));
+    const submitIdentity = historyScope.current;
     const startedAt = Date.now();
     const initialResults: ComparisonResult[] = selectedModels.map(model => ({
       model, content: '', elapsedMs: 0, promptTokens: null, completionTokens: null, totalTokens: null,
       attemptId: null, error: null, phase: 'connecting', customerChargeNanos: null, customerChargeStatus: 'unknown', customerChargeCurrency: null,
     }));
     const currentTurn = { prompt: submittedPrompt.trim(), results: initialResults, attachments };
-    const saved: SavedComparison = { id: comparisonId, title: prior ? sessionTitle(prior) : undefined, prompt: submittedPrompt.trim(), results: initialResults, createdAt: prior?.createdAt ?? startedAt,
+    const saved: SavedComparison = { id: comparisonId, reference: prior?.reference, title: prior ? sessionTitle(prior) : undefined, prompt: submittedPrompt.trim(), results: initialResults, createdAt: prior?.createdAt ?? startedAt,
       turns: [...previousTurns, currentTurn], attachments, settings: { systemPrompt, maxTokens, temperature, logPayloads } };
     const generation = comparisonGeneration.current;
     const controller = new AbortController();
     comparisonController.current = controller;
+    // BI1 (.146 / 408): Lock draft URL syncing synchronously BEFORE awaiting `draft.flush()`
+    // so the draft save cannot write `?draft=...` over `/generations/chat-...`.
+    submittingComparisonRef.current = true;
     let persistenceStarted = false;
     let draftConsumed = false;
     let consumedDraftTicket: { id: string; revision: number } | null = null;
@@ -1416,23 +1683,20 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       // Aborting a save itself would leave its commit outcome unknown.
       persistenceStarted = true;
       await saveComparison(saved);
-      if (generation !== comparisonGeneration.current || controller.signal.aborted) return;
+      if (generation !== comparisonGeneration.current || controller.signal.aborted || historyScope.current !== submitIdentity) return;
       attachmentGeneration.current += 1;
       if (attachmentInput.current) attachmentInput.current.value = '';
       setPrompt('');
       setAttachments([]);
       draftConsumed = true;
+      activeComparisonIdRef.current = comparisonId;
       setActiveComparisonId(comparisonId);
       setResults(initialResults);
       const initialSnapshot = { ...saved };
       setHistory(current => [initialSnapshot, ...current.filter(item => item.id !== comparisonId)]);
-      if ((location.pathname === '/generations' || location.pathname.startsWith('/generations/')) && saved.reference) {
-        const targetPath = `/generations/${encodeURIComponent(saved.reference)}`;
-        if (location.pathname !== targetPath) {
-          const query=new URLSearchParams(location.search);query.delete('new');query.delete('session');
-          navigate(`${targetPath}${query.size ? `?${query}`:''}`, { replace: true });
-        }
-      }
+      // BI1 (.146 / 408): Replace the current tab URL ONCE with the server-assigned canonical
+      // readable conversation reference, retiring `new`, `model`, `draft`, and `session`.
+      replaceWithCanonicalConversationUrl(saved.reference);
       // BC1 (.138 / 378): Clear ONLY the exact draft and revision consumed by this explicit send.
       // Never write an empty draft, never delete other unsent drafts, and never erase newer edits.
       if (consumedDraftTicket) {
@@ -1475,23 +1739,22 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       try {
         const charges = await loadCharges(attemptIds, controller.signal);
         if (controller.signal.aborted || generation !== comparisonGeneration.current) return;
-        const priced = completed.map(result => {
-          const entry = result.attemptId ? charges.get(result.attemptId) : undefined;
-          return {
-            ...result,
-            attemptReference: entry?.reference,
-            customerChargeNanos: entry?.customer_charge_status === 'charged' ? entry.customer_charge_nanos : null,
-            customerChargeStatus: entry?.customer_charge_status ?? 'unknown',
-            customerChargeCurrency: entry?.customer_charge_currency ?? null,
-          };
-        });
+        const priced = completed.map(result =>
+          mergeAuthoritativeCharge(result, result.attemptId ? charges.get(result.attemptId) : undefined),
+        );
         saved.results = priced;
         saved.turns = [...previousTurns, { ...currentTurn, results: priced }];
       } catch {
         if (controller.signal.aborted || generation !== comparisonGeneration.current) return;
-        saved.results = completed;
-        saved.turns = [...previousTurns, { ...currentTurn, results: completed }];
-        setNotice('Responses are ready. Customer charges are not available yet.');
+        // BI1 (410): Preserve the visible answer immediately and mark charge pending so auto-tracking
+        // updates ONLY the amount once settlement finishes, without duplicate inference.
+        const pendingCharges = completed.map(result =>
+          result.phase === 'complete' && result.attemptId && !hasPositiveSettledCharge(result)
+            ? { ...result, customerChargeStatus: 'pending' }
+            : result,
+        );
+        saved.results = pendingCharges;
+        saved.turns = [...previousTurns, { ...currentTurn, results: pendingCharges }];
       }
     } catch (cause) {
       if (generation !== comparisonGeneration.current) return;
@@ -1510,10 +1773,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       try {
         if (persistenceStarted) {
           await saveComparison(saved);
-          if (generation === comparisonGeneration.current) {
+          if (generation === comparisonGeneration.current && historyScope.current === submitIdentity) {
+            activeComparisonIdRef.current = comparisonId;
             setActiveComparisonId(comparisonId);
             setResults(saved.results);
             setHistory(current => [saved, ...current.filter(item => item.id !== comparisonId)]);
+            replaceWithCanonicalConversationUrl(saved.reference);
             if (!draftConsumed) {
               setPrompt(currentPrompt => (currentPrompt === submittedPrompt ? '' : currentPrompt));
               setAttachments([]);
@@ -1528,7 +1793,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       }
       catch (cause) { if (generation === comparisonGeneration.current) setError((cause as Error).message); }
       if (comparisonController.current === controller) comparisonController.current = null;
-      if (generation === comparisonGeneration.current) setRunning(false);
+      if (generation === comparisonGeneration.current) {
+        submittingComparisonRef.current = false;
+        setRunning(false);
+      }
     }
   }
 
@@ -1562,8 +1830,157 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const visiblePromptExamples = promptExamples.filter(item => promptCategory === 'all' || item.category === promptCategory);
   const currentWorkspaceSegment = workspace ? workspacePathSegment(workspace, workspaces) : workspaceId;
   const activeTurns = activeComparison?.turns ?? (results ? [{ prompt: activeComparison?.prompt ?? '', results }] : []);
+  const pendingChargeAttemptKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const turn of activeTurns) {
+      for (const result of turn.results) {
+        if (result.phase === 'complete' && result.attemptId && isPendingCharge(result)) {
+          ids.add(result.attemptId);
+        }
+      }
+    }
+    return [...ids].sort().join('\u0000');
+  }, [activeTurns]);
+
+  // BI1 (.146 / 410): When a turn's reply is already visible but payment settlement is still
+  // resolving, track that exact same operation automatically and update ONLY its amount once
+  // settled — never duplicating inference and never overwriting a positive charge with zero.
+  useEffect(() => {
+    if (!pendingChargeAttemptKey || running || !token || !workspaceId) return;
+    const attemptIds = pendingChargeAttemptKey.split('\u0000').filter(Boolean);
+    if (!attemptIds.length) return;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: number | null = null;
+    let inFlight: AbortController | null = null;
+    const targetIdentity = historyScope.current;
+
+    const patchTurnCharges = (charges: Map<string, RequestLedgerEntry>) => {
+      if (cancelled || historyScope.current !== targetIdentity || charges.size === 0) return;
+      const patchList = (list: ComparisonResult[]) =>
+        list.map(result =>
+          result.attemptId && charges.has(result.attemptId)
+            ? mergeAuthoritativeCharge(result, charges.get(result.attemptId))
+            : result,
+        );
+      setResults(current => (current ? patchList(current) : current));
+      setHistory(items =>
+        items.map(item =>
+          item.id === activeComparisonIdRef.current
+            ? {
+                ...item,
+                results: patchList(item.results),
+                turns: item.turns?.map(turn => ({ ...turn, results: patchList(turn.results) })),
+              }
+            : item,
+        ),
+      );
+    };
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      inFlight?.abort();
+      const controller = new AbortController();
+      inFlight = controller;
+      try {
+        const charges = await loadCharges(attemptIds, controller.signal);
+        if (cancelled || controller.signal.aborted) return;
+        patchTurnCharges(charges);
+        const stillPending = attemptIds.some(id => {
+          const entry = charges.get(id);
+          return !entry || entry.customer_charge_status === 'pending';
+        });
+        if (!stillPending) return;
+      } catch {
+        if (cancelled || controller.signal.aborted) return;
+      }
+      attempt += 1;
+      const delay = Math.min(5000, 1500 + attempt * 1000);
+      timer = window.setTimeout(() => void pollOnce(), delay);
+    };
+
+    timer = window.setTimeout(() => void pollOnce(), 1500);
+    const onResume = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      void pollOnce();
+    };
+    window.addEventListener('online', onResume);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      inFlight?.abort();
+      window.removeEventListener('online', onResume);
+    };
+  }, [pendingChargeAttemptKey, running, token, workspaceId]);
+
+  useEffect(() => () => {
+    chargeReceiptController.current?.abort();
+    chargeReceiptController.current = null;
+  }, [historyIdentity]);
+
+  function openChargeReceipt(result: ComparisonResult, trigger: HTMLButtonElement | null) {
+    chargeReceiptOpener.current = trigger;
+    chargeReceiptController.current?.abort();
+    const initialBreakdown = result.customerChargeBreakdown ?? null;
+    setChargeReceipt({
+      result,
+      breakdown: initialBreakdown,
+      loading: Boolean(result.attemptId && !initialBreakdown),
+      error: '',
+    });
+    if (!result.attemptId || !token || !workspaceId) return;
+    const controller = new AbortController();
+    chargeReceiptController.current = controller;
+    const attemptId = result.attemptId;
+    void fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/requests/${encodeURIComponent(attemptId)}`,
+      { headers: { authorization: `Bearer ${token}` }, signal: controller.signal },
+    )
+      .then(response => responseData<RequestLedgerEntry>(response))
+      .then(entry => {
+        if (controller.signal.aborted) return;
+        const merged = mergeAuthoritativeCharge(result, entry);
+        setChargeReceipt(current =>
+          current && current.result.attemptId === attemptId
+            ? {
+                result: merged,
+                breakdown: entry.customer_charge_breakdown ?? merged.customerChargeBreakdown ?? null,
+                loading: false,
+                error: '',
+              }
+            : current,
+        );
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setChargeReceipt(current =>
+          current && current.result.attemptId === attemptId
+            ? {
+                ...current,
+                loading: false,
+                error: current.breakdown
+                  ? ''
+                  : uiT('Could not load itemized charge details right now.', '暂时无法加载本次扣款明细。'),
+              }
+            : current,
+        );
+      });
+  }
+
   const contextPanelData = buildChatContextPanelData(activeTurns, customerCharge, dashboard.models ?? [], workspaceRoot, { systemPrompt, maxTokens, temperature: temperatureEnabled ? temperature : null, logPayloads });
-  const isFirstRunEmpty = Boolean(initialScope && !results && !activeComparison && !keyBlocked);
+  const restoringPersistedConversation = Boolean(
+    initialScope &&
+      requestedSession &&
+      !results &&
+      !activeComparison &&
+      historyErrorKind === 'transient',
+  );
+  const isFirstRunEmpty = Boolean(
+    initialScope && !results && !activeComparison && !keyBlocked && !restoringPersistedConversation,
+  );
   const explicitModelParam = useMemo(
     () => new URLSearchParams(location.search).get('model')?.trim() || '',
     [location.search],
@@ -1970,7 +2387,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 setSelectedKeyId(value); setResults(null); setError('');
               }}
             />
-          </div>} onNewSession={() => { if (draft.hasUnsavedChanges()) void draft.flush(); startNewComparison(); draft.startFreshDraft(); }} notice={historyError && <div className="grid justify-items-start gap-2 p-3"><p role="alert" className="text-sm text-destructive">{uiT(historyError)}</p><Button variant="ghost" onClick={()=>setHistoryRevision(value=>value+1)}>{uiT("Retry chat history")}</Button></div>} history={{context: (dashboard), currentKeys: (workspaceKeys), pending: ((historyLoading || !draft.ready) && history.length === 0), failed: (Boolean(historyError)), chats: (history), activeChat: (activeComparisonId ?? (requestedSession && !startWithNewChat ? requestedSession : null)), disabled: (running || settingsSaving || !draft.ready), onChat: (id=>{const item=history.find(item=>item.id===id);if(item){void (async()=>{if(draft.hasUnsavedChanges()) await draft.flush();const sessionDraft=draft.drafts.find(d=>d.session_id===item.id);if(sessionDraft){await draft.selectDraft(sessionDraft);}else{openComparison(item);draft.startFreshDraft();}navigate(`/generations/${encodeURIComponent(item.reference??id)}`);if(isMobile)setOpenMobile(false);})();}}), chatActions: (id=>{const item=history.find(item=>item.id===id);if(!item)return null;return (
+          </div>} onNewSession={() => { if (draft.hasUnsavedChanges()) void draft.flush(); startNewComparison(); draft.startFreshDraft(); }} notice={historyError && <div className="grid justify-items-start gap-2 p-3"><p role="alert" className="text-sm text-destructive">{uiT(historyError)}</p><Button variant="ghost" onClick={()=>setHistoryRevision(value=>value+1)}>{uiT("Retry chat history")}</Button></div>} history={{context: (dashboard), currentKeys: (workspaceKeys), pending: ((historyLoading || !draft.ready) && history.length === 0), failed: (Boolean(historyError)), chats: (history), activeChat: (activeComparisonId ?? (requestedSession && !startWithNewChat ? requestedSession : null)), disabled: (running || settingsSaving || !draft.ready), onChat: (id=>{const item=history.find(item=>item.id===id);if(item){void (async()=>{if(draft.hasUnsavedChanges()) await draft.flush();const sessionDraft=draft.drafts.find(d=>d.session_id===item.id);if(sessionDraft){await draft.selectDraft(sessionDraft);}else{openComparison(item);draft.startFreshDraft();}const wsParam=new URLSearchParams(latestLocationRef.current.search).get('workspace');const wsQuery=wsParam&&workspaces.length>1?`?workspace=${encodeURIComponent(wsParam)}`:'';navigate(`/generations/${encodeURIComponent(item.reference??id)}${wsQuery}`);if(isMobile)setOpenMobile(false);})();}}), chatActions: (id=>{const item=history.find(item=>item.id===id);if(!item)return null;return (
               <DropdownMenu><DropdownMenuTrigger asChild><SidebarMenuAction ref={element => { if (element) historyActionButtons.current.set(item.id, element); else historyActionButtons.current.delete(item.id); }} showOnHover disabled={running || settingsSaving} aria-label={uiF("Actions for {0}", [sessionTitle(item)])}><MoreHorizontal /></SidebarMenuAction></DropdownMenuTrigger>
                 <DropdownMenuContent side="right" align="start"><DropdownMenuItem onSelect={() => { historyDialogOpener.current = historyActionButtons.current.get(item.id) ?? null; setRenamingChat(item); setChatTitle(sessionTitle(item)); setRenameError(''); if (isMobile) setOpenMobile(false); }}><Pencil size={14} />{uiT("Rename")}</DropdownMenuItem><DropdownMenuItem disabled={exporting} onSelect={() => { void exportComparison(item); if (isMobile) setOpenMobile(false); }}><Download size={14} />{exporting ? uiT("Exporting…") : uiT("Export")}</DropdownMenuItem><DropdownMenuItem disabled={archiveBusy || running} onSelect={() => { void changeArchive(item, true); if (isMobile) setOpenMobile(false); }}><Archive size={14} />{uiT("Archive")}</DropdownMenuItem><DropdownMenuItem onSelect={() => { historyDialogOpener.current = historyActionButtons.current.get(item.id) ?? null; setDeletingChat(item); setDeleteError(''); if (isMobile) setOpenMobile(false); }}><Trash size={14} />{uiT("Delete")}</DropdownMenuItem></DropdownMenuContent>
               </DropdownMenu>);})}} onArchive={trigger => { historyDialogOpener.current = trigger; archiveFromMobileHistory.current = isMobile; setArchiveOpen(true); }} />
@@ -1983,6 +2400,12 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           {modelsError && <div role="alert" className="playground-chat-error">{uiT(modelsError)}{onRetryModels && <Button type="button" variant="ghost" disabled={modelsLoading} onClick={()=>void onRetryModels()}>{uiT("Retry model catalog")}</Button>}</div>}
           {!initialScope
             ? <Empty className="playground-chat-empty border-0 bg-transparent"><EmptyHeader><EmptyMedia variant="icon"><FlaskConical size={20} /></EmptyMedia><EmptyTitle><h2>{uiT("Add an API key")}</h2></EmptyTitle><EmptyDescription>{uiT("Use an API key to authorize generations and track usage.")}</EmptyDescription></EmptyHeader><EmptyContent><Button asChild variant="outline"><Link to="/workspaces">{uiT("Manage keys")}</Link></Button></EmptyContent></Empty>
+            : restoringPersistedConversation
+              ? <div role="status" className="mx-auto w-full max-w-[760px] space-y-3 py-8 text-left">
+                  <h1 className="text-xl font-semibold tracking-tight text-foreground">{uiT("Restoring this conversation", "正在恢复这次会话")}</h1>
+                  <p className="text-sm text-muted-foreground">{uiT("Connection interrupted. The saved reply will appear automatically once reconnected.", "连接中断，恢复后会自动显示原来的回答。")}</p>
+                  <p className="text-sm text-muted-foreground">{uiT("No need to send again.", "无需重新发送。")}</p>
+                </div>
             : isFirstRunEmpty
                 ? <div className="playground-first-run">
                   {!explicitModelParam && videoKey && <div className="flex justify-center gap-2" aria-label={uiT("Generation mode", "生成模式")}>
@@ -2044,10 +2467,31 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                       {result.reasoning && <ReasoningPanel reasoning={result.reasoning} thinking={(result.phase === 'connecting' || result.phase === 'streaming') && !result.content} />}
                       {result.content ? (webArtifact ? <PlaygroundArtifactResponse artifact={webArtifact} modelLabel={modelTitle}>{responseMarkdown}</PlaygroundArtifactResponse> : responseMarkdown) : result.phase === 'cancelled' ? <p className="playground-response-error">{uiT("Cancelled before any output arrived.")}</p> : result.phase === 'failed' ? null : result.phase === 'complete' ? (result.reasoning ? null : <p className="playground-response text-muted-foreground">{uiT("No text output was returned.")}</p>) : result.reasoning ? null : <div className="playground-response playground-response-pending">{result.phase === 'streaming' ? uiT("Waiting for more output…") : uiT("Waiting for a response…")}</div>}
                       <div className="playground-result-footer">
-                        <div className="playground-card-metrics">
-                          <div><Clock3 size={15} /><span>{uiT("Time")}</span><strong>{result.elapsedMs.toLocaleString(readUILocale())}{" "}{uiT("ms")}</strong></div>
-                          <div><Hash size={15} /><span>{uiT("Tokens")}</span><strong>{result.totalTokens == null ? uiT("Unknown") : result.totalTokens.toLocaleString(readUILocale())}</strong></div>
-                          <div><CircleDollarSign size={15} /><span>{uiT("Customer charge")}</span><strong>{customerCharge(result)}</strong></div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                          {result.customerChargeStatus === 'charged' && result.customerChargeNanos != null && result.customerChargeCurrency ? (
+                            <>
+                              <span className="text-muted-foreground tabular-nums">
+                                {uiF('Charged {0}', [money(result.customerChargeNanos, result.customerChargeCurrency)])}
+                              </span>
+                              {(result.attemptId || result.customerChargeBreakdown) && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-auto px-1.5 py-0.5 text-sm font-medium text-foreground"
+                                  onClick={event => openChargeReceipt(result, event.currentTarget)}
+                                >
+                                  {uiT('View details', '查看明细')}
+                                </Button>
+                              )}
+                            </>
+                          ) : isPendingCharge(result) ? (
+                            <span role="status" className="text-muted-foreground">
+                              {uiT('Checking charge…', '正在核对费用')}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">{customerCharge(result)}</span>
+                          )}
                         </div>
                         <div className="playground-result-actions">
                           <Button type="button" variant="ghost" size="sm" onClick={() => openGenerationsContextRun(`turn-${turnIndex + 1}:${result.model}:${index}`)}>{result.phase === 'connecting' || result.phase === 'streaming' ? uiT("View progress") : uiT("Generation details")}</Button>
@@ -2093,7 +2537,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           </DialogContent>
         </Dialog>
 
-        {!isFirstRunEmpty && (
+        {!isFirstRunEmpty && !restoringPersistedConversation && (
           <div className="w-full space-y-2">
             {activeComparisonCard && <div className="px-4 sm:px-6">{activeComparisonCard}</div>}
             {composerElement}
@@ -2304,6 +2748,159 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             variant="outline"
             onClick={() => setDraftsDialogOpen(false)}
           >
+            {uiT('Close', '关闭')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog
+      open={Boolean(chargeReceipt)}
+      onOpenChange={open => {
+        if (!open) {
+          chargeReceiptController.current?.abort();
+          chargeReceiptController.current = null;
+          setChargeReceipt(null);
+        }
+      }}
+    >
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={event => {
+          applyFocusReturnOnClose(event, () =>
+            chargeReceiptOpener.current?.isConnected ? chargeReceiptOpener.current : null,
+          );
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{uiT('Charge details', '本次扣款')}</DialogTitle>
+          <DialogDescription className="sr-only">
+            {uiT(
+              'Settled customer charge breakdown for this turn.',
+              '本次回答的实际结算扣款明细。',
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        {chargeReceipt && (() => {
+          const locale = readUILocale();
+          const currency =
+            chargeReceipt.breakdown?.currency ??
+            chargeReceipt.result.customerChargeCurrency ??
+            'USD';
+          const settledTotalNanos =
+            chargeReceipt.breakdown?.total_nanos ??
+            chargeReceipt.result.customerChargeNanos;
+          const formatTokenInt = (raw?: string | number | null) => {
+            if (raw == null) return null;
+            const n = typeof raw === 'number' ? raw : Number(raw);
+            return Number.isFinite(n) ? n.toLocaleString(locale) : String(raw);
+          };
+          const lineLabel = (line: CustomerChargeLine): string => {
+            const count = formatTokenInt(line.tokens);
+            switch (line.kind) {
+              case 'input':
+                return count != null ? uiF('Input {0} tokens', [count]) : uiT('Input', '输入');
+              case 'cached_input':
+                return count != null
+                  ? uiF('Cached input {0} tokens', [count])
+                  : uiT('Cached input', '缓存输入');
+              case 'cache_write_input':
+                return count != null
+                  ? uiF('Cache write {0} tokens', [count])
+                  : uiT('Cache write', '缓存写入');
+              case 'output':
+                return count != null ? uiF('Output {0} tokens', [count]) : uiT('Output', '输出');
+              case 'reasoning_output':
+                return count != null
+                  ? uiF('Reasoning output {0} tokens', [count])
+                  : uiT('Reasoning output', '推理输出');
+              case 'request_fee':
+                return uiT('Request fee', '单次请求费');
+              case 'minimum_adjustment':
+                return uiT('Minimum charge adjustment', '最低消费补差');
+              case 'adjustment':
+                return uiT('Billing adjustment', '账务调整');
+              default:
+                return line.kind;
+            }
+          };
+          return (
+            <div className="space-y-3 text-sm">
+              {chargeReceipt.loading ? (
+                <p role="status" className="py-2 text-muted-foreground">
+                  {uiT('Loading charge details…', '正在加载扣款明细…')}
+                </p>
+              ) : chargeReceipt.breakdown && chargeReceipt.breakdown.lines.length > 0 ? (
+                <div className="divide-y divide-border">
+                  {chargeReceipt.breakdown.lines.map((line, idx) => (
+                    <div key={`${line.kind}-${idx}`} className="py-2.5">
+                      <div className="flex items-baseline justify-between gap-4">
+                        <span className="text-foreground">{lineLabel(line)}</span>
+                        <span className="shrink-0 font-medium tabular-nums text-foreground">
+                          {money(line.amount_nanos, currency)}
+                        </span>
+                      </div>
+                      {line.cached_tokens_included_at_same_rate && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {uiF('{0} cached input tokens included at the same rate.', [
+                            formatTokenInt(line.cached_tokens_included_at_same_rate) ??
+                              line.cached_tokens_included_at_same_rate,
+                          ])}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                  {settledTotalNanos != null && (
+                    <div className="flex items-baseline justify-between gap-4 pt-3 font-medium">
+                      <span className="text-foreground">{uiT('Total charged', '实际扣款')}</span>
+                      <span className="shrink-0 tabular-nums text-foreground">
+                        {money(settledTotalNanos, currency)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {chargeReceipt.result.promptTokens != null && (
+                    <div className="flex items-baseline justify-between gap-4 py-2.5">
+                      <span className="text-foreground">
+                        {uiF('Input {0} tokens', [
+                          chargeReceipt.result.promptTokens.toLocaleString(locale),
+                        ])}
+                      </span>
+                      <span className="shrink-0 text-muted-foreground tabular-nums">—</span>
+                    </div>
+                  )}
+                  {chargeReceipt.result.completionTokens != null && (
+                    <div className="flex items-baseline justify-between gap-4 py-2.5">
+                      <span className="text-foreground">
+                        {uiF('Output {0} tokens', [
+                          chargeReceipt.result.completionTokens.toLocaleString(locale),
+                        ])}
+                      </span>
+                      <span className="shrink-0 text-muted-foreground tabular-nums">—</span>
+                    </div>
+                  )}
+                  {settledTotalNanos != null && (
+                    <div className="flex items-baseline justify-between gap-4 pt-3 font-medium">
+                      <span className="text-foreground">{uiT('Total charged', '实际扣款')}</span>
+                      <span className="shrink-0 tabular-nums text-foreground">
+                        {money(settledTotalNanos, currency)}
+                      </span>
+                    </div>
+                  )}
+                  {chargeReceipt.error && (
+                    <p role="alert" className="pt-2 text-xs text-muted-foreground">
+                      {chargeReceipt.error}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+        <DialogFooter>
+          <Button type="button" onClick={() => setChargeReceipt(null)}>
             {uiT('Close', '关闭')}
           </Button>
         </DialogFooter>

@@ -633,6 +633,7 @@ impl Store {
                         "customerChargeNanos",
                         "customerChargeCurrency",
                         "customerChargeStatus",
+                        "customerChargeBreakdown",
                     ] {
                         object.remove(field);
                     }
@@ -649,14 +650,35 @@ impl Store {
         if attempts.is_empty() {
             return Ok((sessions, std::collections::HashMap::new()));
         }
+        let attempt_ids: Vec<Uuid> = attempts.into_iter().collect();
         let rows: Vec<(Uuid, String, String, Value)> = sqlx::query_as(
-            "SELECT a.id,o.model_alias,a.execution,jsonb_build_object('attemptReference',a.public_reference,'customerChargeNanos',c.amount_nanos::text,'customerChargeCurrency',c.currency,'customerChargeStatus',CASE WHEN c.attempt_id IS NOT NULL THEN 'charged' WHEN a.dispatched_at IS NULL OR a.execution='confirmed_not_executed' OR niu_attempt_failed_zero_cost(a.id) THEN 'not_charged' WHEN EXISTS(SELECT 1 FROM personal_attempt_routes personal WHERE personal.attempt_id=a.id) THEN 'owner_funded' WHEN EXISTS(SELECT 1 FROM customer_attempt_tariffs t WHERE t.attempt_id=a.id) THEN 'pending' ELSE 'unpriced' END) FROM attempts a JOIN operations o ON o.id=a.operation_id AND o.organization_id=a.organization_id AND o.project_id=a.project_id LEFT JOIN customer_charges c ON c.attempt_id=a.id AND c.organization_id=a.organization_id AND c.project_id=a.project_id WHERE a.organization_id=$1 AND a.project_id=$2 AND a.id=ANY($3)"
+            "SELECT a.id,o.model_alias,a.execution,jsonb_build_object(\
+              'attemptReference',a.public_reference,\
+              'customerChargeNanos',c.amount_nanos::text,\
+              'customerChargeCurrency',c.currency,\
+              'customerChargeStatus',CASE \
+                WHEN c.attempt_id IS NOT NULL OR uc.attempt_id IS NOT NULL THEN 'charged' \
+                WHEN a.dispatched_at IS NULL OR a.execution='confirmed_not_executed' OR niu_attempt_failed_zero_cost(a.id) THEN 'not_charged' \
+                WHEN EXISTS(SELECT 1 FROM personal_attempt_routes personal WHERE personal.attempt_id=a.id) THEN 'owner_funded' \
+                WHEN EXISTS(SELECT 1 FROM customer_attempt_tariffs t1 WHERE t1.attempt_id=a.id) \
+                  OR EXISTS(SELECT 1 FROM customer_media_attempt_pricing t2 WHERE t2.attempt_id=a.id) \
+                  OR EXISTS(SELECT 1 FROM customer_unit_attempt_tariffs t3 WHERE t3.attempt_id=a.id) \
+                  OR EXISTS(SELECT 1 FROM customer_unit_media_attempt_tariffs t4 WHERE t4.attempt_id=a.id) THEN 'pending' \
+                ELSE 'unpriced' END\
+             ) \
+             FROM attempts a \
+             JOIN operations o ON o.id=a.operation_id AND o.organization_id=a.organization_id AND o.project_id=a.project_id \
+             LEFT JOIN customer_activity_charges c ON c.attempt_id=a.id AND c.organization_id=a.organization_id AND c.project_id=a.project_id \
+             LEFT JOIN customer_activity_unit_charges uc ON uc.attempt_id=a.id AND uc.organization_id=a.organization_id AND uc.project_id=a.project_id \
+             WHERE a.organization_id=$1 AND a.project_id=$2 AND a.id=ANY($3)"
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
-        .bind(attempts.into_iter().collect::<Vec<_>>())
+        .bind(&attempt_ids)
         .fetch_all(&mut *connection)
         .await?;
+        let mut breakdowns =
+            Self::load_customer_charge_breakdowns(&mut *connection, scope, &attempt_ids).await?;
         type AttemptChargeEntries =
             std::collections::HashMap<Uuid, Vec<(String, serde_json::Map<String, Value>)>>;
         let mut charges: AttemptChargeEntries =
@@ -664,7 +686,10 @@ impl Store {
         let mut executions = std::collections::HashMap::with_capacity(rows.len());
         for (id, model, execution, value) in rows {
             executions.insert((id, model.clone()), execution);
-            if let Value::Object(fields) = value {
+            if let Value::Object(mut fields) = value {
+                if let Some(breakdown) = breakdowns.remove(&id) {
+                    fields.insert("customerChargeBreakdown".to_owned(), breakdown);
+                }
                 charges.entry(id).or_default().push((model, fields));
             }
         }

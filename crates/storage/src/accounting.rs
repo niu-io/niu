@@ -59,6 +59,8 @@ pub struct GatewayActivityEntry {
     pub customer_charge_nanos: Option<String>,
     pub customer_unit_charge: Option<serde_json::Value>,
     pub customer_charge_status: String,
+    #[sqlx(default)]
+    pub customer_charge_breakdown: Option<serde_json::Value>,
     /// Customer balance currently held (unreleased) for this attempt, strictly from `customer_balance_reservations`.
     pub outstanding_hold_nanos: Option<String>,
     /// Currency for `outstanding_hold_nanos` when known from reservation, charge, or organization balance account.
@@ -811,7 +813,24 @@ impl Store {
         }
         push_activity_order(&mut query, filter.sort);
         query.push(" LIMIT ").push_bind(limit);
-        Ok(query.build_query_as().fetch_all(connection).await?)
+        let mut entries: Vec<GatewayActivityEntry> =
+            query.build_query_as().fetch_all(&mut *connection).await?;
+        let charged_ids: Vec<Uuid> = entries
+            .iter()
+            .filter(|entry| entry.customer_charge_status == "charged")
+            .map(|entry| entry.attempt_id)
+            .collect();
+        if !charged_ids.is_empty() {
+            let mut breakdowns =
+                Self::load_customer_charge_breakdowns(&mut *connection, scope, &charged_ids)
+                    .await?;
+            for entry in &mut entries {
+                if let Some(breakdown) = breakdowns.remove(&entry.attempt_id) {
+                    entry.customer_charge_breakdown = Some(breakdown);
+                }
+            }
+        }
+        Ok(entries)
     }
 
     /// Exact totals for the current workspace and filter set. Pagination never

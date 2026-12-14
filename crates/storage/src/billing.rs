@@ -1508,6 +1508,39 @@ pub struct SettledCustomerCharge {
     pub amount_nanos: i64,
 }
 
+/// One customer-visible billing component derived strictly from the attempt's
+/// immutable customer tariff revision and provider-reported token counts.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CustomerChargeLine {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_per_million_nanos: Option<String>,
+    pub amount_nanos: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_tokens_included_at_same_rate: Option<String>,
+}
+
+/// Authoritative customer-facing settlement breakdown for one settled attempt.
+/// Strictly derived from the immutable customer tariff revision and ledger
+/// settlement; never exposes upstream supplier prices or procurement terms.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CustomerChargeBreakdown {
+    pub currency: String,
+    pub total_nanos: String,
+    pub lines: Vec<CustomerChargeLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens_included_in_input: Option<String>,
+    pub cached_prompt_rate_separate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tier_minimum_input_tokens: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_fee_nanos: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_charge_nanos: Option<String>,
+}
+
 /// Customer tariff pinned to an attempt at admission time. Used to compute the
 /// exact customer-billed charge on streaming usage frames without exposing any
 /// supplier pricing.
@@ -1569,6 +1602,220 @@ impl AttemptCustomerTariff {
             self.minimum_charge_nanos,
         )
         .ok()
+    }
+
+    /// Derive exact disjoint customer billing lines from the pinned immutable
+    /// tariff revision and provider-reported tokens, reconciled to `settled_total_nanos`.
+    pub fn compute_breakdown(
+        &self,
+        prompt: i64,
+        completion: i64,
+        categories: Option<crate::RequestTokenCategories>,
+        settled_total_nanos: i64,
+    ) -> Option<CustomerChargeBreakdown> {
+        if prompt < 0 || completion < 0 {
+            return None;
+        }
+        let selected = crate::select_context_tier(&self.context_tiers, prompt).ok()?;
+        let rates = selected.map_or(
+            TokenRates {
+                prompt: self.prompt_rate,
+                completion: self.completion_rate,
+            },
+            |tier| tier.ordinary,
+        );
+        let effective_cached_rate =
+            selected.map_or(self.cached_prompt_rate, |tier| tier.cached_prompt);
+        let effective_write_rate =
+            selected.map_or(self.cache_write_prompt_rate, |tier| tier.cache_write_prompt);
+        let effective_reasoning_rate = selected.map_or(self.reasoning_completion_rate, |tier| {
+            tier.reasoning_completion
+        });
+
+        let reported_cached = categories
+            .and_then(|c| c.cached_input_tokens)
+            .filter(|&n| n >= 0);
+        let reported_written = categories
+            .and_then(|c| c.cache_write_input_tokens)
+            .filter(|&n| n >= 0);
+        let reported_reasoning = categories
+            .and_then(|c| c.reasoning_output_tokens)
+            .filter(|&n| n >= 0);
+
+        let cached_sep = match effective_cached_rate {
+            Some(rate) => Some((reported_cached?, rate)),
+            None => None,
+        };
+        let written_sep = match effective_write_rate {
+            Some(rate) => Some((reported_written?, rate)),
+            None => None,
+        };
+        let reasoning_sep = match effective_reasoning_rate {
+            Some(rate) => Some((reported_reasoning?, rate)),
+            None => None,
+        };
+
+        let cached_tokens_sep = cached_sep.map_or(0, |(t, _)| t);
+        let written_tokens_sep = written_sep.map_or(0, |(t, _)| t);
+        let reasoning_tokens_sep = reasoning_sep.map_or(0, |(t, _)| t);
+        let ordinary_input_tokens = prompt
+            .checked_sub(cached_tokens_sep)?
+            .checked_sub(written_tokens_sep)?;
+        let ordinary_output_tokens = completion.checked_sub(reasoning_tokens_sep)?;
+        if ordinary_input_tokens < 0 || ordinary_output_tokens < 0 {
+            return None;
+        }
+
+        let cached_prompt_rate_separate = effective_cached_rate.is_some();
+        let cached_included_at_same_rate = if !cached_prompt_rate_separate {
+            reported_cached.filter(|&n| n > 0 && n <= ordinary_input_tokens)
+        } else {
+            None
+        };
+
+        struct RawLine {
+            kind: &'static str,
+            tokens: i64,
+            rate: i64,
+            exact: i128,
+            cached_included: Option<i64>,
+        }
+
+        let mut raw_lines = Vec::new();
+        // Always include ordinary input when tokens > 0 or no separate input categories exist.
+        if ordinary_input_tokens > 0 || (cached_tokens_sep == 0 && written_tokens_sep == 0) {
+            raw_lines.push(RawLine {
+                kind: "input",
+                tokens: ordinary_input_tokens,
+                rate: rates.prompt,
+                exact: i128::from(ordinary_input_tokens) * i128::from(rates.prompt),
+                cached_included: cached_included_at_same_rate,
+            });
+        }
+        if let Some((tokens, rate)) = cached_sep
+            && tokens > 0
+        {
+            raw_lines.push(RawLine {
+                kind: "cached_input",
+                tokens,
+                rate,
+                exact: i128::from(tokens) * i128::from(rate),
+                cached_included: None,
+            });
+        }
+        if let Some((tokens, rate)) = written_sep
+            && tokens > 0
+        {
+            raw_lines.push(RawLine {
+                kind: "cache_write_input",
+                tokens,
+                rate,
+                exact: i128::from(tokens) * i128::from(rate),
+                cached_included: None,
+            });
+        }
+        if ordinary_output_tokens > 0 || reasoning_tokens_sep == 0 {
+            raw_lines.push(RawLine {
+                kind: "output",
+                tokens: ordinary_output_tokens,
+                rate: rates.completion,
+                exact: i128::from(ordinary_output_tokens) * i128::from(rates.completion),
+                cached_included: None,
+            });
+        }
+        if let Some((tokens, rate)) = reasoning_sep
+            && tokens > 0
+        {
+            raw_lines.push(RawLine {
+                kind: "reasoning_output",
+                tokens,
+                rate,
+                exact: i128::from(tokens) * i128::from(rate),
+                cached_included: None,
+            });
+        }
+
+        let total_exact: i128 = raw_lines.iter().map(|line| line.exact).sum();
+        let token_charge = i64::try_from((total_exact + 999_999) / 1_000_000).ok()?;
+        let mut line_nanos: Vec<i64> = raw_lines
+            .iter()
+            .map(|line| i64::try_from(line.exact / 1_000_000).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let floor_sum: i64 = line_nanos.iter().copied().sum();
+        let mut remainder_nanos = token_charge.saturating_sub(floor_sum);
+        if remainder_nanos > 0 {
+            let mut order: Vec<usize> = (0..raw_lines.len()).collect();
+            order.sort_by(|&a, &b| {
+                (raw_lines[b].exact % 1_000_000)
+                    .cmp(&(raw_lines[a].exact % 1_000_000))
+                    .then_with(|| a.cmp(&b))
+            });
+            for idx in order {
+                if remainder_nanos == 0 {
+                    break;
+                }
+                if raw_lines[idx].exact % 1_000_000 > 0 {
+                    line_nanos[idx] = line_nanos[idx].checked_add(1)?;
+                    remainder_nanos -= 1;
+                }
+            }
+        }
+
+        let mut lines: Vec<CustomerChargeLine> = raw_lines
+            .into_iter()
+            .zip(line_nanos)
+            .map(|(raw, amount)| CustomerChargeLine {
+                kind: raw.kind.to_owned(),
+                tokens: Some(raw.tokens.to_string()),
+                rate_per_million_nanos: Some(raw.rate.to_string()),
+                amount_nanos: amount.to_string(),
+                cached_tokens_included_at_same_rate: raw.cached_included.map(|n| n.to_string()),
+            })
+            .collect();
+
+        if self.request_fee_nanos > 0 {
+            lines.push(CustomerChargeLine {
+                kind: "request_fee".to_owned(),
+                tokens: None,
+                rate_per_million_nanos: None,
+                amount_nanos: self.request_fee_nanos.to_string(),
+                cached_tokens_included_at_same_rate: None,
+            });
+        }
+        let subtotal_with_fee = token_charge.checked_add(self.request_fee_nanos)?;
+        let computed_total = subtotal_with_fee.max(self.minimum_charge_nanos);
+        if self.minimum_charge_nanos > subtotal_with_fee {
+            lines.push(CustomerChargeLine {
+                kind: "minimum_adjustment".to_owned(),
+                tokens: None,
+                rate_per_million_nanos: None,
+                amount_nanos: (self.minimum_charge_nanos - subtotal_with_fee).to_string(),
+                cached_tokens_included_at_same_rate: None,
+            });
+        }
+        if settled_total_nanos != computed_total {
+            lines.push(CustomerChargeLine {
+                kind: "adjustment".to_owned(),
+                tokens: None,
+                rate_per_million_nanos: None,
+                amount_nanos: (settled_total_nanos - computed_total).to_string(),
+                cached_tokens_included_at_same_rate: None,
+            });
+        }
+
+        Some(CustomerChargeBreakdown {
+            currency: self.currency.clone(),
+            total_nanos: settled_total_nanos.to_string(),
+            lines,
+            cached_prompt_tokens_included_in_input: cached_included_at_same_rate
+                .map(|n| n.to_string()),
+            cached_prompt_rate_separate,
+            context_tier_minimum_input_tokens: selected.map(|t| t.minimum_input_tokens.to_string()),
+            request_fee_nanos: (self.request_fee_nanos > 0)
+                .then(|| self.request_fee_nanos.to_string()),
+            minimum_charge_nanos: (self.minimum_charge_nanos > 0)
+                .then(|| self.minimum_charge_nanos.to_string()),
+        })
     }
 }
 
@@ -1695,6 +1942,78 @@ impl Store {
             }));
         }
         Ok(None)
+    }
+
+    /// Batch-compute exact customer-only settlement breakdowns for settled text
+    /// attempts from their immutable pinned tariff revision and ledger charge.
+    /// Never reads upstream Provider offers, costs, or procurement terms.
+    pub(crate) async fn load_customer_charge_breakdowns(
+        connection: &mut sqlx::PgConnection,
+        scope: TenantScope,
+        attempt_ids: &[Uuid],
+    ) -> Result<std::collections::HashMap<Uuid, Value>, StoreError> {
+        if attempt_ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let rows = sqlx::query(
+            "SELECT a.id, c.currency, c.amount_nanos, \
+                    r.prompt_rate, r.completion_rate, r.cached_prompt_rate, \
+                    r.reasoning_completion_rate, r.cache_write_prompt_rate, \
+                    r.context_tiers, r.minimum_charge_nanos, r.request_fee_nanos, \
+                    a.prompt_tokens, a.completion_tokens, \
+                    rtc.cached_input_tokens, rtc.reasoning_output_tokens, rtc.cache_write_input_tokens \
+             FROM attempts a \
+             JOIN customer_activity_charges c \
+               ON c.organization_id=a.organization_id \
+              AND c.project_id=a.project_id \
+              AND c.attempt_id=a.id \
+             JOIN customer_attempt_tariffs b ON b.attempt_id=a.id \
+             JOIN customer_tariff_revisions r ON r.id=b.revision_id \
+             LEFT JOIN request_token_categories rtc ON rtc.attempt_id=a.id \
+             WHERE a.organization_id=$1 AND a.project_id=$2 AND a.id=ANY($3) \
+               AND a.prompt_tokens IS NOT NULL AND a.completion_tokens IS NOT NULL",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .bind(attempt_ids)
+        .fetch_all(&mut *connection)
+        .await?;
+
+        let mut out = std::collections::HashMap::with_capacity(rows.len());
+        for row in rows {
+            let attempt_id: Uuid = row.get("id");
+            let context_tiers: Vec<crate::ContextPriceTier> =
+                match serde_json::from_value(row.get("context_tiers")) {
+                    Ok(tiers) => tiers,
+                    Err(_) => continue,
+                };
+            let tariff = AttemptCustomerTariff {
+                currency: row.get("currency"),
+                prompt_rate: row.get("prompt_rate"),
+                completion_rate: row.get("completion_rate"),
+                cached_prompt_rate: row.get("cached_prompt_rate"),
+                reasoning_completion_rate: row.get("reasoning_completion_rate"),
+                cache_write_prompt_rate: row.get("cache_write_prompt_rate"),
+                context_tiers,
+                minimum_charge_nanos: row.get("minimum_charge_nanos"),
+                request_fee_nanos: row.get("request_fee_nanos"),
+            };
+            let prompt: i64 = row.get("prompt_tokens");
+            let completion: i64 = row.get("completion_tokens");
+            let settled_total: i64 = row.get("amount_nanos");
+            let categories = crate::RequestTokenCategories {
+                cached_input_tokens: row.get("cached_input_tokens"),
+                cache_write_input_tokens: row.get("cache_write_input_tokens"),
+                reasoning_output_tokens: row.get("reasoning_output_tokens"),
+            };
+            if let Some(breakdown) =
+                tariff.compute_breakdown(prompt, completion, Some(categories), settled_total)
+                && let Ok(serialized) = serde_json::to_value(breakdown)
+            {
+                out.insert(attempt_id, serialized);
+            }
+        }
+        Ok(out)
     }
 
     pub async fn accrue_customer_charge(&self, attempt: Uuid) -> Result<(), StoreError> {
@@ -2477,5 +2796,86 @@ mod platform_credit_summary_tests {
         assert_eq!(summary["name"], "Legacy Credits");
         assert_eq!(summary["available"], "12.50");
         assert_eq!(summary["additional_units"], 0);
+    }
+
+    #[test]
+    fn charge_breakdown_reconciles_flat_same_rate_cache_explicit_zero_and_fixed_fees() {
+        use super::AttemptCustomerTariff;
+
+        // BI1 409: 42 input @ $1/1M ($0.000042) + 6 output @ $2/1M ($0.000012) = $0.000054
+        let flat = AttemptCustomerTariff {
+            currency: "USD".to_owned(),
+            prompt_rate: 1_000_000_000,
+            completion_rate: 2_000_000_000,
+            cached_prompt_rate: None,
+            reasoning_completion_rate: None,
+            cache_write_prompt_rate: None,
+            context_tiers: vec![],
+            minimum_charge_nanos: 0,
+            request_fee_nanos: 0,
+        };
+        let b1 = flat.compute_breakdown(42, 6, None, 54_000).unwrap();
+        assert_eq!(b1.total_nanos, "54000");
+        assert!(!b1.cached_prompt_rate_separate);
+        assert_eq!(b1.lines.len(), 2);
+        assert_eq!(b1.lines[0].kind, "input");
+        assert_eq!(b1.lines[0].amount_nanos, "42000");
+        assert_eq!(b1.lines[1].kind, "output");
+        assert_eq!(b1.lines[1].amount_nanos, "12000");
+
+        // BG1 401: missing cached_prompt_rate bills all 12,616 input tokens at $0.50/1M and notes 12,585 cached at same rate
+        let same_rate_cache = AttemptCustomerTariff {
+            currency: "USD".to_owned(),
+            prompt_rate: 500_000_000,
+            completion_rate: 1_500_000_000,
+            cached_prompt_rate: None,
+            reasoning_completion_rate: None,
+            cache_write_prompt_rate: None,
+            context_tiers: vec![],
+            minimum_charge_nanos: 0,
+            request_fee_nanos: 0,
+        };
+        let cats = crate::RequestTokenCategories {
+            cached_input_tokens: Some(12_585),
+            cache_write_input_tokens: None,
+            reasoning_output_tokens: None,
+        };
+        let b2 = same_rate_cache
+            .compute_breakdown(12_616, 9, Some(cats), 6_321_500)
+            .unwrap();
+        assert_eq!(b2.total_nanos, "6321500");
+        assert!(!b2.cached_prompt_rate_separate);
+        assert_eq!(
+            b2.cached_prompt_tokens_included_in_input.as_deref(),
+            Some("12585")
+        );
+        assert_eq!(b2.lines[0].tokens.as_deref(), Some("12616"));
+        assert_eq!(b2.lines[0].amount_nanos, "6308000");
+        assert_eq!(
+            b2.lines[0].cached_tokens_included_at_same_rate.as_deref(),
+            Some("12585")
+        );
+        assert_eq!(b2.lines[1].tokens.as_deref(), Some("9"));
+        assert_eq!(b2.lines[1].amount_nanos, "13500");
+
+        // Explicit zero cached_prompt_rate splits 31 non-cached + 12,585 cached @ $0
+        let explicit_zero_cache = AttemptCustomerTariff {
+            cached_prompt_rate: Some(0),
+            ..same_rate_cache
+        };
+        let b3 = explicit_zero_cache
+            .compute_breakdown(12_616, 9, Some(cats), 29_000)
+            .unwrap();
+        assert!(b3.cached_prompt_rate_separate);
+        assert_eq!(b3.cached_prompt_tokens_included_in_input, None);
+        assert_eq!(b3.lines[0].kind, "input");
+        assert_eq!(b3.lines[0].tokens.as_deref(), Some("31"));
+        assert_eq!(b3.lines[0].amount_nanos, "15500");
+        assert_eq!(b3.lines[1].kind, "cached_input");
+        assert_eq!(b3.lines[1].tokens.as_deref(), Some("12585"));
+        assert_eq!(b3.lines[1].rate_per_million_nanos.as_deref(), Some("0"));
+        assert_eq!(b3.lines[1].amount_nanos, "0");
+        assert_eq!(b3.lines[2].kind, "output");
+        assert_eq!(b3.lines[2].amount_nanos, "13500");
     }
 }

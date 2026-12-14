@@ -299,7 +299,8 @@ pub use workspace_creation::{WorkspaceCreationKey, WorkspaceCreationLimit};
 mod bank_details;
 mod billing;
 pub use billing::{
-    AttemptCustomerTariff, CustomerCategoryRates, CustomerTariffPublication, SettledCustomerCharge,
+    AttemptCustomerTariff, CustomerCategoryRates, CustomerChargeBreakdown, CustomerChargeLine,
+    CustomerTariffPublication, SettledCustomerCharge,
 };
 mod customer_balance_grants;
 mod prepared_customer_balance_grants;
