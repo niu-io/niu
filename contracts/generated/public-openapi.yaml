@@ -2623,7 +2623,7 @@ paths:
                     DeepSeek Harness, Cursor, Windsurf, or a custom agent).
                 capabilities:
                   type: array
-                  maxItems: 6
+                  maxItems: 7
                   uniqueItems: true
                   items:
                     type: string
@@ -2634,6 +2634,7 @@ paths:
                       - events:write
                       - evaluations:read
                       - evaluations:write
+                      - activity:read
                   description: Additional workspace management rights, requiring explicit browser
                     approval. Empty by default; no platform administration.
                 task:
@@ -2775,7 +2776,7 @@ paths:
                           request but never treat it as an authorization grant.
                       capabilities:
                         type: array
-                        maxItems: 6
+                        maxItems: 7
                         uniqueItems: true
                         items:
                           type: string
@@ -2786,6 +2787,7 @@ paths:
                             - events:write
                             - evaluations:read
                             - evaluations:write
+                            - activity:read
                         description: Additional workspace management rights, requiring explicit browser
                           approval. Empty by default; no platform
                           administration.
@@ -2945,7 +2947,7 @@ paths:
                     has no paid effect.
                 capabilities:
                   type: array
-                  maxItems: 6
+                  maxItems: 7
                   uniqueItems: true
                   items:
                     type: string
@@ -2956,6 +2958,7 @@ paths:
                       - events:write
                       - evaluations:read
                       - evaluations:write
+                      - activity:read
                   description: Optional narrowed management capabilities approved by the human
                     reviewer. When omitted, requested capabilities are
                     preserved.

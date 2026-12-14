@@ -2,8 +2,9 @@
 
 Status: partial. `POST /v1/messages` implements native buffered text, separately
 opted-in buffered client tools and text/tool SSE on OpenRouter and Anthropic routes.
-Buffered GenerateContent text is implemented for static and managed Gemini routes.
-Gemini tools, media, extended thinking and Gemini streaming remain unimplemented. Existing Anthropic/Bedrock
+Buffered and streaming GenerateContent is implemented for static and managed Gemini
+routes, including client tools, media, extended thinking and structured output on
+opted-in routes. Existing Anthropic/Bedrock
 conversion behind Chat is separate from this native public operation.
 
 ## Integration boundary
@@ -330,15 +331,21 @@ check remains unknown. Catalog metadata never automatically enables a native
 capability or configures a price. The native envelope follows the
 [Google Models API](https://ai.google.dev/api/models).
 
-The implemented document contains `contents` with textual `parts`, optional
-`systemInstruction`, and `generationConfig` with required positive
-`maxOutputTokens`. Supported controls are single candidate, temperature, topP,
-topK and up to five stop sequences. The body limit is 64 KiB. Tools, media,
-cached resource references, explicit thinking configuration, structured-output
-settings, unknown fields and streaming actions are rejected before dispatch.
-There is no Chat translation, automatic retry or client credential forwarding.
-The public catalog advertises GenerateContent separately and does not advertise
-Chat or streaming for a native-only Gemini route.
+The implemented document accepts `contents` (text parts plus
+`inlineData` / `fileData` media), optional `systemInstruction`,
+`tools.functionDeclarations`, `toolConfig.functionCallingConfig`,
+`cachedContent` references and `generationConfig` (`maxOutputTokens`, candidate
+count, temperature, topP, topK, stop sequences, `thinkingConfig`,
+`responseMimeType` / `responseSchema` / `responseJsonSchema`); unknown fields are
+forwarded unchanged. The body limit is 32 MiB. `:generateContent` is buffered;
+`:streamGenerateContent` returns JSON array chunks, or SSE with `?alt=sse`, and
+requires `supports_generate_content_streaming`. Other native actions such as
+`:countTokens` return HTTP 501, and Google's Interactions API
+(`POST /v1beta/interactions`) is not implemented.
+There is no Chat translation, automatic retry or client credential forwarding, and
+no inbound client headers (for example `Api-Revision`) are forwarded upstream.
+The public catalog advertises `generate_content` and `generate_content_streaming`
+separately and does not advertise Chat for a native-only Gemini route.
 
 Input content/system text shares local rule and detector inspection, preserving
 the native body after redaction. Buffered output inspection covers projected text
@@ -349,9 +356,10 @@ its configured base URL must end in `/v1`, from which it derives the sibling
 `/v1beta` endpoint while retaining the deployment prefix.
 
 The [native usage contract](https://ai.google.dev/api/generate-content#UsageMetadata)
-defines total tokens as prompt plus thoughts plus candidates. Aggregate output
-uses the reported total minus reported prompt, with consistency checks against
-reported candidate/thought counts. Prompt already includes cache reads. Missing
+defines total tokens as prompt plus thoughts plus candidates. Niu counts input as
+reported prompt plus reported `toolUsePromptTokenCount`, and aggregate output uses
+the reported total minus that input, with a consistency check that output is not
+below the reported candidate count. Prompt already includes cache reads. Missing
 categories remain unknown rather than becoming zero or being inferred from an
 unreported field. Cache-write prices are rejected before admission because this
 adapter does not report that quantity. Unsupported or missing usage retains the
@@ -580,8 +588,9 @@ or inference retry after response headers. The SDK exposes `messages.stream()`;
 The protocol state machine follows the documented
 [Messages SSE event lifecycle](https://platform.claude.com/docs/en/build-with-claude/streaming).
 It checks start/block/finish order and projects only supported text event fields.
-Each upstream event is limited to 64 KiB, with at most 128 sequential text blocks.
-Unsupported block kinds, malformed data, premature EOF and upstream failures emit
+Each upstream event is limited to 16 MiB and the buffered stream to 32 MiB; block
+kinds the state machine does not model are passed through unchanged.
+Malformed data, premature EOF and upstream failures emit
 a sanitized native error event and retain durable execution uncertainty. Arbitrary
 upstream fields, including commercial metadata inside final usage, are discarded.
 The public model alias replaces the upstream model in the customer start event.
@@ -780,7 +789,7 @@ and an object `input_schema`. Shared offline schema compilation bounds document
 size, nesting, node count and regex work; external references do not authorize
 network or file access. `tool_choice` accepts `auto`, `any`, `none` or a declared
 named `tool`, with optional `disable_parallel_tool_use`. The total native request
-remains limited to 64 KiB and the route's conservative pricing bounds.
+remains limited to 32 MiB and the route's conservative pricing bounds.
 
 Assistant `tool_use` blocks contain a unique ID, declared name and schema-valid
 object input. The next user message must contain each corresponding `tool_result`
@@ -849,8 +858,7 @@ accepts the same declared client tools and matching result history.
 The existing native SSE state machine now projects sequential `tool_use` block
 starts and `input_json_delta` fragments. Initial input must be an empty object;
 only declared tool names and unique IDs are accepted. Argument fragments are
-bounded to 64 KiB per tool and 256 KiB per message, in addition to the existing
-64 KiB event limit and 128-block bound. Before forwarding `content_block_stop`,
+bounded only by the 16 MiB event and 32 MiB buffered-stream limits. Before forwarding `content_block_stop`,
 the complete JSON must parse as an object and satisfy the same bounded offline
 schema used for buffered tools. Selection constraints and `tool_use` finish
 semantics are shared between both paths. Interleaved blocks and unsupported

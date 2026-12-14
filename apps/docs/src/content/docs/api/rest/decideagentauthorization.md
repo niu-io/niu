@@ -157,7 +157,7 @@ Location: **header**. **Required.**
     },
     "capabilities": {
       "type": "array",
-      "maxItems": 6,
+      "maxItems": 7,
       "uniqueItems": true,
       "items": {
         "type": "string",
@@ -167,7 +167,8 @@ Location: **header**. **Required.**
           "events:read",
           "events:write",
           "evaluations:read",
-          "evaluations:write"
+          "evaluations:write",
+          "activity:read"
         ]
       },
       "description": "Optional narrowed management capabilities approved by the human reviewer. When omitted, requested capabilities are preserved."

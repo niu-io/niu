@@ -309,3 +309,39 @@ it('shows workspace balance status in the /connect picker and links unfunded war
   expect(await screen.findByText(/Unfunded/i)).toBeTruthy();
   expect(await screen.findByText(/Funded Org Workspace.*has available balance/i)).toBeTruthy();
 });
+
+it('recognizes and approves activity:read capability requests without blocking approval as unsupported', async () => {
+  mockContext.workspaces = [
+    { id: 'workspace-one', name: 'Default Workspace', slug: 'default-ws', organization_id: 'org-1', organization_name: 'Org', active_key_count: 1 },
+  ];
+  let approvedBody: Record<string, unknown> | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method === 'POST') {
+      approvedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return new Response(null, { status: 204 });
+    }
+    if (path.startsWith('/api/v1/payments/readiness')) {
+      return Response.json({ data: { ready: true, reason: null } });
+    }
+    if (path.includes('/billing/balance')) {
+      return Response.json({ data: [{ currency: 'USD', available_nanos: '10000000000', balance_nanos: '10000000000', unlimited_credit: false }] });
+    }
+    if (path.startsWith('/api/v1/models?')) {
+      return Response.json({ data: [{ id: 'openai/gpt-4.1-mini' }] });
+    }
+    return Response.json({ data: { client_name: 'Supen', state: 'pending', capabilities: ['activity:read'] } });
+  }));
+
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/connect?code=ABCDEF123456']}><ConnectAgent /></MemoryRouter>);
+  await screen.findByText('Supen');
+  expect(screen.getByText('Read workspace request activity and charges')).toBeTruthy();
+  expect(screen.queryByText(/unsupported/i)).toBeNull();
+  await user.click(screen.getByRole('checkbox', { name: 'I recognize this request and approve this access.' }));
+  const authorize = screen.getByRole('button', { name: 'Authorize agent' }) as HTMLButtonElement;
+  expect(authorize.disabled).toBe(false);
+  await user.click(authorize);
+  await screen.findByText('Authorization approved');
+  expect(approvedBody).toMatchObject({ approve: true, capabilities: ['activity:read'] });
+});

@@ -146,7 +146,7 @@ fn code(value: &str) -> Result<(), ApiError> {
 ///               },
 ///               "capabilities": {
 ///                 "type": "array",
-///                 "maxItems": 6,
+///                 "maxItems": 7,
 ///                 "uniqueItems": true,
 ///                 "items": {
 ///                   "type": "string",
@@ -156,7 +156,8 @@ fn code(value: &str) -> Result<(), ApiError> {
 ///                     "events:read",
 ///                     "events:write",
 ///                     "evaluations:read",
-///                     "evaluations:write"
+///                     "evaluations:write",
+///                     "activity:read"
 ///                   ]
 ///                 },
 ///                 "description": "Additional workspace management rights, requiring explicit browser approval. Empty by default; no platform administration."
@@ -276,7 +277,7 @@ pub async fn create(
 ///                     },
 ///                     "capabilities": {
 ///                       "type": "array",
-///                       "maxItems": 6,
+///                       "maxItems": 7,
 ///                       "uniqueItems": true,
 ///                       "items": {
 ///                         "type": "string",
@@ -286,7 +287,8 @@ pub async fn create(
 ///                           "events:read",
 ///                           "events:write",
 ///                           "evaluations:read",
-///                           "evaluations:write"
+///                           "evaluations:write",
+///                           "activity:read"
 ///                         ]
 ///                       },
 ///                       "description": "Additional workspace management rights, requiring explicit browser approval. Empty by default; no platform administration."
@@ -470,7 +472,7 @@ pub async fn view(
 ///               },
 ///               "capabilities": {
 ///                 "type": "array",
-///                 "maxItems": 6,
+///                 "maxItems": 7,
 ///                 "uniqueItems": true,
 ///                 "items": {
 ///                   "type": "string",
@@ -480,7 +482,8 @@ pub async fn view(
 ///                     "events:read",
 ///                     "events:write",
 ///                     "evaluations:read",
-///                     "evaluations:write"
+///                     "evaluations:write",
+///                     "activity:read"
 ///                   ]
 ///                 },
 ///                 "description": "Optional narrowed management capabilities approved by the human reviewer. When omitted, requested capabilities are preserved."

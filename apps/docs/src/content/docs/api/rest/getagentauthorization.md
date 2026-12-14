@@ -97,7 +97,7 @@ Content type: `application/json`.
         },
         "capabilities": {
           "type": "array",
-          "maxItems": 6,
+          "maxItems": 7,
           "uniqueItems": true,
           "items": {
             "type": "string",
@@ -107,7 +107,8 @@ Content type: `application/json`.
               "events:read",
               "events:write",
               "evaluations:read",
-              "evaluations:write"
+              "evaluations:write",
+              "activity:read"
             ]
           },
           "description": "Additional workspace management rights, requiring explicit browser approval. Empty by default; no platform administration."

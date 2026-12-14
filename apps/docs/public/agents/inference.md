@@ -34,6 +34,8 @@ ANTHROPIC_API_KEY="<NIU_API_KEY>"
 
 # Google GenAI SDK (appends /v1beta/models/... automatically; sends x-goog-api-key)
 GEMINI_API_KEY="<NIU_API_KEY>"
+# The SDK defaults to generativelanguage.googleapis.com; point it at this deployment:
+# new GoogleGenAI({ httpOptions: { baseUrl: "{ORIGIN}" } })
 
 # Direct Niu SDK / @niu-io/mcp
 NIU_BASE_URL="{ORIGIN}/v1"
@@ -60,6 +62,18 @@ For Claude Code, keep `CLAUDE_CODE_MAX_OUTPUT_TOKENS` within the selected route'
 | `embeddings` | `POST /v1/embeddings` | `create_embeddings` | `model`, `input`; optional `encoding_format`, `dimensions`, `user` |
 | `decisions` | `POST /v1/decisions` | — | Bounded structured decision (`model`, `input`, `output_schema`); concrete Chat model alias only (`pool/` rejected) |
 | `video` | `POST /v1/video/jobs` (+ `POST /v1/video/estimate`, `GET /v1/video/models`) | `create_video_job`, `estimate_video`, `list_video_models` | Async durable job lifecycle; see [Video reference](/docs/reference/video/) |
+
+Every route must also declare its interface capability in `GET /v1/models` (`capabilities.chat_completions`, `streaming`, `tool_calls`, `structured_output`, `messages`, `messages_streaming`, `messages_tools`, `responses`, `generate_content`, `generate_content_streaming`, `embeddings`, ...). A call to an interface the route does not declare is refused before dispatch; check `/v1/models` first.
+
+### Native Gemini surface boundaries
+
+Niu implements Google's native `generateContent` surface, not the Interactions API:
+
+- **Implemented**: `POST {ORIGIN}/v1beta/models/{alias}:generateContent`, `:streamGenerateContent` (JSON array chunks, or SSE with `?alt=sse`), `GET {ORIGIN}/v1beta/models`, `GET {ORIGIN}/v1beta/models/{id}`.
+- **Not implemented**: `POST /v1beta/interactions` and `GET /v1beta/interactions/{id}` return `404`; other native actions such as `:countTokens` and `:embedContent` return `501`.
+- **Route capabilities**: the route must declare `capabilities.generate_content` (plus `generate_content_streaming` for streaming) in `GET /v1/models`.
+- **Headers and query**: `?key=` query credentials are rejected with `400`; send the key in `x-goog-api-key`, `Authorization: Bearer` or `x-niu-api-key`. Inbound client headers (for example `Api-Revision`) are not forwarded upstream.
+- **Body and response**: unknown request fields are forwarded unchanged (32 MiB body limit); `modelVersion` in responses is rewritten to the public alias and upstream cost fields are removed.
 
 ---
 
