@@ -76,6 +76,7 @@ Content type: `application/json`.
             "type": "object",
             "required": [
               "id",
+              "reference",
               "session_id",
               "payload",
               "revision",
@@ -87,6 +88,11 @@ Content type: `application/json`.
               "id": {
                 "type": "string",
                 "format": "uuid"
+              },
+              "reference": {
+                "type": "string",
+                "pattern": "^draft-[1-9][0-9]{0,18}$",
+                "description": "Durable readable user-scoped draft reference safe for product URLs."
               },
               "session_id": {
                 "type": [

@@ -28,6 +28,7 @@ export type ProviderKeyRowProps = {
   providerSlug?: string | null;
   fallbackOrdinal?: number;
   highlighted?: boolean;
+  showAddedTimestamp?: boolean;
   busy?: boolean;
   awaitingPricing?: boolean;
   pricingSavedVerifying?: boolean;
@@ -51,6 +52,7 @@ export default function ProviderKeyRow({
   providerSlug,
   fallbackOrdinal = 1,
   highlighted = false,
+  showAddedTimestamp = false,
   busy = false,
   awaitingPricing = false,
   pricingSavedVerifying = false,
@@ -73,7 +75,7 @@ export default function ProviderKeyRow({
   // multiple keys exist (including identical masked suffixes), and suppress duplicate
   // "Added ..." repetition inside `describeKeyStatus`.
   const addedTimestamp =
-    siblings.length > 1 && connection.created_at
+    (siblings.length > 1 || showAddedTimestamp) && connection.created_at
       ? formatCreatedStamp(connection.created_at, locale)
       : '';
   const status = describeKeyStatus(connection, siblings, locale, {

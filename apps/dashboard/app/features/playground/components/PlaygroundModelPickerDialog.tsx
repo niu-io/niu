@@ -201,6 +201,8 @@ export default function PlaygroundModelPickerDialog({
                   <Input
                     ref={searchInputRef}
                     id="playground-model-search-input"
+                    type="search"
+                    data-has-clear-button="true"
                     autoFocus
                     value={query}
                     onChange={event => onQueryChange(event.target.value)}
@@ -212,6 +214,7 @@ export default function PlaygroundModelPickerDialog({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
+                      data-search-clear="true"
                       className="playground-model-search-clear"
                       aria-label={uiT('Clear search')}
                       onClick={() => onQueryChange('')}

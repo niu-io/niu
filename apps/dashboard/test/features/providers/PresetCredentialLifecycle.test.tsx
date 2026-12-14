@@ -719,6 +719,7 @@ describe('ProviderList directory search and shared Button compliance', () => {
       </MemoryRouter>,
     );
 
+    await user.click(await screen.findByRole('button', { name: /1 key · 9A2B/ }));
     const moreBtn = await screen.findByRole('button', { name: 'More actions for Key 1 · •••• 9A2B' });
     await user.click(moreBtn);
     await user.click(await screen.findByRole('menuitem', { name: 'Pause' }));
@@ -797,6 +798,7 @@ describe('ProviderList directory search and shared Button compliance', () => {
       </MemoryRouter>,
     );
 
+    await user.click(await screen.findByRole('button', { name: /2 keys · 1111, 2222/ }));
     const replaceButtons = await screen.findAllByRole('button', { name: 'Replace' });
     await user.click(replaceButtons[0]);
     const dialog = await screen.findByRole('dialog');

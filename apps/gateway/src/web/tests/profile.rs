@@ -366,6 +366,11 @@ async fn bc1_unsent_chat_drafts_coexist_reject_empty_isolate_owners_and_guard_re
     assert_eq!(status_a, StatusCode::OK);
     assert_eq!(saved_a["data"]["draft"]["revision"], 1);
     assert_eq!(saved_a["data"]["draft_count"], 1);
+    let ref_a = saved_a["data"]["draft"]["reference"]
+        .as_str()
+        .expect("readable draft reference");
+    assert!(ref_a.starts_with("draft-"), "expected readable draft reference, got {ref_a}");
+    assert_ne!(ref_a, draft_a.to_string());
 
     let (status_b, saved_b) = call_path(
         &app,

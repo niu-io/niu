@@ -911,3 +911,24 @@ describe('Provider setup and shared pricing', () => {
     expect(surfacesCss).toContain('button[type="submit"]:not(.generation-composer-submit-labeled)');
     expect(surfacesCss).toContain('.generation-composer-submit-labeled');
   });
+
+  it('suppresses WebKit native search cancel icon only on search inputs paired with a custom clear button (BE1 386)', () => {
+    const foundationCss = readFileSync(
+      resolve(process.cwd(), 'app/styles/foundation.css'),
+      'utf8',
+    );
+    const providerList = readFileSync(
+      resolve(process.cwd(), 'app/features/providers/ProviderList.tsx'),
+      'utf8',
+    );
+    const modelPicker = readFileSync(
+      resolve(process.cwd(), 'app/features/playground/components/PlaygroundModelPickerDialog.tsx'),
+      'utf8',
+    );
+    expect(foundationCss).toContain('input[type="search"]:has(~ [data-search-clear="true"])::-webkit-search-cancel-button');
+    expect(foundationCss).toContain('input[type="search"][data-has-clear-button="true"]::-webkit-search-cancel-button');
+    expect(providerList).toContain('data-has-clear-button="true"');
+    expect(providerList).toContain('data-search-clear="true"');
+    expect(modelPicker).toContain('data-has-clear-button="true"');
+    expect(modelPicker).toContain('data-search-clear="true"');
+  });

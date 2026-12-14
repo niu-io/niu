@@ -53209,6 +53209,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
   "type": "object",
   "required": [
     "id",
+    "reference",
     "session_id",
     "payload",
     "revision",
@@ -53220,6 +53221,11 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "id": {
       "type": "string",
       "format": "uuid"
+    },
+    "reference": {
+      "type": "string",
+      "pattern": "^draft-[1-9][0-9]{0,18}$",
+      "description": "Durable readable user-scoped draft reference safe for product URLs."
     },
     "session_id": {
       "type": [

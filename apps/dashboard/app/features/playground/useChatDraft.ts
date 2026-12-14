@@ -18,6 +18,7 @@ export type ChatDraft = {
 
 export type SavedChatDraft = {
   id: string;
+  reference?: string;
   session_id: string | null;
   payload: ChatDraft;
   revision: number;
@@ -25,6 +26,11 @@ export type SavedChatDraft = {
   updated_at: string;
   expires_at: string;
 };
+
+/** Durable readable draft references safe for product URLs (never internal UUIDs). */
+export function isReadableDraftReference(value: string | null | undefined): value is string {
+  return typeof value === 'string' && /^draft-[1-9][0-9]{0,18}$/.test(value.trim());
+}
 
 export type ChatDraftListSnapshot = {
   drafts: SavedChatDraft[];
@@ -44,6 +50,7 @@ type DraftState = {
   error: string;
   conflict: boolean;
   activeDraftId: string | null;
+  activeDraftReference: string | null;
   activeRevision: number;
   drafts: SavedChatDraft[];
   draftCount: number;
@@ -157,8 +164,10 @@ function parseSavedDraft(raw: unknown): SavedChatDraft {
   ) {
     throw new Error('Invalid draft response');
   }
+  const reference = isReadableDraftReference(item.reference) ? item.reference.trim() : undefined;
   return {
     id: item.id,
+    ...(reference ? { reference } : {}),
     session_id: item.session_id ?? null,
     payload: parseDraftPayload(item.payload),
     revision: item.revision as number,
@@ -274,7 +283,11 @@ export function useChatDraft({
 
   const userEditedRef = useRef(false);
   const confirmedBodyRef = useRef<string | null>(null);
-  const activeDraftRef = useRef<{ id: string | null; revision: number }>({ id: null, revision: 0 });
+  const activeDraftRef = useRef<{ id: string | null; reference: string | null; revision: number }>({
+    id: null,
+    reference: null,
+    revision: 0,
+  });
   const draftsRef = useRef<SavedChatDraft[]>([]);
 
   const [editEpoch, setEditEpoch] = useState(0);
@@ -288,6 +301,7 @@ export function useChatDraft({
     error: '',
     conflict: false,
     activeDraftId: null,
+    activeDraftReference: null,
     activeRevision: 0,
     drafts: [],
     draftCount: 0,
@@ -295,6 +309,7 @@ export function useChatDraft({
 
   const control = useRef<{
     flush: () => Promise<boolean>;
+    flushNow: (overridePayload: ChatDraft, options?: { keepalive?: boolean }) => Promise<boolean>;
     refreshDrafts: () => Promise<SavedChatDraft[]>;
     selectDraft: (target: SavedChatDraft) => Promise<boolean>;
     discardDraft: (draftId: string) => Promise<boolean>;
@@ -313,7 +328,7 @@ export function useChatDraft({
       control.current = null;
       userEditedRef.current = false;
       confirmedBodyRef.current = null;
-      activeDraftRef.current = { id: null, revision: 0 };
+      activeDraftRef.current = { id: null, reference: null, revision: 0 };
       draftsRef.current = [];
       setState({
         ready: false,
@@ -324,6 +339,7 @@ export function useChatDraft({
         error: '',
         conflict: false,
         activeDraftId: null,
+        activeDraftReference: null,
         activeRevision: 0,
         drafts: [],
         draftCount: 0,
@@ -334,10 +350,21 @@ export function useChatDraft({
     const controller = new AbortController();
     let ready = false;
     let activeFlush: Promise<boolean> | null = null;
+    let writeEpoch = 0;
+    let inFlightPutController: AbortController | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retryDelayMs = 2000;
 
     const valid = () => !controller.signal.aborted && liveIdentity.current === identity;
+
+    const abortInFlightPut = () => {
+      writeEpoch += 1;
+      if (inFlightPutController) {
+        inFlightPutController.abort();
+        inFlightPutController = null;
+      }
+      activeFlush = null;
+    };
 
     const clearRetryTimer = () => {
       if (retryTimer !== null) {
@@ -393,13 +420,26 @@ export function useChatDraft({
       }
     };
 
-    const flush = (): Promise<boolean> => {
+    const flush = (options?: {
+      immediatePayload?: ChatDraft;
+      keepalive?: boolean;
+      supersedeInFlight?: boolean;
+    }): Promise<boolean> => {
+      if (options?.immediatePayload) {
+        current.current = options.immediatePayload;
+        userEditedRef.current = true;
+      }
       if (!ready || !valid()) return Promise.resolve(false);
       if (!userEditedRef.current) return Promise.resolve(true);
-      if (activeFlush) return activeFlush;
+      if (options?.supersedeInFlight) {
+        abortInFlightPut();
+      } else if (activeFlush) {
+        return activeFlush;
+      }
 
-      activeFlush = (async () => {
-        while (valid()) {
+      const myEpoch = writeEpoch;
+      const runFlush: Promise<boolean> = (async () => {
+        while (valid() && myEpoch === writeEpoch) {
           if (!userEditedRef.current) return true;
           const payload = current.current;
           const body = canonicalDraftBody(payload);
@@ -407,7 +447,7 @@ export function useChatDraft({
             userEditedRef.current = false;
             clearRetryTimer();
             retryDelayMs = 2000;
-            if (valid()) {
+            if (valid() && myEpoch === writeEpoch) {
               setState(prev => ({
                 ...prev,
                 saving: false,
@@ -467,7 +507,7 @@ export function useChatDraft({
               }
               const nextList = draftsRef.current.filter(d => d.id !== existingId);
               syncCache(nextList);
-              activeDraftRef.current = { id: null, revision: 0 };
+              activeDraftRef.current = { id: null, reference: null, revision: 0 };
               confirmedBodyRef.current = null;
               userEditedRef.current = false;
               clearRetryTimer();
@@ -480,6 +520,7 @@ export function useChatDraft({
                 error: '',
                 conflict: false,
                 activeDraftId: null,
+                activeDraftReference: null,
                 activeRevision: 0,
                 drafts: nextList,
                 draftCount: nextList.length,
@@ -505,7 +546,7 @@ export function useChatDraft({
           if (!draftId) {
             draftId = generateDraftId();
             expectedRevision = 0;
-            activeDraftRef.current = { id: draftId, revision: 0 };
+            activeDraftRef.current = { id: draftId, reference: null, revision: 0 };
           }
 
           setState(prev => ({
@@ -517,24 +558,36 @@ export function useChatDraft({
             conflict: false,
           }));
 
+          const putController = new AbortController();
+          inFlightPutController = putController;
+          const forwardAbort = () => putController.abort();
+          controller.signal.addEventListener('abort', forwardAbort, { once: true });
+          const requestBody = JSON.stringify({ expected_revision: expectedRevision, payload });
+          const useKeepalive = Boolean(options?.keepalive && requestBody.length < 60_000);
+
           try {
             const response = await fetch(`${endpoint}/${encodeURIComponent(draftId)}`, {
               method: 'PUT',
               cache: 'no-store',
-              signal: controller.signal,
+              signal: putController.signal,
+              ...(useKeepalive ? { keepalive: true } : {}),
               headers: {
                 authorization: `Bearer ${token}`,
                 'content-type': 'application/json',
               },
-              body: JSON.stringify({ expected_revision: expectedRevision, payload }),
+              body: requestBody,
             });
-            if (!valid()) return false;
+            controller.signal.removeEventListener('abort', forwardAbort);
+            if (inFlightPutController === putController) {
+              inFlightPutController = null;
+            }
+            if (!valid() || myEpoch !== writeEpoch) return false;
 
             // BC1 376–378: If another tab modified this exact draft ID concurrently (409),
             // automatically fork into a brand-new distinct draft ID so BOTH drafts survive
             // without conflict alerts, reload prompts, or lost edits!
             if (response.status === 409) {
-              activeDraftRef.current = { id: generateDraftId(), revision: 0 };
+              activeDraftRef.current = { id: generateDraftId(), reference: null, revision: 0 };
               continue;
             }
             if (!response.ok) {
@@ -542,7 +595,7 @@ export function useChatDraft({
             }
 
             const { draft: savedDraft, draftCount } = parseDraftSaveResponse(await response.json());
-            if (!valid()) return false;
+            if (!valid() || myEpoch !== writeEpoch) return false;
             if (
               savedDraft.id !== draftId ||
               savedDraft.revision !== expectedRevision + 1 ||
@@ -551,7 +604,11 @@ export function useChatDraft({
               throw new Error('Unconfirmed draft');
             }
 
-            activeDraftRef.current = { id: savedDraft.id, revision: savedDraft.revision };
+            activeDraftRef.current = {
+              id: savedDraft.id,
+              reference: savedDraft.reference ?? null,
+              revision: savedDraft.revision,
+            };
             confirmedBodyRef.current = body;
             const updatedList = upsertDraft(draftsRef.current, savedDraft);
             syncCache(updatedList);
@@ -572,6 +629,7 @@ export function useChatDraft({
               error: '',
               conflict: false,
               activeDraftId: savedDraft.id,
+              activeDraftReference: savedDraft.reference ?? null,
               activeRevision: savedDraft.revision,
               drafts: updatedList,
               draftCount: Math.max(draftCount, updatedList.length),
@@ -584,7 +642,11 @@ export function useChatDraft({
               return true;
             }
           } catch {
-            if (!valid()) return false;
+            controller.signal.removeEventListener('abort', forwardAbort);
+            if (inFlightPutController === putController) {
+              inFlightPutController = null;
+            }
+            if (!valid() || myEpoch !== writeEpoch || putController.signal.aborted) return false;
             // BC1 379: Keep text editable in memory, announce saving pending, auto-retry on reconnect.
             setState(prev => ({
               ...prev,
@@ -601,17 +663,31 @@ export function useChatDraft({
         }
         return false;
       })().finally(() => {
-        activeFlush = null;
+        if (activeFlush === runFlush) {
+          activeFlush = null;
+        }
       });
 
-      return activeFlush;
+      activeFlush = runFlush;
+      return runFlush;
     };
+
+    const flushNow = (
+      overridePayload: ChatDraft,
+      options?: { keepalive?: boolean },
+    ): Promise<boolean> =>
+      flush({
+        immediatePayload: overridePayload,
+        keepalive: options?.keepalive ?? true,
+        supersedeInFlight: true,
+      });
 
     const consumeSentDraft = async (ticket: ChatDraftTicket): Promise<boolean> => {
       if (!valid()) return false;
       const isCurrentActive = activeDraftRef.current.id === ticket.id;
       if (isCurrentActive) {
-        activeDraftRef.current = { id: null, revision: 0 };
+        abortInFlightPut();
+        activeDraftRef.current = { id: null, reference: null, revision: 0 };
         confirmedBodyRef.current = null;
         userEditedRef.current = false;
         clearRetryTimer();
@@ -637,7 +713,7 @@ export function useChatDraft({
             offlinePending: false,
             error: '',
             conflict: false,
-            ...(isCurrentActive ? { activeDraftId: null, activeRevision: 0 } : {}),
+            ...(isCurrentActive ? { activeDraftId: null, activeDraftReference: null, activeRevision: 0 } : {}),
           }));
           return false;
         }
@@ -656,7 +732,7 @@ export function useChatDraft({
           offlinePending: false,
           error: '',
           conflict: false,
-          ...(isCurrentActive ? { activeDraftId: null, activeRevision: 0 } : {}),
+          ...(isCurrentActive ? { activeDraftId: null, activeDraftReference: null, activeRevision: 0 } : {}),
           drafts: nextList,
           draftCount: Math.max(serverCount, nextList.length),
         }));
@@ -671,6 +747,7 @@ export function useChatDraft({
             error: '',
             conflict: false,
             activeDraftId: null,
+            activeDraftReference: null,
             activeRevision: 0,
           }));
         }
@@ -689,7 +766,11 @@ export function useChatDraft({
       const result = onRestore.current([latest], { explicit: true });
       const bound = result?.draft ?? latest;
       const normalized = result?.normalizedPayload ?? bound.payload;
-      activeDraftRef.current = { id: bound.id, revision: bound.revision };
+      activeDraftRef.current = {
+        id: bound.id,
+        reference: bound.reference ?? null,
+        revision: bound.revision,
+      };
       confirmedBodyRef.current = canonicalDraftBody(normalized);
       userEditedRef.current = false;
       clearRetryTimer();
@@ -702,6 +783,7 @@ export function useChatDraft({
         error: '',
         conflict: false,
         activeDraftId: bound.id,
+        activeDraftReference: bound.reference ?? null,
         activeRevision: bound.revision,
       }));
       return true;
@@ -724,7 +806,7 @@ export function useChatDraft({
         syncCache(nextList);
         const wasActive = activeDraftRef.current.id === draftId;
         if (wasActive) {
-          activeDraftRef.current = { id: null, revision: 0 };
+          activeDraftRef.current = { id: null, reference: null, revision: 0 };
           confirmedBodyRef.current = null;
           userEditedRef.current = false;
         }
@@ -735,6 +817,7 @@ export function useChatDraft({
           ...(wasActive
             ? {
                 activeDraftId: null,
+                activeDraftReference: null,
                 activeRevision: 0,
                 saved: false,
                 offlinePending: false,
@@ -751,7 +834,8 @@ export function useChatDraft({
     };
 
     const startFreshDraft = () => {
-      activeDraftRef.current = { id: null, revision: 0 };
+      abortInFlightPut();
+      activeDraftRef.current = { id: null, reference: null, revision: 0 };
       confirmedBodyRef.current = null;
       userEditedRef.current = false;
       clearRetryTimer();
@@ -763,6 +847,7 @@ export function useChatDraft({
         error: '',
         conflict: false,
         activeDraftId: null,
+        activeDraftReference: null,
         activeRevision: 0,
       }));
     };
@@ -796,6 +881,7 @@ export function useChatDraft({
 
     control.current = {
       flush,
+      flushNow,
       refreshDrafts,
       selectDraft,
       discardDraft,
@@ -854,6 +940,7 @@ export function useChatDraft({
           if (restored) {
             activeDraftRef.current = {
               id: restored.draft.id,
+              reference: restored.draft.reference ?? null,
               revision: restored.draft.revision,
             };
             confirmedBodyRef.current = canonicalDraftBody(
@@ -870,13 +957,14 @@ export function useChatDraft({
               error: '',
               conflict: false,
               activeDraftId: restored.draft.id,
+              activeDraftReference: restored.draft.reference ?? null,
               activeRevision: restored.draft.revision,
               drafts: sorted,
               draftCount: sorted.length,
             });
             return;
           }
-          activeDraftRef.current = { id: null, revision: 0 };
+          activeDraftRef.current = { id: null, reference: null, revision: 0 };
           confirmedBodyRef.current = null;
         }
 
@@ -890,6 +978,7 @@ export function useChatDraft({
           error: '',
           conflict: false,
           activeDraftId: activeDraftRef.current.id,
+          activeDraftReference: activeDraftRef.current.reference,
           activeRevision: activeDraftRef.current.revision,
           drafts: sorted,
           draftCount: sorted.length,
@@ -930,6 +1019,8 @@ export function useChatDraft({
     markEdited: () => control.current?.markEdited(),
     hasUnsavedChanges: () => control.current?.hasUnsavedChanges() ?? false,
     flush: () => control.current?.flush() ?? Promise.resolve(false),
+    flushNow: (overridePayload: ChatDraft, options?: { keepalive?: boolean }) =>
+      control.current?.flushNow(overridePayload, options) ?? Promise.resolve(false),
     refreshDrafts: () => control.current?.refreshDrafts() ?? Promise.resolve([]),
     selectDraft: (target: SavedChatDraft) => control.current?.selectDraft(target) ?? Promise.resolve(false),
     discardDraft: (draftId: string) => control.current?.discardDraft(draftId) ?? Promise.resolve(false),

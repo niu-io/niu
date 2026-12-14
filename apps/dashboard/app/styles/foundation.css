@@ -111,6 +111,9 @@ button:disabled { cursor: not-allowed; }
   * { @apply border-border outline-ring/50; }
   /* Keep inherited control fonts and baseline table cell styling in the base layer so Tailwind utilities on TableHead/TableCell always apply. */
   button, input { font: inherit; }
+  /* Suppress browser-native WebKit search cancel icon ONLY when a search input pairs with its own accessible clear button (BE1 386), preserving native clear on plain search inputs. */
+  input[type="search"]:has(~ [data-search-clear="true"])::-webkit-search-cancel-button,
+  input[type="search"][data-has-clear-button="true"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
   table { width: 100%; border-collapse: collapse; text-align: left; }
   th { padding: 14px 16px; color: var(--muted-foreground); background: transparent; font-size: 14px; font-weight: 500; letter-spacing: 0; text-transform: none; }
   td { padding: 14px 16px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); font-size: 14px; }

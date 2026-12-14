@@ -6,10 +6,11 @@ use uuid::Uuid;
 const CHAT_HISTORY_PAYLOAD_BYTES: i64 = 32 * 1024 * 1024;
 const MAX_CHAT_UNSENT_DRAFTS_PER_OWNER: i64 = 50;
 
-/// One server-backed unsent composer draft scoped to a single workspace and owner (BC1 .138).
+/// One server-backed unsent composer draft scoped to a single workspace and owner (BC1 .138 / BH1 .145).
 #[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
 pub struct ChatUnsentDraft {
     pub id: Uuid,
+    pub reference: String,
     pub session_id: Option<Uuid>,
     pub payload: Value,
     pub revision: i64,
@@ -71,6 +72,7 @@ impl Store {
         let mut snapshot = self.begin_bounded_read_snapshot().await?;
         let rows: Vec<ChatUnsentDraft> = sqlx::query_as(
             "SELECT id,
+                    reference,
                     session_id,
                     payload,
                     revision,
@@ -157,6 +159,7 @@ impl Store {
                  )
                  ON CONFLICT (id) DO NOTHING
                  RETURNING id,
+                           reference,
                            session_id,
                            payload,
                            revision,
@@ -186,6 +189,7 @@ impl Store {
                    AND id = $4
                    AND revision = $7
                  RETURNING id,
+                           reference,
                            session_id,
                            payload,
                            revision,

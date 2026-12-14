@@ -2,13 +2,18 @@ import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { providerPathSegment } from '@/shell/provider-route';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { type ProviderSetup } from './provider-setup';
 import ProviderMark from './components/ProviderMark';
 import { identifyProvider } from '@/lib/providers';
 import {
+  compactSearchText,
+  extractKeySuffix,
+  looksLikePastedSecret,
   matchesProviderOrModelQuery,
+  matchProviderKeyQuery,
+  parseKeyOrdinalQuery,
   presetFamilyHint,
   providerPreset,
   type ProviderPreset,
@@ -61,14 +66,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import {
   IconCheck,
+  IconChevronDown,
   IconDots as MoreHorizontal,
   IconKey,
   IconPlus as Plus,
   IconSearch,
-  IconServer2,
+  IconX,
 } from '@tabler/icons-react';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
@@ -160,8 +165,39 @@ function canonicalEndpointKey(raw: string): string | null {
   }
 }
 
+function keyNeedsImmediateAttention(
+  conn: ProviderConnection,
+  receipt: { status?: string | null } | null | undefined,
+  awaitingPricing: boolean,
+  pricingSavedVerifying: boolean,
+  highlightedId: string | null,
+): boolean {
+  if (highlightedId && conn.id === highlightedId) return true;
+  if (!conn.enabled) return true;
+  if (isKeyVerifying(conn)) return true;
+  if (conn.cooling_down || conn.revalidation_checking || conn.requires_recovery_evidence) return true;
+  if ((conn.active_incident_count ?? 0) > 0) return true;
+  if (conn.verification_status === 'failed' || conn.verification_status === 'transient_error') {
+    return true;
+  }
+  if (conn.last_verification_error_code || conn.pending_error_code || conn.pending_operation) {
+    return true;
+  }
+  if (awaitingPricing || pricingSavedVerifying) return true;
+  if (
+    receipt?.status === 'credential_rejected' ||
+    receipt?.status === 'timeout' ||
+    receipt?.status === 'rate_limited' ||
+    receipt?.status === 'region_restricted'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export default function ProviderList() {
   const { locale, t: uiT, format: uiF } = useUILocale();
+  const location = useLocation();
   const { token, refreshWorkspace } = useDashboardContext();
   const scope = token || 'public';
   const initialPayload = token ? peekQuery<ProvidersPayload>(scope, PROVIDERS_PATH) ?? null : null;
@@ -174,7 +210,29 @@ export default function ProviderList() {
   const [banner, setBanner] = useState('');
   const [actionError, setActionError] = useState('');
   const [query, setQuery] = useState('');
+  const [secretInputRejected, setSecretInputRejected] = useState(false);
+  const [expandedProviderIds, setExpandedProviderIds] = useState<Set<string>>(() => new Set());
   const [highlightedConnectionId, setHighlightedConnectionId] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const expandProvider = useCallback((providerId: string | null | undefined) => {
+    if (!providerId) return;
+    setExpandedProviderIds(prev => {
+      if (prev.has(providerId)) return prev;
+      const next = new Set(prev);
+      next.add(providerId);
+      return next;
+    });
+  }, []);
+
+  const toggleProviderExpanded = useCallback((providerId: string) => {
+    setExpandedProviderIds(prev => {
+      const next = new Set(prev);
+      if (next.has(providerId)) next.delete(providerId);
+      else next.add(providerId);
+      return next;
+    });
+  }, []);
   const [revision, setRevision] = useState(0);
   const lastRevision = useRef(0);
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([]);
@@ -456,16 +514,36 @@ export default function ProviderList() {
     }, [token]),
   });
 
+  // Auto-expand and focus the owner provider + matching row on duplicate highlight or deep link (BE1 384–385).
+  useEffect(() => {
+    if (!providers?.length) return;
+    const params = new URLSearchParams(location.search);
+    const deepLinkKey =
+      params.get('key')?.trim() ||
+      params.get('vendor')?.trim() ||
+      (location.hash.startsWith('#key-') ? decodeURIComponent(location.hash.slice(5)) : '') ||
+      (location.hash.startsWith('#vendor-') ? decodeURIComponent(location.hash.slice(8)) : '');
+    if (deepLinkKey) {
+      const owner = providers.find(p => (p.keys ?? []).some(k => k.id === deepLinkKey));
+      if (owner) {
+        expandProvider(owner.id);
+        setHighlightedConnectionId(prev => prev ?? deepLinkKey);
+      }
+    }
+  }, [location.hash, location.search, providers, expandProvider]);
+
   // Scroll to and focus the matching existing row on duplicate detection (screen 06).
   useEffect(() => {
     duplicateHighlightIdRef.current = highlightedConnectionId;
     if (!highlightedConnectionId || !providers?.length) return;
+    const owner = providers.find(p => (p.keys ?? []).some(k => k.id === highlightedConnectionId));
+    if (owner) expandProvider(owner.id);
     if (hasOpenModal()) return;
     return scheduleSafeFocusReturn(
       () => rowRefs.current.get(highlightedConnectionId) ?? null,
       { scrollIntoView: true },
     );
-  }, [highlightedConnectionId, providers?.length]);
+  }, [highlightedConnectionId, providers, expandProvider]);
 
   function openCustomEndpointDialog(initialUrl = '') {
     cancelPendingFocusReturn();
@@ -532,6 +610,7 @@ export default function ProviderList() {
     setBanner(feedback.banner ?? '');
     setActionError(feedback.error ?? '');
     setHighlightedConnectionId(dupId);
+    expandProvider(result.provider?.id ?? result.data?.provider?.id);
     refreshAll();
     void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
     scheduleFocusReturn(dupId);
@@ -542,10 +621,12 @@ export default function ProviderList() {
     const dupId = feedback.highlightConnectionId ?? null;
     duplicateHighlightIdRef.current = dupId;
     if (dupId) dialogTrigger.current = null;
+    const ownerProviderId = connectTarget?.providerId ?? result.data?.provider?.id;
     setConnectTarget(null);
     setBanner(feedback.banner ?? '');
     setActionError(feedback.error ?? '');
     setHighlightedConnectionId(dupId);
+    expandProvider(ownerProviderId);
     refreshAll();
     void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
     scheduleFocusReturn(dupId);
@@ -556,10 +637,12 @@ export default function ProviderList() {
     const dupId = feedback.highlightConnectionId ?? null;
     duplicateHighlightIdRef.current = dupId;
     if (dupId) dialogTrigger.current = null;
+    const ownerProviderId = addCustomTarget?.providerId ?? result.data?.provider?.id;
     setAddCustomTarget(null);
     setBanner(feedback.banner ?? '');
     setActionError(feedback.error ?? '');
     setHighlightedConnectionId(dupId);
+    expandProvider(ownerProviderId);
     refreshAll();
     void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
     scheduleFocusReturn(dupId);
@@ -574,10 +657,12 @@ export default function ProviderList() {
     const dupId = feedback.highlightConnectionId ?? null;
     duplicateHighlightIdRef.current = dupId;
     if (dupId) dialogTrigger.current = null;
+    const ownerProviderId = replaceTarget?.provider.id;
     setReplaceTarget(null);
     setBanner(feedback.banner ?? '');
     setActionError(feedback.error ?? '');
     setHighlightedConnectionId(dupId);
+    expandProvider(ownerProviderId);
     refreshAll();
     void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own error state. */ });
     scheduleFocusReturn(dupId);
@@ -633,14 +718,18 @@ export default function ProviderList() {
   }
 
   const normalizedQuery = query.trim().toLowerCase();
-  const queryCanonicalUrl = useMemo(() => canonicalEndpointKey(query), [query]);
+  const isSecretQuery = useMemo(() => looksLikePastedSecret(query), [query]);
+  const queryCanonicalUrl = useMemo(
+    () => (isSecretQuery ? null : canonicalEndpointKey(query)),
+    [query, isSecretQuery],
+  );
   const allConfigured = providers ?? [];
 
   // Exact saved-model matching map (.43 / N1 148): prioritizes saved providers serving
   // the exact searched model ID and suppresses unrelated unconnected family presets.
   const exactMatchedModelByProvider = useMemo(() => {
     const map = new Map<string, string>();
-    if (!normalizedQuery) return map;
+    if (!normalizedQuery || isSecretQuery) return map;
     for (const provider of allConfigured) {
       const names = provider.known_model_names ?? [];
       const exact = names.find(nm => {
@@ -651,21 +740,37 @@ export default function ProviderList() {
       if (exact) map.set(provider.id, exact);
     }
     return map;
-  }, [allConfigured, normalizedQuery]);
+  }, [allConfigured, normalizedQuery, isSecretQuery]);
 
   const hasExactSavedModelMatch = exactMatchedModelByProvider.size > 0;
 
-  const filteredConfigured = useMemo(() => {
-    if (!normalizedQuery) return allConfigured;
-    const matched = allConfigured.filter(provider => {
-      if (queryCanonicalUrl) {
-        const keyUrls = (provider.keys ?? [])
-          .map(k => canonicalEndpointKey(k.api_base ?? ''))
-          .filter(Boolean);
-        if (keyUrls.includes(queryCanonicalUrl)) return true;
-      }
+  // BE1 .140/.141 (386–390): Evaluate key-targeted queries (bilingual key ordinal `密钥 2` / `Key 2`
+  // or masked suffix `7K2P` / `•••• 7K2P`) separately so ONLY matching key rows appear without
+  // competing actions for unrelated keys or unrelated presets.
+  const { configuredMatches, hasAnyKeyTargetedMatch, totalMatchedKeyRows } = useMemo(() => {
+    if (!normalizedQuery) {
+      return {
+        configuredMatches: allConfigured.map(provider => ({
+          provider,
+          matchedKeys: null as ProviderConnection[] | null,
+          isKeyMatch: false,
+        })),
+        hasAnyKeyTargetedMatch: false,
+        totalMatchedKeyRows: 0,
+      };
+    }
+    if (isSecretQuery) {
+      return {
+        configuredMatches: [],
+        hasAnyKeyTargetedMatch: false,
+        totalMatchedKeyRows: 0,
+      };
+    }
+
+    const explicitOrdinalQuery = parseKeyOrdinalQuery(query) !== null;
+    const perProvider = allConfigured.map(provider => {
       const matchedPreset = matchPresetForProvider(provider, providerPresets);
-      return matchesProviderOrModelQuery(query, {
+      const searchCandidate = {
         id: provider.id,
         name: provider.name,
         slug: provider.slug,
@@ -673,20 +778,68 @@ export default function ProviderList() {
         preset: matchedPreset,
         knownModelNames: provider.known_model_names,
         keyHints: (provider.keys ?? []).map(k => k.credential_hint ?? ''),
-      });
+      };
+      const keyMatch = matchProviderKeyQuery(query, provider.keys ?? [], searchCandidate);
+      const urlMatched = Boolean(
+        queryCanonicalUrl &&
+          (provider.keys ?? [])
+            .map(k => canonicalEndpointKey(k.api_base ?? ''))
+            .filter(Boolean)
+            .includes(queryCanonicalUrl),
+      );
+      const generalMatched =
+        urlMatched ||
+        matchesProviderOrModelQuery(query, {
+          ...searchCandidate,
+          keyHints: [],
+        });
+      return { provider, keyMatch, generalMatched };
     });
+
+    const anyKeyMatch =
+      explicitOrdinalQuery ||
+      perProvider.some(entry => entry.keyMatch.isKeyTargeted && entry.keyMatch.matchedKeys.length > 0);
+
+    if (anyKeyMatch) {
+      const keyOnly = perProvider
+        .filter(entry => entry.keyMatch.matchedKeys.length > 0)
+        .map(entry => ({
+          provider: entry.provider,
+          matchedKeys: entry.keyMatch.matchedKeys as ProviderConnection[] | null,
+          isKeyMatch: true,
+        }));
+      const totalKeys = keyOnly.reduce((acc, entry) => acc + (entry.matchedKeys?.length ?? 0), 0);
+      return {
+        configuredMatches: keyOnly,
+        hasAnyKeyTargetedMatch: true,
+        totalMatchedKeyRows: totalKeys,
+      };
+    }
+
+    let matched = perProvider
+      .filter(entry => entry.generalMatched)
+      .map(entry => ({
+        provider: entry.provider,
+        matchedKeys: null as ProviderConnection[] | null,
+        isKeyMatch: false,
+      }));
     if (hasExactSavedModelMatch) {
-      return [...matched].sort(
+      matched = [...matched].sort(
         (a, b) =>
-          Number(exactMatchedModelByProvider.has(b.id)) -
-          Number(exactMatchedModelByProvider.has(a.id)),
+          Number(exactMatchedModelByProvider.has(b.provider.id)) -
+          Number(exactMatchedModelByProvider.has(a.provider.id)),
       );
     }
-    return matched;
+    return {
+      configuredMatches: matched,
+      hasAnyKeyTargetedMatch: false,
+      totalMatchedKeyRows: 0,
+    };
   }, [
     allConfigured,
     exactMatchedModelByProvider,
     hasExactSavedModelMatch,
+    isSecretQuery,
     normalizedQuery,
     providerPresets,
     query,
@@ -694,6 +847,7 @@ export default function ProviderList() {
   ]);
 
   const uncreatedPendingConnects = useMemo(() => {
+    if (isSecretQuery || hasAnyKeyTargetedMatch) return [];
     return pendingConnectJobs.filter(job => {
       if (job.provider_id && allConfigured.some(p => p.id === job.provider_id)) return false;
       if (
@@ -712,11 +866,20 @@ export default function ProviderList() {
         keyHints: job.candidate_hint ? [job.candidate_hint] : [],
       });
     });
-  }, [pendingConnectJobs, allConfigured, providerPresets, normalizedQuery, query]);
+  }, [
+    pendingConnectJobs,
+    allConfigured,
+    providerPresets,
+    normalizedQuery,
+    query,
+    isSecretQuery,
+    hasAnyKeyTargetedMatch,
+  ]);
 
   const remainingPresets = useMemo(() => {
-    // N1 148 / .43: when an exact saved model matches, suppress unrelated unconnected family presets.
-    if (hasExactSavedModelMatch) return [];
+    // Suppress unrelated unconfigured presets on exact saved-model matches, key-targeted queries,
+    // or pasted-secret inputs (BE1 388–391 / N1 148).
+    if (hasExactSavedModelMatch || hasAnyKeyTargetedMatch || isSecretQuery) return [];
     return providerPresets.filter(item => {
       const alreadyConfigured = allConfigured.some(p => {
         const matched = matchPresetForProvider(p, providerPresets);
@@ -743,6 +906,8 @@ export default function ProviderList() {
   }, [
     allConfigured,
     hasExactSavedModelMatch,
+    hasAnyKeyTargetedMatch,
+    isSecretQuery,
     normalizedQuery,
     providerPresets,
     query,
@@ -752,9 +917,30 @@ export default function ProviderList() {
 
   const showUnknownUrlCustomCard =
     Boolean(queryCanonicalUrl) &&
-    filteredConfigured.length === 0 &&
+    !isSecretQuery &&
+    configuredMatches.length === 0 &&
     uncreatedPendingConnects.length === 0 &&
     remainingPresets.length === 0;
+
+  // Always resolve the latest durable connection by id so background refreshes update revision
+  // cleanly without shifting the replace/pause target to another key (BE1 388–390).
+  const activeReplaceConnection = useMemo(() => {
+    if (!replaceTarget) return null;
+    for (const p of allConfigured) {
+      const fresh = (p.keys ?? []).find(k => k.id === replaceTarget.connection.id);
+      if (fresh) return fresh;
+    }
+    return replaceTarget.connection;
+  }, [allConfigured, replaceTarget]);
+
+  const activePauseConnection = useMemo(() => {
+    if (!pauseTarget) return null;
+    for (const p of allConfigured) {
+      const fresh = (p.keys ?? []).find(k => k.id === pauseTarget.connection.id);
+      if (fresh) return fresh;
+    }
+    return pauseTarget.connection;
+  }, [allConfigured, pauseTarget]);
 
   const activeDiscoveryProvider = discoveryTargetId
     ? allConfigured.find(p => p.id === discoveryTargetId) ?? null
@@ -917,19 +1103,19 @@ export default function ProviderList() {
         />
       )}
 
-      {replaceTarget && (
+      {replaceTarget && activeReplaceConnection && (
         <PresetKeyDialog
-          key={`replace:${replaceTarget.connection.id}:${replaceTarget.connection.revision}`}
+          key={`replace:${activeReplaceConnection.id}:${activeReplaceConnection.revision}`}
           mode="replace"
           providerName={replaceTarget.provider.name}
           preset={
             replaceTarget.preset &&
-            isBuiltinPresetConnection(replaceTarget.connection, replaceTarget.preset.id)
+            isBuiltinPresetConnection(activeReplaceConnection, replaceTarget.preset.id)
               ? replaceTarget.preset
               : null
           }
           logoUrl={replaceTarget.provider.logo_url}
-          connection={replaceTarget.connection}
+          connection={activeReplaceConnection}
           fallbackOrdinal={replaceTarget.fallbackOrdinal}
           token={token}
           onClose={() => {
@@ -941,18 +1127,18 @@ export default function ProviderList() {
           onComplete={result =>
             handleReplaceComplete(
               replaceTarget.provider.name,
-              !replaceTarget.connection.enabled,
+              !activeReplaceConnection.enabled,
               result,
             )
           }
         />
       )}
 
-      {pauseTarget && (
+      {pauseTarget && activePauseConnection && (
         <PauseKeyDialog
-          key={`pause:${pauseTarget.connection.id}:${pauseTarget.connection.revision}`}
+          key={`pause:${activePauseConnection.id}:${activePauseConnection.revision}`}
           token={token}
-          connection={pauseTarget.connection}
+          connection={activePauseConnection}
           fallbackOrdinal={pauseTarget.fallbackOrdinal}
           onClose={() => {
             duplicateHighlightIdRef.current = null;
@@ -961,7 +1147,7 @@ export default function ProviderList() {
           }}
           onCloseAutoFocus={handleDialogCloseAutoFocus}
           onPaused={(_updated, impact) =>
-            handlePaused(pauseTarget.connection, pauseTarget.fallbackOrdinal, impact)
+            handlePaused(activePauseConnection, pauseTarget.fallbackOrdinal, impact)
           }
         />
       )}
@@ -999,20 +1185,68 @@ export default function ProviderList() {
           </div>
         )}
 
-        <div className="relative">
-          <IconSearch
-            size={16}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            type="search"
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-            placeholder={uiT('Search providers or models, e.g. Gemini')}
-            aria-label={uiT('Search providers or models, e.g. Gemini')}
-            className="bg-card pl-10"
-          />
+        <div className="space-y-1.5">
+          <div className="relative">
+            <IconSearch
+              size={16}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              ref={searchInputRef}
+              type="search"
+              data-has-clear-button="true"
+              autoComplete="off"
+              value={query}
+              onPaste={event => {
+                const pasted = event.clipboardData?.getData('text') ?? '';
+                if (looksLikePastedSecret(pasted)) {
+                  // BE1 388–391: Never echo, store, or transmit a pasted API key secret.
+                  event.preventDefault();
+                  setQuery('');
+                  setSecretInputRejected(true);
+                }
+              }}
+              onChange={event => {
+                const next = event.target.value;
+                if (looksLikePastedSecret(next)) {
+                  setQuery('');
+                  setSecretInputRejected(true);
+                  return;
+                }
+                if (secretInputRejected) setSecretInputRejected(false);
+                setQuery(next);
+              }}
+              placeholder={uiT('Search providers, models, or key suffix', '搜索供应商、模型或密钥尾号')}
+              aria-label={uiT('Search providers, models, or key suffix', '搜索供应商、模型或密钥尾号')}
+              className={query ? 'bg-card pl-10 pr-9' : 'bg-card pl-10'}
+            />
+            {query && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-search-clear="true"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground"
+                aria-label={uiT('Clear search')}
+                onClick={() => {
+                  setQuery('');
+                  setSecretInputRejected(false);
+                  requestAnimationFrame(() => searchInputRef.current?.focus());
+                }}
+              >
+                <IconX size={14} aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          {secretInputRejected && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {uiT(
+                'Full API keys are not searched here. Search by provider name, model, or the last four characters of a key.',
+                '此处不支持粘贴完整密钥搜索。请输入供应商名称、模型或密钥尾号。',
+              )}
+            </p>
+          )}
         </div>
 
         {loading && !providers ? (
@@ -1064,10 +1298,13 @@ export default function ProviderList() {
               );
             })}
 
-            {/* Configured Providers */}
-            {filteredConfigured.length > 0 && (
-              <div className="space-y-4" aria-label={uiT('Configured Providers')}>
-                {filteredConfigured.map(provider => {
+            {/* Configured Providers (BE1 .140/.141: compact rows + single disclosure for healthy keys + exact key-match rows) */}
+            {configuredMatches.length > 0 && (
+              <div
+                className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border"
+                aria-label={uiT('Configured Providers')}
+              >
+                {configuredMatches.map(({ provider, matchedKeys, isKeyMatch }) => {
                   const matchedPreset = matchPresetForProvider(provider, providerPresets);
                   const providerKeys = provider.keys ?? [];
                   const providerPendingJobs = pendingConnectJobs.filter(
@@ -1098,12 +1335,189 @@ export default function ProviderList() {
                     }
                   };
 
+                  const isKeyPricingSaved = (conn: ProviderConnection) =>
+                    pricingSavedVendorIds.has(conn.id) ||
+                    (providerKeys.length === 1 && pricingSavedProviderIds.has(provider.id));
+                  const isKeyAwaitingPricing = (conn: ProviderConnection) => {
+                    if (isKeyPricingSaved(conn)) return false;
+                    const receipt = provider.discovery?.receipts?.find(r => r.vendor_id === conn.id);
+                    if (!conn.enabled) return false;
+                    if (typeof receipt?.awaiting_pricing_models === 'number') {
+                      return receipt.awaiting_pricing_models > 0;
+                    }
+                    return (
+                      providerKeys.length === 1 &&
+                      (provider.discovery?.awaiting_pricing_models ?? 0) > 0
+                    );
+                  };
+
+                  const attentionKeys: ProviderConnection[] = [];
+                  const healthyKeys: ProviderConnection[] = [];
+                  if (!isKeyMatch) {
+                    for (const conn of providerKeys) {
+                      const receipt = provider.discovery?.receipts?.find(r => r.vendor_id === conn.id);
+                      if (
+                        keyNeedsImmediateAttention(
+                          conn,
+                          receipt,
+                          isKeyAwaitingPricing(conn),
+                          isKeyPricingSaved(conn),
+                          highlightedConnectionId,
+                        )
+                      ) {
+                        attentionKeys.push(conn);
+                      } else {
+                        healthyKeys.push(conn);
+                      }
+                    }
+                  }
+
+                  const isHealthyExpanded = expandedProviderIds.has(provider.id);
+                  const healthyKeysPanelId = `provider-healthy-keys-${provider.id}`;
+                  const suffixJoiner = locale === 'zh-CN' ? '、' : ', ';
+                  const renderHealthySummaryText = () => {
+                    const visibleSlice = healthyKeys.slice(0, 3);
+                    const suffixLabels = visibleSlice.map(
+                      k => extractKeySuffix(k.credential_hint) || uiT('suffix unavailable', '尾号未记录'),
+                    );
+                    const extra = healthyKeys.length - visibleSlice.length;
+                    const suffixText =
+                      extra > 0
+                        ? `${suffixLabels.join(suffixJoiner)} ${uiF('+{0} more', [extra])}`
+                        : suffixLabels.join(suffixJoiner);
+                    if (attentionKeys.length > 0 || providerPendingJobs.length > 0) {
+                      return healthyKeys.length === 1
+                        ? uiF('1 more healthy key · {0}', [suffixText])
+                        : uiF('{0} more healthy keys · {1}', [healthyKeys.length, suffixText]);
+                    }
+                    return healthyKeys.length === 1
+                      ? uiF('1 key · {0}', [suffixText])
+                      : uiF('{0} keys · {1}', [healthyKeys.length, suffixText]);
+                  };
+
+                  const renderAddKeyControl = (compact: boolean) => {
+                    const cls = compact
+                      ? 'h-8 shrink-0 px-2 text-xs font-medium text-foreground'
+                      : 'h-auto w-full justify-start rounded-none px-4 py-2.5 text-sm font-medium text-foreground hover:bg-muted/50';
+                    if (matchedPreset) {
+                      return (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size={compact ? 'sm' : 'default'}
+                          className={cls}
+                          onClick={event => {
+                            dialogTrigger.current = event.currentTarget;
+                            setConnectTarget({ preset: matchedPreset, providerId: provider.id });
+                          }}
+                        >
+                          {!compact && <Plus size={15} aria-hidden="true" />}
+                          <span>{uiT('Add key')}</span>
+                        </Button>
+                      );
+                    }
+                    if (providerKeys[0]?.api_base) {
+                      return (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size={compact ? 'sm' : 'default'}
+                          className={cls}
+                          onClick={event => {
+                            dialogTrigger.current = event.currentTarget;
+                            setAddCustomTarget({
+                              providerId: provider.id,
+                              providerName: provider.name,
+                              apiBase: providerKeys[0].api_base,
+                              logoUrl: provider.logo_url,
+                            });
+                          }}
+                        >
+                          {!compact && <Plus size={15} aria-hidden="true" />}
+                          <span>{uiT('Add key')}</span>
+                        </Button>
+                      );
+                    }
+                    return (
+                      <Button asChild variant="ghost" size={compact ? 'sm' : 'default'} className={cls}>
+                        <Link
+                          to={detailHref}
+                          onMouseEnter={warmProvider}
+                          onFocus={warmProvider}
+                        >
+                          {!compact && <Plus size={15} aria-hidden="true" />}
+                          <span>{uiT('Add key')}</span>
+                        </Link>
+                      </Button>
+                    );
+                  };
+
+                  const renderKeyRow = (conn: ProviderConnection, forceShowAdded = false) => {
+                    const originalIndex = providerKeys.findIndex(k => k.id === conn.id);
+                    const fallbackOrd = originalIndex >= 0 ? originalIndex + 1 : 1;
+                    return (
+                      <ProviderKeyRow
+                        key={conn.id}
+                        connection={conn}
+                        siblings={providerKeys}
+                        providerName={provider.name}
+                        providerSlug={provider.slug ?? matchedPreset?.id}
+                        fallbackOrdinal={fallbackOrd}
+                        highlighted={highlightedConnectionId === conn.id}
+                        showAddedTimestamp={forceShowAdded}
+                        busy={resumingId === conn.id}
+                        discoveryReceipt={
+                          provider.discovery?.receipts?.find(r => r.vendor_id === conn.id) ?? null
+                        }
+                        nowMs={nowMs}
+                        onOpenDiscoveryResult={trigger => {
+                          dialogTrigger.current = trigger;
+                          setDiscoveryTargetId(provider.id);
+                          refreshIfStale();
+                        }}
+                        pricingSavedVerifying={isKeyPricingSaved(conn)}
+                        awaitingPricing={isKeyAwaitingPricing(conn)}
+                        onAddPurchasePrice={(target, trigger) => {
+                          dialogTrigger.current = trigger;
+                          setTermsTarget({
+                            id: provider.id,
+                            name: provider.name,
+                            targetVendorId: target.id,
+                            targetKeyOrdinal: target.key_ordinal ?? null,
+                            targetKeyHint: target.credential_hint ?? null,
+                            targetKeyCreatedAt: target.created_at ?? null,
+                            targetCredentialVersion: target.credential_effective_revision ?? null,
+                          });
+                        }}
+                        rowRef={node => {
+                          if (node) rowRefs.current.set(conn.id, node);
+                          else rowRefs.current.delete(conn.id);
+                        }}
+                        onReplace={(target, trigger) => {
+                          dialogTrigger.current = trigger;
+                          setReplaceTarget({
+                            provider,
+                            preset: matchedPreset,
+                            connection: target,
+                            fallbackOrdinal: fallbackOrd,
+                          });
+                        }}
+                        onPause={(target, trigger) => {
+                          dialogTrigger.current = trigger;
+                          setPauseTarget({
+                            provider,
+                            connection: target,
+                            fallbackOrdinal: fallbackOrd,
+                          });
+                        }}
+                        onResume={target => void handleResume(target, fallbackOrd)}
+                      />
+                    );
+                  };
+
                   return (
-                    <section
-                      key={provider.id}
-                      className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                    <section key={provider.id} className="divide-y divide-border/70">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
                         <div className="flex min-w-0 flex-1 items-center gap-3">
                           <ProviderMark url={provider.logo_url} preset={matchedPreset ?? undefined} />
                           <div className="min-w-0">
@@ -1161,15 +1575,7 @@ export default function ProviderList() {
                               // AC1 .90 (246): When per-key rows below already own the exact key-level
                               // "Add purchase price" action, NEVER duplicate the button on the provider
                               // group header or force selecting a key when only one key lacks terms.
-                              const rowAwaitingKeys = providerKeys.filter(conn => {
-                                if (!conn.enabled || pricingSavedVendorIds.has(conn.id)) return false;
-                                if (providerKeys.length === 1 && pricingSavedProviderIds.has(provider.id)) return false;
-                                const receipt = provider.discovery?.receipts?.find(r => r.vendor_id === conn.id);
-                                if (typeof receipt?.awaiting_pricing_models === 'number') {
-                                  return receipt.awaiting_pricing_models > 0;
-                                }
-                                return providerKeys.length === 1 && (provider.discovery?.awaiting_pricing_models ?? 0) > 0;
-                              });
+                              const rowAwaitingKeys = providerKeys.filter(isKeyAwaitingPricing);
                               if (rowAwaitingKeys.length > 0) {
                                 return null;
                               }
@@ -1226,226 +1632,150 @@ export default function ProviderList() {
                               {presentation.actionLabel}
                             </Button>
                           )}
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                ref={node => {
-                                  if (node) actionTriggers.current.set(provider.id, node);
-                                  else actionTriggers.current.delete(provider.id);
-                                }}
-                                onClick={event => {
-                                  dialogTrigger.current = event.currentTarget;
-                                }}
-                                aria-label={uiF('Actions for {0}', [provider.name])}
-                              >
-                                <MoreHorizontal size={16} aria-hidden="true" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem asChild>
-                                <Link
-                                  to={detailHref}
-                                  onMouseEnter={warmProvider}
-                                  onFocus={warmProvider}
+                          {!isKeyMatch && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  ref={node => {
+                                    if (node) actionTriggers.current.set(provider.id, node);
+                                    else actionTriggers.current.delete(provider.id);
+                                  }}
+                                  onClick={event => {
+                                    dialogTrigger.current = event.currentTarget;
+                                  }}
+                                  aria-label={uiF('Actions for {0}', [provider.name])}
                                 >
-                                  {uiT('Keys')}
-                                </Link>
-                              </DropdownMenuItem>
-                              <DropdownMenuItem asChild>
-                                <Link
-                                  to={`${detailHref}/usage`}
-                                  onMouseEnter={warmProvider}
-                                  onFocus={warmProvider}
+                                  <MoreHorizontal size={16} aria-hidden="true" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem asChild>
+                                  <Link
+                                    to={detailHref}
+                                    onMouseEnter={warmProvider}
+                                    onFocus={warmProvider}
+                                  >
+                                    {uiT('Keys')}
+                                  </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem asChild>
+                                  <Link
+                                    to={`${detailHref}/usage`}
+                                    onMouseEnter={warmProvider}
+                                    onFocus={warmProvider}
+                                  >
+                                    {uiT('Usage & settlement')}
+                                  </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  variant="destructive"
+                                  onSelect={() => {
+                                    dialogTrigger.current =
+                                      actionTriggers.current.get(provider.id) ?? null;
+                                    openDeleteDialog(provider);
+                                  }}
                                 >
-                                  {uiT('Usage & settlement')}
-                                </Link>
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={() => {
-                                  dialogTrigger.current =
-                                    actionTriggers.current.get(provider.id) ?? null;
-                                  openDeleteDialog(provider);
-                                }}
-                              >
-                                {uiT('Delete Provider')}
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
+                                  {uiT('Delete Provider')}
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
                         </div>
                       </div>
 
-                      {(providerKeys.length > 0 || providerPendingJobs.length > 0) && (
+                      {isKeyMatch && matchedKeys ? (
                         <ul
                           className="divide-y divide-border"
                           aria-label={uiF('Provider API keys for {0}', [provider.name])}
                         >
-                          {providerKeys.map((conn, idx) => (
-                            <ProviderKeyRow
-                              key={conn.id}
-                              connection={conn}
-                              siblings={providerKeys}
-                              providerName={provider.name}
-                              providerSlug={provider.slug ?? matchedPreset?.id}
-                              fallbackOrdinal={idx + 1}
-                              highlighted={highlightedConnectionId === conn.id}
-                              busy={resumingId === conn.id}
-                              discoveryReceipt={
-                                provider.discovery?.receipts?.find(r => r.vendor_id === conn.id) ??
-                                null
-                              }
-                              nowMs={nowMs}
-                              onOpenDiscoveryResult={trigger => {
-                                dialogTrigger.current = trigger;
-                                setDiscoveryTargetId(provider.id);
-                                refreshIfStale();
-                              }}
-                              pricingSavedVerifying={
-                                pricingSavedVendorIds.has(conn.id) ||
-                                (providerKeys.length === 1 &&
-                                  pricingSavedProviderIds.has(provider.id))
-                              }
-                              awaitingPricing={(() => {
-                                if (
-                                  pricingSavedVendorIds.has(conn.id) ||
-                                  (providerKeys.length === 1 &&
-                                    pricingSavedProviderIds.has(provider.id))
-                                ) {
-                                  return false;
-                                }
-                                const receipt = provider.discovery?.receipts?.find(
-                                  r => r.vendor_id === conn.id,
-                                );
-                                if (!conn.enabled) return false;
-                                if (typeof receipt?.awaiting_pricing_models === 'number') {
-                                  return receipt.awaiting_pricing_models > 0;
-                                }
-                                return (
-                                  providerKeys.length === 1 &&
-                                  (provider.discovery?.awaiting_pricing_models ?? 0) > 0
-                                );
-                              })()}
-                              onAddPurchasePrice={(target, trigger) => {
-                                dialogTrigger.current = trigger;
-                                setTermsTarget({
-                                  id: provider.id,
-                                  name: provider.name,
-                                  targetVendorId: target.id,
-                                  targetKeyOrdinal: target.key_ordinal ?? null,
-                                  targetKeyHint: target.credential_hint ?? null,
-                                  targetKeyCreatedAt: target.created_at ?? null,
-                                  targetCredentialVersion:
-                                    target.credential_effective_revision ?? null,
-                                });
-                              }}
-                              rowRef={node => {
-                                if (node) rowRefs.current.set(conn.id, node);
-                                else rowRefs.current.delete(conn.id);
-                              }}
-                              onReplace={(target, trigger) => {
-                                dialogTrigger.current = trigger;
-                                setReplaceTarget({
-                                  provider,
-                                  preset: matchedPreset,
-                                  connection: target,
-                                  fallbackOrdinal: idx + 1,
-                                });
-                              }}
-                              onPause={(target, trigger) => {
-                                dialogTrigger.current = trigger;
-                                setPauseTarget({
-                                  provider,
-                                  connection: target,
-                                  fallbackOrdinal: idx + 1,
-                                });
-                              }}
-                              onResume={target => void handleResume(target, idx + 1)}
-                            />
-                          ))}
-                          {providerPendingJobs.map(job => {
-                            const started = formatShortClock(job.started_at, locale);
-                            return (
-                              <li
-                                key={`pending-${job.id}`}
-                                className="flex items-start gap-3 px-4 py-3.5"
-                              >
-                                <span
-                                  className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground"
-                                  aria-hidden="true"
-                                >
-                                  <IconKey size={16} />
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="text-sm font-medium text-foreground">
-                                    {job.candidate_hint
-                                      ? uiF('Key {0} · {1}', [
-                                          providerKeys.length + 1,
-                                          job.candidate_hint,
-                                        ])
-                                      : uiF('Key {0} · Saved · suffix unavailable', [
-                                          providerKeys.length + 1,
-                                        ])}
-                                  </p>
-                                  <p className="text-xs text-muted-foreground">
-                                    {started
-                                      ? `${uiT('Verifying')} · ${uiF('started {0}', [started])}`
-                                      : uiT('Verifying')}
-                                  </p>
-                                </div>
-                              </li>
-                            );
-                          })}
+                          {matchedKeys.map(conn => renderKeyRow(conn, totalMatchedKeyRows > 1))}
                         </ul>
-                      )}
-
-                      {matchedPreset ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className="h-auto w-full justify-start rounded-none px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/50"
-                          onClick={event => {
-                            dialogTrigger.current = event.currentTarget;
-                            setConnectTarget({ preset: matchedPreset, providerId: provider.id });
-                          }}
-                        >
-                          <Plus size={15} aria-hidden="true" />
-                          <span>{uiT('Add key')}</span>
-                        </Button>
-                      ) : providerKeys[0]?.api_base ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className="h-auto w-full justify-start rounded-none px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/50"
-                          onClick={event => {
-                            dialogTrigger.current = event.currentTarget;
-                            setAddCustomTarget({
-                              providerId: provider.id,
-                              providerName: provider.name,
-                              apiBase: providerKeys[0].api_base,
-                              logoUrl: provider.logo_url,
-                            });
-                          }}
-                        >
-                          <Plus size={15} aria-hidden="true" />
-                          <span>{uiT('Add key')}</span>
-                        </Button>
                       ) : (
-                        <Button
-                          asChild
-                          variant="ghost"
-                          className="h-auto w-full justify-start rounded-none px-4 py-3 text-sm font-medium text-foreground hover:bg-muted/50"
-                        >
-                          <Link
-                            to={detailHref}
-                            onMouseEnter={warmProvider}
-                            onFocus={warmProvider}
-                          >
-                            <Plus size={15} aria-hidden="true" />
-                            <span>{uiT('Add key')}</span>
-                          </Link>
-                        </Button>
+                        <>
+                          {/* Live interruptions, pending checks, paused, awaiting pricing, or highlighted rows stay visible AHEAD of collapsed healthy keys (BE1 384–385) */}
+                          {(attentionKeys.length > 0 || providerPendingJobs.length > 0) && (
+                            <ul
+                              className="divide-y divide-border"
+                              aria-label={uiF('Provider API keys for {0}', [provider.name])}
+                            >
+                              {attentionKeys.map(conn => renderKeyRow(conn))}
+                              {providerPendingJobs.map(job => {
+                                const started = formatShortClock(job.started_at, locale);
+                                return (
+                                  <li
+                                    key={`pending-${job.id}`}
+                                    className="flex items-start gap-3 px-4 py-3"
+                                  >
+                                    <span
+                                      className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground"
+                                      aria-hidden="true"
+                                    >
+                                      <IconKey size={16} />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium text-foreground">
+                                        {job.candidate_hint
+                                          ? uiF('Key {0} · {1}', [
+                                              providerKeys.length + 1,
+                                              job.candidate_hint,
+                                            ])
+                                          : uiF('Key {0} · Saved · suffix unavailable', [
+                                              providerKeys.length + 1,
+                                            ])}
+                                      </p>
+                                      <p className="text-xs text-muted-foreground">
+                                        {started
+                                          ? `${uiT('Verifying')} · ${uiF('started {0}', [started])}`
+                                          : uiT('Verifying')}
+                                      </p>
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+
+                          {/* Compact single disclosure row for healthy keys + one-click Add key (BE1 384–385) */}
+                          {healthyKeys.length > 0 ? (
+                            <div>
+                              <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  aria-expanded={isHealthyExpanded}
+                                  aria-controls={healthyKeysPanelId}
+                                  className="h-auto min-w-0 flex-1 justify-start gap-2 px-1.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground whitespace-normal"
+                                  onClick={() => toggleProviderExpanded(provider.id)}
+                                >
+                                  <IconKey size={14} className="shrink-0" aria-hidden="true" />
+                                  <span className="break-words">{renderHealthySummaryText()}</span>
+                                  <IconChevronDown
+                                    size={14}
+                                    aria-hidden="true"
+                                    className={`shrink-0 transition-transform ${
+                                      isHealthyExpanded ? 'rotate-180' : ''
+                                    }`}
+                                  />
+                                </Button>
+                                {renderAddKeyControl(true)}
+                              </div>
+                              {isHealthyExpanded && (
+                                <ul
+                                  id={healthyKeysPanelId}
+                                  className="divide-y divide-border border-t border-border/70"
+                                  aria-label={uiF('Keys for {0}', [provider.name])}
+                                >
+                                  {healthyKeys.map(conn => renderKeyRow(conn))}
+                                </ul>
+                              )}
+                            </div>
+                          ) : (
+                            renderAddKeyControl(false)
+                          )}
+                        </>
                       )}
                     </section>
                   );
@@ -1481,9 +1811,10 @@ export default function ProviderList() {
                         <ProviderMark preset={item} />
                         <div className="min-w-0">
                           <p className="font-medium text-foreground break-words">{item.name}</p>
-                          {familyHint && familyHint.toLowerCase() !== item.name.toLowerCase() && (
-                            <p className="text-xs text-muted-foreground">{familyHint}</p>
-                          )}
+                          {familyHint &&
+                            compactSearchText(familyHint) !== compactSearchText(item.name) && (
+                              <p className="text-xs text-muted-foreground">{familyHint}</p>
+                            )}
                         </div>
                       </div>
                       <Button
@@ -1529,20 +1860,44 @@ export default function ProviderList() {
               </div>
             )}
 
-            {/* Empty search result */}
+            {/* Empty search result (BE1 391: clear Show all + secondary custom endpoint without copying arbitrary text or secrets) */}
             {normalizedQuery &&
               !showUnknownUrlCustomCard &&
-              filteredConfigured.length === 0 &&
+              configuredMatches.length === 0 &&
               uncreatedPendingConnects.length === 0 &&
               remainingPresets.length === 0 && (
-                <Empty className="min-h-32 py-6">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <IconServer2 size={18} aria-hidden="true" />
-                    </EmptyMedia>
-                    <EmptyDescription>{uiT('No matching providers or models.')}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
+                <div className="space-y-3 py-2 text-left" role="status">
+                  <p className="text-sm font-semibold text-foreground">
+                    {uiT('No matching providers', '没有匹配的供应商')}
+                  </p>
+                  <div className="flex flex-col items-start gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setQuery('');
+                        requestAnimationFrame(() => searchInputRef.current?.focus());
+                      }}
+                    >
+                      {uiT('Show all', '显示全部')}
+                    </Button>
+                    <Button
+                      ref={customAddTrigger}
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="px-1 text-muted-foreground hover:text-foreground"
+                      onClick={event => {
+                        dialogTrigger.current = event.currentTarget;
+                        openCustomEndpointDialog('');
+                      }}
+                    >
+                      <Plus size={15} aria-hidden="true" />
+                      <span>{uiT('Add custom endpoint', '添加自定义接口')}</span>
+                    </Button>
+                  </div>
+                </div>
               )}
 
             {/* Secondary custom endpoint entry AFTER presets */}

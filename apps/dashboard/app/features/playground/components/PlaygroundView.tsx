@@ -29,6 +29,7 @@ import {
   clearPrefetchedChatDrafts,
   peekCachedDraftList,
   hasMeaningfulChatDraft,
+  isReadableDraftReference,
   type ChatDraft,
   type SavedChatDraft,
   type ChatDraftListSnapshot,
@@ -54,7 +55,7 @@ import { useWorkspaceVideo } from '@/features/provider-modules/useWorkspaceVideo
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { workspacePathSegment } from '@/shell/workspace-route';
 import ProviderLogo from '@/components/ProviderLogo';
-import { modelIdentity, catalogTitle, disambiguatedCatalogTitle } from '@/lib/providers';
+import { modelIdentity, disambiguatedCatalogTitle } from '@/lib/providers';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import remarkGfm from 'remark-gfm';
@@ -388,29 +389,46 @@ function pickCompatibleDraft(
   drafts: SavedChatDraft[],
   options: {
     requestedSession: string | null;
+    requestedDraftId: string | null;
     startWithNewChat: boolean;
     trialModel: string | null;
     history: SavedComparison[];
   },
 ): SavedChatDraft | null {
   if (!drafts.length || options.startWithNewChat) return null;
+  // BH1 (.145 / 404–407): A saved multi-model comparison draft (`models.length > 1`) is NEVER
+  // implicitly hydrated on load, reload, back navigation, or catalog `Use`. Only explicit user
+  // resume from the Drafts dialog (`explicit: true`) authorizes restoring multiple recipients.
+  const isSingleModelDraft = (d: SavedChatDraft) => d.payload.models.length <= 1;
+
+  if (options.requestedDraftId) {
+    if (!isReadableDraftReference(options.requestedDraftId)) return null;
+    const exact = drafts.find(
+      d => d.reference === options.requestedDraftId && isSingleModelDraft(d),
+    );
+    if (!exact) return null;
+    if (
+      options.trialModel &&
+      exact.payload.models.length === 1 &&
+      exact.payload.models[0] !== options.trialModel
+    ) {
+      return null;
+    }
+    return exact;
+  }
   if (options.requestedSession) {
     const matchedSession = options.history.find(
       item => item.id === options.requestedSession || item.reference === options.requestedSession,
     );
     if (!matchedSession) return null;
-    return drafts.find(d => d.session_id === matchedSession.id) ?? null;
+    return drafts.find(d => d.session_id === matchedSession.id && isSingleModelDraft(d)) ?? null;
   }
   if (options.trialModel) {
-    return (
-      drafts.find(
-        d =>
-          d.session_id === null &&
-          (d.payload.models.includes(options.trialModel!) || d.payload.models.length === 0),
-      ) ?? null
-    );
+    // BH1 404: Explicit `Use` from a model (without `&draft=<id>`) ALWAYS starts a fresh blank
+    // single-model editor while preserving all saved drafts untouched in the Drafts dialog.
+    return null;
   }
-  return drafts[0] ?? null;
+  return drafts.find(d => d.session_id === null && isSingleModelDraft(d)) ?? null;
 }
 
 function formatDraftClockTime(iso: string, locale: string): string {
@@ -444,7 +462,7 @@ function selectInitialComparison(
     return items.find(item => item.id === requestedSession || item.reference === requestedSession) ?? null;
   }
   if (!draftList) return null;
-  const latest = draftList.drafts[0];
+  const latest = draftList.drafts.find(d => d.payload.models.length <= 1);
   if (latest) {
     if (latest.session_id) {
       const matched = items.find(item => item.id === latest.session_id || item.reference === latest.session_id);
@@ -493,9 +511,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     return match ? decodeURIComponent(match[1]) : null;
   }, [routeParamSession, location.pathname]);
   const requestedSession = pathSession ?? new URLSearchParams(location.search).get('session');
+  const requestedDraftId = new URLSearchParams(location.search).get('draft')?.trim() || null;
   const startWithNewChat = new URLSearchParams(location.search).get('new') === '1';
   const trialModel = requestedSession ? null : new URLSearchParams(location.search).get('model');
-  const skipHistoryFallback = startWithNewChat || Boolean(trialModel);
+  const skipHistoryFallback = startWithNewChat || Boolean(trialModel) || Boolean(requestedDraftId);
   const selectionLocationKey = useRef(location.key);
   selectionLocationKey.current = location.key;
   const historyEndpoint = `/api/v1/workspaces/${workspaceId}/chats`;
@@ -508,6 +527,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const initialSavedDraft = cachedDraftList
     ? pickCompatibleDraft(cachedDraftList.drafts, {
         requestedSession,
+        requestedDraftId,
         startWithNewChat,
         trialModel,
         history: cachedHistory ?? [],
@@ -739,8 +759,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       startNewComparison();
     }
     const nextModels = saved.models.length > 0 ? saved.models : trialModel ? [trialModel] : selectedModels;
+    const availableNext = nextModels.filter(m => usableModels.includes(m));
+    const hasUnavailableTarget = nextModels.length > 0 && availableNext.length < nextModels.length;
     customizedModels.current = true;
-    setSelectedModels(nextModels);
+    setSelectedModels(availableNext);
     setPrompt(saved.prompt);
     setAttachments(saved.attachments);
     setSystemPrompt(saved.settings.systemPrompt);
@@ -748,6 +770,14 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     setTemperature(saved.settings.temperature);
     setTemperatureEnabled(saved.settings.temperature !== defaultTemperature);
     setLogPayloads(saved.settings.logPayloads);
+    if (hasUnavailableTarget) {
+      setNotice(
+        uiT(
+          'Some models in this draft are currently unavailable. Your message and attachments are preserved.',
+          '该草稿中的部分模型当前不可用，原消息与附件已保留。',
+        ),
+      );
+    }
     return {
       ...(restoredKey ? { keyId: restoredKey } : {}),
       sessionId: matched?.id ?? null,
@@ -801,6 +831,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       }
       const compatible = pickCompatibleDraft(drafts, {
         requestedSession: null,
+        requestedDraftId,
         startWithNewChat: false,
         trialModel,
         history,
@@ -809,12 +840,55 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         const normalized = applySavedDraftToComposer(compatible);
         return { draft: compatible, normalizedPayload: normalized };
       }
-      if (!trialModel && history[0]) {
+      if (!trialModel && !requestedDraftId && history[0]) {
         openComparison(history[0]);
       }
       return null;
     },
   });
+
+  // BH1 (.145 / 404–407): Synchronize `?draft=<readable-reference>` (NEVER an internal UUID!)
+  // ONLY for active single-model drafts so refreshing the same tab restores its own single-model
+  // draft by durable user-scoped reference while multi-model comparisons and fresh `?model=`
+  // entries never implicitly authorize multi-target sends.
+  const syncSingleModelDraftUrl = (readableRef: string | null) => {
+    const isGenerationsUrl =
+      location.pathname === '/generations' ||
+      location.pathname.startsWith('/generations/') ||
+      location.pathname.endsWith('/playground');
+    if (!isGenerationsUrl) return;
+    const params = new URLSearchParams(location.search);
+    const currentUrlDraft = params.get('draft')?.trim() || null;
+    const safeRef = isReadableDraftReference(readableRef) ? readableRef : null;
+    if (currentUrlDraft === safeRef) return;
+    if (safeRef) {
+      params.set('draft', safeRef);
+      params.delete('new');
+    } else {
+      params.delete('draft');
+    }
+    const nextSearch = params.toString();
+    const nextUrl = `${location.pathname}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`;
+    navigate(nextUrl, { replace: true });
+  };
+
+  useEffect(() => {
+    if (!draft.ready) return;
+    const desiredRef =
+      draft.activeDraftReference && selectedModels.length === 1 && !activeComparisonId
+        ? draft.activeDraftReference
+        : null;
+    syncSingleModelDraftUrl(desiredRef);
+  }, [
+    draft.ready,
+    draft.activeDraftReference,
+    selectedModels.length,
+    activeComparisonId,
+    location.pathname,
+    location.search,
+    location.hash,
+    navigate,
+  ]);
   useEffect(() => {
     const controller = new AbortController();
     const restoringLocationKey = location.key;
@@ -826,8 +900,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     const cachedSelection=cached ? selectInitialComparison(cached,cachedDrafts,requestedSession,skipHistoryFallback) : null;
     if(cachedSelection){
       openComparison(cachedSelection);
-      const matchedDraft = !requestedSession && !startWithNewChat
-        ? cachedDrafts?.drafts.find(d => d.session_id === cachedSelection.id)
+      const matchedDraft = !requestedSession && !startWithNewChat && !requestedDraftId
+        ? cachedDrafts?.drafts.find(d => d.session_id === cachedSelection.id && d.payload.models.length <= 1)
         : undefined;
       if(matchedDraft){
         customizedModels.current=true;
@@ -893,8 +967,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         const initial=selectInitialComparison(restored,latestDraftList,requestedSession,skipHistoryFallback);
         if(initial) {
           openComparison(initial);
-          const matchedDraft = !requestedSession && !startWithNewChat
-            ? latestDraftList?.drafts.find(d => d.session_id === initial.id)
+          const matchedDraft = !requestedSession && !startWithNewChat && !requestedDraftId
+            ? latestDraftList?.drafts.find(d => d.session_id === initial.id && d.payload.models.length <= 1)
             : undefined;
           if(matchedDraft){
             customizedModels.current=true;
@@ -1220,10 +1294,26 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   function exitComparison() {
     capturePromptCaret();
+    const reducedModels = selectedModels.length > 1 ? selectedModels.slice(0, 1) : selectedModels;
     customizedModels.current = true;
-    setSelectedModels(current => (current.length > 1 ? current.slice(0, 1) : current));
+    setSelectedModels(reducedModels);
+    // BH1 (.145 / 407): Synchronously bind the readable draft reference and persist the narrowed
+    // single-model scope IMMEDIATELY (zero typing debounce), aborting any earlier in-flight
+    // multi-model PUT and using keepalive so a quick reload retains the 1-model document and can
+    // never restore two destinations.
+    if (draft.activeDraftReference && !activeComparisonId) {
+      syncSingleModelDraftUrl(draft.activeDraftReference);
+    }
     if (prompt.trim() || attachments.length > 0 || systemPrompt.trim()) {
-      draft.markEdited();
+      const reducedDraft: ChatDraft = {
+        ...(selectedKeyId ? { keyId: selectedKeyId } : {}),
+        sessionId: activeComparisonId,
+        prompt,
+        models: reducedModels,
+        attachments,
+        settings: { systemPrompt, maxTokens, temperature, logPayloads },
+      };
+      void draft.flushNow(reducedDraft, { keepalive: true });
     }
     scheduleSafeFocusReturn(() => focusPromptAtSavedCaret());
   }
@@ -1700,7 +1790,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               )}
             </p>
           ) : (draft.draftCount >= 2 ||
-              (draft.draftCount >= 1 && !draft.activeDraftId) ||
+              (draft.draftCount >= 1 && (!draft.activeDraftId || !isFirstRunEmpty)) ||
               draft.saving ||
               (draft.saved &&
                 hasMeaningfulChatDraft({
@@ -1712,7 +1802,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                 }))) ? (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <div className="flex flex-wrap items-center gap-2">
-                {(draft.draftCount >= 2 || (draft.draftCount >= 1 && !draft.activeDraftId)) && (
+                {(draft.draftCount >= 2 ||
+                  (draft.draftCount >= 1 && (!draft.activeDraftId || !isFirstRunEmpty))) && (
                   <Button
                     type="button"
                     variant="outline"
@@ -2121,15 +2212,39 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
           <ul className="max-h-[55dvh] space-y-2 overflow-y-auto" aria-label={uiT('Unsent drafts', '未发送的草稿')}>
             {draft.drafts.map(item => {
               const preview = draftPreviewLine(item);
-              const modelLabels = item.payload.models
-                .map(m =>
-                  catalogTitle(
-                    dashboard.models?.find(entry => entry.id === m) ?? { id: m },
-                  ),
-                )
-                .join(', ');
-              const timeLabel = formatDraftClockTime(item.updated_at, readUILocale());
-              const metaText = [timeLabel, modelLabels].filter(Boolean).join(' · ');
+              const locale = readUILocale();
+              const joiner = locale === 'zh-CN' ? '、' : ', ';
+              const readableModels = item.payload.models.map(m =>
+                disambiguatedCatalogTitle(
+                  dashboard.models?.find(entry => entry.id === m) ?? { id: m },
+                  dashboard.models ?? [],
+                ),
+              );
+              const isMultiDraft = item.payload.models.length >= 2;
+              const attachmentCount = item.payload.attachments.length;
+              const attachmentSummary =
+                attachmentCount === 1
+                  ? uiT('1 attachment', '1 个附件')
+                  : attachmentCount > 1
+                    ? uiF('{0} attachments', [attachmentCount])
+                    : '';
+              const timeLabel = formatDraftClockTime(item.updated_at, locale);
+              const summaryLine = isMultiDraft
+                ? [
+                    item.payload.models.length === 2
+                      ? uiT('Comparing 2 models', '对比两个模型')
+                      : uiF('Comparing {0} models', [item.payload.models.length]),
+                    attachmentSummary,
+                    timeLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : [readableModels[0] ?? '', timeLabel].filter(Boolean).join(' · ');
+              const detailLine = isMultiDraft
+                ? readableModels.join(joiner)
+                : attachmentCount === 1
+                  ? item.payload.attachments[0].name
+                  : attachmentSummary;
               const isCurrent = draft.activeDraftId === item.id;
               return (
                 <li key={item.id} className="flex items-start gap-2">
@@ -2144,12 +2259,17 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
                       })()
                     }
                   >
-                    <span className="line-clamp-2 w-full text-sm text-foreground break-words">
+                    <span className="line-clamp-2 w-full text-sm font-medium text-foreground break-words">
                       {preview || uiT('Untitled draft', '未命名草稿')}
                     </span>
-                    {metaText && (
+                    {summaryLine && (
                       <span className="w-full text-xs text-muted-foreground tabular-nums break-words">
-                        {metaText}
+                        {summaryLine}
+                      </span>
+                    )}
+                    {detailLine && (
+                      <span className="w-full text-xs text-muted-foreground break-words">
+                        {detailLine}
                       </span>
                     )}
                   </Button>

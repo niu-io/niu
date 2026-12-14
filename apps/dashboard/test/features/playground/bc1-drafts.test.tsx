@@ -144,6 +144,7 @@ describe('BC1 .138 composer unsent drafts UI (374–379)', () => {
           const iso = new Date(tick).toISOString();
           const saved: SavedChatDraft = {
             id,
+            reference: existing?.reference ?? `draft-${1000 + store.size + 1}`,
             session_id: body.payload.sessionId,
             payload: body.payload,
             revision: (existing?.revision ?? 0) + 1,
@@ -188,8 +189,13 @@ describe('BC1 .138 composer unsent drafts UI (374–379)', () => {
     const putCountAfterFirstSave = putCalls.length;
     first.unmount();
 
-    // 375: Re-entry on same model restores the exact 10-char draft with ZERO extra PUT!
-    const reentered = renderComposer('/generations?model=qwen2.5-0.5b-instruct&workspace=studio-west');
+    // 375 + BH1 405: Refreshing the active single-model draft by its durable readable reference
+    // (`draft-1001`, never an internal UUID) restores the exact 10-char draft with ZERO extra PUT!
+    const savedDraftRef = [...store.values()][0].reference!;
+    expect(savedDraftRef).toMatch(/^draft-[1-9]\d*$/);
+    const reentered = renderComposer(
+      `/generations?model=qwen2.5-0.5b-instruct&workspace=studio-west&draft=${encodeURIComponent(savedDraftRef)}`,
+    );
     const prompt2 = (await screen.findByLabelText('发送给全部所选模型的提示词')) as HTMLTextAreaElement;
     await waitFor(() => expect(prompt2.value).toBe('帮我总结今天的进展。'));
     await act(async () => {
