@@ -184,3 +184,13 @@ it('keeps Connection settings consistently available inside a collapsed details 
   await userEvent.setup().click(within(dialog).getByText('Connection settings'));
   expect((within(dialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://generativelanguage.googleapis.com/v1beta');
 });
+
+it('explains duplicate connection names clearly when connection creation returns 409', async () => {
+  vi.mocked(request).mockRejectedValueOnce(new ProviderRequestError('Conflict', 409));
+  const { user } = show();
+  await user.type(screen.getByLabelText('Provider API key'), 'sk-duplicate-name');
+  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('A connection with this name already exists');
+  expect(screen.getByLabelText('Provider API key')).toBeTruthy();
+});

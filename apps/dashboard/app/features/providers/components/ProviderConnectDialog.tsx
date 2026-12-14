@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { request, writeMayHaveCommitted, type ProviderConnection, type ProviderIntegration } from '../api';
+import { ProviderRequestError, request, writeMayHaveCommitted, type ProviderConnection, type ProviderIntegration } from '../api';
 import type { ProviderPreset } from '../provider-presets';
 import { isOfficialManualPricingProvider } from '@/features/provider-business/official-reference-prices';
 
@@ -42,6 +42,9 @@ export default function ProviderConnectDialog({ preset, onClose, onCloseAutoFocu
           setConnection(saved); setKey(''); onSaved();
         } catch (reason) {
           if (writeMayHaveCommitted(reason)) { setUncertain(true); setKey(''); throw new Error(t('Connection creation could not be confirmed. Close this dialog and refresh Providers before trying again.')); }
+          if (reason instanceof ProviderRequestError && reason.status === 409) {
+            throw new Error(t('A connection with this name already exists. Open Connection settings to choose a different name.', '已存在同名连接，请展开「连接设置」修改连接名称后重试。'));
+          }
           throw reason;
         }
       }

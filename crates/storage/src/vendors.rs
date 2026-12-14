@@ -1,10 +1,14 @@
 use crate::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Postgres, Transaction};
+use std::collections::HashSet;
 use std::net::IpAddr;
 use url::Url;
 use uuid::Uuid;
+
+const MAX_MODEL_ALIAS_CHARS: usize = 200;
 
 const VENDOR_COLUMNS: &str = "id,name,adapter,api_base,enabled,revision,(octet_length(credential_ciphertext) > 0) AS has_credential";
 
@@ -869,6 +873,9 @@ impl Store {
 
     /// Import catalog discoveries without changing existing routes or prices.
     /// Shared commercial discoveries start disabled until explicitly configured.
+    /// Collisions against aliases already owned by other Providers or route pools
+    /// are deterministically disambiguated within the serialized route-write
+    /// transaction so connecting another Provider never aborts import with 409.
     pub async fn import_discovered_vendor_models(
         &self,
         vendor: Uuid,
@@ -877,6 +884,12 @@ impl Store {
     ) -> Result<usize, StoreError> {
         for entry in &entries {
             validate_model(entry)?;
+        }
+        if entries
+            .iter()
+            .any(|e| e.pricing.is_some() || e.public_catalog || e.expected_revision.is_some())
+        {
+            return Err(StoreError::InvalidVendor);
         }
         let mut tx = self.begin_route_write().await?;
         let current: Option<i64> =
@@ -904,35 +917,95 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
         let publish_public_catalog = !personal_only;
-        if entries
-            .iter()
-            .any(|e| e.pricing.is_some() || e.public_catalog || e.expected_revision.is_some())
-        {
-            return Err(StoreError::InvalidVendor);
-        }
-        let mut inserted = 0;
+
+        let mut existing_upstreams: HashSet<String> = sqlx::query_scalar(
+            "SELECT DISTINCT existing.upstream_model \
+             FROM vendor_models existing \
+             WHERE niu_vendor_serves_model($1, existing.alias)",
+        )
+        .bind(vendor)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        let mut taken_aliases: HashSet<String> = sqlx::query_scalar(
+            "SELECT alias FROM vendor_models \
+             UNION \
+             SELECT alias FROM model_route_pools",
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+
+        // Filter out upstream IDs already served by this vendor (or a same-Provider
+        // multi-key sibling) and deduplicate within the incoming batch.
+        let mut pending = Vec::with_capacity(entries.len());
         for entry in entries {
+            if existing_upstreams.insert(entry.upstream_model.clone()) {
+                pending.push(entry);
+            }
+        }
+
+        // Pass 1: claim non-colliding preferred aliases first so disambiguating
+        // a colliding model never steals a clean alias from another model in the
+        // same import batch.
+        let mut resolved_aliases: Vec<Option<String>> = vec![None; pending.len()];
+        for (idx, entry) in pending.iter().enumerate() {
+            if taken_aliases.insert(entry.alias.clone()) {
+                resolved_aliases[idx] = Some(entry.alias.clone());
+            }
+        }
+        // Pass 2: deterministically disambiguate any alias already occupied by
+        // another Provider, route pool, or earlier entry in this batch.
+        for (idx, entry) in pending.iter().enumerate() {
+            if resolved_aliases[idx].is_none() {
+                if entry.capabilities.get("video_schema").is_some() {
+                    return Err(StoreError::Conflict);
+                }
+                let disambiguated = resolve_available_import_alias(
+                    &entry.alias,
+                    &entry.upstream_model,
+                    &taken_aliases,
+                );
+                validate_text(&disambiguated, MAX_MODEL_ALIAS_CHARS)?;
+                taken_aliases.insert(disambiguated.clone());
+                resolved_aliases[idx] = Some(disambiguated);
+            }
+        }
+
+        let mut inserted = 0;
+        for (entry, resolved) in pending.into_iter().zip(resolved_aliases) {
+            let Some(resolved_alias) = resolved else {
+                return Err(StoreError::Conflict);
+            };
             let policy_enabled = match access_mode.as_str() {
-                "allowlist" => allowlisted.iter().any(|item| item == &entry.alias),
-                "blocklist" => !blocklisted.iter().any(|item| item == &entry.alias),
+                "allowlist" => allowlisted
+                    .iter()
+                    .any(|item| item == &resolved_alias || item == &entry.alias),
+                "blocklist" => !blocklisted
+                    .iter()
+                    .any(|item| item == &resolved_alias || item == &entry.alias),
                 _ => true,
             };
             let result = sqlx::query(
                 "INSERT INTO vendor_models(alias,vendor_id,upstream_model,public_catalog,enabled,capabilities,pricing) \
-                 SELECT $1,$2,$3,$4,$5,$6,NULL \
-                 WHERE NOT EXISTS( \
-                     SELECT 1 FROM vendor_models existing \
-                     WHERE existing.upstream_model=$3 \
-                       AND niu_vendor_serves_model($2, existing.alias) \
-                 )",
+                 VALUES($1,$2,$3,$4,$5,$6,NULL)",
             )
-                .bind(&entry.alias).bind(vendor).bind(&entry.upstream_model).bind(publish_public_catalog).bind(entry.enabled && owner_funded && policy_enabled).bind(entry.capabilities)
-                .execute(&mut *tx).await.map_err(map_vendor_write_error)?;
+            .bind(&resolved_alias)
+            .bind(vendor)
+            .bind(&entry.upstream_model)
+            .bind(publish_public_catalog)
+            .bind(entry.enabled && owner_funded && policy_enabled)
+            .bind(entry.capabilities)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_vendor_write_error)?;
             if result.rows_affected() > 0 {
                 insert_audit(
                     &mut tx,
                     vendor,
-                    Some(&entry.alias),
+                    Some(&resolved_alias),
                     "vendor_model_created",
                     1,
                 )
@@ -2222,6 +2295,57 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
+fn short_import_alias_hash(value: &str) -> String {
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn imported_alias_with_suffix(base: &str, suffix: usize, upstream: &str) -> String {
+    let numeric = format!("-{suffix}");
+    if base.len() + numeric.len() <= MAX_MODEL_ALIAS_CHARS
+        && base.chars().count() + numeric.len() <= MAX_MODEL_ALIAS_CHARS
+    {
+        return format!("{base}{numeric}");
+    }
+    let tail = format!("{numeric}-{}", short_import_alias_hash(upstream));
+    let max_head_chars = MAX_MODEL_ALIAS_CHARS.saturating_sub(tail.len());
+    let mut head = String::new();
+    for ch in base.chars() {
+        if head.chars().count() + 1 > max_head_chars || head.len() + ch.len_utf8() > max_head_chars
+        {
+            break;
+        }
+        head.push(ch);
+    }
+    while head.ends_with(['-', '.', '_']) {
+        head.pop();
+    }
+    if head.is_empty() {
+        head.push_str("model");
+    }
+    format!("{head}{tail}")
+}
+
+fn resolve_available_import_alias(
+    preferred: &str,
+    upstream: &str,
+    taken: &HashSet<String>,
+) -> String {
+    if !taken.contains(preferred) {
+        return preferred.to_owned();
+    }
+    for suffix in 2usize.. {
+        let candidate = imported_alias_with_suffix(preferred, suffix, upstream);
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded suffix range always finds a free alias")
+}
+
 fn validate_model(input: &VendorModelInput) -> Result<(), StoreError> {
     validate_text(&input.alias, 200)?;
     validate_text(&input.upstream_model, 200)?;
@@ -2998,5 +3122,29 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn import_alias_disambiguation_handles_collisions_and_long_ids() {
+        let mut taken = HashSet::from([
+            "openai/gpt-4.1-mini".to_owned(),
+            "openai/gpt-4.1-mini-2".to_owned(),
+        ]);
+        assert_eq!(
+            resolve_available_import_alias("openai/gpt-4o", "gpt-4o", &taken),
+            "openai/gpt-4o"
+        );
+        assert_eq!(
+            resolve_available_import_alias("openai/gpt-4.1-mini", "gpt-4.1-mini", &taken),
+            "openai/gpt-4.1-mini-3"
+        );
+        let long_alias = format!("openai/{}", "a".repeat(193));
+        assert_eq!(long_alias.len(), MAX_MODEL_ALIAS_CHARS);
+        taken.insert(long_alias.clone());
+        let resolved = resolve_available_import_alias(&long_alias, "upstream-long-model", &taken);
+        assert_ne!(resolved, long_alias);
+        assert!(resolved.len() <= MAX_MODEL_ALIAS_CHARS);
+        assert!(resolved.chars().count() <= MAX_MODEL_ALIAS_CHARS);
+        assert!(validate_text(&resolved, MAX_MODEL_ALIAS_CHARS).is_ok());
     }
 }

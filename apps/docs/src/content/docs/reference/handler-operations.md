@@ -31235,7 +31235,7 @@ HTTP 503: Storage unavailable.
 
 `POST /api/v1/admin/providers/connections/{id}/import`
 
-Platform administration required. Reads the bounded upstream catalog, then atomically creates missing model mappings. Owner-funded mappings are enabled; shared commercial mappings start disabled and unpriced. Existing mappings, disabled choices, prices and grants are preserved. No inference or payment is performed. Catalog access is not inference verification or selling eligibility. Credential revision conflicts abort the import; retry is safe and adds only missing upstream IDs.
+Platform administration required. Reads the bounded upstream catalog, then atomically creates missing model mappings. Owner-funded mappings are enabled; shared commercial mappings start disabled and unpriced. Existing mappings, disabled choices, prices and grants are preserved. Aliases already occupied by another Provider or route pool are deterministically disambiguated so multi-provider imports never fail on shared model names. No inference or payment is performed. Catalog access is not inference verification or selling eligibility. Credential revision conflicts abort the import; retry is safe and adds only missing upstream IDs.
 
 Implementation: `implemented`. Operation: `importPersonalProviderModels`.
 
@@ -31268,7 +31268,7 @@ HTTP 200: Import counts and discovery evidence.
 
 HTTP 400: Unsupported catalog identifiers.
 
-HTTP 409: Connection changed or an alias conflicts; no models imported.
+HTTP 409: Connection changed concurrently during import; no models imported.
 
 HTTP 502: Upstream catalog read failed; saved connection is retained.
 
