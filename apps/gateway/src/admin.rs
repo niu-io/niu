@@ -1855,6 +1855,8 @@ pub struct GatewayActivityQuery {
     model_alias: Option<String>,
     key_id: Option<Uuid>,
     status: Option<String>,
+    incident: Option<String>,
+    outcome: Option<String>,
 }
 
 pub(super) fn gateway_activity_filter(
@@ -1941,6 +1943,32 @@ pub(super) fn gateway_activity_filter(
             "Search must contain at most 128 characters and no control characters",
         ));
     }
+    let mut incident_references: Vec<String> = Vec::new();
+    if let Some(raw) = query.incident.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        for part in raw.split(',') {
+            let value = part.trim();
+            let valid = value
+                .strip_prefix("incident-")
+                .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            if !valid || incident_references.len() >= 20 {
+                return Err(ApiError::invalid_request(
+                    "Invalid incident reference filter",
+                ));
+            }
+            if !incident_references.iter().any(|existing| existing == value) {
+                incident_references.push(value.to_owned());
+            }
+        }
+    }
+    let incomplete_only = match query.outcome.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => false,
+        Some("incomplete") => true,
+        Some(_) => {
+            return Err(ApiError::invalid_request(
+                "Unsupported request outcome filter",
+            ));
+        }
+    };
     Ok(niu_storage::GatewayActivityFilter {
         pending_settlement: query.pending_settlement,
         search: search.map(str::to_owned),
@@ -1953,6 +1981,8 @@ pub(super) fn gateway_activity_filter(
         api_key_id: query.key_id,
         execution: query.status.clone(),
         task_id: None,
+        incident_references,
+        incomplete_only,
     })
 }
 
@@ -2123,6 +2153,15 @@ pub(super) fn gateway_activity_filter(
 ///             "null"
 ///           ]
 ///         },
+///         "invocation_source": {
+///           "type": "string",
+///           "enum": [
+///             "api_key",
+///             "workspace_session",
+///             "unattributed"
+///           ],
+///           "description": "Server-derived invocation origin without exposing internal session or operator identifiers."
+///         },
 ///         "task_id": {
 ///           "type": [
 ///             "string",
@@ -2231,6 +2270,29 @@ pub(super) fn gateway_activity_filter(
 ///           ],
 ///           "pattern": "^[0-9]+$",
 ///           "description": "Customer retail charge only. Null is unknown or absent, never an upstream expense fallback."
+///         },
+///         "outstanding_hold_nanos": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "pattern": "^[0-9]+$",
+///           "description": "Unreleased customer balance hold for this attempt strictly from recorded balance reservations."
+///         },
+///         "outstanding_hold_currency": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "description": "ISO currency code associated with the recorded balance hold or account."
+///         },
+///         "subsequent_success_at": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time",
+///           "description": "Latest confirmed-completed request timestamp in this workspace for the same model after this incomplete attempt."
 ///         },
 ///         "customer_unit_charge": {
 ///           "type": [
@@ -2601,6 +2663,26 @@ pub async fn gateway_request(
 ///         "schema": {
 ///           "type": "string",
 ///           "format": "uuid"
+///         }
+///       },
+///       {
+///         "name": "incident",
+///         "in": "query",
+///         "description": "Restrict requests and summary to incomplete operations linked to one or more comma-separated workspace-local opaque incident references (incident-<32hex>, up to 20). Transparently recovered operations are excluded.",
+///         "schema": {
+///           "type": "string",
+///           "pattern": "^incident-[0-9a-f]{32}(,incident-[0-9a-f]{32}){0,19}$"
+///         }
+///       },
+///       {
+///         "name": "outcome",
+///         "in": "query",
+///         "description": "Filter by final operation outcome; 'incomplete' returns operations that did not reach confirmed_completed.",
+///         "schema": {
+///           "type": "string",
+///           "enum": [
+///             "incomplete"
+///           ]
 ///         }
 ///       },
 ///       {
@@ -3274,6 +3356,15 @@ pub async fn gateway_request(
 ///             "string",
 ///             "null"
 ///           ]
+///         },
+///         "invocation_source": {
+///           "type": "string",
+///           "enum": [
+///             "api_key",
+///             "workspace_session",
+///             "unattributed"
+///           ],
+///           "description": "Server-derived invocation origin without exposing internal session or operator identifiers."
 ///         },
 ///         "task_id": {
 ///           "type": [

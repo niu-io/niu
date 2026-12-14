@@ -176,6 +176,30 @@ Location: **query**. Optional. Workspace API key ID filter. Matches the dispatch
 }
 ```
 
+### incident
+
+Location: **query**. Optional. Restrict requests and summary to incomplete operations linked to one or more comma-separated workspace-local opaque incident references (incident-<32hex>, up to 20). Transparently recovered operations are excluded.
+
+```json
+{
+  "type": "string",
+  "pattern": "^incident-[0-9a-f]{32}(,incident-[0-9a-f]{32}){0,19}$"
+}
+```
+
+### outcome
+
+Location: **query**. Optional. Filter by final operation outcome; 'incomplete' returns operations that did not reach confirmed_completed.
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "incomplete"
+  ]
+}
+```
+
 ### status
 
 Location: **query**. Optional. Exact gateway execution state, or output_withheld for recorded blocked/indeterminate output inspection. delivery_failed selects recorded HTTP errors (400–599). recorded_failure selects persisted upstream failure observations, including errors delivered inside HTTP 200 streams, and saved Gateway admission denials while the attempt remains unsent. Missing failure observations are not inferred from execution uncertainty. Completion at the Provider does not establish successful response delivery.
@@ -303,6 +327,15 @@ Content type: `application/json`.
               "string",
               "null"
             ]
+          },
+          "invocation_source": {
+            "type": "string",
+            "enum": [
+              "api_key",
+              "workspace_session",
+              "unattributed"
+            ],
+            "description": "Server-derived invocation origin without exposing internal session or operator identifiers."
           },
           "task_id": {
             "type": [

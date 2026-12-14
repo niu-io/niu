@@ -18,11 +18,12 @@ describe('money formatting', () => {
     expect(formatFinancialMoney('9223372036854775807', 'USD')).toBe('$9,223,372,036.854775807');
     expect(formatRateMoney('3000000', 'USD')).toBe('$0.003');
     expect(formatRateMoney('2400000000', 'USD')).toBe('$2.40');
-    expect(formatStatementMoney('800000000', 'USD')).toBe('$0.8000');
-    expect(formatStatementMoney('123456789', 'USD')).toBe('$0.1235');
-    expect(formatStatementMoney('12345', 'USD')).toBe('<$0.0001');
-    expect(formatStatementMoney('-1', 'USD')).toBe('-<$0.0001');
-    expect(formatStatementMoney('0', 'USD')).toBe('$0.0000');
+    expect(formatStatementMoney('800000000', 'USD')).toBe('$0.80');
+    expect(formatStatementMoney('123456789', 'USD')).toBe('$0.123456789');
+    expect(formatStatementMoney('2262000', 'USD')).toBe('$0.002262');
+    expect(formatStatementMoney('12345', 'USD')).toBe('$0.000012345');
+    expect(formatStatementMoney('-1', 'USD')).toBe('-$0.000000001');
+    expect(formatStatementMoney('0', 'USD')).toBe('$0.00');
     expect(formatCompactRateMoney('3000000', 'USD')).toBe('$0.003');
     expect(formatCompactRateMoney('2400000000', 'USD')).toBe('$2.40');
     expect(formatCompactRateMoney('1', 'USD')).toBe('<$0.000001');
@@ -56,10 +57,12 @@ describe('customer-facing unit display', () => {
   });
 });
 
-describe('headline balance formatting', () => {
-  it('rounds micro-charge residue while keeping a 2-decimal floor', () => {
-    expect(formatBalanceMoney('3999999270', 'USD')).toBe('$4.00');
-    expect(formatBalanceMoney('3959997670', 'USD')).toBe('$3.96');
+describe('headline balance formatting (U1 .70 exact precision)', () => {
+  it('preserves every significant fractional nanounit digit without rounding discrepancies', () => {
+    expect(formatBalanceMoney('-262000', 'USD')).toBe('-$0.000262');
+    expect(formatBalanceMoney('-1396000', 'USD')).toBe('-$0.001396');
+    expect(formatBalanceMoney('2262000', 'USD')).toBe('$0.002262');
+    expect(formatBalanceMoney('3999999270', 'USD')).toBe('$3.99999927');
     expect(formatBalanceMoney('0', 'USD')).toBe('$0.00');
     expect(formatBalanceMoney('1500000000', 'USD')).toBe('$1.50');
   });

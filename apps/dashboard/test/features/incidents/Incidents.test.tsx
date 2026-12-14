@@ -35,11 +35,27 @@ it('keeps the page actions stable while changing incident views and links to the
   expect(screen.getByRole('button', { name: 'Refresh' })).toBe(refresh);
 });
 
-it('reports an absent receiver instead of claiming a notification was sent', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ model: 'Example model', owner_funded: false }], more: false, notifications })));
+it('shows a calm workspace notice linking directly to all merged affected incomplete requests without intrusive troubleshooting copy', async () => {
+  const refA = 'incident-0123456789abcdef0123456789abcdef';
+  const refB = 'incident-fedcba9876543210fedcba9876543210';
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    data: [{
+      model: 'Example model',
+      owner_funded: false,
+      incomplete_operations: 5,
+      incident_reference: `${refA},${refB}`,
+      incident_references: [refA, refB],
+    }],
+    more: false,
+    notifications,
+  })));
   render(<MemoryRouter><WorkspaceIncidentNotice token="fixture" workspaceId="workspace" workspaceSlug="example" /></MemoryRouter>);
-  await screen.findByText('Some model requests need attention');
-  expect(screen.getByText('Notification receiver unconfigured')).toBeTruthy();
+  await screen.findByText('5 requests did not complete · none charged');
+  expect(screen.queryByText('Notification receiver unconfigured')).toBeNull();
+  expect(screen.queryByText(/contact your platform operator/i)).toBeNull();
+  expect(screen.getByRole('link', { name: 'View records' }).getAttribute('href')).toBe(
+    `/workspaces/example/executions?incident=${encodeURIComponent(`${refA},${refB}`)}`,
+  );
 });
 
 it('reports unknown state for malformed evidence instead of claiming no incidents', async () => {

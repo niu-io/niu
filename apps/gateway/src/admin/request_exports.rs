@@ -43,10 +43,15 @@ pub async fn csv(
         "Time (UTC),Model,API key,Delivery HTTP status,Provider status,Usage confidence,Input tokens,Output tokens,Customer charge status,Customer currency,Customer charge nanounits,Customer unit,Customer unit charge atoms,Observed duration ms,Timing complete,Cached input tokens,Cache-write input tokens,Reasoning output tokens,Finish reasons,Failure kind,Upstream HTTP status,Transport phase\r\n",
     );
     for row in rows {
+        let source_label = match row.key_name {
+            Some(name) => name,
+            None if row.invocation_source == "workspace_session" => "Workspace chat".to_owned(),
+            None => String::new(),
+        };
         let values = [
             row.created_at,
             row.model,
-            row.key_name.unwrap_or_default(),
+            source_label,
             row.http_status.map(|v| v.to_string()).unwrap_or_default(),
             row.execution,
             row.usage_confidence,

@@ -7,7 +7,7 @@ description: "GET /api/v1/workspaces/{workspace}/incidents"
 
 `GET /api/v1/workspaces/{workspace}/incidents`
 
-Requires current workspace read authority. Returns only model aliases and whether the affected connection is owner-funded for active incidents with a recorded failed request in this exact workspace. No Provider identity, upstream details, procurement data, request content or other workspace information is returned. At most 50 models are returned; more indicates additional results. Empty means no covered incident observed for this workspace, not proof of healthy supply. notifications states whether this exact workspace has an enabled, currently authorized incident receiver and whether the current lifecycle event is queued, sending, acknowledged, failed or not configured; an absent receiver is never reported as sent. No upstream requests or mutations. Cache-Control no-store.
+Requires current workspace read authority. Returns only model aliases, incomplete operation counts, workspace-local opaque incident references, and whether the affected connection is owner-funded for active incidents with a recorded failed request in this exact workspace. No Provider identity, upstream details, procurement data, request content or other workspace information is returned. At most 50 models are returned; more indicates additional results. Empty means no covered incident observed for this workspace, not proof of healthy supply. notifications states whether this exact workspace has an enabled, currently authorized incident receiver and whether the current lifecycle event is queued, sending, acknowledged, failed or not configured; an absent receiver is never reported as sent. No upstream requests or mutations. Cache-Control no-store.
 
 Operation: `listWorkspaceIncidents`.
 
@@ -101,6 +101,31 @@ Content type: `application/json`.
           },
           "owner_funded": {
             "type": "boolean"
+          },
+          "incomplete_operations": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "incident_reference": {
+            "type": "string"
+          },
+          "incident_references": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^incident-[0-9a-f]{32}$"
+            }
+          },
+          "last_observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "latest_success_after_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       }
@@ -200,6 +225,6 @@ Incident evidence unavailable
 
 ## Behavior and supported scope
 
-Requires current workspace read authority. Returns only model aliases and whether the affected connection is owner-funded for active incidents with a recorded failed request in this exact workspace. No Provider identity, upstream details, procurement data, request content or other workspace information is returned. At most 50 models are returned; more indicates additional results. Empty means no covered incident observed for this workspace, not proof of healthy supply. notifications states whether this exact workspace has an enabled, currently authorized incident receiver and whether the current lifecycle event is queued, sending, acknowledged, failed or not configured; an absent receiver is never reported as sent. No upstream requests or mutations. Cache-Control no-store.
+Requires current workspace read authority. Returns only model aliases, incomplete operation counts, workspace-local opaque incident references, and whether the affected connection is owner-funded for active incidents with a recorded failed request in this exact workspace. No Provider identity, upstream details, procurement data, request content or other workspace information is returned. At most 50 models are returned; more indicates additional results. Empty means no covered incident observed for this workspace, not proof of healthy supply. notifications states whether this exact workspace has an enabled, currently authorized incident receiver and whether the current lifecycle event is queued, sending, acknowledged, failed or not configured; an absent receiver is never reported as sent. No upstream requests or mutations. Cache-Control no-store.
 
 **Supported scope:** implemented

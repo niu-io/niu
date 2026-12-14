@@ -134,7 +134,7 @@ function formatPreviewCost(
   if (rb && rb.payable_bps != null && rb.payable_percent != null) {
     if (locale === 'zh-CN') {
       return rb.zhe_label_zh
-        ? `官方价的 ${rb.payable_percent}%（${rb.zhe_label_zh}）`
+        ? `官方价${rb.zhe_label_zh}`
         : `官方价的 ${rb.payable_percent}%`;
     }
     return format('{0}% of official list', [rb.payable_percent]);
@@ -261,7 +261,8 @@ export function ProcurementTermsDialog({
   const idemKeyRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewSeqRef = useRef(0);
-  const isTargetLocked = Boolean(targetVendorId);
+  const [autoLockedVendorId, setAutoLockedVendorId] = useState<string | null>(null);
+  const isTargetLocked = Boolean(targetVendorId || autoLockedVendorId);
 
   // Load current provider keys, discovered models, and eligible workspaces when opened.
   useEffect(() => {
@@ -272,6 +273,7 @@ export function ProcurementTermsDialog({
     setPreview(null);
     setIncludeSellingAuth(false);
     setSelectedVendorId(targetVendorId ?? '');
+    setAutoLockedVendorId(null);
     idemKeyRef.current = null;
     previewSeqRef.current += 1;
 
@@ -285,8 +287,33 @@ export function ProcurementTermsDialog({
         const enabledKeys = Array.isArray(tRes?.enabled_keys) ? tRes.enabled_keys : [];
         if (targetVendorId) {
           setSelectedVendorId(targetVendorId);
+          setAutoLockedVendorId(null);
         } else {
-          setSelectedVendorId(enabledKeys.length === 1 ? enabledKeys[0].vendor_id : '');
+          // AC1 .90 (246): When exactly one enabled key lacks procurement terms (while sibling
+          // keys already have active agreements), lock directly to that single target read-only
+          // with a single textarea instead of making the operator choose from a key dropdown.
+          const awaitingVendorIds = Array.from(
+            new Set(
+              (Array.isArray(tRes?.discovered_models) ? tRes.discovered_models : [])
+                .filter(
+                  m =>
+                    (m.stage === 'awaiting_pricing' ||
+                      m.pricing_status === 'procurement_terms_required') &&
+                    enabledKeys.some(k => k.vendor_id === m.vendor_id),
+                )
+                .map(m => m.vendor_id),
+            ),
+          );
+          if (awaitingVendorIds.length === 1) {
+            setSelectedVendorId(awaitingVendorIds[0]);
+            setAutoLockedVendorId(awaitingVendorIds[0]);
+          } else if (enabledKeys.length === 1) {
+            setSelectedVendorId(enabledKeys[0].vendor_id);
+            setAutoLockedVendorId(enabledKeys[0].vendor_id);
+          } else {
+            setSelectedVendorId('');
+            setAutoLockedVendorId(null);
+          }
         }
         const ws = Array.isArray(pRes?.workspaces) ? pRes.workspaces : [];
         setWorkspaces(ws);
@@ -699,8 +726,88 @@ export function ProcurementTermsDialog({
 
           {preview && (
             <div className="space-y-3 border-t border-border pt-3 text-sm">
-              {/* AH1 264: Bounded calendar month range ("2027 年 1 至 3 月" | "官方价八折") */}
-              {preview.readback?.period_label_zh || preview.readback?.period_label_en ? (
+              {preview.unknown_cost_acknowledged ? (
+                /* AL1 277 / AN1 287: Unknown cost or historical observation with current uncertainty —
+                   calm message, no red error, close cleanly without altering active agreements */
+                <p role="status" className="text-xs leading-relaxed text-muted-foreground">
+                  {preview.readback?.non_binding_kind === 'historical_current_unknown'
+                    ? locale === 'zh-CN'
+                      ? preview.readback.historical_rate_zhe_zh && preview.readback.historical_period_zh
+                        ? uiF('{0} is from {1}; the current agreement remains unchanged.', [
+                            preview.readback.historical_rate_zhe_zh,
+                            preview.readback.historical_period_zh,
+                          ])
+                        : preview.readback.historical_rate_percent && preview.readback.historical_period_zh
+                          ? uiF('{0}% is from {1}; the current agreement remains unchanged.', [
+                              preview.readback.historical_rate_percent,
+                              preview.readback.historical_period_zh,
+                            ])
+                          : uiT(
+                              'This refers to a prior period; the current agreement remains unchanged.',
+                              '这是此前时期的价格，当前约定不变。',
+                            )
+                      : preview.readback.historical_rate_percent && preview.readback.historical_period_en
+                        ? uiF('{0}% was {1}\'s rate; the current agreement remains unchanged.', [
+                            preview.readback.historical_rate_percent,
+                            preview.readback.historical_period_en,
+                          ])
+                        : uiT(
+                            'This refers to a prior period; the current agreement remains unchanged.',
+                            '这是此前时期的价格，当前约定不变。',
+                          )
+                    : preview.readback?.has_scheduled_check
+                      ? uiT(
+                          'You can close this for now. Niu will continue checking pricing automatically.',
+                          '可以先关闭。系统会继续核对报价。',
+                        )
+                      : uiT(
+                          'You can close this for now. Existing agreements and available models remain unaffected.',
+                          '可以先关闭。现行约定和已有可用模型不受影响。',
+                        )}
+                </p>
+              ) : (
+                <>
+              {/* AN1 289: Explicit separate billable dimensions (e.g. input 80%, output list price) */}
+              {preview.readback?.dimension_rates && preview.readback.dimension_rates.length > 0 ? (
+                <div className="divide-y divide-border">
+                  {preview.readback.dimension_rates.map(dim => {
+                    const dimLabel =
+                      dim.dimension === 'input'
+                        ? uiT('Input', '输入')
+                        : dim.dimension === 'output'
+                          ? uiT('Output', '输出')
+                          : dim.dimension === 'cached_input'
+                            ? uiT('Cached input', '缓存输入')
+                            : dim.dimension === 'reasoning_output'
+                              ? uiT('Reasoning output', '推理输出')
+                              : dim.dimension;
+                    const dimValue = dim.is_free
+                      ? uiT('Free', '免费')
+                      : dim.is_official_list
+                        ? uiT('Official list price', '官方原价')
+                        : locale === 'zh-CN' && dim.zhe_label_zh
+                          ? uiF('Official list {0}', [dim.zhe_label_zh])
+                          : dim.payable_percent
+                            ? uiF('{0}% of official list', [dim.payable_percent])
+                            : uiT('To be verified', '待核对');
+                    return (
+                      <div
+                        key={dim.dimension}
+                        className="flex items-baseline justify-between gap-4 py-2 first:pt-0 last:pb-0"
+                      >
+                        <span className="text-muted-foreground">{dimLabel}</span>
+                        <span className="font-semibold tabular-nums text-foreground">
+                          {dimValue}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : preview.readback?.non_binding_kind ? (
+                /* AN1 288: Estimates, unconfirmed quotes, negations, historical-only — never render as active rate row */
+                null
+              ) : preview.readback?.period_label_zh || preview.readback?.period_label_en ? (
+                /* AH1 264: Bounded calendar month range ("2027 年 1 至 3 月" | "官方价八折") */
                 <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
                   <span className="text-muted-foreground">
                     {locale === 'zh-CN'
@@ -768,7 +875,7 @@ export function ProcurementTermsDialog({
                           ? uiT('Purchase price with fee', '含手续费采购价')
                           : preview.readback?.monthly_minimum?.has_account_scope
                             ? uiT('Account monthly total', '全账户每月合计')
-                            : uiT('Purchase cost', '采购费用')}
+                            : uiT('Purchase price', '采购价')}
                       </span>
                       <span className="font-semibold tabular-nums text-foreground">
                         {formatPreviewCost(preview, locale, uiT, uiF)}
@@ -776,6 +883,26 @@ export function ProcurementTermsDialog({
                     </div>
                   )}
                 </>
+              )}
+
+              {/* AN1 290: Later rebate displayed separately from live per-request purchase price */}
+              {preview.readback?.rebate_hint && (
+                <div className="flex items-baseline justify-between gap-4 border-t border-border pt-2.5">
+                  <span className="text-muted-foreground">
+                    {preview.readback.rebate_hint.period === 'quarterly'
+                      ? uiT('Quarter-end rebate', '季度末返还')
+                      : preview.readback.rebate_hint.period === 'monthly'
+                        ? uiT('Month-end rebate', '月末返还')
+                        : preview.readback.rebate_hint.period === 'annual'
+                          ? uiT('Year-end rebate', '年底返还')
+                          : uiT('Post-period rebate', '事后返还')}
+                  </span>
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {preview.readback.rebate_hint.rate_percent
+                      ? `${preview.readback.rebate_hint.rate_percent}%`
+                      : uiT('Pending details', '待补充比例')}
+                  </span>
+                </div>
               )}
 
               {/* AH1 262/264 & AJ1 271: Separate trigger threshold from payable charge! */}
@@ -852,7 +979,10 @@ export function ProcurementTermsDialog({
                 preview.readback?.payable_bps != null &&
                 preview.readback.example_payable != null &&
                 !preview.readback.limited_tier_label &&
-                !preview.readback.monthly_minimum && (
+                !preview.readback.monthly_minimum &&
+                !preview.readback.non_binding_kind &&
+                !preview.readback.rebate_hint &&
+                !(preview.readback.dimension_rates && preview.readback.dimension_rates.length > 0) && (
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {formatRatioExample(
                       preview.readback.currency || preview.currency,
@@ -888,15 +1018,23 @@ export function ProcurementTermsDialog({
                   </p>
                 )}
 
-              {/* AB1 241–242 / AF1 255 / AH1 262 / AJ1 271: Single concise prompt preserving input */}
+              {/* AB1 241–242 / AF1 255 / AH1 262 / AJ1 271 / AN1 288–290: Single concise prompt preserving input */}
               {preview.missing_facts.length > 0 && (
                 <div
                   role="status"
                   className={
                     canSaveAsDraftOnly &&
-                    ['minimum_threshold_charge_mismatch', 'unexplained_monetary_amount', 'unresolved_clause_restriction'].includes(
-                      preview.missing_facts[0]?.code ?? '',
-                    )
+                    [
+                      'minimum_threshold_charge_mismatch',
+                      'unexplained_monetary_amount',
+                      'unresolved_clause_restriction',
+                      'non_binding_estimate_or_unconfirmed',
+                      'negated_procurement_terms',
+                      'historical_observation_not_current',
+                      'separate_dimension_discount_unsupported',
+                      'rebate_basis_unspecified',
+                      'post_period_rebate_requires_evidence',
+                    ].includes(preview.missing_facts[0]?.code ?? '')
                       ? 'space-y-1 text-xs leading-relaxed text-muted-foreground'
                       : 'space-y-1 text-xs leading-relaxed text-destructive'
                   }
@@ -1026,6 +1164,8 @@ export function ProcurementTermsDialog({
                   )}
                 </div>
               )}
+                </>
+              )}
             </div>
           )}
 
@@ -1037,30 +1177,38 @@ export function ProcurementTermsDialog({
         </div>
 
         <DialogFooter className="shrink-0 gap-2 pt-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={confirmBusy}
-            onClick={onClose}
-          >
-            {uiT('Cancel', '取消')}
-          </Button>
-          <Button
-            type="button"
-            disabled={
-              confirmBusy ||
-              previewBusy ||
-              !clauseText.trim() ||
-              (preview !== null && !preview.ready_to_authorize && !preview.can_save_draft) ||
-              (includeSellingAuth &&
-                proposal?.recommended_scope_type === 'workspace' &&
-                proposalWorkspaces.length > 1 &&
-                !selectedWorkspaceId)
-            }
-            onClick={() => void handleSubmit()}
-          >
-            {primarySubmitLabel}
-          </Button>
+          {preview?.unknown_cost_acknowledged ? (
+            <Button type="button" onClick={onClose}>
+              {uiT('Close', '关闭')}
+            </Button>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={confirmBusy}
+                onClick={onClose}
+              >
+                {uiT('Cancel', '取消')}
+              </Button>
+              <Button
+                type="button"
+                disabled={
+                  confirmBusy ||
+                  previewBusy ||
+                  !clauseText.trim() ||
+                  (preview !== null && !preview.ready_to_authorize && !preview.can_save_draft) ||
+                  (includeSellingAuth &&
+                    proposal?.recommended_scope_type === 'workspace' &&
+                    proposalWorkspaces.length > 1 &&
+                    !selectedWorkspaceId)
+                }
+                onClick={() => void handleSubmit()}
+              >
+                {primarySubmitLabel}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

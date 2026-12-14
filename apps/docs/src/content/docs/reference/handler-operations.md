@@ -2244,7 +2244,7 @@ HTTP 503: Incident evidence unavailable
 
 `GET /api/v1/workspaces/{workspace}/incidents`
 
-Requires current workspace read authority. Returns only model aliases and whether the affected connection is owner-funded for active incidents with a recorded failed request in this exact workspace. No Provider identity, upstream details, procurement data, request content or other workspace information is returned. At most 50 models are returned; more indicates additional results. Empty means no covered incident observed for this workspace, not proof of healthy supply. notifications states whether this exact workspace has an enabled, currently authorized incident receiver and whether the current lifecycle event is queued, sending, acknowledged, failed or not configured; an absent receiver is never reported as sent. No upstream requests or mutations. Cache-Control no-store.
+Requires current workspace read authority. Returns only model aliases, incomplete operation counts, workspace-local opaque incident references, and whether the affected connection is owner-funded for active incidents with a recorded failed request in this exact workspace. No Provider identity, upstream details, procurement data, request content or other workspace information is returned. At most 50 models are returned; more indicates additional results. Empty means no covered incident observed for this workspace, not proof of healthy supply. notifications states whether this exact workspace has an enabled, currently authorized incident receiver and whether the current lifecycle event is queued, sending, acknowledged, failed or not configured; an absent receiver is never reported as sent. No upstream requests or mutations. Cache-Control no-store.
 
 Implementation: `implemented`. Operation: `listWorkspaceIncidents`.
 
@@ -2321,6 +2321,31 @@ Content type: `application/json`.
           },
           "owner_funded": {
             "type": "boolean"
+          },
+          "incomplete_operations": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "incident_reference": {
+            "type": "string"
+          },
+          "incident_references": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^incident-[0-9a-f]{32}$"
+            }
+          },
+          "last_observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "latest_success_after_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       }
@@ -10632,6 +10657,30 @@ Workspace API key ID filter. Matches the dispatched key or a captured requested 
 }
 ```
 
+`incident` (query, optional)
+
+Restrict requests and summary to incomplete operations linked to one or more comma-separated workspace-local opaque incident references (incident-<32hex>, up to 20). Transparently recovered operations are excluded.
+
+```json
+{
+  "type": "string",
+  "pattern": "^incident-[0-9a-f]{32}(,incident-[0-9a-f]{32}){0,19}$"
+}
+```
+
+`outcome` (query, optional)
+
+Filter by final operation outcome; 'incomplete' returns operations that did not reach confirmed_completed.
+
+```json
+{
+  "type": "string",
+  "enum": [
+    "incomplete"
+  ]
+}
+```
+
 `status` (query, optional)
 
 Exact gateway execution state, or output_withheld for recorded blocked/indeterminate output inspection. delivery_failed selects recorded HTTP errors (400–599). recorded_failure selects persisted upstream failure observations, including errors delivered inside HTTP 200 streams, and saved Gateway admission denials while the attempt remains unsent. Missing failure observations are not inferred from execution uncertainty. Completion at the Provider does not establish successful response delivery.
@@ -17749,6 +17798,86 @@ Content type: `application/json`.
                   "null"
                 ]
               }
+            }
+          }
+        },
+        "recent_incomplete_events": {
+          "type": "array",
+          "description": "Recent incomplete request incidents in this exact workspace, identified by workspace-local opaque references without upstream or procurement details.",
+          "items": {
+            "type": "object",
+            "required": [
+              "incident_reference",
+              "model",
+              "incomplete_operations",
+              "status",
+              "first_observed_at",
+              "last_observed_at"
+            ],
+            "properties": {
+              "incident_reference": {
+                "type": "string",
+                "pattern": "^incident-[0-9a-f]{32}$"
+              },
+              "model": {
+                "type": "string"
+              },
+              "incomplete_operations": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "resolved"
+                ]
+              },
+              "first_observed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "last_observed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "latest_success_after_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "latest_charge": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Most recent settled customer charge in this exact workspace.",
+          "properties": {
+            "attempt_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "amount_nanos": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         }
@@ -53745,6 +53874,15 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ]
     },
+    "invocation_source": {
+      "type": "string",
+      "enum": [
+        "api_key",
+        "workspace_session",
+        "unattributed"
+      ],
+      "description": "Server-derived invocation origin without exposing internal session or operator identifiers."
+    },
     "task_id": {
       "type": [
         "string",
@@ -54287,6 +54425,15 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "null"
       ]
     },
+    "invocation_source": {
+      "type": "string",
+      "enum": [
+        "api_key",
+        "workspace_session",
+        "unattributed"
+      ],
+      "description": "Server-derived invocation origin without exposing internal session or operator identifiers."
+    },
     "task_id": {
       "type": [
         "string",
@@ -54395,6 +54542,29 @@ Local `#/components/schemas/…` references resolve to these definitions.
       ],
       "pattern": "^[0-9]+$",
       "description": "Customer retail charge only. Null is unknown or absent, never an upstream expense fallback."
+    },
+    "outstanding_hold_nanos": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]+$",
+      "description": "Unreleased customer balance hold for this attempt strictly from recorded balance reservations."
+    },
+    "outstanding_hold_currency": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "ISO currency code associated with the recorded balance hold or account."
+    },
+    "subsequent_success_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "description": "Latest confirmed-completed request timestamp in this workspace for the same model after this incomplete attempt."
     },
     "customer_unit_charge": {
       "type": [

@@ -33,6 +33,7 @@ pub struct GatewayActivityEntry {
     pub retry: Option<serde_json::Value>,
     pub api_key_id: Option<Uuid>,
     pub key_name: Option<String>,
+    pub invocation_source: String,
     pub task_id: Option<String>,
     pub task_evidence: Option<serde_json::Value>,
     pub request_kind: String,
@@ -58,6 +59,12 @@ pub struct GatewayActivityEntry {
     pub customer_charge_nanos: Option<String>,
     pub customer_unit_charge: Option<serde_json::Value>,
     pub customer_charge_status: String,
+    /// Customer balance currently held (unreleased) for this attempt, strictly from `customer_balance_reservations`.
+    pub outstanding_hold_nanos: Option<String>,
+    /// Currency for `outstanding_hold_nanos` when known from reservation, charge, or organization balance account.
+    pub outstanding_hold_currency: Option<String>,
+    /// Latest confirmed-completed request timestamp in this workspace for the same model after this incomplete attempt.
+    pub subsequent_success_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -123,6 +130,8 @@ pub struct GatewayActivityFilter {
     pub execution: Option<String>,
     pub sort: GatewayActivitySort,
     pub delivery_status: Option<GatewayDeliveryFilter>,
+    pub incident_references: Vec<String>,
+    pub incomplete_only: bool,
 }
 
 /// Customer-safe export fields only: no credentials, internal identifiers,
@@ -132,6 +141,7 @@ pub struct GatewayActivityExportEntry {
     pub created_at: String,
     pub model: String,
     pub key_name: Option<String>,
+    pub invocation_source: String,
     pub http_status: Option<i32>,
     pub execution: String,
     pub usage_confidence: String,
@@ -360,7 +370,63 @@ fn push_activity_scope_and_filters<'a>(
             .push("::double precision)");
     }
     if let Some(model_alias) = filter.model_alias.as_deref() {
-        query.push(" AND o.model_alias = ").push_bind(model_alias);
+        query
+            .push(" AND (o.model_alias = ")
+            .push_bind(model_alias)
+            .push(
+                " OR EXISTS ( \
+                    SELECT 1 \
+                    FROM managed_attempt_routes mar \
+                    JOIN vendor_models vm ON vm.alias = mar.model_alias \
+                    JOIN vendors v ON v.id = vm.vendor_id \
+                    WHERE mar.attempt_id = a.id \
+                      AND ( \
+                          COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.canonical_model_id) = ",
+            )
+            .push_bind(model_alias)
+            .push(" OR vm.upstream_model = ")
+            .push_bind(model_alias)
+            .push(")))");
+    }
+    if !filter.incident_references.is_empty() {
+        // AI1 .99: Resolve exact affected operations strictly inside this workspace's
+        // opaque incident_workspace_events reference(s), excluding operations that
+        // transparently completed via automatic failover. Supporting multiple references
+        // ensures merged per-model counts match the exact clicked filter set 1-to-1.
+        query
+            .push(
+                " AND EXISTS ( \
+                    SELECT 1 \
+                    FROM incident_workspace_events iwe \
+                    JOIN connection_incident_observations cio ON cio.incident_id = iwe.incident_id \
+                    JOIN attempts obs_a ON obs_a.id = cio.attempt_id \
+                    WHERE iwe.organization_id = a.organization_id \
+                      AND iwe.project_id = a.project_id \
+                      AND iwe.reference = ANY(",
+            )
+            .push_bind(&filter.incident_references)
+            .push(
+                ") \
+                      AND obs_a.organization_id = a.organization_id \
+                      AND obs_a.project_id = a.project_id \
+                      AND obs_a.operation_id = a.operation_id \
+                ) \
+                AND NOT EXISTS ( \
+                    SELECT 1 FROM attempts succ \
+                    WHERE succ.operation_id = a.operation_id \
+                      AND succ.execution = 'confirmed_completed' \
+                )",
+            );
+    }
+    if filter.incomplete_only {
+        query.push(
+            " AND a.execution <> 'confirmed_completed' \
+              AND NOT EXISTS ( \
+                  SELECT 1 FROM attempts succ \
+                  WHERE succ.operation_id = a.operation_id \
+                    AND succ.execution = 'confirmed_completed' \
+              )",
+        );
     }
     if let Some(api_key_id) = filter.api_key_id {
         query.push(" AND (a.api_key_id = ").push_bind(api_key_id)
@@ -437,7 +503,11 @@ impl Store {
         }
         let mut query = QueryBuilder::new(
             "SELECT to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, \
-             o.model_alias AS model, k.name AS key_name, t.http_status, a.execution, a.usage_confidence, \
+             o.model_alias AS model, k.name AS key_name, \
+             CASE WHEN a.api_key_id IS NOT NULL THEN 'api_key' \
+               WHEN a.session_operator_id IS NOT NULL OR a.session_id IS NOT NULL OR a.session_actor IS NOT NULL THEN 'workspace_session' \
+               ELSE 'unattributed' END AS invocation_source, \
+             t.http_status, a.execution, a.usage_confidence, \
              a.prompt_tokens::text AS prompt_tokens, a.completion_tokens::text AS completion_tokens, \
              CASE WHEN c.attempt_id IS NOT NULL OR uc.attempt_id IS NOT NULL THEN 'charged' \
                WHEN a.dispatched_at IS NULL OR a.execution='confirmed_not_executed' OR niu_attempt_failed_zero_cost(a.id) THEN 'not_charged' \
@@ -636,7 +706,11 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
         let mut query = QueryBuilder::new(
-            "SELECT a.id AS attempt_id, a.public_reference AS reference, a.completion_id, a.operation_id, (SELECT jsonb_build_object('ordinal',r.ordinal,'predecessor_attempt_id',r.predecessor_id,'maximum_attempts',p.maximum_attempts,'policy_revision',p.policy_revision) FROM gateway_retry_attempts r JOIN gateway_retry_policies p ON p.operation_id=r.operation_id WHERE r.attempt_id=a.id) AS retry, a.api_key_id, k.name AS key_name, o.task_id, task.evidence AS task_evidence, CASE WHEN EXISTS(SELECT 1 FROM media_recovery_routes media WHERE media.organization_id=a.organization_id AND media.project_id=a.project_id AND media.attempt_id=a.id) THEN 'video' ELSE 'inference' END AS request_kind, o.model_alias AS model, a.provider_model, \
+            "SELECT a.id AS attempt_id, a.public_reference AS reference, a.completion_id, a.operation_id, (SELECT jsonb_build_object('ordinal',r.ordinal,'predecessor_attempt_id',r.predecessor_id,'maximum_attempts',p.maximum_attempts,'policy_revision',p.policy_revision) FROM gateway_retry_attempts r JOIN gateway_retry_policies p ON p.operation_id=r.operation_id WHERE r.attempt_id=a.id) AS retry, a.api_key_id, k.name AS key_name, \
+             CASE WHEN a.api_key_id IS NOT NULL THEN 'api_key' \
+               WHEN a.session_operator_id IS NOT NULL OR a.session_id IS NOT NULL OR a.session_actor IS NOT NULL THEN 'workspace_session' \
+               ELSE 'unattributed' END AS invocation_source, \
+             o.task_id, task.evidence AS task_evidence, CASE WHEN EXISTS(SELECT 1 FROM media_recovery_routes media WHERE media.organization_id=a.organization_id AND media.project_id=a.project_id AND media.attempt_id=a.id) THEN 'video' ELSE 'inference' END AS request_kind, o.model_alias AS model, a.provider_model, \
              to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, \
              CASE WHEN a.dispatched_at IS NULL THEN NULL ELSE to_char(a.dispatched_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END AS dispatched_at, \
              CASE WHEN a.completed_at IS NULL THEN NULL ELSE to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') END AS completed_at, \
@@ -667,7 +741,23 @@ impl Store {
                   OR EXISTS (SELECT 1 FROM customer_media_attempt_pricing t2 WHERE t2.attempt_id=a.id) \
                   OR EXISTS (SELECT 1 FROM customer_unit_attempt_tariffs t3 WHERE t3.attempt_id=a.id) \
                   OR EXISTS (SELECT 1 FROM customer_unit_media_attempt_tariffs t4 WHERE t4.attempt_id=a.id)) THEN 'pending' \
-               ELSE 'unpriced' END AS customer_charge_status \
+               ELSE 'unpriced' END AS customer_charge_status, \
+             COALESCE((SELECT SUM(cbr.amount_nanos) FROM customer_balance_reservations cbr WHERE cbr.attempt_id=a.id AND cbr.released_at IS NULL), 0)::text AS outstanding_hold_nanos, \
+             COALESCE( \
+               (SELECT cbr.currency FROM customer_balance_reservations cbr WHERE cbr.attempt_id=a.id LIMIT 1), \
+               customer_charge.currency, \
+               (SELECT cba.currency FROM customer_balance_accounts cba WHERE cba.organization_id=a.organization_id ORDER BY cba.created_at ASC LIMIT 1) \
+             ) AS outstanding_hold_currency, \
+             CASE WHEN a.execution <> 'confirmed_completed' THEN \
+               (SELECT to_char(MAX(COALESCE(s.completed_at, s.created_at)) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+                FROM attempts s \
+                JOIN operations so ON so.organization_id=s.organization_id AND so.project_id=s.project_id AND so.id=s.operation_id \
+                WHERE s.organization_id=a.organization_id \
+                  AND s.project_id=a.project_id \
+                  AND s.execution='confirmed_completed' \
+                  AND s.created_at > a.created_at \
+                  AND so.model_alias=o.model_alias) \
+             ELSE NULL END AS subsequent_success_at \
              FROM attempts a JOIN operations o ON o.organization_id=a.organization_id AND o.project_id=a.project_id AND o.id=a.operation_id \
              LEFT JOIN api_keys k ON k.organization_id=a.organization_id AND k.project_id=a.project_id AND k.id=a.api_key_id \
              LEFT JOIN request_timings t ON t.attempt_id=a.id \

@@ -560,6 +560,34 @@ export type ProviderProcurementReadback = {
   example_payable: string | null;
   currency: string;
   reference_lookup_status: string;
+  unknown_cost_acknowledged?: boolean;
+  non_binding_kind?:
+    | 'historical_current_unknown'
+    | 'historical_only'
+    | 'estimate_or_unconfirmed'
+    | 'negated_terms'
+    | string
+    | null;
+  historical_rate_bps?: number | null;
+  historical_rate_percent?: string | null;
+  historical_rate_zhe_zh?: string | null;
+  historical_period_zh?: string | null;
+  historical_period_en?: string | null;
+  dimension_rates?: Array<{
+    dimension: 'input' | 'output' | 'cached_input' | 'reasoning_output' | string;
+    payable_bps: number | null;
+    payable_percent: string | null;
+    zhe_label_zh: string | null;
+    is_official_list: boolean;
+    is_free: boolean;
+  }>;
+  rebate_hint?: {
+    rate_bps: number | null;
+    rate_percent: string | null;
+    period: 'quarterly' | 'monthly' | 'annual' | 'post_period' | string;
+    basis: 'official_list' | 'discounted_net' | 'unspecified' | string;
+  } | null;
+  has_scheduled_check?: boolean;
   effective_from?: string | null;
   effective_local_date?: string | null;
   effective_from_is_future?: boolean;
@@ -723,6 +751,7 @@ export type ProviderProcurementTermsPreviewResponse = {
   data: {
     ready_to_authorize: boolean;
     can_save_draft?: boolean;
+    unknown_cost_acknowledged?: boolean;
     reference_status: string;
     preview_digest?: string;
     target_key?: ProviderKeyAccount | null;

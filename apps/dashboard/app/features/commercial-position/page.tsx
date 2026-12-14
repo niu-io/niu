@@ -1540,19 +1540,17 @@ function CommercialStatement({ token }: { token: string }) {
           {/* Print-only formal document footer */}
           <footer className="commercial-print-only commercial-print-footer hidden">
             <div className="commercial-print-notes">
-              <strong>{uiT("Accounting & Attribution Notes:")}</strong>{" "}{uiT("Accrual operating revenue is recognized net of recorded customer balance refunds and consumed promotional gift allowances. Cost of supply reflects accrued Provider payables for matched dispatch cohorts; personal owner-funded calls are excluded. Financial statement figures display at least 4 decimal places (.0000) while preserving exact nanounit precision; model unit quotes retain full tariff precision.")}</div>
+              <strong>{uiT("Accounting & Attribution Notes:")}</strong>{" "}{uiT("Accrual operating revenue is recognized net of recorded customer balance refunds and consumed promotional gift allowances. Cost of supply reflects accrued Provider payables for matched dispatch cohorts; personal owner-funded calls are excluded. Financial statement figures display at least 2 decimal places (.00) while preserving exact nanounit precision; model unit quotes retain full tariff precision.", "权责发生制营业收入按扣除客户余额退款与已消耗赠金后的净额确认；供应成本对应已匹配调度批次的供应商应付金额，不含个人自费调用。报表金额至少保留两位小数（.00）并完整保留纳单位精度，模型单价保留完整费率精度。")}</div>
             <div className="commercial-print-footer-bar">
               <div className="commercial-print-footer-brand">
                 <img src={logo} alt="" className="commercial-print-footer-logo" />
                 <strong>{branding.display_name}</strong>
                 <span>·</span>
-                <span>{uiT("Platform Financial Reporting")}</span>
+                <span>{uiT("Reporting Period")}: {interval.periodLabel}</span>
                 <span>·</span>
-                <span>{uiT("Financial Statements (")}{currencySymbol(currency)} {currency})</span>
+                <span>{currencySymbol(currency)} {currency}</span>
               </div>
               <div className="commercial-print-footer-meta">
-                <span>{uiT("Confidential — Internal & Audit Use Only")}</span>
-                <span>·</span>
                 <span>{uiT("Generated")}{" "}{formatInstant(new Date().toISOString())} UTC</span>
               </div>
             </div>

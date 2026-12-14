@@ -95,29 +95,33 @@ describe('GatewayRequestDetailSheet diagnostics and cURL export', () => {
     expect(geminiCurl).toContain('/v1beta/models/google/gemini-2.5-flash:generateContent');
   });
 
-  it('displays attempt ID, operation ID retry-chain link, task ID, transport phase, and Copy as cURL', () => {
+  it('renders clean AI1 268 incomplete-request summary without upstream 401 dumps, empty tokens, or fake next steps', () => {
     const req: GatewayRequest = {
       attempt_id: '11111111-1111-1111-1111-111111111111',
       operation_id: '22222222-2222-2222-2222-222222222222',
       api_key_id: null,
-      key_name: 'ci-agent',
-      task_id: 'build-job-42',
+      key_name: null,
+      invocation_source: 'workspace_session',
+      task_id: null,
       task_evidence: null,
-      model: 'openai/gpt-4o',
-      provider_model: 'gpt-4o-2024-11-20',
-      created_at: '2026-12-02T12:00:00Z',
-      dispatched_at: '2026-12-02T12:00:00Z',
-      completed_at: '2026-12-02T12:00:01Z',
-      duration_ms: 850,
+      model: 'Qwen2.5-0.5B-Instruct',
+      provider_model: null,
+      created_at: '2026-12-15T03:28:40.891Z',
+      dispatched_at: '2026-12-15T03:28:40.891Z',
+      completed_at: '2026-12-15T03:28:40.910Z',
+      duration_ms: 19,
       execution: 'confirmed_not_executed',
       failure: {
-        kind: 'upstream_connection_error',
-        upstream_http_status: null,
-        transport_phase: 'connection',
+        kind: 'upstream_http_error',
+        upstream_http_status: 401,
+        transport_phase: 'response_headers',
       },
       customer_charge_currency: null,
       customer_charge_nanos: null,
       customer_charge_status: 'not_charged',
+      outstanding_hold_nanos: '0',
+      outstanding_hold_currency: 'USD',
+      subsequent_success_at: '2026-12-15T03:43:12.000Z',
       usage_confidence: 'unknown',
       prompt_tokens: null,
       completion_tokens: null,
@@ -132,7 +136,7 @@ describe('GatewayRequestDetailSheet diagnostics and cURL export', () => {
           detailSheet={{ current: null }}
           requestOpener={{ current: null }}
           requestDurationLabel={() => 'Gateway latency'}
-          requestLatency={() => '850 ms'}
+          requestLatency={() => '19 ms'}
           requestCharge={() => 'Not charged'}
           workspaceSegment="default"
           workspaceRoot="/workspaces/default"
@@ -141,7 +145,78 @@ describe('GatewayRequestDetailSheet diagnostics and cURL export', () => {
           organization="org-1"
           project="proj-1"
           admissionDenial={null}
-          failureNextStep={() => 'Retry later'}
+          failureNextStep={() => 'Review the recorded upstream status and routing.'}
+          timestamp={(v) => v}
+          requestedKeyName={null}
+          payloadLoading={false}
+          payloadOwner="id"
+          payloadIdentity="id"
+          payloadError=""
+          onRetryPayload={() => {}}
+          payload={null}
+          canGoPrevious={false}
+          canGoNext={false}
+          onPrevious={() => {}}
+          onNext={() => {}}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('heading', { name: 'Request did not complete' })).toBeTruthy();
+    expect(screen.getByText('This request did not execute')).toBeTruthy();
+    expect(screen.getByText('Remaining hold')).toBeTruthy();
+    expect(screen.getAllByText('$0.00').length).toBe(2);
+    expect(screen.getByText('Subsequent request')).toBeTruthy();
+    expect(screen.queryByText(/Review the recorded upstream/i)).toBeNull();
+    expect(screen.queryByText(/Next steps/i)).toBeNull();
+    expect(screen.queryByText(/Input tokens/i)).toBeNull();
+    expect(screen.queryByText(/Provider 401/i)).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('displays attempt ID, operation ID retry-chain link, task ID, and Copy as cURL for completed requests', () => {
+    const req: GatewayRequest = {
+      attempt_id: '11111111-1111-1111-1111-111111111111',
+      operation_id: '22222222-2222-2222-2222-222222222222',
+      api_key_id: null,
+      key_name: 'ci-agent',
+      task_id: 'build-job-42',
+      task_evidence: null,
+      model: 'openai/gpt-4o',
+      provider_model: 'gpt-4o-2024-11-20',
+      created_at: '2026-12-02T12:00:00Z',
+      dispatched_at: '2026-12-02T12:00:00Z',
+      completed_at: '2026-12-02T12:00:01Z',
+      duration_ms: 850,
+      execution: 'confirmed_completed',
+      failure: null,
+      customer_charge_currency: 'USD',
+      customer_charge_nanos: '54000',
+      customer_charge_status: 'charged',
+      usage_confidence: 'provider_reported',
+      prompt_tokens: '42',
+      completion_tokens: '6',
+    };
+
+    render(
+      <MemoryRouter>
+        <GatewayRequestDetailSheet
+          selectedRequest={req}
+          onClose={() => {}}
+          detailHeading={{ current: null }}
+          detailSheet={{ current: null }}
+          requestOpener={{ current: null }}
+          requestDurationLabel={() => 'Gateway latency'}
+          requestLatency={() => '850 ms'}
+          requestCharge={() => '$0.000054'}
+          workspaceSegment="default"
+          workspaceRoot="/workspaces/default"
+          keyPublicSlug={() => undefined}
+          token="tok"
+          organization="org-1"
+          project="proj-1"
+          admissionDenial={null}
+          failureNextStep={() => 'No action is required on this workspace.'}
           timestamp={(v) => v}
           requestedKeyName={null}
           payloadLoading={false}
@@ -167,10 +242,10 @@ describe('GatewayRequestDetailSheet diagnostics and cURL export', () => {
 
     expect(screen.queryByText('11111111-1111-1111-1111-111111111111')).toBeNull();
     expect(screen.queryByText('22222222-2222-2222-2222-222222222222')).toBeNull();
+    expect(screen.getByText('build-job-42')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Timing & cache details/i }));
     expect(screen.getByRole('button', { name: /Copy attempt ID/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Copy operation ID/i })).toBeTruthy();
-    expect(screen.getByText('build-job-42')).toBeTruthy();
-    expect(screen.getByText(/Phase:/)).toBeTruthy();
     const retryLink = screen.getByRole('link', { name: /View retry chain/i });
     expect(retryLink.getAttribute('href')).toContain('operationId=22222222-2222-2222-2222-222222222222');
     expect(screen.getByRole('button', { name: /Copy as cURL/i })).toBeTruthy();

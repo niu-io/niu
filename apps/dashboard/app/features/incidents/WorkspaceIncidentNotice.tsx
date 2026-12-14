@@ -13,19 +13,27 @@ type WorkspaceNotifications = {
   delivered: number; failed: number; cancelled: number; queued: number; sending: number;
   not_configured: number; authority_inactive: number;
 };
-type WorkspaceIncidents = { data: { model: string; owner_funded: boolean }[]; more: boolean; notifications: WorkspaceNotifications };
+type WorkspaceIncidentItem = {
+  model: string;
+  owner_funded: boolean;
+  incomplete_operations?: number;
+  incident_reference?: string;
+  incident_references?: string[];
+  last_observed_at?: string;
+  latest_success_after_at?: string | null;
+};
+type WorkspaceIncidents = { data: WorkspaceIncidentItem[]; more: boolean; notifications: WorkspaceNotifications };
 
 export default function WorkspaceIncidentNotice({ token, workspaceId, workspaceSlug }: { token: string; workspaceId: string; workspaceSlug: string }) {
-  const { t } = useLocale();
+  const { t, format, locale } = useLocale();
   const location = useLocation();
   const endpoint = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/incidents`;
   const cached = peekQuery<WorkspaceIncidents>(token, endpoint);
-  const [models, setModels] = useState<WorkspaceIncidents['data']>(() => cached?.data ?? []);
+  const [models, setModels] = useState<WorkspaceIncidentItem[]>(() => cached?.data ?? []);
   const [expanded, setExpanded] = useState(false);
   const [pages, setPages] = useState(1);
   const [fetching, setFetching] = useState(false);
   const [more, setMore] = useState(() => cached?.more ?? false);
-  const [notifications, setNotifications] = useState<WorkspaceNotifications | null>(() => cached?.notifications ?? null);
   const [error, setError] = useState(false);
   const [checked, setChecked] = useState(() => cached !== undefined);
   useEffect(() => {
@@ -60,7 +68,7 @@ export default function WorkspaceIncidentNotice({ token, workspaceId, workspaceS
           allModels.push(...page.data);
         }
         if (!controller.signal.aborted) {
-          setModels(allModels); setMore(page.more); setNotifications(result.notifications); setError(false);
+          setModels(allModels); setMore(page.more); setError(false);
         }
       } catch { if (!controller.signal.aborted) setError(true); }
       finally { if (!controller.signal.aborted) { setChecked(true); setFetching(false); } pending = false; }
@@ -71,42 +79,102 @@ export default function WorkspaceIncidentNotice({ token, workspaceId, workspaceS
   }, [token, endpoint, pages]);
   if (!checked) return <p role="status" className="sr-only">{t('Checking model incidents…', '正在检查模型事故…')}</p>;
   const path = location.pathname.replace(/\/+$/, '') || '/';
-  const isTrafficSurface = path === '/' || path === `/workspaces/${encodeURIComponent(workspaceSlug)}` || path.endsWith('/executions') || path.endsWith('/usage');
-  if (!models.length && (!error || !isTrafficSurface)) return null;
-  return <Alert variant={models.length ? 'destructive' : 'default'} className="mb-6">
-    <AlertTitle>{models.length ? t('Some model requests need attention', '部分模型请求需要处理') : t('Model incident status unavailable', '无法读取模型事故状态')}</AlertTitle>
+  const searchParams = new URLSearchParams(location.search);
+  // AI1 266–268 / AA1 .87: Never render a global incident banner over an already-scoped
+  // affected-requests view (?incident= or ?outcome=incomplete), which would create self-links
+  // or contradict historical event counts on the same screen.
+  if (searchParams.has('incident') || searchParams.get('outcome') === 'incomplete') return null;
+  const isTrafficSurface = path === '/' || path === `/workspaces/${encodeURIComponent(workspaceSlug)}` || path.endsWith('/executions');
+  if (!isTrafficSurface) return null;
+  if (!models.length && !error) return null;
+
+  const totalIncomplete = models.reduce((sum, item) => sum + (item.incomplete_operations ?? 0), 0);
+  // AI1 .99: Collect the EXACT union of incident references across all summarized rows so the
+  // displayed incomplete count always matches the filtered set opened by "View records" 1-to-1.
+  const allIncidentRefs = Array.from(
+    new Set(
+      models.flatMap(item =>
+        item.incident_references?.length
+          ? item.incident_references
+          : item.incident_reference
+            ? item.incident_reference.split(',').map(s => s.trim()).filter(Boolean)
+            : [],
+      ),
+    ),
+  );
+  const affectedHref = allIncidentRefs.length > 0 && allIncidentRefs.length <= 20
+    ? `/workspaces/${encodeURIComponent(workspaceSlug)}/executions?incident=${encodeURIComponent(allIncidentRefs.join(','))}`
+    : `/workspaces/${encodeURIComponent(workspaceSlug)}/executions?outcome=incomplete`;
+  const latestRecovery = models
+    .map(item => item.latest_success_after_at)
+    .filter((ts): ts is string => Boolean(ts))
+    .sort()
+    .at(-1);
+  const recoveryClock = latestRecovery
+    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(latestRecovery))
+    : null;
+  const visible = expanded ? models : models.slice(0, 3);
+
+  return <Alert variant="default" className="mb-6">
+    <AlertTitle>
+      {models.length
+        ? totalIncomplete > 0
+          ? totalIncomplete === 1
+            ? t('1 request did not complete · not charged', '1 次请求未完成，未扣款')
+            : format('{0} requests did not complete · none charged', [totalIncomplete])
+          : t('Some requests did not complete · not charged', '部分请求未完成，未扣款')
+        : t('Model status unavailable', '暂时无法读取模型状态')}
+    </AlertTitle>
     <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 space-y-1">
-        {[true, false].map(ownerFunded => {
-          const affected = models.filter(item => item.owner_funded === ownerFunded);
-          if (!affected.length) return null;
-          const visible = expanded ? affected : affected.slice(0, 3);
-          return <div key={String(ownerFunded)}>
-            <div className="break-words">{ownerFunded ? t('Affected models:', '受影响的模型：') : t('Platform supply:', '平台供应：')}{' '}
-              <span className={expanded ? "mt-1 grid max-h-48 grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr)) gap-x-3 gap-y-1 overflow-y-auto" : undefined}>{visible.map((item, index) => <span key={item.model}>{!expanded && index > 0 && ', '}
-                <Link className="underline" title={item.model} to={`/workspaces/${encodeURIComponent(workspaceSlug)}/executions?modelAlias=${encodeURIComponent(item.model)}`}>{expanded ? item.model : catalogTitle(item.model)}</Link>
-              </span>)}</span>{visible.length < affected.length && '…'}
-            </div>
-            {!error && <p>{ownerFunded
-              ? t('Contact your platform administrator to check the upstream connection.', '请联系平台管理员检查上游连接。')
-              : t('Review your failed requests and contact your platform operator. A retry may incur charges.', '请检查失败的请求并联系平台操作者。重试可能产生费用。')}</p>}
-          </div>;
-        })}
-        {(more || [true, false].some(owner => models.filter(item => item.owner_funded === owner).length > 3)) &&
-          <Button type="button" variant="link" className="h-auto p-0" aria-expanded={expanded}
-            onClick={() => { setExpanded(value => !value); if (expanded) setPages(1); }}>{expanded ? t('Show less') : t('Show affected models', '查看受影响模型')}</Button>}
-        {expanded && more && <Button size="sm" variant="outline" disabled={fetching} onClick={() => setPages(current => current + 1)}>{t('Load more')}</Button>}
-        {error && <p>{t('Could not refresh incident status. Check your request logs before assuming recovery.', '无法刷新事故状态。确认恢复前请检查请求日志。')}</p>}
-        {!error && notifications && notifications.state !== 'none' && <p className="text-sm text-muted-foreground">{{
-          not_configured: t('Notification receiver unconfigured', '未配置通知接收方'),
-          authority_inactive: t('Notification authorization inactive', '通知授权已停用'),
-          delivered: t('Notification acknowledged', '接收方已确认通知'),
-          failed: t('Notification delivery failed', '通知发送失败'),
-          sending: t('Sending notification', '正在发送通知'),
-          queued: t('Notification queued', '通知等待发送'),
-        }[notifications.state]}</p>}
+        {models.length > 0 && (
+          <p className="break-words text-sm text-muted-foreground">
+            {visible.map((item, index) => {
+              const itemRefs = item.incident_references?.length
+                ? item.incident_references
+                : item.incident_reference
+                  ? item.incident_reference.split(',').map(s => s.trim()).filter(Boolean)
+                  : [];
+              const itemHref = itemRefs.length > 0 && itemRefs.length <= 20
+                ? `/workspaces/${encodeURIComponent(workspaceSlug)}/executions?incident=${encodeURIComponent(itemRefs.join(','))}`
+                : `/workspaces/${encodeURIComponent(workspaceSlug)}/executions?modelAlias=${encodeURIComponent(item.model)}&outcome=incomplete`;
+              return (
+                <span key={`${item.model}:${item.owner_funded}`}>
+                  {index > 0 && ', '}
+                  <Link className="underline text-foreground" title={item.model} to={itemHref}>
+                    {expanded ? item.model : catalogTitle(item.model)}
+                  </Link>
+                </span>
+              );
+            })}
+            {visible.length < models.length && '…'}
+            {recoveryClock ? ` · ${format('New requests succeeded after {0}.', [recoveryClock])}` : ''}
+          </p>
+        )}
+        {(more || models.length > 3) && (
+          <Button
+            type="button"
+            variant="link"
+            className="h-auto p-0"
+            aria-expanded={expanded}
+            onClick={() => {
+              setExpanded(value => !value);
+              if (expanded) setPages(1);
+            }}
+          >
+            {expanded ? t('Show less') : t('Show affected models', '查看受影响模型')}
+          </Button>
+        )}
+        {expanded && more && (
+          <Button size="sm" variant="outline" disabled={fetching} onClick={() => setPages(current => current + 1)}>
+            {t('Load more')}
+          </Button>
+        )}
+        {error && <p className="text-sm text-muted-foreground">{t('Could not refresh status. Try again shortly.', '暂时无法刷新状态，请稍后重试。')}</p>}
       </div>
-      <Button asChild variant="outline" size="sm"><Link to={`/workspaces/${encodeURIComponent(workspaceSlug)}/executions`}>{t('View logs', '查看日志')}</Link></Button>
+      <Button asChild variant="outline" size="sm">
+        <Link to={affectedHref}>{t('View records', '查看记录')}</Link>
+      </Button>
     </AlertDescription>
   </Alert>;
 }

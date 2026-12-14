@@ -88,10 +88,15 @@ async fn connection_incident_reads_require_platform_authority_and_disable_cachin
                 let data: Value =
                     serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
                         .unwrap();
+                assert_eq!(data["data"], json!([]));
+                assert_eq!(data["next_before"], json!(null));
                 assert_eq!(
-                    data,
-                    json!({"data":[],"next_before":null,"coverage":{"request_observed":true,"proactive_probe":"not_configured"}})
+                    data["coverage"],
+                    json!({"request_observed":true,"proactive_probe":"not_configured"})
                 );
+                if let Some(recons) = data.get("cost_reconciliations") {
+                    assert_eq!(recons, &json!([]));
+                }
             }
         }
     }

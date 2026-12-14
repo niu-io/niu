@@ -2614,3 +2614,506 @@ async fn aa1_x1_ag1_failover_operation_logs_and_rotation_recovery(pool: PgPool) 
         "AG1 .96: saving new agreement on rotated Key C must reconcile to ready without offer conflict"
     );
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn al1_and_an1_block_direct_activation_of_historical_estimate_split_dim_and_rebate_clauses(
+    pool: PgPool,
+) {
+    let an1_key = "sk-an1-test-key-0001";
+    let upstream = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move |headers: HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth != format!("Bearer {an1_key}") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            (
+                StatusCode::OK,
+                [("content-type", "application/json")],
+                r#"{"object":"list","data":[{"id":"Qwen2.5-0.5B-Instruct","object":"model"}]}"#,
+            )
+                .into_response()
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let (mut state, _) = setup_resale_state(&pool);
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // Connect a single custom OpenAI-compatible endpoint.
+    let (st, conn) = call_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/custom/connect",
+        Some(json!({
+            "api_base": api_base,
+            "api_key": "sk-an1-test-key-0001"
+        })),
+    )
+    .await;
+    assert!(st.is_success(), "{conn}");
+    let prov_id = conn["provider_id"].as_str().unwrap().to_owned();
+    let vendor_id = conn["data"]["id"].as_str().unwrap().to_owned();
+
+    // Establish an active baseline agreement (official list 90% = 九折) via AL1 expression.
+    let (st, base_saved) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": vendor_id,
+            "clause_text": "按官网报价的 90%"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{base_saved}");
+    let baseline_term_id = base_saved["data"]["id"].as_str().unwrap().to_owned();
+
+    // AL1 278: preview all 4 natural expressions -> ready_to_authorize=true, discount_bps=8000.
+    for phrase in [
+        "按官网报价的 80%",
+        "官网价的八成",
+        "比官网便宜两成",
+        "在官方价格基础上下浮百分之二十",
+    ] {
+        let (st, pv) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+            Some(json!({ "vendor_id": vendor_id, "clause_text": phrase })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{phrase}: {pv}");
+        assert_eq!(pv["data"]["ready_to_authorize"], json!(true), "{phrase}: {pv}");
+        assert_eq!(pv["data"]["discount_bps"], json!(8000), "{phrase}: {pv}");
+    }
+
+    // AL1 277 & AN1 287: unknown-cost & historical+unknown -> ready=false, can_save_draft=false,
+    // direct POST MUST fail 400 and NEVER truncate the active baseline!
+    for phrase in ["现在还没报价", "我还不知道采购价", "上个月是八折，现在不知道"] {
+        let (st, pv) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+            Some(json!({ "vendor_id": vendor_id, "clause_text": phrase })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{phrase}: {pv}");
+        assert_eq!(pv["data"]["ready_to_authorize"], json!(false), "{phrase}: {pv}");
+        assert_eq!(pv["data"]["unknown_cost_acknowledged"], json!(true), "{phrase}: {pv}");
+        assert_eq!(pv["data"]["can_save_draft"], json!(false), "{phrase}: {pv}");
+
+        let (st_post, post_body) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/terms"),
+            Some(json!({
+                "vendor_id": vendor_id,
+                "clause_text": phrase,
+                "basis_kind": "discount_off_official",
+                "discount_bps": 8000
+            })),
+        )
+        .await;
+        assert_eq!(st_post, StatusCode::BAD_REQUEST, "Direct POST must reject '{phrase}': {post_body}");
+    }
+
+    // AN1 288/289/290: Estimates, separate input/output dimensions, and quarterly rebate MUST
+    // reject direct activation (400), preserve baseline untouched, and allow explicit draft saving.
+    for phrase in [
+        "暂按八折估算，以账单为准",
+        "输入八折，输出按官方价收取",
+        "输入八折输出原价",
+        "按官网价八折，季度末再返两个点",
+    ] {
+        let (st, pv) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/terms/preview"),
+            Some(json!({ "vendor_id": vendor_id, "clause_text": phrase })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{phrase}: {pv}");
+        assert_eq!(pv["data"]["ready_to_authorize"], json!(false), "{phrase}: {pv}");
+        assert_eq!(pv["data"]["can_save_draft"], json!(true), "{phrase}: {pv}");
+        assert_eq!(pv["data"]["discount_bps"], json!(null), "{phrase}: {pv}");
+
+        let (st_post, post_body) = call_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/admin/providers/{prov_id}/terms"),
+            Some(json!({
+                "vendor_id": vendor_id,
+                "clause_text": phrase,
+                "basis_kind": "discount_off_official",
+                "discount_bps": 8000
+            })),
+        )
+        .await;
+        assert_eq!(st_post, StatusCode::BAD_REQUEST, "Direct activation must reject '{phrase}': {post_body}");
+    }
+
+    // Explicit draft save for separate input/output dimensions succeeds and leaves baseline untouched.
+    let (st_draft, draft_body) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/{prov_id}/terms"),
+        Some(json!({
+            "vendor_id": vendor_id,
+            "clause_text": "输入八折，输出按官方价收取",
+            "save_as_draft": true
+        })),
+    )
+    .await;
+    assert_eq!(st_draft, StatusCode::CREATED, "{draft_body}");
+    assert_eq!(draft_body["data"]["status"], json!("draft"));
+
+    // Verify original baseline agreement is STILL active with effective_until = NULL!
+    let (baseline_status, baseline_until): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, effective_until::text FROM provider_procurement_terms WHERE id = $1::uuid",
+    )
+    .bind(&baseline_term_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(baseline_status, "active");
+    assert_eq!(baseline_until, None, "Baseline agreement MUST NOT have been truncated!");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn ai1_and_y1_workspace_session_origin_and_exact_incident_operation_filter(pool: PgPool) {
+    let state = test_state(None, pool.clone());
+    let scope = state.store.default_workspace().await.unwrap();
+    let other_scope = state
+        .store
+        .create_project(scope.organization_id, "Isolated Workspace")
+        .await
+        .unwrap();
+    let app = router(state.clone());
+
+    // Create a vendor & route so we can record a real incident observation on incomplete ops.
+    let vendor = state
+        .store
+        .create_vendor(niu_storage::VendorInput {
+            id: Uuid::new_v4(),
+            name: "AI1 Fixture Provider".into(),
+            adapter: "openai".into(),
+            api_base: "https://ai1.example.test/v1".into(),
+            enabled: true,
+            credential_ciphertext: vec![7; 48],
+        })
+        .await
+        .unwrap();
+
+    // 1. Record a completed workspace-session attempt (no API key, durable session_actor audit).
+    let (_, session_attempt) = state
+        .store
+        .prepare_gateway_attempt(scope, "qwen-test", None, "ai1-session-1")
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE attempts SET execution = 'confirmed_completed', session_actor = 'installation', dispatched_at = clock_timestamp(), completed_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(session_attempt)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 2. Record an API-key attempt so both origins are verified side-by-side.
+    let (st, key_resp) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workspaces/{}/keys", scope.project_id),
+        Some(json!({ "name": "Dev Key", "allowed_models": ["*"], "ttl_seconds": 3600 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{key_resp}");
+    let api_key_id: Uuid = key_resp["id"].as_str().unwrap().parse().unwrap();
+    let (_, key_attempt) = state
+        .store
+        .prepare_gateway_attempt(scope, "qwen-test", None, "ai1-key-1")
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE attempts SET api_key_id = $2, execution = 'confirmed_completed', dispatched_at = clock_timestamp(), completed_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(key_attempt)
+    .bind(api_key_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 3. Record 2 genuinely incomplete operations + 1 operation observed on the incident that
+    //    transparently succeeded on retry attempt #2!
+    let (_, inc_fail_1) = state
+        .store
+        .prepare_gateway_attempt(scope, "qwen-test", None, "ai1-inc-fail-1")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE attempts SET execution = 'confirmed_not_executed', session_actor = 'installation', dispatched_at = clock_timestamp() WHERE id = $1")
+        .bind(inc_fail_1)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (_, inc_fail_2) = state
+        .store
+        .prepare_gateway_attempt(scope, "qwen-test", None, "ai1-inc-fail-2")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE attempts SET execution = 'confirmed_not_executed', session_actor = 'installation', dispatched_at = clock_timestamp() WHERE id = $1")
+        .bind(inc_fail_2)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Transparently switched operation: attempt 1 fails on incident, attempt 2 succeeds.
+    let (switched_op, switched_a1) = state
+        .store
+        .prepare_gateway_attempt(scope, "qwen-test", None, "ai1-switched-1")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE attempts SET execution = 'confirmed_not_executed', dispatched_at = clock_timestamp() WHERE id = $1")
+        .bind(switched_a1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let switched_a2 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO attempts (id, organization_id, project_id, operation_id, resource_id, offer_revision, execution, usage_confidence, session_actor, dispatched_at, completed_at) \
+         SELECT $1, $2, $3, $4, resource_id, offer_revision, 'confirmed_completed', 'unknown', 'installation', clock_timestamp(), clock_timestamp() \
+         FROM attempts WHERE id = $5",
+    )
+    .bind(switched_a2)
+    .bind(scope.organization_id)
+    .bind(scope.project_id)
+    .bind(switched_op)
+    .bind(switched_a1)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Create one connection incident and attach observations for inc_fail_1, inc_fail_2, and switched_a1.
+    let incident_id: i64 = sqlx::query_scalar(
+        "INSERT INTO connection_incidents (vendor_id, model_alias, cause, first_observed_at, last_observed_at, observations) \
+         VALUES ($1, 'qwen-test', 'authentication_rejected', clock_timestamp(), clock_timestamp(), 3) RETURNING id",
+    )
+    .bind(vendor.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for att in [inc_fail_1, inc_fail_2, switched_a1] {
+        sqlx::query(
+            "INSERT INTO connection_incident_observations (incident_id, attempt_id, vendor_revision, model_revision, observed_at) VALUES ($1, $2, 1, 1, clock_timestamp())",
+        )
+        .bind(incident_id)
+        .bind(att)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Verify Y1 .82: invocation_source is server-derived ('workspace_session' vs 'api_key')
+    // and never leaks session_id / session_operator_id.
+    let (st, all_req) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/workspaces/{}/requests", scope.project_id),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{all_req}");
+    let rows = all_req["data"].as_array().unwrap();
+    let sess_row = rows
+        .iter()
+        .find(|r| r["attempt_id"] == json!(session_attempt))
+        .expect("session row present");
+    assert_eq!(sess_row["invocation_source"], json!("workspace_session"));
+    assert!(sess_row.get("session_id").is_none());
+    assert!(sess_row.get("session_operator_id").is_none());
+    let key_row = rows
+        .iter()
+        .find(|r| r["attempt_id"] == json!(key_attempt))
+        .expect("key row present");
+    assert_eq!(key_row["invocation_source"], json!("api_key"));
+    assert_eq!(key_row["key_name"], json!("Dev Key"));
+
+    // Verify AI1 266: /billing exposes workspace-local opaque incident_reference with EXACT count = 2.
+    let (st, billing) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/workspaces/{}/billing", scope.project_id),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{billing}");
+    let events = billing["data"]["recent_incomplete_events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{billing}");
+    assert_eq!(events[0]["incomplete_operations"], json!(2));
+    let opaque_ref = events[0]["incident_reference"].as_str().unwrap();
+    assert!(
+        opaque_ref.starts_with("incident-") && opaque_ref.len() == "incident-".len() + 32,
+        "Expected opaque workspace-local reference, got {opaque_ref}"
+    );
+
+    // Verify AI1 267: ?incident=<opaque_ref> returns EXACTLY the 2 incomplete operations
+    // (excludes direct-completed AND transparently switched-succeeded!).
+    let (st, filtered) = call_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/workspaces/{}/requests?incident={opaque_ref}",
+            scope.project_id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{filtered}");
+    assert_eq!(filtered["summary"]["request_count"], json!(2));
+    let filtered_ids: Vec<&str> = filtered["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["attempt_id"].as_str())
+        .collect();
+    assert_eq!(filtered_ids.len(), 2);
+    assert!(filtered_ids.contains(&inc_fail_1.to_string().as_str()));
+    assert!(filtered_ids.contains(&inc_fail_2.to_string().as_str()));
+    // AI1 268 (.109): Each incomplete request reports exact unreleased hold ("0") strictly from DB
+    // and only reports subsequent_success_at when a later confirmed completion exists.
+    for row in filtered["data"].as_array().unwrap() {
+        assert_eq!(row["outstanding_hold_nanos"], json!("0"), "{row}");
+        assert!(row["subsequent_success_at"].is_string(), "{row}");
+    }
+
+    // Tenant isolation: another workspace passing the exact same opaque_ref gets 0 rows!
+    let (st, other_filtered) = call_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/workspaces/{}/requests?incident={opaque_ref}",
+            other_scope.project_id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{other_filtered}");
+    assert_eq!(other_filtered["summary"]["request_count"], json!(0));
+    assert!(other_filtered["data"].as_array().unwrap().is_empty());
+
+    // Invalid / sequential platform incident reference ("incident-1") is rejected with 400!
+    let (st, bad) = call_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/workspaces/{}/requests?incident=incident-1",
+            scope.project_id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+
+    // Empty workspace /incidents MUST return 200 (never 503 on missing column / empty rows).
+    let (st, empty_inc) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/workspaces/{}/incidents", other_scope.project_id),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{empty_inc}");
+    assert_eq!(empty_inc["data"], json!([]));
+
+    // Add a second active incident on the same model (1 more incomplete op) -> merged count = 3,
+    // and passing all returned incident_references MUST yield EXACTLY 3 rows!
+    let vendor2 = state
+        .store
+        .create_vendor(niu_storage::VendorInput {
+            id: Uuid::new_v4(),
+            name: "AI1 Fixture Provider B".into(),
+            adapter: "openai".into(),
+            api_base: "https://ai1-b.example.test/v1".into(),
+            enabled: true,
+            credential_ciphertext: vec![8; 48],
+        })
+        .await
+        .unwrap();
+    let (_, inc2_fail_1) = state
+        .store
+        .prepare_gateway_attempt(scope, "qwen-test", None, "ai1-inc2-fail-1")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE attempts SET execution = 'confirmed_not_executed', session_actor = 'installation', dispatched_at = clock_timestamp() WHERE id = $1")
+        .bind(inc2_fail_1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let incident2_id: i64 = sqlx::query_scalar(
+        "INSERT INTO connection_incidents (vendor_id, model_alias, cause, first_observed_at, last_observed_at, observations) \
+         VALUES ($1, 'qwen-test', 'authentication_rejected', clock_timestamp(), clock_timestamp(), 1) RETURNING id",
+    )
+    .bind(vendor2.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO connection_incident_observations (incident_id, attempt_id, vendor_revision, model_revision, observed_at) VALUES ($1, $2, 1, 1, clock_timestamp())",
+    )
+    .bind(incident2_id)
+    .bind(inc2_fail_1)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (st, ws_inc) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/workspaces/{}/incidents", scope.project_id),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ws_inc}");
+    let inc_items = ws_inc["data"].as_array().unwrap();
+    assert_eq!(inc_items.len(), 1, "{ws_inc}");
+    assert_eq!(inc_items[0]["incomplete_operations"], json!(3), "{ws_inc}");
+    let merged_refs: Vec<&str> = inc_items[0]["incident_references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(merged_refs.len(), 2, "{ws_inc}");
+    let joined_refs = merged_refs.join(",");
+    let (st, merged_filtered) = call_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/workspaces/{}/requests?incident={joined_refs}",
+            scope.project_id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{merged_filtered}");
+    assert_eq!(
+        merged_filtered["summary"]["request_count"],
+        json!(3),
+        "Merged count (3) MUST equal clicked filtered set (3): {merged_filtered}"
+    );
+}

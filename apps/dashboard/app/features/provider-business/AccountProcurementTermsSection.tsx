@@ -216,6 +216,25 @@ function describeSavedDraft(
     };
   }
 
+  const dimRates = Array.isArray(rb.dimension_rates)
+    ? (rb.dimension_rates as Array<Record<string, unknown>>)
+    : [];
+  if (dimRates.length > 0) {
+    return {
+      title: t('Draft saved', '草稿已保存'),
+      summary: draft.clause_text,
+      actionLabel: t('View draft', '查看草稿'),
+    };
+  }
+  const rebate = (rb.rebate_hint ?? null) as Record<string, unknown> | null;
+  if (rebate || typeof rb.non_binding_kind === 'string') {
+    return {
+      title: t('Draft saved', '草稿已保存'),
+      summary: draft.clause_text,
+      actionLabel: t('View draft', '查看草稿'),
+    };
+  }
+
   return {
     title: t('New agreement saved as draft', '新约定已存为草稿'),
     summary: factText || draft.clause_text,
@@ -557,46 +576,64 @@ export default function AccountProcurementTermsSection({
         </div>
       )}
 
-      {/* W1 207 / N1 150: Models needing purchase price agreement */}
-      {showAlerts && awaitingPricingModels.length > 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-sm font-medium text-foreground">
-              {uiT('Purchase price needed', '缺少采购价')}
-            </p>
-            <p className="text-xs text-muted-foreground break-words">
-              {awaitingNames.length === 1
-                ? uiF('{0} is waiting for your account procurement terms before verification.', [
-                    awaitingNames[0],
-                  ])
-                : uiF('{0} models are waiting for account procurement terms: {1}', [
-                    awaitingNames.length,
-                    awaitingNames.slice(0, 3).join(', '),
-                  ])}
-            </p>
+      {/* W1 207 / N1 150 / AC1 .90 (246): Models needing purchase price agreement.
+          When per-key agreement rows are already shown on this page (`showAgreements && allKeys.length > 0`),
+          each awaiting key row already owns its exact single-target "Add purchase price" action — never
+          duplicate the button at the group header or force picking a key when only one key lacks terms. */}
+      {showAlerts && awaitingPricingModels.length > 0 && !(showAgreements && allKeys.length > 0) && (() => {
+        const awaitingVendorIds = Array.from(
+          new Set(awaitingPricingModels.map(m => m.vendor_id)),
+        );
+        const singleAwaitingKey =
+          awaitingVendorIds.length === 1
+            ? allKeys.find(k => k.vendor_id === awaitingVendorIds[0]) ?? null
+            : null;
+        return (
+          <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="text-sm font-medium text-foreground">
+                {readyModels.length > 0
+                  ? uiT(
+                      'Existing models remain available · Purchase price needed for new models',
+                      '现有模型可正常使用 · 新增模型待补充采购价',
+                    )
+                  : uiT('Purchase price needed', '缺少采购价')}
+              </p>
+              <p className="text-xs text-muted-foreground break-words">
+                {awaitingNames.length === 1
+                  ? uiF('{0} is waiting for your account procurement terms before verification.', [
+                      awaitingNames[0],
+                    ])
+                  : uiF('{0} models are waiting for account procurement terms: {1}', [
+                      awaitingNames.length,
+                      awaitingNames.slice(0, 3).join(', '),
+                    ])}
+              </p>
+            </div>
+            {singleAwaitingKey ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="self-start sm:self-center"
+                onClick={event => {
+                  termsTriggerRef.current = event.currentTarget;
+                  setTermsTargetKey({ key: singleAwaitingKey, existingLabel: null });
+                  setTermsDialogOpen(true);
+                }}
+              >
+                {uiT('Add purchase price', '补充采购价')}
+              </Button>
+            ) : awaitingVendorIds.length === 0 ? null : (
+              <Button asChild variant="outline" size="sm" className="self-start sm:self-center">
+                <Link to={`/admin/providers/${encodeURIComponent(providerSlugOrId)}?tab=usage`}>
+                  {uiT('Review keys', '查看密钥')}
+                </Link>
+              </Button>
+            )}
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="self-start sm:self-center"
-            onClick={event => {
-              termsTriggerRef.current = event.currentTarget;
-              const awaitingVendorIds = Array.from(
-                new Set(awaitingPricingModels.map(m => m.vendor_id)),
-              );
-              const matchedKey =
-                awaitingVendorIds.length === 1
-                  ? allKeys.find(k => k.vendor_id === awaitingVendorIds[0]) ?? null
-                  : null;
-              setTermsTargetKey(matchedKey ? { key: matchedKey, existingLabel: null } : null);
-              setTermsDialogOpen(true);
-            }}
-          >
-            {uiT('Add purchase price', '补充采购价')}
-          </Button>
-        </div>
-      )}
+        );
+      })()}
 
       {/* W1 212 / R1 172–179: Purchase price saved, selling authorization needed */}
       {showAlerts && pricingRequiredModels.length > 0 && (

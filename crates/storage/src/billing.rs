@@ -2119,6 +2119,104 @@ impl Store {
         .fetch_one(&mut *tx)
         .await?;
 
+        // AI1 266: Workspace-scoped recent incomplete request events (strictly opaque
+        // workspace-local incident references, zero upstream/provider/procurement details)
+        // plus latest completed customer charge for one-click inspection.
+        let recent_incomplete_events: Value = sqlx::query_scalar(
+            "SELECT COALESCE(jsonb_agg(item ORDER BY max_created_at DESC, incident_reference DESC), '[]'::jsonb) \
+             FROM ( \
+                 SELECT \
+                     ev.incident_reference, \
+                     ev.max_created_at, \
+                     jsonb_build_object( \
+                         'incident_reference', ev.incident_reference, \
+                         'model', ev.model_alias, \
+                         'incomplete_operations', ev.incomplete_operations, \
+                         'status', ev.status, \
+                         'first_observed_at', to_char(ev.min_created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
+                         'last_observed_at', to_char(ev.max_created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
+                         'latest_success_after_at', ( \
+                             SELECT to_char(MAX(succ_a.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+                             FROM attempts succ_a \
+                             JOIN operations succ_o ON succ_o.id = succ_a.operation_id \
+                             WHERE succ_a.organization_id = $1 \
+                               AND succ_a.project_id = $2 \
+                               AND succ_a.execution = 'confirmed_completed' \
+                               AND succ_a.created_at > ev.max_created_at \
+                               AND ( \
+                                   succ_o.model_alias = ev.model_alias \
+                                   OR EXISTS ( \
+                                       SELECT 1 FROM managed_attempt_routes mar2 \
+                                       JOIN vendor_models vm2 ON vm2.alias = mar2.model_alias \
+                                       JOIN vendors v2 ON v2.id = vm2.vendor_id \
+                                       WHERE mar2.attempt_id = succ_a.id \
+                                         AND COALESCE(niu_public_model_id(v2.api_base, vm2.upstream_model), vm2.canonical_model_id, vm2.alias) = ev.model_alias \
+                                   ) \
+                               ) \
+                         ) \
+                     ) AS item \
+                 FROM ( \
+                     SELECT \
+                         iwe.reference AS incident_reference, \
+                         COALESCE( \
+                             CASE WHEN NOT EXISTS(SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id) \
+                                  THEN COALESCE(niu_public_model_id(v.api_base, vm.upstream_model), vm.canonical_model_id, \
+                                       (SELECT mrp.alias FROM model_route_pools mrp WHERE mrp.provider_managed \
+                                        AND mrp.candidates @> jsonb_build_array(jsonb_build_object('alias', i.model_alias)) LIMIT 1)) \
+                             END, \
+                             i.model_alias \
+                         ) AS model_alias, \
+                         CASE WHEN i.resolved_at IS NULL \
+                               AND (i.credential_version IS NULL OR i.credential_version = v.credential_effective_revision) \
+                              THEN 'active' ELSE 'resolved' END AS status, \
+                         COUNT(DISTINCT a.operation_id)::bigint AS incomplete_operations, \
+                         MIN(a.created_at) AS min_created_at, \
+                         MAX(a.created_at) AS max_created_at \
+                     FROM incident_workspace_events iwe \
+                     JOIN connection_incidents i ON i.id = iwe.incident_id \
+                     JOIN vendors v ON v.id = i.vendor_id \
+                     LEFT JOIN vendor_models vm ON vm.alias = i.model_alias \
+                     JOIN connection_incident_observations cio ON cio.incident_id = i.id \
+                     JOIN attempts a ON a.id = cio.attempt_id \
+                     WHERE iwe.organization_id = $1 AND iwe.project_id = $2 \
+                       AND a.organization_id = $1 AND a.project_id = $2 \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM attempts succ \
+                           WHERE succ.operation_id = a.operation_id \
+                             AND succ.execution = 'confirmed_completed' \
+                       ) \
+                     GROUP BY iwe.reference, 2, 3 \
+                     ORDER BY MAX(a.created_at) DESC \
+                     LIMIT 10 \
+                 ) ev \
+             ) q",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let latest_charge: Option<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object( \
+                 'attempt_id', a.id, \
+                 'reference', a.public_reference, \
+                 'model', o.model_alias, \
+                 'currency', c.currency, \
+                 'amount_nanos', c.amount_nanos::text, \
+                 'occurred_at', to_char(COALESCE(a.completed_at, a.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+             ) \
+             FROM customer_activity_charges c \
+             JOIN attempts a ON a.id = c.attempt_id AND a.organization_id = c.organization_id AND a.project_id = c.project_id \
+             JOIN operations o ON o.id = a.operation_id AND o.organization_id = a.organization_id AND o.project_id = a.project_id \
+             WHERE c.organization_id = $1 AND c.project_id = $2 \
+             ORDER BY COALESCE(a.completed_at, a.created_at) DESC, a.id DESC \
+             LIMIT 1",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
         crate::commit_tx(tx).await?;
         Ok(json!({
             "billing_mode": billing_mode,
@@ -2130,7 +2228,9 @@ impl Store {
             "unit_tariffs": unit_tariffs,
             "unit_media_tariffs": unit_media_tariffs,
             "unit_charges": unit_charges,
-            "invoices": invoices
+            "invoices": invoices,
+            "recent_incomplete_events": recent_incomplete_events,
+            "latest_charge": latest_charge
         }))
     }
     /// Invoice identity is immutable; distinguish absence from an empty line family.

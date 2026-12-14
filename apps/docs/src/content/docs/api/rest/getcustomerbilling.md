@@ -346,6 +346,86 @@ Content type: `application/json`.
               }
             }
           }
+        },
+        "recent_incomplete_events": {
+          "type": "array",
+          "description": "Recent incomplete request incidents in this exact workspace, identified by workspace-local opaque references without upstream or procurement details.",
+          "items": {
+            "type": "object",
+            "required": [
+              "incident_reference",
+              "model",
+              "incomplete_operations",
+              "status",
+              "first_observed_at",
+              "last_observed_at"
+            ],
+            "properties": {
+              "incident_reference": {
+                "type": "string",
+                "pattern": "^incident-[0-9a-f]{32}$"
+              },
+              "model": {
+                "type": "string"
+              },
+              "incomplete_operations": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "resolved"
+                ]
+              },
+              "first_observed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "last_observed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "latest_success_after_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "latest_charge": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Most recent settled customer charge in this exact workspace.",
+          "properties": {
+            "attempt_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "amount_nanos": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "occurred_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
         }
       }
     }

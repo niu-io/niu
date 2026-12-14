@@ -195,12 +195,41 @@ impl Store {
         scope: TenantScope,
         after: Option<(&str, bool)>,
     ) -> Result<Value, StoreError> {
-        // AA1 .87 / X1 .80 / AG1 257: Only surface an active incident to a workspace
+        // AA1 .87 / X1 .80 / AG1 257 / AI1 .99: Only surface an active incident to a workspace
         // if (1) it belongs to the credential's current effective revision (never a
         // retired key) and (2) at least one user operation in this workspace observed
         // by this incident did NOT complete transparently via automatic failover.
-        let models: Vec<(String, bool, i64)> = sqlx::query_as(
-            "SELECT model_alias, owner_funded, incomplete_operations FROM (\
+        // Emit the workspace-local opaque incident_workspace_events.reference (never
+        // the sequential platform incident number) so affected-request links resolve
+        // strictly inside TenantScope.
+        type WorkspaceIncidentRow = (String, bool, i64, Vec<String>, String, Option<String>);
+        let models: Vec<WorkspaceIncidentRow> = sqlx::query_as(
+            "SELECT \
+                affected.model_alias, \
+                affected.owner_funded, \
+                affected.incomplete_operations, \
+                affected.incident_references, \
+                to_char(affected.max_created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS last_observed_at, \
+                ( \
+                    SELECT to_char(MAX(succ_a.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+                    FROM attempts succ_a \
+                    JOIN operations succ_o ON succ_o.id = succ_a.operation_id \
+                    WHERE succ_a.organization_id = $1 \
+                      AND succ_a.project_id = $2 \
+                      AND succ_a.execution = 'confirmed_completed' \
+                      AND succ_a.created_at > affected.max_created_at \
+                      AND ( \
+                          succ_o.model_alias = affected.model_alias \
+                          OR EXISTS ( \
+                              SELECT 1 FROM managed_attempt_routes mar2 \
+                              JOIN vendor_models vm2 ON vm2.alias = mar2.model_alias \
+                              JOIN vendors v2 ON v2.id = vm2.vendor_id \
+                              WHERE mar2.attempt_id = succ_a.id \
+                                AND COALESCE(niu_public_model_id(v2.api_base, vm2.upstream_model), vm2.canonical_model_id, vm2.alias) = affected.model_alias \
+                          ) \
+                      ) \
+                ) AS latest_success_after_at \
+             FROM (\
                 SELECT \
                     COALESCE(\
                         CASE WHEN NOT EXISTS(SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id) \
@@ -211,8 +240,12 @@ impl Store {
                         i.model_alias\
                     ) AS model_alias, \
                     EXISTS(SELECT 1 FROM personal_vendor_ownership p WHERE p.vendor_id=i.vendor_id AND p.organization_id=a.organization_id) AS owner_funded, \
-                    COUNT(DISTINCT a.operation_id) AS incomplete_operations \
+                    COUNT(DISTINCT a.operation_id) AS incomplete_operations, \
+                    ARRAY_AGG(DISTINCT iwe.reference ORDER BY iwe.reference) AS incident_references, \
+                    MAX(a.created_at) AS max_created_at \
                 FROM connection_incidents i \
+                JOIN incident_workspace_events iwe \
+                  ON iwe.incident_id = i.id AND iwe.organization_id = $1 AND iwe.project_id = $2 \
                 JOIN vendors v ON v.id = i.vendor_id \
                 LEFT JOIN vendor_models vm ON vm.alias = i.model_alias \
                 JOIN connection_incident_observations o ON o.incident_id=i.id \
@@ -227,8 +260,8 @@ impl Store {
                   ) \
                 GROUP BY 1, 2 \
              ) affected \
-             WHERE $3::text IS NULL OR (model_alias,owner_funded)>($3,$4::boolean) \
-             ORDER BY model_alias,owner_funded LIMIT 51",
+             WHERE $3::text IS NULL OR (affected.model_alias,affected.owner_funded)>($3,$4::boolean) \
+             ORDER BY affected.model_alias,affected.owner_funded LIMIT 51",
         )
         .bind(scope.organization_id)
         .bind(scope.project_id)
@@ -240,11 +273,18 @@ impl Store {
         let notifications = self.workspace_incident_notifications(scope).await?;
         Ok(
             json!({
-                "data": models.into_iter().take(50).map(|(model, owner_funded, incomplete_operations)| json!({
-                    "model": model,
-                    "owner_funded": owner_funded,
-                    "incomplete_operations": incomplete_operations,
-                })).collect::<Vec<_>>(),
+                "data": models.into_iter().take(50).map(|(model, owner_funded, incomplete_operations, incident_references, last_observed_at, latest_success_after_at)| {
+                    let incident_reference = incident_references.join(",");
+                    json!({
+                        "model": model,
+                        "owner_funded": owner_funded,
+                        "incomplete_operations": incomplete_operations,
+                        "incident_reference": incident_reference,
+                        "incident_references": incident_references,
+                        "last_observed_at": last_observed_at,
+                        "latest_success_after_at": latest_success_after_at,
+                    })
+                }).collect::<Vec<_>>(),
                 "more": more,
                 "notifications": notifications,
             }),

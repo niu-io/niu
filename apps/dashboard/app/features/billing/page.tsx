@@ -108,6 +108,23 @@ type WorkspaceUnitCharge = {
   net_atoms: string;
   charged_at: string;
 };
+type RecentIncompleteEvent = {
+  incident_reference: string;
+  model: string;
+  incomplete_operations: number;
+  status: 'active' | 'resolved' | string;
+  first_observed_at: string;
+  last_observed_at: string;
+  latest_success_after_at?: string | null;
+};
+type LatestChargeSummary = {
+  attempt_id: string;
+  reference: string;
+  model: string;
+  currency: string;
+  amount_nanos: string;
+  occurred_at: string;
+};
 type Billing = {
   billing_mode?: 'currency' | 'credits';
   balances: { currency: string; charged_nanos: string }[];
@@ -118,6 +135,8 @@ type Billing = {
   unit_media_tariffs?: UnitMediaTariff[];
   unit_charges?: WorkspaceUnitCharge[];
   invoices: Invoice[];
+  recent_incomplete_events?: RecentIncompleteEvent[];
+  latest_charge?: LatestChargeSummary | null;
 };
 type Line = CustomerInvoiceLine;
 type InvoiceDetails = { data: Line[]; media_lines?: CustomerInvoiceMediaLine[]; media_next_cursor?: string | null };
@@ -408,7 +427,7 @@ function BillingView({ token, organization, project }: { token: string; organiza
               ))}
             </div>
           )}
-          {(data.balances ?? []).some(b => Boolean(b.charged_nanos && b.charged_nanos !== '0')) ? (data.balances ?? []).map(balance => <p className="billing-spending" key={balance.currency}>{money(balance.charged_nanos, balance.currency)}</p>) : (data.unit_balances?.length ?? 0) > 0 ? null : (data.unresolved !== '0' && data.unpriced !== '0') ? <p className="billing-spending">{uiT("Pending settlement · missing rates", "待结算 · 未配置费率")}</p> : data.unresolved !== '0' ? <p className="billing-spending">{uiT("Pending settlement", "待结算")}</p> : data.unpriced !== '0' ? <p className="billing-spending">{uiT("No rate set", "未配置费率")}</p> : (data.balances ?? []).length ? (data.balances ?? []).map(balance => <p className="billing-spending" key={balance.currency}>{money(balance.charged_nanos || '0', balance.currency)}</p>) : <Empty className="billing-spending-empty my-2 min-h-24 py-5"><EmptyHeader><EmptyMedia variant="icon"><IconCurrencyDollar aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No charges yet.")}</EmptyDescription></EmptyHeader></Empty>}
+          {(data.balances ?? []).some(b => Boolean(b.charged_nanos && b.charged_nanos !== '0')) ? (data.balances ?? []).map(balance => <p className="billing-spending tabular-nums" key={balance.currency}>{formatBalanceMoney(balance.charged_nanos, balance.currency)}</p>) : (data.unit_balances?.length ?? 0) > 0 ? null : (data.unresolved !== '0' && data.unpriced !== '0') ? <p className="billing-spending">{uiT("Pending settlement · missing rates", "待结算 · 未配置费率")}</p> : data.unresolved !== '0' ? <p className="billing-spending">{uiT("Pending settlement", "待结算")}</p> : data.unpriced !== '0' ? <p className="billing-spending">{uiT("No rate set", "未配置费率")}</p> : (data.balances ?? []).length ? (data.balances ?? []).map(balance => <p className="billing-spending tabular-nums" key={balance.currency}>{formatBalanceMoney(balance.charged_nanos || '0', balance.currency)}</p>) : <Empty className="billing-spending-empty my-2 min-h-24 py-5"><EmptyHeader><EmptyMedia variant="icon"><IconCurrencyDollar aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No charges yet.")}</EmptyDescription></EmptyHeader></Empty>}
           {(data.unresolved !== '0' || data.unpriced !== '0') && <div className="space-y-1.5">
             <p className="text-muted-foreground">{[data.unresolved !== '0' && (data.unresolved === '1' ? uiT("1 request awaiting settlement") : uiF("{0} requests awaiting settlement", [data.unresolved])), data.unpriced !== '0' && (data.unpriced === '1' ? uiT("1 request without a customer rate") : uiF("{0} requests without a customer rate", [data.unpriced]))].filter(Boolean).join(' · ')}</p>
             <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -416,6 +435,58 @@ function BillingView({ token, organization, project }: { token: string; organiza
               {data.unpriced !== '0' && <Button type="button" variant="link" size="sm" className="h-auto p-0 font-medium" onClick={() => selectTab('rates')}>{uiT("Review rates", "查看费率")}</Button>}
             </div>
           </div>}
+          {/* AI1 266: Calm, workspace-scoped incomplete request summary linking directly to the exact affected records */}
+          {data.recent_incomplete_events && data.recent_incomplete_events.length > 0 && (
+            <div className="mt-4 space-y-2 border-t border-border pt-4">
+              {data.recent_incomplete_events.map(ev => {
+                const recoveryTime = ev.latest_success_after_at
+                  ? new Intl.DateTimeFormat(readUILocale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ev.latest_success_after_at))
+                  : null;
+                return (
+                  <div
+                    key={ev.incident_reference}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-foreground">
+                        {ev.incomplete_operations === 1
+                          ? uiT("1 request did not complete · not charged", "1 次请求未完成，未扣款")
+                          : uiF("{0} requests did not complete · none charged", [ev.incomplete_operations])}
+                      </p>
+                      <p className="text-xs text-muted-foreground break-words">
+                        {catalogTitle(ev.model)}
+                        {recoveryTime ? ` · ${uiF("New requests succeeded after {0}.", [recoveryTime])}` : ''}
+                      </p>
+                    </div>
+                    <Button asChild variant="outline" size="sm">
+                      <Link to={`../executions?incident=${encodeURIComponent(ev.incident_reference)}`} relative="path">
+                        {uiT("View records", "查看记录")}
+                      </Link>
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {/* AI1 266: Latest settled charge one-click drill-down */}
+          {data.latest_charge && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-sm">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs text-muted-foreground">{uiT("Latest charge", "最近一次扣款")}</p>
+                <p className="font-medium tabular-nums text-foreground">
+                  {formatBalanceMoney(data.latest_charge.amount_nanos, data.latest_charge.currency)}
+                  <span className="ml-2 font-normal text-muted-foreground">
+                    {catalogTitle(data.latest_charge.model)}
+                  </span>
+                </p>
+              </div>
+              <Button asChild variant="outline" size="sm">
+                <Link to={`../executions#gateway-attempt-${encodeURIComponent(data.latest_charge.reference)}`} relative="path">
+                  {uiT("View details", "查看明细")}
+                </Link>
+              </Button>
+            </div>
+          )}
         </section>
 
       </TabsContent>

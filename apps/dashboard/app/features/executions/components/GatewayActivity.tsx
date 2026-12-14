@@ -84,7 +84,7 @@ type ActivitySummary = {
   usage_by_key?: KeyUsage[];
   request_histogram?: Array<{start_ms: number; end_ms: number; request_count: number}>;
 };
-type ActivityFilters = { pendingSettlement?: boolean; from: string; to: string; model: string; keyId: string; status: string; httpStatus?: string; operationId?: string };
+type ActivityFilters = { pendingSettlement?: boolean; from: string; to: string; model: string; keyId: string; status: string; httpStatus?: string; operationId?: string; incident?: string; outcome?: string };
 const requestSorts = [
   ['time_desc', 'Newest first'], ['time_asc', 'Oldest first'],
   ['latency_desc', 'Longest duration'], ['input_desc', 'Most input tokens'], ['output_desc', 'Most output tokens'],
@@ -156,9 +156,21 @@ function requestCharge(request: GatewayRequest) {
   }
 }
 
-function timestamp(value: string) {
+function timestamp(value: string, showSubsecond = false) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? translateUI('Time unavailable') : new Intl.DateTimeFormat(readLocale(), { dateStyle: 'medium', timeStyle: 'medium' }).format(date);
+  if (Number.isNaN(date.getTime())) return translateUI('Time unavailable');
+  if (showSubsecond) {
+    return new Intl.DateTimeFormat(readLocale(), {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      fractionalSecondDigits: 3,
+    } as Intl.DateTimeFormatOptions).format(date);
+  }
+  return new Intl.DateTimeFormat(readLocale(), { dateStyle: 'medium', timeStyle: 'medium' }).format(date);
 }
 
 function localDayStart(value: string) {
@@ -182,6 +194,8 @@ function filterQuery(filters: ActivityFilters) {
   if (filters.status) query.set('status', filters.status);
   if (filters.httpStatus) query.set('http_status', filters.httpStatus);
   if (filters.operationId) query.set('operation_id', filters.operationId);
+  if (filters.incident) query.set('incident', filters.incident);
+  if (filters.outcome) query.set('outcome', filters.outcome);
   return query.toString();
 }
 
@@ -196,6 +210,8 @@ function buildRequestEvidenceHref(workspaceRoot: string, filters: ActivityFilter
   if (filters.status) query.set('status', filters.status);
   if (filters.httpStatus) query.set('httpStatus', filters.httpStatus);
   if (filters.operationId) query.set('operationId', filters.operationId);
+  if (filters.incident) query.set('incident', filters.incident);
+  if (filters.outcome) query.set('outcome', filters.outcome);
   return `${workspaceRoot}/executions${query.size ? `?${query.toString()}` : ''}`;
 }
 
@@ -258,6 +274,8 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     status: searchParams.get('status') ?? '',
     httpStatus: searchParams.get('httpStatus') ?? '',
     operationId: searchParams.get('operationId') ?? '',
+    incident: searchParams.get('incident') ?? '',
+    outcome: searchParams.get('outcome') ?? '',
   }));
   const initialSearch = !compact && !statisticsOnly && searchParams.get('q')?.trim();
   if (initialSearch) initialQuery.set('q', initialSearch);
@@ -418,12 +436,14 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     status: searchParams.get('status') ?? '',
     httpStatus: searchParams.get('httpStatus') ?? '',
     operationId: searchParams.get('operationId') ?? '',
+    incident: searchParams.get('incident') ?? '',
+    outcome: searchParams.get('outcome') ?? '',
   }), [searchParams, preferredKeyId, resolvedKey?.id, requestedKey]);
   function setFilters(update: ActivityFilters | ((current: ActivityFilters) => ActivityFilters)) {
     const next = typeof update === 'function' ? update(filters) : update;
     const query = new URLSearchParams(searchParams);
     if (!next.pendingSettlement) query.delete('settlement');
-    for (const [field, name] of [['from', 'from'], ['to', 'to'], ['model', 'modelAlias'], ['keyId', 'key'], ['status', 'status'], ['httpStatus', 'httpStatus'], ['operationId', 'operationId']] as const) {
+    for (const [field, name] of [['from', 'from'], ['to', 'to'], ['model', 'modelAlias'], ['keyId', 'key'], ['status', 'status'], ['httpStatus', 'httpStatus'], ['operationId', 'operationId'], ['incident', 'incident'], ['outcome', 'outcome']] as const) {
       if (field === 'keyId') query.delete('keyId');
       if (next[field]) query.set(name, field === 'keyId' ? keys.find(key => key.id === next[field])?.slug || next[field] : next[field]);
       else query.delete(name);
@@ -449,12 +469,15 @@ export default function GatewayActivity({ token, models, initialScope, compact =
   const workspaceRoot = workspaceRoute ?? location.pathname.match(/^(.*\/workspaces\/[^/]+)/)?.[0] ?? '/workspaces/default';
   const workspaceSegment = decodeURIComponent(workspaceRoot.split('/').pop() ?? 'default');
   const newChatHref = `/generations?${new URLSearchParams({new: '1', workspace: workspaceSegment})}`;
-  const firstRequestAction = activeKeyCount === 0
+  // AM1 .103: When ready models already exist in this workspace, zero API keys must NEVER
+  // block or scold the user — direct workspace chat works immediately with the signed-in session.
+  const canUseDirectly = models.length > 0;
+  const firstRequestAction = !canUseDirectly && activeKeyCount === 0
     ? canCreateKey && <Button asChild variant="outline"><Link to={`${workspaceRoot}/keys/new`}>{uiT("Create API key")}</Link></Button>
-    : <Button asChild variant="outline"><Link to={newChatHref}>{uiT("Open Generations")}</Link></Button>;
-  const firstRequestDescription = activeKeyCount === 0
+    : <Button asChild variant="outline"><Link to={newChatHref}>{canUseDirectly ? uiT("Use model", "开始使用") : uiT("Open Generations")}</Link></Button>;
+  const firstRequestDescription = !canUseDirectly && activeKeyCount === 0
     ? canCreateKey ? uiT("No active API key", "无可用 API 密钥") : uiT("Ask a workspace administrator to create or share a key.")
-    : uiT("Calls sent through Chat or your application appear here.");
+    : uiT("Calls sent from this workspace or an API key appear here.", "在此工作空间或通过 API 密钥发出的请求会显示在这里。");
   const sort = searchParams.get('sort') ?? 'time_desc';
   const activityFilterQuery = useMemo(() => {
     const query = new URLSearchParams(filterQuery(filters));
@@ -768,8 +791,25 @@ export default function GatewayActivity({ token, models, initialScope, compact =
     if (failure.kind === 'upstream_timeout' || failure.kind === 'upstream_connection_error' || failure.kind === 'upstream_transport_error') {
       return uiT("The upstream call did not complete. Check Provider status and routing before sending another request; the recorded outcome may be uncertain.");
     }
-    return uiT("Review the recorded upstream status and routing. Do not infer a cause that the recorded evidence does not support.");
+    return uiT("No action is required on this workspace.", "无需额外操作。");
   }
+  // AI1 267–268: Show sub-second timestamps ONLY when two rows in the list share the same whole second.
+  const rowSecondCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const item of requests) {
+      const ms = Date.parse(item.created_at);
+      if (Number.isFinite(ms)) {
+        const sec = Math.floor(ms / 1000);
+        counts.set(sec, (counts.get(sec) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [requests]);
+  const detailTimestamp = (iso: string) => {
+    const ms = Date.parse(iso);
+    const collides = Number.isFinite(ms) && (rowSecondCounts.get(Math.floor(ms / 1000)) ?? 0) > 1;
+    return timestamp(iso, collides);
+  };
   return <>
     {linkedLoading && <p role="status">{uiT("Loading linked request…")}</p>}
     {linkedError && <div role="alert" className="page-error"><span>{uiT(linkedError)}</span><Button variant="outline" size="sm" onClick={()=>setLinkedRevision(value=>value+1)}>{uiT("Retry linked request")}</Button><Button variant="outline" size="sm" onClick={() => { closeRequest(); requestSearchInput.current?.focus(); }}>{uiT("Back to requests", "返回请求列表")}</Button></div>}
@@ -818,7 +858,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
           </DropdownMenu>}
           </div>
         </div>
-        {(filters.model || filters.keyId || filters.status || filters.httpStatus || filters.operationId) && <div className="request-filter-chips">{(['model', 'keyId', 'status', 'httpStatus', 'operationId'] as const).filter(field => filters[field]).map(field => <Button key={field} variant="outline" size="sm" onClick={() => updateFilter(field, '')}>{field === 'operationId' ? uiT("Related requests") : field === 'keyId' ? keyLabels.get(filters.keyId)?.compact ?? uiT("API key") : field === 'status' ? filterStatusLabel(filters.status) : field === 'httpStatus' ? filters.httpStatus === 'unknown' ? uiT("Unknown delivery status") : filters.httpStatus : <>{catalogTitle(filters.model)}{catalogTitle(filters.model) !== filters.model && <span className="sr-only"> {filters.model}</span>}</>}<X size={12} /><span className="sr-only">{uiT("Remove filter")}</span></Button>)}</div>}
+        {(filters.model || filters.keyId || filters.status || filters.httpStatus || filters.operationId || filters.incident || filters.outcome) && <div className="request-filter-chips">{(['model', 'keyId', 'status', 'httpStatus', 'operationId', 'incident', 'outcome'] as const).filter(field => filters[field]).map(field => <Button key={field} variant="outline" size="sm" onClick={() => updateFilter(field, '')}>{field === 'operationId' ? uiT("Related requests") : field === 'incident' ? uiT("Affected incomplete requests", "本次未完成请求") : field === 'outcome' ? uiT("Incomplete only", "仅未完成") : field === 'keyId' ? keyLabels.get(filters.keyId)?.compact ?? uiT("API key") : field === 'status' ? filterStatusLabel(filters.status) : field === 'httpStatus' ? filters.httpStatus === 'unknown' ? uiT("Unknown delivery status") : filters.httpStatus : <>{catalogTitle(filters.model)}{catalogTitle(filters.model) !== filters.model && <span className="sr-only"> {filters.model}</span>}</>}<X size={12} /><span className="sr-only">{uiT("Remove filter")}</span></Button>)}</div>}
         {keyFilterError && <p role="alert">{uiT(keyFilterError)}</p>}
         {exporting && <p role="status">{uiT("Preparing export…")}</p>}
         {exportError && <p role="alert">{uiT(exportError)}</p>}
@@ -907,17 +947,50 @@ export default function GatewayActivity({ token, models, initialScope, compact =
         const visibleRequests = compact && compactErrorsOnly
           ? requests.filter(isRequestError)
           : requests;
+        // AI1 267: Show sub-second timestamps ONLY when two visible rows share the same whole second.
+        const secondCounts = new Map<number, number>();
+        for (const item of visibleRequests) {
+          const ms = Date.parse(item.created_at);
+          if (Number.isFinite(ms)) {
+            const sec = Math.floor(ms / 1000);
+            secondCounts.set(sec, (secondCounts.get(sec) ?? 0) + 1);
+          }
+        }
+        const rowTimestamp = (iso: string) => {
+          const ms = Date.parse(iso);
+          const collides = Number.isFinite(ms) && (secondCounts.get(Math.floor(ms / 1000)) ?? 0) > 1;
+          return timestamp(iso, collides);
+        };
         return <section className={`gateway-task-feed panel${compact ? ' is-compact' : ''}`} aria-labelledby="gateway-task-feed-title" aria-busy={loading}>
+        {!compact && filters.incident && !loading && !error && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 text-sm">
+            <p className="font-medium text-foreground">
+              {(summary?.request_count ?? visibleRequests.length) === 1
+                ? uiT("1 incomplete request · not charged", "1 次未完成，未扣款")
+                : uiF("{0} incomplete requests · none charged", [
+                    (summary?.request_count ?? visibleRequests.length).toLocaleString(readUILocale()),
+                  ])}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild variant="outline" size="sm">
+                <Link to={`${workspaceRoot}/billing`}>{uiT("Back to usage & charges", "返回用量与费用")}</Link>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => updateFilter('incident', '')}>
+                {uiT("View all logs", "查看全部记录")}
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="gateway-task-feed-heading" hidden={!compact}><div className="flex flex-wrap items-baseline gap-2"><h2 id="gateway-task-feed-title">{compact ? showFirstUse ? uiT("Get started") : uiT("Recent requests") : uiT("Requests")}</h2>{compact && !showFirstUse && requests.length > 0 && <span className="text-xs text-muted-foreground">{compactErrorsOnly ? uiF("{0} error(s) in latest {1}", [visibleRequests.length.toLocaleString(readUILocale()), requests.length.toLocaleString(readUILocale())]) : uiF("Showing latest {0}", [requests.length.toLocaleString(readUILocale())])}</span>}</div><div className="gateway-feed-actions">{compact && <>{!showFirstUse && requests.length > 0 && <Button type="button" variant="outline" size="sm" aria-pressed={compactErrorsOnly} onClick={() => setCompactErrorsOnly(value => !value)}>{compactErrorCount > 0 ? uiF("Errors only ({0})", [compactErrorCount]) : uiT("Errors only", "仅看异常")}</Button>}<Button asChild variant="ghost" size="sm"><Link to={requestEvidenceHref(workspaceRoot, filters).replace(`${workspaceRoot}/executions`, `${workspaceRoot}/usage`)}>{uiT("Workspace usage")}<ArrowRight className="size-3.5" aria-hidden="true" /></Link></Button><Button asChild variant="ghost" size="sm"><Link to={requestEvidenceHref(workspaceRoot, compactErrorsOnly ? { ...filters, status: 'recorded_failure' } : filters)}>{uiT("View all requests")}<ArrowRight className="size-3.5" aria-hidden="true" /></Link></Button></>}{!compact && <Badge variant="outline">{visibleRequests.length === 1 ? uiT("1 request") : uiF("{0} requests", [visibleRequests.length.toLocaleString(readUILocale())])}</Badge>}</div></div>
         {loading && requests.length > 0 && <p role="status" className="px-4 pb-3 text-sm text-muted-foreground">{uiT("Updating results for the current filters. The rows below are from the previous result.")}</p>}
-        {!compact && !loading && !error && histogram && <section className="request-histogram" aria-label={uiT("Request volume")}>
+        {!compact && !filters.incident && !loading && !error && histogram && (summary?.request_count ?? 0) > 1 && <section className="request-histogram" aria-label={uiT("Request volume")}>
           <div className="request-histogram-heading"><span className="tabular-nums">{uiT("Request volume")} · {uiF("Peak: {0}", [histogram.max.toLocaleString(readUILocale())])}</span><Button variant="ghost" size="icon" aria-label={histogramOpen ? uiT("Hide request histogram") : uiT("Show request histogram")} onClick={() => setHistogramOpen(value => !value)}>{histogramOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</Button></div>
           {histogramOpen && <><svg viewBox="0 0 960 90" preserveAspectRatio="none" role="img" aria-label={uiT("Requests over time")}><line x1="0" y1="88.5" x2="960" y2="88.5" stroke="var(--border)" strokeWidth={1} vectorEffect="non-scaling-stroke" /><line x1="0" y1="45" x2="960" y2="45" stroke="var(--border)" strokeOpacity={0.5} strokeDasharray="3 3" strokeWidth={1} vectorEffect="non-scaling-stroke" />{histogram.buckets.map((bucket, index) => { const span = Math.max(1, histogram.end - histogram.start); const slotX = (bucket.start - histogram.start) / span * 952 + 4; const slotWidth = Math.max(4, (bucket.end - bucket.start) / span * 952 - 4); const maxBarWidth = 28; const width = Math.min(maxBarWidth, slotWidth); const x = slotX + (slotWidth - width) / 2; const barHeight = bucket.count > 0 ? Math.max(5, bucket.count / histogram.max * 78) : 1.5; return <rect key={index} className="request-histogram-bar" x={x} y={88 - barHeight} width={width} height={barHeight} rx={bucket.count > 0 ? 2 : 0} fill="currentColor" opacity={bucket.count > 0 ? 0.85 : 0.14}><title>{timestamp(new Date(bucket.start).toISOString())}: {bucket.count === 1 ? uiT("1 request") : uiF("{0} requests", [bucket.count.toLocaleString(readUILocale())])}</title></rect>; })}</svg><div className="request-histogram-axis tabular-nums"><span>{timestamp(new Date(histogram.start).toISOString())}</span><span>{timestamp(new Date(histogram.end).toISOString())}</span></div></>}
         </section>}
         {loading && requests.length === 0 && <TableSkeleton columns={compact ? 4 : 7} rows={compact ? 4 : 6} label={uiT("Loading requests…")} />}
         {!loading && !error && visibleRequests.length === 0 && (requests.length === 0 && showFirstUse ? emptyState : <Empty className="gateway-task-empty"><EmptyHeader><EmptyMedia variant="icon"><Activity aria-hidden="true"/></EmptyMedia><EmptyTitle role="heading" aria-level={3}>{compact && compactErrorsOnly ? uiT("No recent errors", "近期无异常请求") : needle ? uiT("No matching requests") : inactiveKey ? uiT("No requests recorded for this key") : hasActivityFilters ? uiT("No matching requests") : uiT("No requests yet")}</EmptyTitle><EmptyDescription>{compact && compactErrorsOnly ? uiT("None of the recent requests in this workspace failed or were blocked.", "当前工作空间最近的请求均未出现失败或拦截。") : needle ? uiT("Adjust or clear the search to see more requests.") : inactiveKey ? uiT("This key is revoked or expired, so it cannot start new requests. Requests appear here only if it was used while active.") : hasActivityFilters ? uiT("Adjust or clear the filters to see more activity.") : firstRequestDescription}</EmptyDescription></EmptyHeader>{(compact && compactErrorsOnly) ? <EmptyContent><Button type="button" variant="outline" onClick={() => setCompactErrorsOnly(false)}>{uiT("Show all recent requests", "显示全部近期请求")}</Button></EmptyContent> : (Boolean(needle) || hasActivityFilters || !compact) && <EmptyContent className="flex-row flex-wrap justify-center gap-2">{needle ? <Button type="button" variant="outline" onClick={() => {setQuickFilter(''); setRequestSearch(''); requestSearchInput.current?.focus();}}>{uiT("Clear search")}</Button> : hasActivityFilters ? <Button type="button" variant="outline" onClick={() => setFilters({ from: '', to: '', model: '', keyId: preferredKeyId ?? '', status: '' })}>{uiT("Clear filters")}</Button> : firstRequestAction}</EmptyContent>}</Empty>)}
-        {visibleRequests.length > 0 && <div ref={setRequestTableNode} className="gateway-request-table-wrap"><ShadcnTable className={`gateway-request-table${compact ? ` is-compact${isMobile ? ' is-mobile-summary' : ''}` : ` has-column-controls${columnParameter === null ? ' has-default-columns' : ''}${isMobile && shownColumns.has('status') && [...shownColumns].every(column => column === 'status' || column === 'charge') ? ' is-mobile-diagnosis' : ''}`}`}><TableHeader><TableRow>{shownColumns.has('time') && <TableHead>{uiT("Time")}</TableHead>}<TableHead>{uiT("Model")}</TableHead>{requestColumns.filter(([name]) => name !== 'time' && shownColumns.has(name)).map(([name, label]) => <TableHead key={name} className={`request-column-${name}`}>{uiT(label)}</TableHead>)}{!compact && <TableHead className="request-column-controls"><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={uiT("Table settings")} title={uiT("Table settings")}><Settings2 size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-52"><DropdownMenuLabel>{uiT("Columns")}</DropdownMenuLabel><DropdownMenuCheckboxItem checked disabled>{uiT("Model")}</DropdownMenuCheckboxItem>{requestColumns.map(([name, label]) => <DropdownMenuCheckboxItem key={name} checked={shownColumns.has(name)} onCheckedChange={checked => toggleColumn(name, checked)} onSelect={event => event.preventDefault()}>{uiT(label)}</DropdownMenuCheckboxItem>)}<DropdownMenuSeparator /><DropdownMenuItem disabled={columnParameter === null} onSelect={resetColumns}>{uiT("Reset columns")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableHead>}</TableRow></TableHeader><TableBody>{visibleRequests.map(item => <TableRow id={`gateway-attempt-${item.attempt_id}`} aria-label={`${item.model.split('/').slice(-1)[0]} · ${timestamp(item.created_at)} · ${requestStatus(item)}`} tabIndex={0} onClick={event => openRequest(item.attempt_id, event.currentTarget)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openRequest(item.attempt_id, event.currentTarget); } }} key={item.attempt_id}>
-          {shownColumns.has('time') && <TableCell className="request-column-time">{timestamp(item.created_at)}</TableCell>}<TableHead scope="row"><Button variant="link" className="h-auto p-0 text-left font-medium gap-2 max-w-full whitespace-nowrap" onClick={event => { event.stopPropagation(); openRequest(item.attempt_id, event.currentTarget); }}><ProviderLogo provider={modelIdentity({ id: item.model })} size="small" />{catalogTitle(item.model)}{catalogTitle(item.model) !== item.model.split('/').slice(-1)[0] && <span className="sr-only"> {item.model.split('/').slice(-1)[0]}</span>}</Button>{isMobile && !shownColumns.has('time') && <small className="request-summary-time">{timestamp(item.created_at)}</small>}</TableHead>{shownColumns.has('status') && <TableCell className="request-column-status"><span className={`gateway-table-status ${(['blocked', 'indeterminate'].includes(item.output_guardrail_outcome ?? '') || (item.timing?.http_status ?? 0) >= 400) ? 'is-failed' : item.execution === 'confirmed_completed' ? 'is-complete' : item.execution === 'confirmed_not_executed' ? 'is-failed' : 'is-pending'}`}>{requestStatus(item)}</span></TableCell>}{shownColumns.has('latency') && <TableCell className="request-column-latency">{requestLatency(item)}<span className="sr-only">{requestDurationLabel(item)}</span></TableCell>}{shownColumns.has('ttft') && <TableCell className="request-column-ttft tabular-nums">{requestTtft(item)}</TableCell>}{shownColumns.has('speed') && <TableCell className="request-column-speed tabular-nums">{requestSpeed(item)}</TableCell>}{shownColumns.has('input') && <TableCell className="request-column-input">{item.prompt_tokens == null ? uiT("Unknown") : BigInt(item.prompt_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('output') && <TableCell className="request-column-output">{item.completion_tokens == null ? uiT("Unknown") : BigInt(item.completion_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('charge') && <TableCell className="request-column-charge">{requestCharge(item)}</TableCell>}{shownColumns.has('key') && <TableCell className="request-column-key">{item.key_name ?? uiT("Unknown")}</TableCell>}{!compact && <TableCell />}
+        {visibleRequests.length > 0 && <div ref={setRequestTableNode} className="gateway-request-table-wrap"><ShadcnTable className={`gateway-request-table${compact ? ` is-compact${isMobile ? ' is-mobile-summary' : ''}` : ` has-column-controls${columnParameter === null ? ' has-default-columns' : ''}${isMobile && shownColumns.has('status') && [...shownColumns].every(column => column === 'status' || column === 'charge') ? ' is-mobile-diagnosis' : ''}`}`}><TableHeader><TableRow>{shownColumns.has('time') && <TableHead>{uiT("Time")}</TableHead>}<TableHead>{uiT("Model")}</TableHead>{requestColumns.filter(([name]) => name !== 'time' && shownColumns.has(name)).map(([name, label]) => <TableHead key={name} className={`request-column-${name}`}>{uiT(label)}</TableHead>)}{!compact && <TableHead className="request-column-controls"><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={uiT("Table settings")} title={uiT("Table settings")}><Settings2 size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-52"><DropdownMenuLabel>{uiT("Columns")}</DropdownMenuLabel><DropdownMenuCheckboxItem checked disabled>{uiT("Model")}</DropdownMenuCheckboxItem>{requestColumns.map(([name, label]) => <DropdownMenuCheckboxItem key={name} checked={shownColumns.has(name)} onCheckedChange={checked => toggleColumn(name, checked)} onSelect={event => event.preventDefault()}>{uiT(label)}</DropdownMenuCheckboxItem>)}<DropdownMenuSeparator /><DropdownMenuItem disabled={columnParameter === null} onSelect={resetColumns}>{uiT("Reset columns")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></TableHead>}</TableRow></TableHeader><TableBody>{visibleRequests.map(item => <TableRow id={`gateway-attempt-${item.attempt_id}`} aria-label={`${item.model.split('/').slice(-1)[0]} · ${rowTimestamp(item.created_at)} · ${requestStatus(item)}`} tabIndex={0} onClick={event => openRequest(item.attempt_id, event.currentTarget)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openRequest(item.attempt_id, event.currentTarget); } }} key={item.attempt_id}>
+          {shownColumns.has('time') && <TableCell className="request-column-time tabular-nums">{rowTimestamp(item.created_at)}</TableCell>}<TableHead scope="row"><Button variant="link" className="h-auto p-0 text-left font-medium gap-2 max-w-full whitespace-nowrap" onClick={event => { event.stopPropagation(); openRequest(item.attempt_id, event.currentTarget); }}><ProviderLogo provider={modelIdentity({ id: item.model })} size="small" />{catalogTitle(item.model)}{catalogTitle(item.model) !== item.model.split('/').slice(-1)[0] && <span className="sr-only"> {item.model.split('/').slice(-1)[0]}</span>}</Button>{isMobile && !shownColumns.has('time') && <small className="request-summary-time tabular-nums">{rowTimestamp(item.created_at)}</small>}</TableHead>{shownColumns.has('status') && <TableCell className="request-column-status"><span className={`gateway-table-status ${(['blocked', 'indeterminate'].includes(item.output_guardrail_outcome ?? '') || (item.timing?.http_status ?? 0) >= 400) ? 'is-failed' : item.execution === 'confirmed_completed' ? 'is-complete' : item.execution === 'confirmed_not_executed' ? 'is-failed' : 'is-pending'}`}>{filters.incident && item.execution !== 'confirmed_completed' ? uiT("Not completed", "未完成") : requestStatus(item)}</span></TableCell>}{shownColumns.has('latency') && <TableCell className="request-column-latency">{requestLatency(item)}<span className="sr-only">{requestDurationLabel(item)}</span></TableCell>}{shownColumns.has('ttft') && <TableCell className="request-column-ttft tabular-nums">{requestTtft(item)}</TableCell>}{shownColumns.has('speed') && <TableCell className="request-column-speed tabular-nums">{requestSpeed(item)}</TableCell>}{shownColumns.has('input') && <TableCell className="request-column-input">{item.prompt_tokens == null ? uiT("Unknown") : BigInt(item.prompt_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('output') && <TableCell className="request-column-output">{item.completion_tokens == null ? uiT("Unknown") : BigInt(item.completion_tokens).toLocaleString(readUILocale())}</TableCell>}{shownColumns.has('charge') && <TableCell className="request-column-charge">{requestCharge(item)}</TableCell>}{shownColumns.has('key') && <TableCell className="request-column-key">{item.key_name ?? (item.invocation_source === 'workspace_session' ? uiT("Workspace chat", "工作空间对话") : uiT("Unknown"))}</TableCell>}{!compact && <TableCell />}
         </TableRow>)}</TableBody></ShadcnTable></div>}
         {!compact && !loading && nextCursor && <div className="gateway-task-history"><Button type="button" variant="outline" disabled={loadingOlder || loading || quickFilter.trim() !== requestSearch} onClick={() => void loadOlder()}>{loadingOlder ? uiT("Loading older requests…") : uiT("Load older requests")}</Button></div>}
 
@@ -941,7 +1014,7 @@ export default function GatewayActivity({ token, models, initialScope, compact =
       project={project}
       admissionDenial={admissionDenial}
       failureNextStep={failureNextStep}
-      timestamp={timestamp}
+      timestamp={detailTimestamp}
       requestedKeyName={requestedKeyName}
       payloadLoading={payloadLoading}
       payloadOwner={payloadOwner}

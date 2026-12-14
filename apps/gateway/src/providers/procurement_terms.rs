@@ -364,6 +364,27 @@ pub(crate) struct ClauseSchedule {
     pub relative_duration: Option<RelativeDurationHint>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DimensionRateReadback {
+    /// `"input"`, `"output"`, `"cached_input"`, or `"reasoning_output"`.
+    pub dimension: &'static str,
+    pub payable_bps: Option<i32>,
+    pub payable_percent: Option<String>,
+    pub zhe_label_zh: Option<String>,
+    pub is_official_list: bool,
+    pub is_free: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct RebateHint {
+    pub rate_bps: Option<i32>,
+    pub rate_percent: Option<String>,
+    /// `"quarterly"`, `"monthly"`, `"annual"`, or `"post_period"`.
+    pub period: &'static str,
+    /// `"official_list"`, `"discounted_net"`, or `"unspecified"`.
+    pub basis: &'static str,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ParsedClause {
     pub basis_kind: Option<String>,
@@ -374,6 +395,16 @@ pub(crate) struct ParsedClause {
     pub payable_bps_preview: Option<i32>,
     /// Explicit base + add-on fee breakdown when automatically computed (AF1 256).
     pub addon_fee_breakdown: Option<AddonFeeBreakdown>,
+    /// Explicit per-dimension rates read back separately (AN1 289: e.g. input 80%, output list price).
+    pub dimension_rates: Vec<DimensionRateReadback>,
+    /// Later rebate / post-period credit preserved separately from live per-request rate (AN1 290).
+    pub rebate_hint: Option<RebateHint>,
+    /// Non-binding epistemic or temporal guard (`"historical_current_unknown"`, `"historical_only"`,
+    /// `"estimate_or_unconfirmed"`, `"negated_terms"`, AN1 287–288).
+    pub non_binding_kind: Option<&'static str>,
+    pub historical_rate_bps: Option<i32>,
+    pub historical_period_zh: Option<String>,
+    pub historical_period_en: Option<String>,
     /// Grammatical start/end schedule hints extracted from the clause (AF1 253–254 & End dates / AH1 262–265).
     pub schedule: ClauseSchedule,
     /// Detected quota/cap tier label when a limited-quantity clause is missing excess pricing (AF1 255).
@@ -389,6 +420,9 @@ pub(crate) struct ParsedClause {
     pub pricing_mode: Option<String>,
     /// Explicitly recognized modality/contract scope (`"standard_text"`, `"all_discovered_account"`, etc.).
     pub scope_kind: Option<String>,
+    /// True when the operator explicitly stated they do not yet know the purchase cost
+    /// with no other pricing terms (AL1 277 / AN1 287: valid state, close cleanly with no forced draft).
+    pub unknown_cost_acknowledged: bool,
     pub exclude_clauses: Vec<String>,
     /// Blocking ambiguities or unsupported compound clauses that must be clarified
     /// rather than guessing, truncating, or dropping unmatched clauses.
@@ -425,9 +459,13 @@ fn extract_numbers_after(haystack: &str, keywords: &[&str]) -> Vec<String> {
             }
             if started {
                 let candidate = &rest[num_start..num_end];
-                // Do not treat percentages (e.g. "输入优惠20%") as per-1M currency rates!
+                // Do not treat percentages/fractions (e.g. "输入优惠20%", "八成") as per-1M currency rates!
                 let after_num = rest[num_end..].trim_start();
-                if candidate != "-" && !after_num.starts_with('%') && !after_num.starts_with('折') {
+                if candidate != "-"
+                    && !after_num.starts_with('%')
+                    && !after_num.starts_with('折')
+                    && !after_num.starts_with('成')
+                {
                     let abs_span = (start + num_start, start + num_end);
                     if !found.iter().any(|(s, _)| *s == abs_span) {
                         found.push((abs_span, candidate.to_owned()));
@@ -603,7 +641,325 @@ enum PercentToken {
     Unmatched(i32),
 }
 
-fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
+/// Parse a Chinese or ASCII number (`"二十"` -> `"20"`, `"八十"` -> `"80"`, `"六十五"` -> `"65"`,
+/// `"十二点五"` -> `"12.5"`, `"20"` -> `"20"`, `"7.5"` -> `"7.5"`) for spelled-out `百分之<num>`.
+fn parse_zh_or_ascii_percent_num(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.bytes().all(|b| b.is_ascii_digit() || b == b'.') && s.bytes().any(|b| b.is_ascii_digit()) {
+        return Some(s.to_owned());
+    }
+    let digit = |c: char| -> Option<u32> {
+        match c {
+            '零' | '〇' => Some(0),
+            '一' => Some(1),
+            '二' | '两' => Some(2),
+            '三' => Some(3),
+            '四' => Some(4),
+            '五' => Some(5),
+            '六' => Some(6),
+            '七' => Some(7),
+            '八' => Some(8),
+            '九' => Some(9),
+            _ => None,
+        }
+    };
+    let (int_part, frac_part) = match s.split_once('点') {
+        Some((i, f)) => (i, Some(f)),
+        None => (s, None),
+    };
+    let int_val: u32 = if int_part.is_empty() {
+        0
+    } else if int_part.bytes().all(|b| b.is_ascii_digit()) {
+        int_part.parse().ok()?
+    } else {
+        let mut total = 0u32;
+        let mut current = 0u32;
+        let mut saw_any = false;
+        for ch in int_part.chars() {
+            if let Some(d) = digit(ch) {
+                current = d;
+                saw_any = true;
+            } else if ch == '十' {
+                total = total.checked_add(if current == 0 && !saw_any { 10 } else { current * 10 })?;
+                current = 0;
+                saw_any = true;
+            } else if ch == '百' {
+                total = total.checked_add(if current == 0 && !saw_any { 100 } else { current * 100 })?;
+                current = 0;
+                saw_any = true;
+            } else {
+                return None;
+            }
+        }
+        if !saw_any {
+            return None;
+        }
+        total.checked_add(current)?
+    };
+    if let Some(fp) = frac_part {
+        if fp.is_empty() {
+            return None;
+        }
+        let mut frac_digits = String::new();
+        for ch in fp.chars() {
+            if ch.is_ascii_digit() {
+                frac_digits.push(ch);
+            } else {
+                let d = digit(ch)?;
+                frac_digits.push(char::from_digit(d, 10)?);
+            }
+        }
+        Some(format!("{int_val}.{frac_digits}"))
+    } else {
+        Some(int_val.to_string())
+    }
+}
+
+/// Normalize spelled-out Chinese percentages (`百分之二十` -> `20%`, `百分之八十` -> `80%`,
+/// `百分之十二点五` -> `12.5%`, `百分之二十到三十` -> `20%到30%`) purely for scanning so
+/// ordinary Chinese prose works identically to `%` without mutating stored `clause_text` (AL1 278).
+fn normalize_spelled_chinese_percents(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let is_zh_pct_char = |c: char| {
+        c.is_ascii_digit()
+            || c == '.'
+            || matches!(
+                c,
+                '零' | '〇' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '点'
+            )
+    };
+    while let Some(rel) = text[cursor..].find("百分之") {
+        let start = cursor + rel;
+        out.push_str(&text[cursor..start]);
+        let after = &text[start + "百分之".len()..];
+        let ws_len = after.len() - after.trim_start().len();
+        let after_ws = &after[ws_len..];
+        let num_len: usize = after_ws
+            .char_indices()
+            .take_while(|(_, c)| is_zh_pct_char(*c))
+            .last()
+            .map(|(idx, c)| idx + c.len_utf8())
+            .unwrap_or(0);
+        if num_len > 0
+            && let Some(ascii_num) = parse_zh_or_ascii_percent_num(&after_ws[..num_len])
+        {
+            out.push_str(&ascii_num);
+            out.push('%');
+            let mut next_pos = start + "百分之".len() + ws_len + num_len;
+            // Handle range shorthand like "百分之二十到三十" -> "20%到30%"
+            let rem = &text[next_pos..];
+            let rem_ws = rem.len() - rem.trim_start().len();
+            let rem_after_ws = &rem[rem_ws..];
+            if let Some(conn) = rem_after_ws.chars().next().filter(|c| is_range_connector_char(*c)) {
+                let after_conn = &rem_after_ws[conn.len_utf8()..];
+                let after_conn_ws = after_conn.len() - after_conn.trim_start().len();
+                let right_src = &after_conn[after_conn_ws..];
+                let r_len: usize = right_src
+                    .char_indices()
+                    .take_while(|(_, c)| is_zh_pct_char(*c))
+                    .last()
+                    .map(|(idx, c)| idx + c.len_utf8())
+                    .unwrap_or(0);
+                if r_len > 0
+                    && !right_src[r_len..].starts_with('%')
+                    && let Some(r_ascii) = parse_zh_or_ascii_percent_num(&right_src[..r_len])
+                {
+                    out.push(conn);
+                    out.push_str(&r_ascii);
+                    out.push('%');
+                    next_pos += rem_ws + conn.len_utf8() + after_conn_ws + r_len;
+                }
+            }
+            cursor = next_pos;
+        } else {
+            out.push_str("百分之");
+            cursor = start + "百分之".len();
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn parse_single_cheng_bps(raw: &str, trailing_after_cheng: &str) -> Result<Option<i32>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let base_opt = parse_single_zhe_token_bps(trimmed)?;
+    let Some(mut bps) = base_opt else {
+        return Ok(None);
+    };
+    if bps % 1000 == 0 {
+        let next_ch = trailing_after_cheng.chars().next();
+        if next_ch == Some('半') {
+            bps += 500;
+        } else if let Some(d) = next_ch.and_then(|c| match c {
+            '一' => Some(1),
+            '二' | '两' => Some(2),
+            '三' => Some(3),
+            '四' => Some(4),
+            '五' => Some(5),
+            '六' => Some(6),
+            '七' => Some(7),
+            '八' => Some(8),
+            '九' => Some(9),
+            _ => None,
+        }) {
+            // e.g. "六成五" = 65% = 6500 bps (only when not followed by another unit like "元"/"月")
+            let after_d = &trailing_after_cheng[next_ch.unwrap().len_utf8()..];
+            if !after_d.starts_with(['元', '美', '月', '天', '年', '万', '千']) {
+                bps += d * 100;
+            }
+        }
+    }
+    Ok(Some(bps))
+}
+
+/// Scan Chinese `成` fractions (`官网价的八成` -> 8000 bps, `比官网便宜两成` -> 8000 bps,
+/// `七成半` -> 7500 bps, `比官网贵两成` -> Surcharge 12000 bps, `七到八成` -> Range).
+/// Strictly requires a preceding numeric token so ordinary words (`完成`/`成本`/`生成`) never trigger.
+fn scan_chinese_cheng_tokens(text: &str) -> Vec<PercentToken> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while let Some(rel) = text[offset..].find('成') {
+        let pos = offset + rel;
+        offset = pos + '成'.len_utf8();
+        let before = &text[..pos];
+        let after = &text[offset..];
+
+        let right_token: String = before
+            .chars()
+            .rev()
+            .take_while(|c| is_zhe_num_char(*c) && *c != '-')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let right_trimmed = right_token.trim();
+        if right_trimmed.is_empty() {
+            continue;
+        }
+        let num_start = before.len().saturating_sub(right_token.len());
+        let before_right = before[..num_start].trim_end();
+
+        // Detect range like `七到八成`, `七成到八成`, `2-3成`
+        if let Some(last_ch) = before_right.chars().next_back()
+            && is_range_connector_char(last_ch)
+        {
+            let before_conn = before_right[..before_right.len() - last_ch.len_utf8()].trim_end();
+            let left_src = before_conn.strip_suffix('成').unwrap_or(before_conn);
+            let left_token: String = left_src
+                .chars()
+                .rev()
+                .take_while(|c| is_zhe_num_char(*c) && *c != '-')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let left_trimmed = left_token.trim();
+            if !left_trimmed.is_empty()
+                && let (Ok(Some(l_bps)), Ok(Some(r_bps))) = (
+                    parse_single_cheng_bps(left_trimmed, ""),
+                    parse_single_cheng_bps(right_trimmed, after),
+                )
+            {
+                if before_conn.ends_with('成') {
+                    out.pop();
+                }
+                out.push(PercentToken::Range(l_bps, r_bps));
+                continue;
+            }
+            if last_ch == '-' && left_trimmed.is_empty() {
+                out.push(PercentToken::Invalid("negative_discount_invalid"));
+                continue;
+            }
+        }
+
+        let cheng_bps = match parse_single_cheng_bps(right_trimmed, after) {
+            Ok(Some(bps)) => bps,
+            Ok(None) => continue,
+            Err(code) => {
+                out.push(PercentToken::Invalid(code));
+                continue;
+            }
+        };
+
+        let local_before = subclause_before(text, num_start);
+        let local_after = subclause_after(text, offset);
+        let sentence_before = clause_window_before(text, num_start, 36);
+
+        let is_upward = local_before.contains("上浮")
+            || local_before.contains("加价")
+            || local_before.contains("涨价")
+            || local_before.contains("上调")
+            || local_before.contains("高于")
+            || local_before.contains("贵")
+            || local_before.contains("多收")
+            || local_before.contains("高");
+        if is_upward {
+            out.push(PercentToken::SurchargePayableBps(10000 + cheng_bps));
+            continue;
+        }
+
+        let is_downward = local_before.contains("下浮")
+            || local_before.contains("减免")
+            || local_before.contains("优惠")
+            || local_before.contains("便宜")
+            || local_before.contains("降价")
+            || local_before.contains("直降")
+            || local_before.contains("少收")
+            || local_before.contains("立减")
+            || local_before.contains("让利")
+            || local_before.contains("扣减")
+            || local_before.contains("减去")
+            || local_before.contains("减")
+            || local_before.contains("省")
+            || local_before.contains("低于")
+            || local_before.contains("低");
+        if is_downward {
+            if cheng_bps > 10000 {
+                out.push(PercentToken::Invalid("discount_out_of_range"));
+            } else {
+                out.push(PercentToken::PayableBps(10000 - cheng_bps));
+            }
+            continue;
+        }
+
+        if (local_before.contains("折扣") || local_after.contains("折扣")) && !local_before.contains("的") {
+            out.push(PercentToken::AmbiguousDirection(cheng_bps));
+            continue;
+        }
+
+        let is_direct_pay = local_before.contains("的")
+            || local_before.contains("按")
+            || local_before.contains("付")
+            || sentence_before.contains("官方")
+            || sentence_before.contains("官网")
+            || sentence_before.contains("原价")
+            || sentence_before.contains("公开价")
+            || sentence_before.contains("报价");
+        if is_direct_pay {
+            if cheng_bps == 0 {
+                out.push(PercentToken::Invalid("discount_out_of_range"));
+            } else if cheng_bps > 10000 {
+                out.push(PercentToken::SurchargePayableBps(cheng_bps));
+            } else {
+                out.push(PercentToken::PayableBps(cheng_bps));
+            }
+        } else {
+            out.push(PercentToken::Unmatched(cheng_bps));
+        }
+    }
+    out
+}
+
+fn scan_percent_tokens(raw_text: &str) -> Vec<PercentToken> {
+    let normalized = normalize_spelled_chinese_percents(raw_text);
+    let text = normalized.as_str();
     let mut out = Vec::new();
     let mut search = 0usize;
     while let Some(rel) = text[search..].find('%') {
@@ -686,6 +1042,33 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
         let sentence_before = clause_window_before(text, num_start, 36);
         let sentence_before_lower = sentence_before.to_ascii_lowercase();
 
+        // 0. Post-period rebate percentage (`季度末再返2%`, `2% quarterly rebate`) is captured by
+        //    `detect_rebate_hint` so it is read back separately and never merged into live rate.
+        let is_rebate_pct = local_before.contains("返点")
+            || local_before.contains("返佣")
+            || local_before.contains("返现")
+            || local_before.contains("返利")
+            || local_before.contains("返还")
+            || local_before.contains("再返")
+            || local_before.contains("另返")
+            || local_before.contains("回扣")
+            || local_before.contains("退返")
+            || local_after.contains("返点")
+            || local_after.contains("返利")
+            || local_after.contains("返现")
+            || local_after.contains("返还")
+            || local_before_lower.contains("rebate")
+            || local_before_lower.contains("cashback")
+            || local_before_lower.contains("cash back")
+            || local_before_lower.contains("credit back")
+            || local_after_lower.contains("rebate")
+            || local_after_lower.contains("cashback")
+            || local_after_lower.contains("cash back")
+            || local_after_lower.contains("credit back");
+        if is_rebate_pct {
+            continue;
+        }
+
         // 1. Add-on / additional fee / surcharge / tax (`另收5%手续费`, `加收3%服务费`, `plus 5% fee`).
         let is_addon_fee = local_before.contains("另收")
             || local_before.contains("加收")
@@ -724,8 +1107,10 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
                 AddonFeeBase::Discounted
             } else if local_before.contains("原价")
                 || local_before.contains("官方")
+                || local_before.contains("官网")
                 || local_after.contains("原价")
                 || local_after.contains("官方")
+                || local_after.contains("官网")
                 || local_before_lower.contains("official")
                 || local_after_lower.contains("of official")
                 || local_after_lower.contains("on official")
@@ -740,7 +1125,7 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
             continue;
         }
 
-        // 2. Upward surcharge above official list (`上浮20%`, `加价20%`, `高于官方价20%`, `20% above official`).
+        // 2. Upward surcharge above official list (`上浮20%`, `加价20%`, `高于官方价20%`, `比官网贵20%`, `20% above official`).
         let is_upward_surcharge = local_before.contains("上浮")
             || local_before.contains("加价")
             || local_before.contains("涨价")
@@ -748,6 +1133,10 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
             || local_before.contains("高于")
             || local_before.contains("比官方价高")
             || local_before.contains("比官方高")
+            || local_before.contains("比官网高")
+            || local_before.contains("比官网价高")
+            || local_before.contains("比官网贵")
+            || local_before.contains("比官方贵")
             || local_before.contains("比原价高")
             || local_before.contains("多收")
             || local_before_lower.contains("markup")
@@ -765,7 +1154,7 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
             continue;
         }
 
-        // 3. Downward reduction / off (`下浮20%`, `减免20%`, `优惠20%`, `比官方价便宜20%`, `20% off`).
+        // 3. Downward reduction / off (`下浮20%`, `减免20%`, `优惠20%`, `比官网便宜20%`, `20% off`).
         let is_downward_off = local_before.contains("下浮")
             || local_before.contains("减免")
             || local_before.contains("优惠")
@@ -780,12 +1169,15 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
             || local_before.contains("低于")
             || local_before.contains("比官方价低")
             || local_before.contains("比官方低")
+            || local_before.contains("比官网价低")
+            || local_before.contains("比官网低")
             || local_before.contains("比原价低")
             || local_after_lower.trim_start().starts_with("off")
             || local_after_lower.contains("off official")
             || local_after_lower.contains("off list")
             || local_after_lower.contains("below official")
             || local_after_lower.contains("below list")
+            || local_after_lower.contains("cheaper than")
             || local_after_lower.contains("less than")
             || local_after_lower.contains("discount")
             || local_before_lower.contains("discount of");
@@ -807,20 +1199,34 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
             continue;
         }
 
-        // 5. Direct pay-rate (`官方价的20%`, `原价的20%`, `20% of official`, `pay 20%`, `官方价 70%`).
+        // 5. Direct pay-rate (`官方价的20%`, `官网报价的 80%`, `原价的20%`, `20% of official`, `pay 20%`).
         let is_direct_pay_rate = local_before.contains("官方价的")
             || local_before.contains("官方原价的")
+            || local_before.contains("官方价格的")
+            || local_before.contains("官方报价的")
             || local_before.contains("官方的")
+            || local_before.contains("官网价的")
+            || local_before.contains("官网报价的")
+            || local_before.contains("官网原价的")
+            || local_before.contains("官网价格的")
+            || local_before.contains("官网的")
+            || local_before.contains("公开价的")
             || local_before.contains("原价的")
             || local_before.contains("结算比例")
             || local_after_lower.contains("of official")
             || local_after_lower.contains("of list")
+            || local_after_lower.contains("of published")
             || local_before_lower.contains("pay ")
             || local_before_lower.contains("paying ")
             || sentence_before.contains("官方")
+            || sentence_before.contains("官网")
             || sentence_before.contains("原价")
+            || sentence_before.contains("公开价")
+            || sentence_before.contains("挂牌价")
+            || sentence_before.contains("目录价")
             || sentence_before_lower.contains("official")
-            || sentence_before_lower.contains("list price");
+            || sentence_before_lower.contains("list price")
+            || sentence_before_lower.contains("published price");
 
         if is_direct_pay_rate {
             if pct_bps == 0 {
@@ -838,10 +1244,587 @@ fn scan_percent_tokens(text: &str) -> Vec<PercentToken> {
     out
 }
 
+/// Split a contract text into semantic clauses along punctuation without breaking decimals (`6.5`).
+fn split_semantic_clauses(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let is_sep = matches!(ch, '，' | ',' | '。' | '；' | ';' | '\n' | '、')
+            || (ch == '.' && {
+                let prev_digit = idx > 0 && bytes[idx - 1].is_ascii_digit();
+                let next_digit = bytes.get(idx + 1).is_some_and(u8::is_ascii_digit);
+                !(prev_digit && next_digit)
+            });
+        if is_sep {
+            let seg = text[start..idx].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            start = idx + ch.len_utf8();
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn segment_first_payable_bps(seg: &str) -> Option<i32> {
+    for m in scan_chinese_zhe_tokens(seg) {
+        if let ZheMatch::Single(bps) = m {
+            return Some(bps);
+        }
+    }
+    for t in scan_percent_tokens(seg)
+        .into_iter()
+        .chain(scan_chinese_cheng_tokens(seg))
+    {
+        if let PercentToken::PayableBps(bps) | PercentToken::SurchargePayableBps(bps) = t {
+            return Some(bps);
+        }
+    }
+    None
+}
+
+fn segment_has_past_anchor(seg: &str, seg_lower: &str) -> Option<(&'static str, &'static str)> {
+    const PAST_MARKERS: &[(&str, &str, &str)] = &[
+        ("上个月", "上个月", "last month"),
+        ("上月", "上个月", "last month"),
+        ("上个季度", "上个季度", "last quarter"),
+        ("上季度", "上季度", "last quarter"),
+        ("上季", "上季度", "last quarter"),
+        ("去年", "去年", "last year"),
+        ("前年", "前年", "the prior year"),
+        ("老合同", "旧合同", "the prior contract"),
+        ("旧合同", "旧合同", "the prior contract"),
+        ("以前", "以前", "previously"),
+        ("此前", "此前", "previously"),
+        ("之前", "之前", "previously"),
+        ("原先", "原先", "previously"),
+        ("原本", "原本", "previously"),
+        ("原来是", "原来", "previously"),
+        ("曾经", "曾经", "previously"),
+        ("早先", "早先", "previously"),
+        ("先前", "先前", "previously"),
+        ("过去", "过去", "in the past"),
+        ("last month", "上个月", "last month"),
+        ("previous month", "上个月", "the previous month"),
+        ("prior month", "上个月", "the prior month"),
+        ("last quarter", "上季度", "last quarter"),
+        ("previous quarter", "上季度", "the previous quarter"),
+        ("last year", "去年", "last year"),
+        ("previously", "此前", "previously"),
+        ("formerly", "此前", "formerly"),
+        ("used to", "以前", "previously"),
+        ("in the past", "过去", "in the past"),
+        ("old contract", "旧合同", "the old contract"),
+        ("prior contract", "旧合同", "the prior contract"),
+        (" was ", "此前", "previously"),
+        (" were ", "此前", "previously"),
+    ];
+    for (needle, zh, en) in PAST_MARKERS {
+        if seg.contains(needle) || seg_lower.contains(needle) {
+            return Some((zh, en));
+        }
+    }
+    if seg_lower.starts_with("was ") || seg_lower.starts_with("were ") {
+        return Some(("此前", "previously"));
+    }
+    None
+}
+
+fn segment_has_current_or_future_anchor(seg: &str, seg_lower: &str) -> bool {
+    const CURRENT_FUTURE_MARKERS: &[&str] = &[
+        "现在", "目前", "当前", "如今", "本月", "这个月", "今月", "本季度", "今年",
+        "今天", "即日起", "下个月", "下月", "次月", "下季度", "明年", "新合同",
+        "以后", "之后", "往后", "接下来",
+        "now", "currently", "at present", "this month", "current month", "today",
+        "effective", "next month", "from now", "going forward", "new contract", "starting",
+    ];
+    CURRENT_FUTURE_MARKERS
+        .iter()
+        .any(|m| seg.contains(m) || seg_lower.contains(m))
+}
+
+fn segment_has_uncertainty_cue(seg: &str, seg_lower: &str) -> bool {
+    const UNCERTAINTY_MARKERS: &[&str] = &[
+        "不知道", "不清楚", "不确定", "未确定", "没确定", "还没确定", "尚未确定",
+        "还没定", "未定", "待定", "待确认", "未知", "不明", "不明确",
+        "没拿到", "还没拿到", "没收到", "暂无报价", "暂无价格", "没报价", "还没报价",
+        "没有报价", "没有价格", "还没价格", "待报价", "未报价", "还没谈好",
+        "不太清楚", "说不准", "拿不准",
+        "don't know", "do not know", "not sure", "unsure", "unknown", "uncertain",
+        "unclear", "tbd", "to be confirmed", "unconfirmed", "not confirmed",
+        "haven't received", "no price yet", "no quote", "waiting for quote", "pending quote", "don't have",
+    ];
+    UNCERTAINTY_MARKERS
+        .iter()
+        .any(|m| seg.contains(m) || seg_lower.contains(m))
+}
+
+fn segment_has_estimate_or_unconfirmed_cue(seg: &str, seg_lower: &str) -> bool {
+    const ESTIMATE_MARKERS: &[&str] = &[
+        "估算", "暂估", "预估", "估计", "暂按", "先按", "暂时按", "大约", "大概", "大致",
+        "约按", "左右", "以账单为准", "以实际账单为准", "以发票为准", "以结算单为准",
+        "以最终账单为准", "以月结账单为准", "待账单", "未确认", "尚未确认", "未正式确认",
+        "未签约", "尚未签约", "未盖章", "口头", "据说", "听说", "可能", "也许", "或许",
+        "预计", "预期", "假设", "假定", "暂定", "试算", "测算", "仅供参考", "参考价",
+        "estimate", "estimated", "approx", "approximately", "roughly", "tentative",
+        "tentatively", "provisional", "provisionally", "unconfirmed", "not confirmed",
+        "subject to invoice", "subject to billing", "subject to final bill", "per invoice",
+        "assuming", "assume", "suppose", "supposedly", "maybe", "probably", "possibly",
+        "might be", "expected to be", "verbal", "informal", "for reference only", "placeholder",
+    ];
+    ESTIMATE_MARKERS
+        .iter()
+        .any(|m| seg.contains(m) || seg_lower.contains(m))
+}
+
+fn segment_has_rate_negation_cue(seg: &str, seg_lower: &str) -> bool {
+    // Do NOT confuse zero-fee (`不收费`/`no charge`), exclusions (`不含`), minimum thresholds (`不足`),
+    // or list-price statements (`不打折`) with rate negations.
+    let safe_non_negation = seg.contains("不收取费用")
+        || seg.contains("不收费")
+        || seg.contains("不计费")
+        || seg.contains("无上游费用")
+        || seg.contains("不打折")
+        || seg_lower.contains("does not charge")
+        || seg_lower.contains("no charge");
+    if safe_non_negation {
+        return false;
+    }
+    const NEGATION_MARKERS: &[&str] = &[
+        "不是", "并非", "不再", "不按", "不适用", "没有打", "没打", "没有优惠",
+        "已取消", "取消折扣", "取消优惠", "作废", "撤销", "已失效", "停止按",
+        "isn't", "aren't", "no longer", "never ", "do not apply", "does not apply",
+        "doesn't apply", "cancelled", "canceled", "revoked", "not applicable", "no discount",
+    ];
+    if NEGATION_MARKERS
+        .iter()
+        .any(|m| seg.contains(m) || seg_lower.contains(m))
+    {
+        return true;
+    }
+    // Check English "not " avoiding "not included" / "not charging"
+    if (seg_lower.contains(" not ") || seg_lower.starts_with("not "))
+        && !seg_lower.contains("not included")
+        && !seg_lower.contains("not charging")
+    {
+        return true;
+    }
+    false
+}
+
+/// Detect explicit per-dimension ratio/list-price statements across clauses (AN1 .106 / 289),
+/// e.g. `"输入八折，输出按官方价收取"`, `"input 20% off, output list price"`, `"缓存五折，输入八折，输出原价"`.
+fn detect_dimension_rates(text: &str, has_fixed_rates: bool) -> Vec<DimensionRateReadback> {
+    if has_fixed_rates {
+        return Vec::new();
+    }
+    let lower_all = text.to_ascii_lowercase();
+    let mentions_any_dim = text.contains("输入")
+        || text.contains("输出")
+        || text.contains("缓存")
+        || text.contains("推理")
+        || lower_all.contains("input")
+        || lower_all.contains("output")
+        || lower_all.contains("prompt")
+        || lower_all.contains("completion")
+        || lower_all.contains("cached")
+        || lower_all.contains("reasoning");
+    if !mentions_any_dim {
+        return Vec::new();
+    }
+
+    let mut out: Vec<DimensionRateReadback> = Vec::new();
+    let mut push_dim = |dim: &'static str, item: DimensionRateReadback| {
+        if !out.iter().any(|existing| existing.dimension == dim) {
+            out.push(item);
+        }
+    };
+
+    // Split both on punctuation AND before a subsequent dimension label in comma-less phrases
+    // such as `"输入八折输出原价"` or `"input 20% off output list price"` (unless explicitly joined
+    // by a shared-rate conjunction like `"输入和输出均八折"` / `"both input and output 80%"`).
+    let mut dim_segments: Vec<&str> = Vec::new();
+    for seg in split_semantic_clauses(text) {
+        let seg_lower = seg.to_ascii_lowercase();
+        let shared_conj = seg.contains("和输出")
+            || seg.contains("与输出")
+            || seg.contains("及输出")
+            || seg.contains("输入输出")
+            || seg.contains("和输入")
+            || seg.contains("与输入")
+            || seg_lower.contains("and output")
+            || seg_lower.contains("and input")
+            || seg_lower.contains("both input");
+        if !shared_conj {
+            let split_at = if let Some(in_pos) = seg.find("输入")
+                && let Some(out_pos) = seg.find("输出")
+            {
+                let second = in_pos.max(out_pos);
+                (second > 0).then_some(second)
+            } else if let Some(in_pos) = seg_lower.find("input")
+                && let Some(out_pos) = seg_lower.find("output")
+            {
+                let second = in_pos.max(out_pos);
+                (second > 0).then_some(second)
+            } else {
+                None
+            };
+            if let Some(pos) = split_at {
+                let left = seg[..pos].trim();
+                let right = seg[pos..].trim();
+                if !left.is_empty() && !right.is_empty() {
+                    dim_segments.push(left);
+                    dim_segments.push(right);
+                    continue;
+                }
+            }
+        }
+        dim_segments.push(seg);
+    }
+
+    for seg in dim_segments {
+        let seg_lower = seg.to_ascii_lowercase();
+        let has_cached = seg.contains("缓存输入")
+            || seg.contains("缓存读取")
+            || seg.contains("缓存")
+            || seg_lower.contains("cached input")
+            || seg_lower.contains("cache read")
+            || seg_lower.contains("cached");
+        let has_reasoning = seg.contains("推理输出")
+            || seg.contains("思考输出")
+            || seg_lower.contains("reasoning output")
+            || seg_lower.contains("reasoning");
+        let has_input = (seg.contains("输入") && !seg.contains("缓存输入"))
+            || (seg_lower.contains("input") && !seg_lower.contains("cached input"))
+            || seg_lower.contains("prompt");
+        let has_output = (seg.contains("输出") && !seg.contains("推理输出") && !seg.contains("思考输出"))
+            || (seg_lower.contains("output") && !seg_lower.contains("reasoning output"))
+            || seg_lower.contains("completion");
+
+        let mut dims: Vec<&'static str> = Vec::new();
+        if has_input {
+            dims.push("input");
+        }
+        if has_output {
+            dims.push("output");
+        }
+        if has_cached {
+            dims.push("cached_input");
+        }
+        if has_reasoning {
+            dims.push("reasoning_output");
+        }
+        if dims.is_empty() {
+            continue;
+        }
+
+        let ratio_bps = segment_first_payable_bps(seg);
+        let is_free = seg.contains("免费")
+            || seg.contains("不计费")
+            || seg.contains("不收费")
+            || seg.contains("零费用")
+            || seg_lower.contains("free")
+            || seg_lower.contains("no charge");
+        let is_list = ratio_bps.is_none()
+            && !is_free
+            && (seg.contains("官方价")
+                || seg.contains("官方原价")
+                || seg.contains("官网价")
+                || seg.contains("官网原价")
+                || seg.contains("官方价格")
+                || seg.contains("官网价格")
+                || seg.contains("官网报价")
+                || seg.contains("官方报价")
+                || seg.contains("原价")
+                || seg.contains("公开价")
+                || seg.contains("挂牌价")
+                || seg.contains("全价")
+                || seg.contains("不打折")
+                || seg.contains("无折扣")
+                || seg.contains("按官方")
+                || seg.contains("按官网")
+                || seg_lower.contains("list price")
+                || seg_lower.contains("official price")
+                || seg_lower.contains("official list")
+                || seg_lower.contains("full price")
+                || seg_lower.contains("standard rate")
+                || seg_lower.contains("unchanged"));
+
+        for dim in dims {
+            if let Some(bps) = ratio_bps {
+                push_dim(
+                    dim,
+                    DimensionRateReadback {
+                        dimension: dim,
+                        payable_bps: Some(bps),
+                        payable_percent: Some(format_bps_percent(bps)),
+                        zhe_label_zh: format_bps_zhe_zh(bps),
+                        is_official_list: bps == 10000,
+                        is_free: false,
+                    },
+                );
+            } else if is_list {
+                push_dim(
+                    dim,
+                    DimensionRateReadback {
+                        dimension: dim,
+                        payable_bps: Some(10000),
+                        payable_percent: Some("100".to_owned()),
+                        zhe_label_zh: None,
+                        is_official_list: true,
+                        is_free: false,
+                    },
+                );
+            } else if is_free {
+                push_dim(
+                    dim,
+                    DimensionRateReadback {
+                        dimension: dim,
+                        payable_bps: Some(0),
+                        payable_percent: Some("0".to_owned()),
+                        zhe_label_zh: None,
+                        is_official_list: false,
+                        is_free: true,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Parse a Chinese/ASCII percentage-point count (`两个点` -> 200, `2个点` -> 200, `半个点` -> 50,
+/// `2.5%` -> 250, `百分之三` -> 300) inside a rebate segment (AN1 290).
+fn extract_rebate_rate_bps(seg: &str) -> Option<i32> {
+    let normalized = normalize_spelled_chinese_percents(seg);
+    let s = normalized.as_str();
+    if let Some(pct_pos) = s.find('%') {
+        let num_raw: String = s[..pct_pos]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if let Some(bps) = parse_exact_percent_bps(&num_raw)
+            && bps > 0
+        {
+            return Some(bps);
+        }
+    }
+    // Check `半个点` / `半点` -> 0.5% = 50 bps
+    if s.contains("半个点") || s.contains("半点") {
+        return Some(50);
+    }
+    // Check `<num>个点` or `<num>点` (`两个点`, `2个点`, `2.5个点`, `三个点`, `两点`)
+    for suffix in ["个点", "点"] {
+        let mut search = 0usize;
+        while let Some(rel) = s[search..].find(suffix) {
+            let pos = search + rel;
+            search = pos + suffix.len();
+            // Skip decimal point inside `2.5` or `两点五` where `点` is followed by a digit/Chinese digit
+            if suffix == "点"
+                && s[pos + suffix.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '零' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九'))
+            {
+                continue;
+            }
+            let num_raw: String = s[..pos]
+                .chars()
+                .rev()
+                .take_while(|c| {
+                    c.is_ascii_digit()
+                        || *c == '.'
+                        || matches!(
+                            c,
+                            '零' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '点'
+                        )
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let normalized_num = num_raw.replace('两', "二");
+            if let Some(ascii_num) = parse_zh_or_ascii_percent_num(&normalized_num)
+                && let Some(bps) = parse_exact_percent_bps(&ascii_num)
+                && bps > 0
+                && bps <= 10000
+            {
+                return Some(bps);
+            }
+        }
+    }
+    // Check English `<num> points` / `<num> percentage points`
+    let lower = s.to_ascii_lowercase();
+    for suffix in ["percentage points", "percentage point", "points", "point"] {
+        if let Some(pos) = lower.find(suffix) {
+            let before = lower[..pos].trim_end();
+            let num_raw: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if let Some(bps) = parse_exact_percent_bps(&num_raw)
+                && bps > 0
+            {
+                return Some(bps);
+            }
+        }
+    }
+    None
+}
+
+/// Detect post-period rebate / cashback / credit-back clauses across ZH and EN (AN1 290).
+fn detect_rebate_hint(text: &str) -> Option<RebateHint> {
+    // Split both on punctuation AND before a subsequent dimension label in comma-less phrases
+    // such as `"输入八折输出原价"` or `"input 20% off output list price"` (unless explicitly joined
+    // by a shared-rate conjunction like `"输入和输出均八折"` / `"both input and output 80%"`).
+    let mut dim_segments: Vec<&str> = Vec::new();
+    for seg in split_semantic_clauses(text) {
+        let seg_lower = seg.to_ascii_lowercase();
+        let shared_conj = seg.contains("和输出")
+            || seg.contains("与输出")
+            || seg.contains("及输出")
+            || seg.contains("输入输出")
+            || seg.contains("和输入")
+            || seg.contains("与输入")
+            || seg_lower.contains("and output")
+            || seg_lower.contains("and input")
+            || seg_lower.contains("both input");
+        if !shared_conj {
+            let split_at = if let Some(in_pos) = seg.find("输入")
+                && let Some(out_pos) = seg.find("输出")
+            {
+                let second = in_pos.max(out_pos);
+                (second > 0).then_some(second)
+            } else if let Some(in_pos) = seg_lower.find("input")
+                && let Some(out_pos) = seg_lower.find("output")
+            {
+                let second = in_pos.max(out_pos);
+                (second > 0).then_some(second)
+            } else {
+                None
+            };
+            if let Some(pos) = split_at {
+                let left = seg[..pos].trim();
+                let right = seg[pos..].trim();
+                if !left.is_empty() && !right.is_empty() {
+                    dim_segments.push(left);
+                    dim_segments.push(right);
+                    continue;
+                }
+            }
+        }
+        dim_segments.push(seg);
+    }
+
+    for seg in dim_segments {
+        let seg_lower = seg.to_ascii_lowercase();
+        let has_explicit_rebate = seg.contains("返点")
+            || seg.contains("返佣")
+            || seg.contains("返现")
+            || seg.contains("返利")
+            || seg.contains("返还")
+            || seg.contains("再返")
+            || seg.contains("另返")
+            || seg.contains("回扣")
+            || seg.contains("退返")
+            || seg.contains("事后返")
+            || seg.contains("后返")
+            || seg_lower.contains("rebate")
+            || seg_lower.contains("cashback")
+            || seg_lower.contains("cash back")
+            || seg_lower.contains("credit back")
+            || seg_lower.contains("retroactive credit")
+            || seg_lower.contains("post-period credit")
+            || (seg.contains('返')
+                && (seg.contains('点')
+                    || seg.contains('%')
+                    || seg.contains("百分之")
+                    || seg.contains('季')
+                    || seg.contains('月')
+                    || seg.contains('年')
+                    || seg.contains('满')));
+        if !has_explicit_rebate {
+            continue;
+        }
+        let period = if seg.contains("季度")
+            || seg.contains("季末")
+            || seg.contains("每季")
+            || seg.contains("按季")
+            || seg_lower.contains("quarter")
+        {
+            "quarterly"
+        } else if seg.contains("月底")
+            || seg.contains("月末")
+            || seg.contains("次月")
+            || seg.contains("每月")
+            || seg.contains("按月")
+            || seg_lower.contains("month")
+        {
+            "monthly"
+        } else if seg.contains("年底")
+            || seg.contains("年末")
+            || seg.contains("每年")
+            || seg.contains("按年")
+            || seg.contains("年度")
+            || seg_lower.contains("year")
+            || seg_lower.contains("annual")
+        {
+            "annual"
+        } else {
+            "post_period"
+        };
+        let basis = if seg.contains("折后")
+            || seg.contains("实付")
+            || seg.contains("净消费")
+            || seg.contains("实际支出")
+            || seg.contains("实际消费")
+            || seg_lower.contains("after discount")
+            || seg_lower.contains("discounted")
+            || seg_lower.contains("net spend")
+            || seg_lower.contains("actual spend")
+        {
+            "discounted_net"
+        } else if seg.contains("原价")
+            || seg.contains("官方价")
+            || seg.contains("官网价")
+            || seg.contains("挂牌价")
+            || seg.contains("目录价")
+            || seg_lower.contains("list price")
+            || seg_lower.contains("official price")
+            || seg_lower.contains("gross")
+        {
+            "official_list"
+        } else {
+            "unspecified"
+        };
+        let rate_bps = extract_rebate_rate_bps(seg);
+        return Some(RebateHint {
+            rate_bps,
+            rate_percent: rate_bps.map(format_bps_percent),
+            period,
+            basis,
+        });
+    }
+    None
+}
+
 /// Pure-local deterministic parser for natural-language or clause-based procurement
 /// statements (EN + zh-CN). Never calls external parsers, never guesses unstated terms,
 /// never silently collapses ranges/add-ons/multi-period/per-dimension/negative clauses,
-/// and never coerces surcharges into smaller discounts (AB1 .89 / I1 .45 / P1 .64).
+/// and never coerces surcharges into smaller discounts (AB1 .89 / I1 .45 / P1 .64 / AN1 .105–.106).
 pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
     let mut parsed = ParsedClause::default();
     let trimmed = clause_text.trim();
@@ -922,16 +1905,26 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         || lower.contains("net quote")
         || lower.contains("net rate");
 
-    // 7. Detect rebates / volume tiers / spend thresholds (AB1 241–242: never silently drop!).
-    if trimmed.contains("返点")
-        || trimmed.contains("返佣")
-        || trimmed.contains("返现")
-        || trimmed.contains("阶梯")
+    // 7. Detect rebates / volume tiers / spend thresholds (AB1 241–242 / AN1 290: never silently drop!).
+    parsed.rebate_hint = detect_rebate_hint(trimmed);
+    if let Some(ref rebate) = parsed.rebate_hint {
+        if rebate.basis == "unspecified" {
+            parsed.clause_issues.push(ClauseIssue {
+                code: "rebate_basis_unspecified",
+                message_en: "Is the rebate calculated on the official list price or the discounted spend? You can paste the relevant clause.".to_owned(),
+                message_zh: "返还金额按原价还是折后价计算？可以直接粘贴相关条款。".to_owned(),
+            });
+        } else {
+            parsed.clause_issues.push(ClauseIssue {
+                code: "post_period_rebate_requires_evidence",
+                message_en: "A later rebate is tracked separately from per-request billing and recognized only with settlement evidence. Saving as a draft preserves the current agreement unchanged.".to_owned(),
+                message_zh: "事后返还不直接抵扣单次请求费用，需在周期结束后凭账单核销。保存草稿后，现行约定不变。".to_owned(),
+            });
+        }
+    } else if trimmed.contains("阶梯")
         || trimmed.contains("满减")
         || trimmed.contains("消费满")
         || trimmed.contains("月消费")
-        || lower.contains("rebate")
-        || lower.contains("cashback")
         || lower.contains("tiered")
         || lower.contains("volume tier")
     {
@@ -940,6 +1933,135 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
             message_en: "Rebates or tiered discounts cannot be collapsed into one flat percentage automatically. Clarify the exact applicable rate or paste the original clause for review.".to_owned(),
             message_zh: "返点或阶梯条款不能自动折算为单一比例，请说明当前适用的明确费率或保留原文供核对。".to_owned(),
         });
+    }
+
+    // 7a. AN1 .105 (287–288): Whole-clause temporal & epistemic guard BEFORE activating any rate!
+    //     Historical observations ("上个月是八折，现在不知道"), estimates ("暂按八折估算，以账单为准"),
+    //     unconfirmed quotes, assumptions, and negations NEVER activate or truncate existing agreements.
+    {
+        let segments = split_semantic_clauses(trimmed);
+        let mut past_seg_info: Option<(&'static str, &'static str, Option<i32>)> = None;
+        let mut has_any_uncertainty = false;
+        let mut has_current_or_future_binding_rate = false;
+        let mut has_estimate_or_unconfirmed = false;
+        let mut has_rate_negation = false;
+        let mut non_past_rate_found = false;
+
+        for seg in &segments {
+            let seg_lower = seg.to_ascii_lowercase();
+            let past_anchor = segment_has_past_anchor(seg, &seg_lower);
+            let curr_future_anchor = segment_has_current_or_future_anchor(seg, &seg_lower);
+            let uncertain = segment_has_uncertainty_cue(seg, &seg_lower);
+            let estimate = segment_has_estimate_or_unconfirmed_cue(seg, &seg_lower);
+            let negated = segment_has_rate_negation_cue(seg, &seg_lower);
+            let seg_bps = segment_first_payable_bps(seg);
+
+            if uncertain {
+                has_any_uncertainty = true;
+            }
+            if estimate {
+                has_estimate_or_unconfirmed = true;
+            }
+            if let Some((zh, en)) = past_anchor
+                && !curr_future_anchor
+            {
+                if past_seg_info.is_none() || seg_bps.is_some() {
+                    past_seg_info = Some((zh, en, seg_bps));
+                }
+                continue;
+            }
+            if negated {
+                has_rate_negation = true;
+            }
+            if seg_bps.is_some() && !uncertain && !estimate && !negated {
+                non_past_rate_found = true;
+                if curr_future_anchor {
+                    has_current_or_future_binding_rate = true;
+                }
+            }
+        }
+
+        if let Some((period_zh, period_en, hist_bps)) = past_seg_info
+            && !has_current_or_future_binding_rate
+            && !non_past_rate_found
+        {
+            parsed.historical_rate_bps = hist_bps;
+            parsed.historical_period_zh = Some(period_zh.to_owned());
+            parsed.historical_period_en = Some(period_en.to_owned());
+            if has_any_uncertainty {
+                // AN1 287: Historical observation with current uncertainty gives NO authority to
+                // apply a new rate or truncate current/expired agreements. Acknowledge calmly and allow Close.
+                parsed.unknown_cost_acknowledged = true;
+                parsed.non_binding_kind = Some("historical_current_unknown");
+                return parsed;
+            }
+            // Past-only statement without any current/future terms (e.g. "上个月是八折").
+            parsed.non_binding_kind = Some("historical_only");
+            let zh_rate = hist_bps
+                .and_then(format_bps_zhe_zh)
+                .or_else(|| hist_bps.map(|b| format!("{}%", format_bps_percent(b))));
+            let zh_msg = match zh_rate {
+                Some(r) => format!("{r}是{period_zh}的价格，不会改变当前生效的约定。"),
+                None => format!("这是{period_zh}的历史价格记录，不会改变当前生效的约定。"),
+            };
+            let en_msg = match hist_bps {
+                Some(b) => format!(
+                    "{}% was {}'s rate and does not authorize changing the current agreement.",
+                    format_bps_percent(b),
+                    period_en
+                ),
+                None => format!(
+                    "This describes {period_en}'s historical pricing and does not authorize changing the current agreement."
+                ),
+            };
+            parsed.clause_issues.push(ClauseIssue {
+                code: "historical_observation_not_current",
+                message_en: en_msg,
+                message_zh: zh_msg,
+            });
+        } else if has_estimate_or_unconfirmed {
+            // AN1 288: Estimates, provisional quotes, assumptions, or subject-to-invoice notes
+            // cannot become active terms; optionally save as draft without changing billing.
+            parsed.non_binding_kind = Some("estimate_or_unconfirmed");
+            let est_bps = segment_first_payable_bps(trimmed);
+            parsed.payable_bps_preview = est_bps;
+            let zh_rate = est_bps
+                .and_then(format_bps_zhe_zh)
+                .or_else(|| est_bps.map(|b| format!("官方价 {}%", format_bps_percent(b))));
+            let zh_msg = match zh_rate {
+                Some(r) => format!("{r}只是估算。保存草稿不会改变结算金额。"),
+                None => "暂估或未确认的报价不能直接生效。保存草稿不会改变结算金额。".to_owned(),
+            };
+            let en_msg = match est_bps {
+                Some(b) => format!(
+                    "{}% of official list is only an estimate. Saving a draft will not change billed amounts.",
+                    format_bps_percent(b)
+                ),
+                None => "Estimates or unconfirmed quotes cannot become active terms. Saving a draft will not change billed amounts.".to_owned(),
+            };
+            parsed.clause_issues.push(ClauseIssue {
+                code: "non_binding_estimate_or_unconfirmed",
+                message_en: en_msg,
+                message_zh: zh_msg,
+            });
+        } else if has_rate_negation && !has_current_or_future_binding_rate {
+            // AN1 288: Negated or revoked rates ("不是八折", "不再打八折", "not 20% off") cannot activate.
+            parsed.non_binding_kind = Some("negated_terms");
+            parsed.clause_issues.push(ClauseIssue {
+                code: "negated_procurement_terms",
+                message_en: "Negated or revoked terms cannot activate a new rate automatically. Saving a draft preserves the current agreement unchanged.".to_owned(),
+                message_zh: "否定或取消表述不能自动生效为新价格。保存草稿不会改变现行约定。".to_owned(),
+            });
+        } else if has_any_uncertainty && segment_first_payable_bps(trimmed).is_some() && !has_current_or_future_binding_rate {
+            // Uncertainty paired with an unconfirmed rate ("不确定是不是八折", "not sure if it's 80%").
+            parsed.non_binding_kind = Some("estimate_or_unconfirmed");
+            parsed.payable_bps_preview = segment_first_payable_bps(trimmed);
+            parsed.clause_issues.push(ClauseIssue {
+                code: "non_binding_estimate_or_unconfirmed",
+                message_en: "Unconfirmed terms cannot become active automatically. Saving a draft will not change billed amounts.".to_owned(),
+                message_zh: "尚未确认的报价不能直接生效。保存草稿不会改变结算金额。".to_owned(),
+            });
+        }
     }
 
     // 7b. Detect explicit/relative start, end, bounded month ranges ("2027年1月至3月"), and
@@ -1097,7 +2219,10 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         }
     }
 
-    for tok in scan_percent_tokens(trimmed) {
+    for tok in scan_percent_tokens(trimmed)
+        .into_iter()
+        .chain(scan_chinese_cheng_tokens(trimmed))
+    {
         match tok {
             PercentToken::PayableBps(bps) => base_payables.push(bps),
             PercentToken::SurchargePayableBps(bps) => surcharge_payables.push(bps),
@@ -1179,6 +2304,8 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
     } else if !addon_fees.is_empty()
         && (trimmed.contains("官方原价")
             || trimmed.contains("官方价")
+            || trimmed.contains("官网价")
+            || trimmed.contains("官网报价")
             || lower.contains("official list"))
     {
         // e.g. "按官方原价另收5%手续费" -> base is 10000 bps before adding fee!
@@ -1318,21 +2445,6 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         });
     }
 
-    // Distinguish per-dimension discount (e.g. "仅输入打七折") from per-1M token rate.
-    let has_any_ratio_token =
-        !base_payables.is_empty() || !surcharge_payables.is_empty() || !addon_fees.is_empty();
-    let mentions_dimension_only_discount = has_any_ratio_token
-        && ((trimmed.contains("仅输入") || trimmed.contains("仅输出"))
-            || (trimmed.contains("输入") && !trimmed.contains("输出") && prompt_nums.is_empty())
-            || (trimmed.contains("输出") && !trimmed.contains("输入") && completion_nums.is_empty()));
-    if mentions_dimension_only_discount {
-        parsed.clause_issues.push(ClauseIssue {
-            code: "partial_dimension_discount",
-            message_en: "Specify whether this discount applies to both input and output dimensions or only specific billable dimensions.".to_owned(),
-            message_zh: "请明确该折扣是否同时适用于输入与输出，或说明各自适用的计费维度。".to_owned(),
-        });
-    }
-
     if let Some(p_raw) = prompt_nums.first()
         && !p_raw.starts_with('-')
     {
@@ -1357,6 +2469,58 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
 
     let has_fixed_rates =
         parsed.fixed_prompt_rate.is_some() || parsed.fixed_completion_rate.is_some();
+
+    // AN1 .106 (289): Parse explicit per-dimension ratios/list prices separately
+    // (e.g. "输入八折，输出按官方价收取", "input 20% off, output list price").
+    // NEVER collapse differing input/output dimensions into one uniform discount_bps!
+    let has_any_ratio_token =
+        !base_payables.is_empty() || !surcharge_payables.is_empty() || !addon_fees.is_empty();
+    let detected_dims = detect_dimension_rates(trimmed, has_fixed_rates);
+    if !detected_dims.is_empty() {
+        let distinct_rates: BTreeSet<Option<i32>> =
+            detected_dims.iter().map(|d| d.payable_bps).collect();
+        let has_non_core_dim = detected_dims
+            .iter()
+            .any(|d| matches!(d.dimension, "cached_input" | "reasoning_output"));
+        let has_both_core_equal = detected_dims.len() == 2
+            && detected_dims.iter().any(|d| d.dimension == "input")
+            && detected_dims.iter().any(|d| d.dimension == "output")
+            && distinct_rates.len() == 1
+            && !has_non_core_dim;
+        if !has_both_core_equal {
+            parsed.dimension_rates = detected_dims;
+            effective_discount_bps = None;
+            // Remove generic multi-rate issue if we already have crisp per-dimension read-back
+            parsed
+                .clause_issues
+                .retain(|i| i.code != "multi_rate_or_multi_period_clause");
+            if parsed.dimension_rates.len() >= 2 {
+                parsed.clause_issues.push(ClauseIssue {
+                    code: "separate_dimension_discount_unsupported",
+                    message_en: "Separate input and output discount rates cannot be settled automatically yet. Saving as a draft preserves the current agreement unchanged.".to_owned(),
+                    message_zh: "暂时无法按这两种价格分别结算。保存草稿后，现行约定不变。".to_owned(),
+                });
+            } else {
+                parsed.clause_issues.push(ClauseIssue {
+                    code: "partial_dimension_discount",
+                    message_en: "Specify whether this discount applies to both input and output dimensions or only specific billable dimensions.".to_owned(),
+                    message_zh: "请明确该折扣是否同时适用于输入与输出，或说明各自适用的计费维度。".to_owned(),
+                });
+            }
+        }
+    } else {
+        let mentions_dimension_only_discount = has_any_ratio_token
+            && ((trimmed.contains("仅输入") || trimmed.contains("仅输出"))
+                || (trimmed.contains("输入") && !trimmed.contains("输出") && prompt_nums.is_empty())
+                || (trimmed.contains("输出") && !trimmed.contains("输入") && completion_nums.is_empty()));
+        if mentions_dimension_only_discount {
+            parsed.clause_issues.push(ClauseIssue {
+                code: "partial_dimension_discount",
+                message_en: "Specify whether this discount applies to both input and output dimensions or only specific billable dimensions.".to_owned(),
+                message_zh: "请明确该折扣是否同时适用于输入与输出，或说明各自适用的计费维度。".to_owned(),
+            });
+        }
+    }
 
     // Global unexplained-monetary-amount guard (AH1 .98 P0):
     // Every explicit monetary amount in the clause MUST be accounted for by either
@@ -1426,14 +2590,26 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         || lower.contains("does not charge")
         || lower.contains("no charge")
         || lower.contains("zero fee");
-    if explicit_zero_upstream_fee && !has_fixed_rates && !has_any_ratio_token {
+    if explicit_zero_upstream_fee
+        && !has_fixed_rates
+        && !has_any_ratio_token
+        && parsed.clause_issues.is_empty()
+        && !parsed.unknown_cost_acknowledged
+        && parsed.non_binding_kind.is_none()
+        && parsed.dimension_rates.is_empty()
+        && parsed.rebate_hint.is_none()
+    {
         parsed.basis_kind = Some("internal_operating".to_owned());
         parsed.fixed_prompt_rate = Some(0);
         parsed.fixed_completion_rate = Some(0);
         return parsed;
     }
 
-    if has_fixed_rates {
+    if has_fixed_rates
+        && parsed.clause_issues.is_empty()
+        && !parsed.unknown_cost_acknowledged
+        && parsed.non_binding_kind.is_none()
+    {
         if has_any_ratio_token {
             parsed.clause_issues.push(ClauseIssue {
                 code: "net_quote_cannot_re_discount",
@@ -1455,8 +2631,15 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
 
     // Discount off official list takes strict precedence over unmodified "官方原价"!
     if let Some(bps) = effective_discount_bps {
-        parsed.payable_bps_preview = Some(bps);
-        if parsed.clause_issues.is_empty() {
+        if parsed.dimension_rates.is_empty() {
+            parsed.payable_bps_preview = Some(bps);
+        }
+        if parsed.clause_issues.is_empty()
+            && !parsed.unknown_cost_acknowledged
+            && parsed.non_binding_kind.is_none()
+            && parsed.dimension_rates.is_empty()
+            && parsed.rebate_hint.is_none()
+        {
             parsed.basis_kind = Some(if bps == 10000 {
                 "official_list".to_owned()
             } else {
@@ -1476,6 +2659,8 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
     // Unmodified official list price ONLY when NO discount/reduction/surcharge word is present!
     let mentions_ratio_word = trimmed.contains('折')
         || trimmed.contains('%')
+        || trimmed.contains("百分之")
+        || trimmed.contains('成')
         || trimmed.contains("下浮")
         || trimmed.contains("上浮")
         || trimmed.contains("减免")
@@ -1487,12 +2672,53 @@ pub(crate) fn parse_procurement_clause(clause_text: &str) -> ParsedClause {
         || lower.contains("surcharge");
     if !mentions_ratio_word
         && (trimmed.contains("官方原价")
+            || trimmed.contains("官网原价")
+            || trimmed.contains("按官网价")
+            || trimmed.contains("按官方价")
+            || trimmed.contains("按官网报价")
             || lower.contains("official list price")
             || lower.contains("100% of official"))
     {
         parsed.basis_kind = Some("official_list".to_owned());
         parsed.discount_bps = Some(10000);
         parsed.payable_bps_preview = Some(10000);
+        return parsed;
+    }
+
+    // AL1 277: Unknown cost is a valid state — detect explicit "I don't know the price yet"
+    // statements when no material pricing terms exist so UI lets the operator close cleanly
+    // without forcing a draft or emitting a red validation warning.
+    let expresses_unknown_cost = !has_fixed_rates
+        && !has_any_ratio_token
+        && parsed.monthly_minimum.is_none()
+        && parsed.schedule.start.is_none()
+        && parsed.schedule.end.is_none()
+        && parsed.schedule.month_range.is_none()
+        && (trimmed.contains("不知道")
+            || trimmed.contains("不清楚")
+            || trimmed.contains("不确定")
+            || trimmed.contains("暂无价格")
+            || trimmed.contains("暂无报价")
+            || trimmed.contains("没报价")
+            || trimmed.contains("还没报价")
+            || trimmed.contains("没有报价")
+            || trimmed.contains("没有价格")
+            || trimmed.contains("还没价格")
+            || trimmed.contains("待报价")
+            || trimmed.contains("未报价")
+            || trimmed.contains("还没谈好")
+            || trimmed.contains("还没拿到")
+            || trimmed.contains("还不确定")
+            || lower.contains("don't know")
+            || lower.contains("do not know")
+            || lower.contains("not sure")
+            || lower.contains("unknown price")
+            || lower.contains("no price yet")
+            || lower.contains("no quote")
+            || lower.contains("waiting for quote")
+            || lower.contains("pending quote"));
+    if expresses_unknown_cost {
+        parsed.unknown_cost_acknowledged = true;
     }
 
     parsed
@@ -2649,6 +3875,7 @@ struct ResolvedTermsDraft {
     monthly_minimum_currency: Option<String>,
     monthly_minimum_basis: Option<String>,
     unresolved_qualifiers: Vec<String>,
+    unknown_cost_acknowledged: bool,
     can_save_draft: bool,
     missing_facts: Vec<Value>,
     reference_status: &'static str,
@@ -2676,6 +3903,7 @@ fn compute_preview_digest(
     effective_until: Option<&str>,
     source_timezone: &str,
     clause_text: &str,
+    readback: &Value,
 ) -> String {
     let payload = json!({
         "provider_id": provider_id,
@@ -2696,6 +3924,11 @@ fn compute_preview_digest(
         "effective_until": effective_until,
         "source_timezone": source_timezone,
         "clause_text": clause_text.trim(),
+        "dimension_rates": readback.get("dimension_rates"),
+        "rebate_hint": readback.get("rebate_hint"),
+        "non_binding_kind": readback.get("non_binding_kind"),
+        "monthly_minimum": readback.get("monthly_minimum"),
+        "unresolved_qualifiers": readback.get("unresolved_qualifiers"),
     });
     format!("{:x}", Sha256::digest(payload.to_string().as_bytes()))
 }
@@ -2737,27 +3970,44 @@ async fn resolve_terms_draft(
         .and_then(parse_decimal_to_nanos_per_million)
         .or(parsed.fixed_cached_prompt_rate);
 
-    let basis_kind = input
-        .basis_kind
-        .clone()
-        .or(parsed.basis_kind)
-        .or_else(|| {
-            if fixed_prompt_rate.is_some() || fixed_completion_rate.is_some() {
-                Some("fixed_net_rate".to_owned())
-            } else {
-                None
-            }
-        });
+    let clause_blocks_activation = parsed.unknown_cost_acknowledged
+        || parsed.non_binding_kind.is_some()
+        || !parsed.dimension_rates.is_empty()
+        || parsed.rebate_hint.is_some()
+        || !parsed.clause_issues.is_empty();
 
-    let discount_bps = if matches!(
-        basis_kind.as_deref(),
-        Some("fixed_net_rate" | "internal_operating")
-    ) {
+    let basis_kind = if clause_blocks_activation {
+        None
+    } else {
+        input
+            .basis_kind
+            .clone()
+            .or(parsed.basis_kind)
+            .or_else(|| {
+                if fixed_prompt_rate.is_some() || fixed_completion_rate.is_some() {
+                    Some("fixed_net_rate".to_owned())
+                } else {
+                    None
+                }
+            })
+    };
+
+    let discount_bps = if clause_blocks_activation
+        || matches!(
+            basis_kind.as_deref(),
+            Some("fixed_net_rate" | "internal_operating")
+        ) {
         None
     } else {
         input.discount_bps.or(parsed.discount_bps)
     };
-    let payable_bps_preview = discount_bps.or(parsed.payable_bps_preview);
+    let payable_bps_preview = if !parsed.dimension_rates.is_empty()
+        || parsed.non_binding_kind == Some("historical_current_unknown")
+    {
+        None
+    } else {
+        discount_bps.or(parsed.payable_bps_preview)
+    };
 
     // Never silently assume `floating` if neither the clause nor the caller stated it!
     let pricing_mode = input
@@ -3168,7 +4418,9 @@ async fn resolve_terms_draft(
     };
 
     // Validate contract completeness WITHOUT forcing operators to convert discounts into per-model rates!
-    let reference_status = if !parsed.clause_issues.is_empty() {
+    let reference_status = if parsed.unknown_cost_acknowledged {
+        "unknown_cost_acknowledged"
+    } else if !parsed.clause_issues.is_empty() {
         "needs_clarification"
     } else {
         match basis_kind.as_deref() {
@@ -3353,6 +4605,13 @@ async fn resolve_terms_draft(
         .and_then(Value::as_str)
         .map(str::to_owned);
 
+    let has_scheduled_check = discovered.iter().any(|m| {
+        matches!(
+            m.stage.as_str(),
+            "discovered" | "checking_pricing" | "verifying"
+        )
+    });
+
     let readback = json!({
         "payable_bps": payable_bps_preview,
         "payable_percent": payable_bps_preview.map(format_bps_percent),
@@ -3361,6 +4620,16 @@ async fn resolve_terms_draft(
         "example_payable": payable_bps_preview.map(format_bps_percent),
         "currency": currency,
         "reference_lookup_status": reference_status,
+        "unknown_cost_acknowledged": parsed.unknown_cost_acknowledged,
+        "non_binding_kind": parsed.non_binding_kind,
+        "historical_rate_bps": parsed.historical_rate_bps,
+        "historical_rate_percent": parsed.historical_rate_bps.map(format_bps_percent),
+        "historical_rate_zhe_zh": parsed.historical_rate_bps.and_then(format_bps_zhe_zh),
+        "historical_period_zh": parsed.historical_period_zh,
+        "historical_period_en": parsed.historical_period_en,
+        "dimension_rates": parsed.dimension_rates,
+        "rebate_hint": parsed.rebate_hint,
+        "has_scheduled_check": has_scheduled_check,
         "effective_from": resolved_effective_from,
         "effective_local_date": resolved_effective_local_date,
         "effective_from_is_future": effective_from_is_future,
@@ -3410,10 +4679,15 @@ async fn resolve_terms_draft(
         resolved_effective_until.as_deref(),
         &source_timezone,
         &input.clause_text,
+        &readback,
     );
 
-    let ready_to_authorize = missing_facts.is_empty();
-    let can_save_draft = !input.clause_text.trim().is_empty()
+    let ready_to_authorize = !parsed.unknown_cost_acknowledged && missing_facts.is_empty();
+    // AL1 277: Unknown-cost statements ("我还不知道采购价") are a valid state to close without
+    // forcing an empty draft or altering active terms. Partial contracts with material terms
+    // remain draft-eligible per AJ1/AH1.
+    let can_save_draft = !parsed.unknown_cost_acknowledged
+        && !input.clause_text.trim().is_empty()
         && target_key.is_some()
         && !missing_facts.iter().any(|f| {
             matches!(
@@ -3448,6 +4722,7 @@ async fn resolve_terms_draft(
             monthly_minimum_currency,
             monthly_minimum_basis,
             unresolved_qualifiers: parsed.unresolved_qualifiers,
+            unknown_cost_acknowledged: parsed.unknown_cost_acknowledged,
             can_save_draft,
             missing_facts,
             reference_status,
@@ -3653,6 +4928,7 @@ pub async fn preview_terms(
         "data": {
             "ready_to_authorize": draft.ready_to_authorize,
             "can_save_draft": draft.can_save_draft,
+            "unknown_cost_acknowledged": draft.unknown_cost_acknowledged,
             "reference_status": draft.reference_status,
             "preview_digest": draft.preview_digest,
             "target_key": draft.target_key.as_ref().map(serialize_key_row),
@@ -4401,13 +5677,18 @@ mod tests {
                 .any(|i| i.code == "ambiguous_percentage_direction")
         );
 
-        // Rebates / tiers must never be silently dropped.
+        // Rebates / tiers must never be silently dropped (AB1 241–242 / AN1 290).
         let rebate = parse_procurement_clause("按官方价八折，月消费满10万返点3%");
+        assert_eq!(rebate.discount_bps, None);
         assert!(
-            rebate
-                .clause_issues
-                .iter()
-                .any(|i| i.code == "rebate_or_tier_requires_clarification")
+            rebate.clause_issues.iter().any(|i| matches!(
+                i.code,
+                "rebate_basis_unspecified"
+                    | "post_period_rebate_requires_evidence"
+                    | "rebate_or_tier_requires_clarification"
+            )),
+            "Expected rebate blocking issue: {:?}",
+            rebate.clause_issues
         );
 
         // AH1 .98 (262–265): Relative duration + incomplete monthly minimum MUST block activation!
@@ -4486,5 +5767,103 @@ mod tests {
         assert_eq!(format_bps_zhe_zh(8000).as_deref(), Some("八折"));
         assert_eq!(format_bps_zhe_zh(6500).as_deref(), Some("六五折"));
         assert_eq!(format_bps_zhe_zh(12000), None);
+    }
+
+    #[test]
+    fn al1_plain_expressions_and_an1_whole_clause_semantic_guards() {
+        // AL1 278: All four natural everyday Chinese expressions read back as 80% payable (8000 bps).
+        for phrase in [
+            "按官网报价的 80%",
+            "官网价的八成",
+            "比官网便宜两成",
+            "在官方价格基础上下浮百分之二十",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, Some(8000), "AL1 phrase failed: {phrase}");
+            assert_eq!(p.basis_kind.as_deref(), Some("discount_off_official"), "{phrase}");
+            assert!(p.clause_issues.is_empty(), "Unexpected issues for '{phrase}': {:?}", p.clause_issues);
+        }
+
+        // AL1 counterexamples: upward cheng surcharge & cheng range fail closed.
+        let up_cheng = parse_procurement_clause("比官网贵两成");
+        assert_eq!(up_cheng.discount_bps, None);
+        assert_eq!(up_cheng.payable_bps_preview, Some(12000));
+        assert!(up_cheng.clause_issues.iter().any(|i| i.code == "surcharge_above_official_unsupported"));
+
+        let range_cheng = parse_procurement_clause("官网价七到八成");
+        assert_eq!(range_cheng.discount_bps, None);
+        assert!(range_cheng.clause_issues.iter().any(|i| i.code == "ambiguous_rate_range"));
+
+        // AL1 277: Unknown-cost expressions ("我还不知道采购价", "现在还没报价") are calm closable states.
+        for phrase in ["我还不知道采购价", "现在还没报价", "暂时不清楚价格", "I don't know the price yet"] {
+            let p = parse_procurement_clause(phrase);
+            assert!(p.unknown_cost_acknowledged, "Expected unknown_cost_acknowledged for '{phrase}'");
+            assert_eq!(p.discount_bps, None);
+            assert!(p.clause_issues.is_empty(), "Unknown cost should not emit red error for '{phrase}': {:?}", p.clause_issues);
+        }
+
+        // AN1 287 (.105 P0): Historical observation + current uncertainty MUST NOT activate or truncate!
+        for phrase in [
+            "上个月是八折，现在不知道",
+            "去年是七折，目前还不确定",
+            "Last month was 20% off, not sure now",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, None, "AN1 287 must NEVER activate for '{phrase}'");
+            assert!(p.unknown_cost_acknowledged, "Expected calm unknown state for '{phrase}'");
+            assert_eq!(p.non_binding_kind, Some("historical_current_unknown"), "{phrase}");
+        }
+
+        // AN1 288 (.105 P0): Estimates, unconfirmed quotes, and negations MUST fail closed to draft-only.
+        for phrase in [
+            "暂按八折估算，以账单为准",
+            "大概八折，待账单确认",
+            "Estimated 20% off, subject to invoice",
+            "不再打八折",
+            "Not 20% off",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, None, "AN1 288 must NEVER activate for '{phrase}'");
+            assert!(p.non_binding_kind.is_some(), "Expected non_binding_kind for '{phrase}'");
+            assert!(!p.clause_issues.is_empty(), "Expected blocking issue for '{phrase}'");
+        }
+
+        // AN1 289 (.106 P0): Separate input/output rates (with AND without comma, ZH + EN) MUST
+        // read back both dimensions separately and NEVER collapse into unified 80%!
+        for phrase in [
+            "输入八折，输出按官方价收取",
+            "输入八折输出原价",
+            "Input 20% off, output list price",
+        ] {
+            let p = parse_procurement_clause(phrase);
+            assert_eq!(p.discount_bps, None, "AN1 289 must NEVER collapse to uniform 80% for '{phrase}'");
+            assert_eq!(p.dimension_rates.len(), 2, "Expected 2 dimensions for '{phrase}': {:?}", p.dimension_rates);
+            assert_eq!(p.dimension_rates[0].dimension, "input");
+            assert_eq!(p.dimension_rates[0].payable_bps, Some(8000));
+            assert_eq!(p.dimension_rates[1].dimension, "output");
+            assert_eq!(p.dimension_rates[1].payable_bps, Some(10000));
+            assert!(p.dimension_rates[1].is_official_list);
+            assert!(
+                p.clause_issues.iter().any(|i| i.code == "separate_dimension_discount_unsupported"),
+                "Expected separate_dimension_discount_unsupported for '{phrase}': {:?}",
+                p.clause_issues
+            );
+        }
+
+        // Equal explicit dimensions ("输入和输出均按官方价八折") CAN activate cleanly as 8000 bps.
+        let equal_dims = parse_procurement_clause("输入和输出均按官方价八折");
+        assert_eq!(equal_dims.discount_bps, Some(8000));
+        assert!(equal_dims.clause_issues.is_empty(), "{:?}", equal_dims.clause_issues);
+
+        // AN1 290 (.106 P0): Later rebate preserved separately; NEVER dropped or merged into live rate.
+        let rebate_q = parse_procurement_clause("按官网价八折，季度末再返两个点");
+        assert_eq!(rebate_q.discount_bps, None);
+        assert_eq!(rebate_q.payable_bps_preview, Some(8000));
+        let rh = rebate_q.rebate_hint.as_ref().expect("rebate_hint extracted");
+        assert_eq!(rh.period, "quarterly");
+        assert_eq!(rh.rate_bps, Some(200));
+        assert_eq!(rh.rate_percent.as_deref(), Some("2"));
+        assert_eq!(rh.basis, "unspecified");
+        assert!(rebate_q.clause_issues.iter().any(|i| i.code == "rebate_basis_unspecified"));
     }
 }

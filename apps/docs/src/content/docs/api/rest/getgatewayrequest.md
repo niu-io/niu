@@ -180,6 +180,15 @@ Content type: `application/json`.
             "null"
           ]
         },
+        "invocation_source": {
+          "type": "string",
+          "enum": [
+            "api_key",
+            "workspace_session",
+            "unattributed"
+          ],
+          "description": "Server-derived invocation origin without exposing internal session or operator identifiers."
+        },
         "task_id": {
           "type": [
             "string",
@@ -288,6 +297,29 @@ Content type: `application/json`.
           ],
           "pattern": "^[0-9]+$",
           "description": "Customer retail charge only. Null is unknown or absent, never an upstream expense fallback."
+        },
+        "outstanding_hold_nanos": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]+$",
+          "description": "Unreleased customer balance hold for this attempt strictly from recorded balance reservations."
+        },
+        "outstanding_hold_currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "ISO currency code associated with the recorded balance hold or account."
+        },
+        "subsequent_success_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "Latest confirmed-completed request timestamp in this workspace for the same model after this incomplete attempt."
         },
         "customer_unit_charge": {
           "type": [

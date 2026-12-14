@@ -1147,19 +1147,50 @@ export default function ProviderList() {
                               </Link>
                             </Button>
                           ) : presentation.actionKind === 'add_terms' &&
-                            !pricingSavedProviderIds.has(provider.id) ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={event => {
-                                dialogTrigger.current = event.currentTarget;
-                                setTermsTarget({ id: provider.id, name: provider.name });
-                              }}
-                            >
-                              {presentation.actionLabel}
-                            </Button>
-                          ) : presentation.actionKind === 'review_proposal' ? (
+                            !pricingSavedProviderIds.has(provider.id) ? (() => {
+                              // AC1 .90 (246): When per-key rows below already own the exact key-level
+                              // "Add purchase price" action, NEVER duplicate the button on the provider
+                              // group header or force selecting a key when only one key lacks terms.
+                              const rowAwaitingKeys = providerKeys.filter(conn => {
+                                if (!conn.enabled || pricingSavedVendorIds.has(conn.id)) return false;
+                                if (providerKeys.length === 1 && pricingSavedProviderIds.has(provider.id)) return false;
+                                const receipt = provider.discovery?.receipts?.find(r => r.vendor_id === conn.id);
+                                if (typeof receipt?.awaiting_pricing_models === 'number') {
+                                  return receipt.awaiting_pricing_models > 0;
+                                }
+                                return providerKeys.length === 1 && (provider.discovery?.awaiting_pricing_models ?? 0) > 0;
+                              });
+                              if (rowAwaitingKeys.length > 0) {
+                                return null;
+                              }
+                              const singleEnabled = providerKeys.filter(c => c.enabled);
+                              const lockedKey = singleEnabled.length === 1 ? singleEnabled[0] : null;
+                              return (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={event => {
+                                    dialogTrigger.current = event.currentTarget;
+                                    setTermsTarget({
+                                      id: provider.id,
+                                      name: provider.name,
+                                      ...(lockedKey
+                                        ? {
+                                            targetVendorId: lockedKey.id,
+                                            targetKeyOrdinal: lockedKey.key_ordinal ?? null,
+                                            targetKeyHint: lockedKey.credential_hint ?? null,
+                                            targetKeyCreatedAt: lockedKey.created_at ?? null,
+                                            targetCredentialVersion: lockedKey.credential_effective_revision ?? null,
+                                          }
+                                        : {}),
+                                    });
+                                  }}
+                                >
+                                  {presentation.actionLabel}
+                                </Button>
+                              );
+                            })() : presentation.actionKind === 'review_proposal' ? (
                             <Button
                               type="button"
                               variant="outline"

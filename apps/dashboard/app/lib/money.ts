@@ -92,11 +92,13 @@ export function formatFinancialMoney(nanos: bigint | string, currency: string): 
 }
 
 /**
- * Compact statement formatter for dense KPI cards and table cells:
- * formats to 4 decimal places and renders sub-$0.0001 non-zero values as `<$0.0001`.
+ * Statement money formatter (U1 .70/.71): uses exact BigInt decimal arithmetic from
+ * stored nanounits, preserving at least 2 decimals (.00) and ALL significant fractional
+ * digits up to 9 decimals so balances, spend, and subtotals reconcile exactly across
+ * every screen and printed statement (never rounds `$0.002262` into `$0.0023`).
  */
-export function formatStatementMoney(nanos: bigint | string, currency: string, decimals = 4): string {
-  return formatRoundedCommaMoney(nanos, currency, decimals, decimals, true);
+export function formatStatementMoney(nanos: bigint | string, currency: string, minDecimals = 2): string {
+  return formatExactCommaMoney(nanos, currency, minDecimals);
 }
 
 /**
@@ -108,11 +110,13 @@ export function formatCompactRateMoney(nanos: bigint | string, currency: string,
 }
 
 /**
- * Headline balance formatter: rounds to at most 4 decimals (min 2) so micro-charge residue such as
- * `$3.95999767` reads `$3.96`. Pair with `title={money(...)}` to keep the exact value inspectable.
+ * Headline balance formatter (U1 .70): renders exact BigInt decimal precision with at
+ * least 2 decimal places (.00) and ALL significant fractional nanounit digits so list,
+ * detail, workspace spend, and statement balances always agree without hover tooltips
+ * (e.g. `-$0.001396` never rounds to `-$0.0014`, `-$0.000262` never rounds to `-$0.0003`).
  */
 export function formatBalanceMoney(nanos: bigint | string, currency: string): string {
-  return formatRoundedCommaMoney(nanos, currency, 4, 2, true);
+  return formatExactCommaMoney(nanos, currency, 2);
 }
 
 /**

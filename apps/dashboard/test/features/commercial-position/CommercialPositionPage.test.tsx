@@ -157,8 +157,8 @@ it('renders a structured financial statement with period comparisons, active mod
   expect(screen.getByRole('heading', { name: 'Statement of operations (P&L)' })).toBeTruthy();
   expect(screen.getByText('25.0% margin')).toBeTruthy();
 
-  // Financial figures are formatted to 4 decimal places with $ symbol
-  expect(screen.getAllByText('$0.8000').length).toBeGreaterThan(0);
+  // U1 .70: Financial figures preserve at least 2 decimal places (.00) plus all exact nanounit digits
+  expect(screen.getAllByText('$0.80').length).toBeGreaterThan(0);
 
   // Crossing a minute boundary while inspecting a report must retain its snapshot.
   const requestsBeforeDrilldown = fetchMock.mock.calls.length;
@@ -175,18 +175,17 @@ it('renders a structured financial statement with period comparisons, active mod
   // Switch to Cash & wallet position tab
   await user.click(screen.getByRole('tab', { name: 'Cash & wallet position' }));
   expect(screen.getByRole('heading', { name: 'Cash receipts, payables & wallet position' })).toBeTruthy();
-  expect(screen.getAllByText('$100.0000').length).toBeGreaterThan(0);
-  expect(screen.getAllByText('$99.2000').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('$100.00').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('$99.20').length).toBeGreaterThan(0);
 
-  // Switch to Unit economics tab: active model is shown by default with full-precision offer quote
+  // Switch to Unit economics tab: active model is shown by default with net revenue, payable, and contribution
   await user.click(screen.getByRole('tab', { name: 'Unit economics' }));
-  expect(screen.getByRole('heading', { name: 'Unit economics by Provider & model' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Unit economics by Provider & model' })).toBeTruthy();
   const unitTable = screen.getByRole('table', { name: 'Provider commercial positions' });
-  expect(within(unitTable).getByColumnHeader ? true : within(unitTable).getByText('Customer cash applied')).toBeTruthy();
-  expect(within(unitTable).getByText('Customer unpaid credit')).toBeTruthy();
-  expect(within(unitTable).getByText('Recorded upstream cost')).toBeTruthy();
+  expect(within(unitTable).getByText('Net revenue')).toBeTruthy();
+  expect(within(unitTable).getByText('Recorded payable')).toBeTruthy();
+  expect(within(unitTable).getByText('Net contribution')).toBeTruthy();
   expect(within(unitTable).getByText('deepseek/deepseek-v4.1-flash')).toBeTruthy();
-  expect(within(unitTable).getByText('In $0.003 · Out $2.40 / 1M')).toBeTruthy();
   expect(within(unitTable).queryByText(/0 uncovered cash|uncovered cash|matched covered|revenue uncovered/)).toBeNull();
   expect(within(unitTable).queryByText('anthropic/claude-fable-5')).toBeNull();
 
@@ -195,11 +194,12 @@ it('renders a structured financial statement with period comparisons, active mod
 
   expect(screen.queryByRole('button', { name: 'Statement currency' })).toBeNull();
 
-  // Formal branded PDF print header and footer are rendered in the statement DOM
+  // Formal branded PDF print header and footer (with repeated reporting period + currency) are rendered in DOM
   expect(screen.getByText(/PLATFORM FINANCIAL REPORTING/)).toBeTruthy();
   expect(screen.getByText('CONFIDENTIAL · PLATFORM ADMIN')).toBeTruthy();
   expect(screen.getByText('Accounting & Attribution Notes:')).toBeTruthy();
-  expect(screen.getByText('Financial Statements ($ USD)')).toBeTruthy();
+  expect(screen.getByText(/Reporting Period:/)).toBeTruthy();
+  expect(screen.getAllByText('$ USD').length).toBeGreaterThan(0);
 
   // Export PDF button triggers window.print()
   await user.click(screen.getByRole('button', { name: 'Export PDF statement' }));
@@ -290,6 +290,7 @@ it('compacts sub-cent-hundredth figures and single-nanounit quotes while surfaci
       {
         ...samplePosition.data[0],
         customer_charge_nanos: '12345',
+        net_customer_revenue_nanos: '12345',
         net_revenue_nanos: '12345',
         cash_applied_nanos: '12345',
         offers: [
@@ -312,21 +313,17 @@ it('compacts sub-cent-hundredth figures and single-nanounit quotes while surfaci
     </MemoryRouter>,
   );
 
-  expect((await screen.findAllByText('<$0.0001')).length).toBeGreaterThan(0);
-  const amount = (await screen.findAllByRole('button', { name: '<$0.0001' }))[0];
-  await user.click(amount);
-  expect((await screen.findByRole('dialog')).textContent).toContain('Exact amount:');
-  await user.keyboard('{Escape}');
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(screen.getByText(/\$0\.0000 · simulated excluded/)).toBeTruthy();
+  // U1 .70: Sub-cent exact nanounit amounts render directly on screen with zero rounding or hover-only hiding
+  expect((await screen.findAllByText('$0.000012345')).length).toBeGreaterThan(0);
+  expect(screen.queryByText('<$0.0001')).toBeNull();
+  expect(screen.getByText(/\$0\.00 · simulated excluded/)).toBeTruthy();
 
   await user.click(screen.getByRole('tab', { name: 'Cash & wallet position' }));
-  expect(screen.getByText(/Verified subtotal: \$0\.0000/)).toBeTruthy();
+  expect(screen.getByText(/Verified subtotal: \$0\.00/)).toBeTruthy();
 
   await user.click(screen.getByRole('tab', { name: 'Unit economics' }));
   const unitTable = screen.getByRole('table', { name: 'Provider commercial positions' });
-  expect(within(unitTable).getByText('In <$0.000001 · Out <$0.000001 / 1M')).toBeTruthy();
-  expect(within(unitTable).queryByText(/\$0\.000000001/)).toBeNull();
+  expect(within(unitTable).getAllByText('$0.000012345').length).toBeGreaterThan(0);
 });
 
 it('links pending evidence only for accessible workspaces', async () => {
@@ -343,9 +340,9 @@ it('links pending evidence only for accessible workspaces', async () => {
   )));
   const user = userEvent.setup();
   render(<MemoryRouter initialEntries={['/admin/reports?tab=unit-economics']}><CommercialPositionPage/></MemoryRouter>);
-  await user.click(await screen.findByRole('button', {name: /Pending.*2.*unresolved/i}));
+  await user.click(await screen.findByRole('button', {name: /Incomplete records \(2\)/i}));
   const sheet = within(screen.getByRole('dialog'));
-  expect(sheet.getByRole('link', {name: 'req-1'}).getAttribute('href')).toBe('/workspaces/research/executions#gateway-attempt-req-1');
-  expect(sheet.getByText('req-2')).toBeTruthy();
+  expect(sheet.getByRole('button', {name: 'req-1'})).toBeTruthy();
+  expect(sheet.getByRole('button', {name: 'req-2'})).toBeTruthy();
   expect(sheet.queryByRole('link', {name: 'req-2'})).toBeNull();
 });
