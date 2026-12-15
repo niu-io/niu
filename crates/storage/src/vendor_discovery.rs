@@ -2199,6 +2199,7 @@ impl Store {
                     v.credential_hint,
                     v.enabled AS vendor_enabled,
                     vm.upstream_model,
+                    TRUE AS has_route,
                     vm.alias AS route_alias,
                     vm.enabled AS route_enabled,
                     COALESCE(
@@ -2464,6 +2465,7 @@ impl Store {
                     v.credential_hint,
                     v.enabled AS vendor_enabled,
                     vmr.upstream_model,
+                    FALSE AS has_route,
                     vmr.route_alias,
                     FALSE AS route_enabled,
                     vmr.canonical_model_id,
@@ -2569,6 +2571,7 @@ impl Store {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let vendor_enabled: bool = row.get("vendor_enabled");
+            let has_route: bool = row.get("has_route");
             let route_enabled: bool = row.get("route_enabled");
             let is_personal: bool = row.get("is_personal");
             let offer_ready: bool = row.get("offer_ready");
@@ -2613,7 +2616,7 @@ impl Store {
                         "health_excluded",
                     )
                 }
-            } else if route_alias.is_some() {
+            } else if has_route {
                 if !route_enabled {
                     (ModelReadinessStage::Paused, None, "route_disabled")
                 } else if is_personal || (offer_ready && retail_currency.is_some()) {

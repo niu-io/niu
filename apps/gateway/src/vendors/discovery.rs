@@ -1899,7 +1899,7 @@ async fn reconcile_single_model_readiness(
                 } else {
                     let retry_secs =
                         backoff_seconds_for_attempt(item.pricing_attempt_count + 1).clamp(300, 1800);
-                    let _ = state
+                    if let Err(err) = state
                         .store
                         .record_model_pricing_outcome(
                             item.vendor_id,
@@ -1918,11 +1918,19 @@ async fn reconcile_single_model_readiness(
                             Some(retry_secs),
                             false,
                         )
-                        .await;
+                        .await
+                    {
+                        tracing::warn!(
+                            vendor_id = %item.vendor_id,
+                            upstream_model = %item.upstream_model,
+                            error = ?err,
+                            "record_model_pricing_outcome failed for awaiting_official_reference"
+                        );
+                    }
                     false
                 }
             } else {
-                let _ = state
+                if let Err(err) = state
                     .store
                     .record_model_pricing_outcome(
                         item.vendor_id,
@@ -1941,7 +1949,15 @@ async fn reconcile_single_model_readiness(
                         Some(1800),
                         false,
                     )
-                    .await;
+                    .await
+                {
+                    tracing::warn!(
+                        vendor_id = %item.vendor_id,
+                        upstream_model = %item.upstream_model,
+                        error = ?err,
+                        "record_model_pricing_outcome failed for fallback awaiting_official_reference"
+                    );
+                }
                 false
             }
         } else {
