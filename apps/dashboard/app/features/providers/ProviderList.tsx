@@ -1365,6 +1365,20 @@ export default function ProviderList() {
                       (provider.discovery?.awaiting_pricing_models ?? 0) > 0
                     );
                   };
+                  const isKeyCheckingPricing = (conn: ProviderConnection) => {
+                    if (!conn.enabled || conn.last_used_at || conn.cooling_down) return false;
+                    if (isKeyPricingSaved(conn) || isKeyAwaitingPricing(conn)) return false;
+                    const receipt = provider.discovery?.receipts?.find(r => r.vendor_id === conn.id);
+                    if (typeof receipt?.ready_models === 'number' && receipt.ready_models > 0) return false;
+                    if (receipt && receipt.status !== 'succeeded_nonempty' && receipt.status !== 'unknown') {
+                      return false;
+                    }
+                    return Boolean(
+                      conn.active_job?.operation === 'connect' &&
+                        conn.active_job?.status === 'succeeded' &&
+                        (conn.active_job?.ready_count ?? 0) === 0,
+                    );
+                  };
 
                   const attentionKeys: ProviderConnection[] = [];
                   const healthyKeys: ProviderConnection[] = [];
@@ -1492,6 +1506,7 @@ export default function ProviderList() {
                         }}
                         pricingSavedVerifying={isKeyPricingSaved(conn)}
                         awaitingPricing={isKeyAwaitingPricing(conn)}
+                        checkingPricing={isKeyCheckingPricing(conn)}
                         onAddPurchasePrice={(target, trigger) => {
                           dialogTrigger.current = trigger;
                           setTermsTarget({

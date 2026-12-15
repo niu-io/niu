@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   IconCheck,
@@ -16,7 +16,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { AdminModelEntry } from '@/features/admin-models/page';
+import { useActiveIncidents } from '@/features/incidents/useActiveIncidents';
+import { ProcurementTermsDialog } from '@/features/provider-business/ProcurementTermsDialog';
 import { request, type ProviderConnection } from '@/features/providers/api';
+import { formatKeyIdentity, formatShortClock } from '@/features/providers/components/key-display';
 import type { ProviderDiscoverySummary } from '@/features/providers/components/ProviderDiscoveryDialog';
 import type { ProviderSetup } from '@/features/providers/provider-setup';
 import type { PricingHealth } from '@/features/retail-pricing/pricing-health';
@@ -37,14 +40,6 @@ type ProviderSummary = ProviderSetup & {
     has_active_terms?: boolean;
     awaiting_pricing_models?: number;
   } | null;
-};
-
-type ActiveIncidentSummary = {
-  reference: string;
-  model?: string | null;
-  cause: string;
-  status: string;
-  provider?: { name: string; slug?: string | null } | null;
 };
 
 type GatewayVerification = {
@@ -83,8 +78,6 @@ type OverviewSnapshot = {
   providersError: boolean;
   models: AdminModelEntry[] | null;
   modelsError: boolean;
-  incidents: ActiveIncidentSummary[] | null;
-  incidentsError: boolean;
   todayFinance: PeriodFinanceTotals | null;
   periodFinance: PeriodFinanceTotals | null;
   financeError: boolean;
@@ -104,12 +97,27 @@ type OverviewSnapshot = {
   customersError: boolean;
 };
 
+type MissingAgreementTarget = {
+  providerId: string;
+  providerName: string;
+  providerHref: string;
+  vendorId: string;
+  key: ProviderConnection | null;
+  keyOrdinal: number | null;
+  keyHint: string | null;
+  keyCreatedAt: string | null;
+  credentialVersion: number | null;
+  hasVerifiedSiblingService: boolean;
+};
+
 type ActionException = {
   id: string;
   title: string;
+  subtitle?: string;
   detail: string;
   actionLabel: string;
-  to: string;
+  to?: string;
+  agreementTarget?: MissingAgreementTarget;
   priority: number;
 };
 
@@ -123,6 +131,16 @@ type SetupStep = {
   actionLabel: string;
   to: string;
 };
+
+const TRANSIENT_PRICE_FEED_CODES = new Set([
+  'official_pricing_unavailable',
+  'pricing_feed_unavailable',
+  'upstream_timeout',
+  'upstream_unreachable',
+  'rate_limited',
+  'upstream_rate_limited',
+  'transient_error',
+]);
 
 function sumCommercialPosition(position: CommercialPosition | null): PeriodFinanceTotals | null {
   if (!position || !Array.isArray(position.data)) return null;
@@ -169,22 +187,26 @@ function isModelAutoSwitched(entry: AdminModelEntry): boolean {
 }
 
 /**
- * B1 图14 (.1/.2): Impact-ordered operational overview.
- * - Counts actual distinct callable models (never raw connections).
- * - Distinguishes live model availability from per-key purchase-agreement coverage.
- * - Reports real settled business calls & billing (never claiming "No business calls yet"
- *   when real usage records exist).
- * - Surfaces human action only for real exceptions (missing currency, invalid key,
- *   below-cost price, key missing purchase agreement, missing selling price, pending approvals).
- * - Keeps full setup & management links reachable on demand without crowding the default screen.
+ * B1 图14 + BT1 (.160/.161, 442–445): Impact-ordered operational overview.
+ * - Unifies `/api/v1/admin/incidents?status=active` with `IncidentNotice` via
+ *   `useActiveIncidents` (bounded backoff auto-retry, single status line, never
+ *   claiming all-clear on stale/missing/failed incident reads).
+ * - Counts actual distinct callable models (never connections) and separates service
+ *   health from per-key current-version purchase coverage.
+ * - Opens `<ProcurementTermsDialog>` directly in place on the exact missing-agreement
+ *   target `(providerId, vendorId, keyOrdinal, keyHint, createdAt, credentialVersion)`.
+ * - Displays verified business usage and actual settled customer debit.
  */
 export default function AdminOverviewPage() {
   const { token } = useDashboardContext();
   const { currency, billingMode, ready: currencyReady, failed: currencyFailed, reload: reloadCurrency } = usePlatformCurrency();
-  const { t, format } = useLocale();
+  const { locale, t, format } = useLocale();
+  const incidents = useActiveIncidents(token, Boolean(token));
   const [snapshot, setSnapshot] = useState<OverviewSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
+  const [termsTarget, setTermsTarget] = useState<MissingAgreementTarget | null>(null);
+  const termsTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const loadOverview = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -199,7 +221,6 @@ export default function AdminOverviewPage() {
     const [
       providersRes,
       modelsRes,
-      incidentsRes,
       todayFinanceRes,
       periodFinanceRes,
       pricesRes,
@@ -212,7 +233,6 @@ export default function AdminOverviewPage() {
     ] = await Promise.allSettled([
       request<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers', 'GET', undefined, signal),
       request<{ data: AdminModelEntry[] }>(token, '/api/v1/admin/models', 'GET', undefined, signal),
-      request<{ data: ActiveIncidentSummary[] }>(token, '/api/v1/admin/incidents?status=active', 'GET', undefined, signal),
       todayFinanceQuery
         ? request<CommercialPosition>(token, todayFinanceQuery, 'GET', undefined, signal)
         : Promise.resolve(null),
@@ -237,10 +257,6 @@ export default function AdminOverviewPage() {
     const models =
       modelsRes.status === 'fulfilled' && Array.isArray(modelsRes.value?.data)
         ? modelsRes.value.data
-        : null;
-    const incidents =
-      incidentsRes.status === 'fulfilled' && Array.isArray(incidentsRes.value?.data)
-        ? incidentsRes.value.data
         : null;
     const todayFinance =
       todayFinanceRes.status === 'fulfilled' ? sumCommercialPosition(todayFinanceRes.value) : null;
@@ -270,8 +286,6 @@ export default function AdminOverviewPage() {
       providersError: providersRes.status === 'rejected',
       models,
       modelsError: modelsRes.status === 'rejected',
-      incidents,
-      incidentsError: incidentsRes.status === 'rejected',
       todayFinance,
       periodFinance,
       financeError:
@@ -311,10 +325,9 @@ export default function AdminOverviewPage() {
 
   const providers = snapshot?.providers ?? [];
   const models = snapshot?.models ?? [];
-  const incidents = snapshot?.incidents ?? [];
   const standardPrices = snapshot?.standardPrices ?? [];
 
-  // 1. Distinct callable models & auto-failover (never count raw connections as models!)
+  // 1. Distinct callable models & auto-failover (never count connections as models)
   const callableModels = useMemo(() => models.filter(isModelCallable), [models]);
   const autoSwitchedModels = useMemo(() => models.filter(isModelAutoSwitched), [models]);
   const outageModels = useMemo(
@@ -336,13 +349,27 @@ export default function AdminOverviewPage() {
     [models],
   );
 
-  // 2. Per-key purchase-agreement coverage (strictly at the current credential version,
-  // completely separate from model service availability).
-  // NEVER infer missing purchase terms from a historical `connect` job's `ready_count = 0`!
-  // Distinguish three mutually exclusive states per enabled key:
-  //   - covered: current version has ready supply and no awaiting_pricing models
-  //   - missing: current version explicitly has `awaiting_pricing` models needing terms
-  //   - noEvidence: no ready or awaiting_pricing model evidence yet (e.g. checking / empty)
+  // Latest verified successful business call clock across all enabled keys (445)
+  const latestCallClock = useMemo(() => {
+    let bestIso: string | null = null;
+    let bestMs = Number.NEGATIVE_INFINITY;
+    for (const provider of providers) {
+      for (const key of provider.keys ?? []) {
+        if (!key.last_used_at) continue;
+        const ms = Date.parse(key.last_used_at);
+        if (Number.isFinite(ms) && ms > bestMs) {
+          bestMs = ms;
+          bestIso = key.last_used_at;
+        }
+      }
+    }
+    return bestIso ? formatShortClock(bestIso, locale) : '';
+  }, [providers, locale]);
+
+  // 2. Per-key purchase-agreement coverage (strictly at the current credential version).
+  // BT1 (.161): Never infer missing terms from historical connect jobs, never ask when
+  // an automatic official quote feed is transiently delayed, and bind every missing-agreement
+  // action to its exact durable `(providerId, vendorId, keyOrdinal, keyHint, createdAt, credentialVersion)`.
   const keyCoverage = useMemo(() => {
     const enabledKeysById = new Map<string, { provider: ProviderSummary; key: ProviderConnection }>();
     for (const provider of providers) {
@@ -354,36 +381,45 @@ export default function AdminOverviewPage() {
     }
 
     const readyVendorIds = new Set<string>();
-    const missingPricingByVendorId = new Map<string, { providerName: string; providerHref: string }>();
+    const missingByVendorId = new Map<string, MissingAgreementTarget>();
+
     for (const model of models) {
       for (const source of model.sources ?? []) {
         const owner = enabledKeysById.get(source.vendor_id);
         if (enabledKeysById.size > 0 && !owner) continue;
         if (source.stage === 'ready') {
           readyVendorIds.add(source.vendor_id);
-        } else if (source.stage === 'awaiting_pricing') {
-          missingPricingByVendorId.set(source.vendor_id, {
-            providerName: source.provider_name || owner?.provider.name || '',
-            providerHref: `/admin/providers/${encodeURIComponent(
-              source.provider_slug ||
-                (owner ? providerPathSegment(owner.provider) : source.provider_id),
-            )}`,
+        } else if (
+          source.stage === 'awaiting_pricing' &&
+          !TRANSIENT_PRICE_FEED_CODES.has(source.error_code ?? '')
+        ) {
+          const providerId = owner?.provider.id ?? source.provider_id;
+          const providerName = owner?.provider.name || source.provider_name || '';
+          const providerHref = `/admin/providers/${encodeURIComponent(
+            owner ? providerPathSegment(owner.provider) : source.provider_slug || source.provider_id,
+          )}`;
+          const key = owner?.key ?? null;
+          const otherReadyForModel = (model.sources ?? []).some(
+            other => other.vendor_id !== source.vendor_id && other.stage === 'ready',
+          );
+          const existing = missingByVendorId.get(source.vendor_id);
+          missingByVendorId.set(source.vendor_id, {
+            providerId,
+            providerName,
+            providerHref,
+            vendorId: source.vendor_id,
+            key,
+            keyOrdinal: key?.key_ordinal ?? source.key_ordinal ?? null,
+            keyHint: key?.credential_hint ?? source.credential_hint ?? null,
+            keyCreatedAt: key?.created_at ?? null,
+            credentialVersion: key?.credential_effective_revision ?? null,
+            hasVerifiedSiblingService: existing
+              ? existing.hasVerifiedSiblingService && otherReadyForModel
+              : otherReadyForModel,
           });
         }
       }
     }
-
-    // Fallback ONLY when `/api/v1/admin/providers` did not return expanded `keys[]`
-    // and `/api/v1/admin/models` has no sources yet.
-    const providersWithZeroReadyOffers =
-      enabledKeysById.size === 0 && models.length === 0
-        ? providers.filter(
-            p =>
-              (p.keys?.length ?? 0) === 0 &&
-              (p.ready_offers ?? 0) === 0 &&
-              (p.enabled_model_routes ?? 0) > 0,
-          )
-        : [];
 
     const totalEnabledKeys =
       enabledKeysById.size > 0
@@ -396,7 +432,7 @@ export default function AdminOverviewPage() {
 
     if (enabledKeysById.size > 0) {
       for (const vendorId of enabledKeysById.keys()) {
-        if (missingPricingByVendorId.has(vendorId)) {
+        if (missingByVendorId.has(vendorId)) {
           missingKeyCount += 1;
         } else if (readyVendorIds.has(vendorId)) {
           coveredKeyCount += 1;
@@ -405,25 +441,12 @@ export default function AdminOverviewPage() {
         }
       }
     } else {
-      missingKeyCount =
-        missingPricingByVendorId.size > 0
-          ? missingPricingByVendorId.size
-          : providersWithZeroReadyOffers.reduce(
-              (sum, p) => sum + Math.max(1, p.enabled_api_keys ?? 1),
-              0,
-            );
+      missingKeyCount = missingByVendorId.size;
       coveredKeyCount = readyVendorIds.size;
       noEvidenceKeyCount = Math.max(0, totalEnabledKeys - coveredKeyCount - missingKeyCount);
     }
 
-    const firstMissing =
-      Array.from(missingPricingByVendorId.values())[0] ??
-      (providersWithZeroReadyOffers[0]
-        ? {
-            providerName: providersWithZeroReadyOffers[0].name,
-            providerHref: `/admin/providers/${encodeURIComponent(providerPathSegment(providersWithZeroReadyOffers[0]))}`,
-          }
-        : null);
+    const missingTargets = Array.from(missingByVendorId.values());
 
     const rejectedKeys: Array<{ providerName: string; providerHref: string }> = [];
     for (const { provider, key } of enabledKeysById.values()) {
@@ -444,7 +467,7 @@ export default function AdminOverviewPage() {
       coveredKeyCount,
       missingKeyCount,
       noEvidenceKeyCount,
-      firstMissing,
+      missingTargets,
       rejectedKeys,
     };
   }, [providers, models]);
@@ -460,7 +483,7 @@ export default function AdminOverviewPage() {
     [standardPrices],
   );
 
-  // 4. Impact-ordered exceptions requiring human action (only when genuinely needed)
+  // 4. Impact-ordered exceptions needing human action (442–445)
   const exceptions = useMemo<ActionException[]>(() => {
     const items: ActionException[] = [];
 
@@ -513,26 +536,30 @@ export default function AdminOverviewPage() {
       });
     }
 
-    if (keyCoverage.missingKeyCount > 0 && keyCoverage.firstMissing) {
+    // BT1 (442–444): One exact in-place card per key genuinely missing purchase terms.
+    for (const target of keyCoverage.missingTargets) {
+      const keyLine = formatKeyIdentity(
+        {
+          key_ordinal: target.keyOrdinal,
+          credential_hint: target.keyHint,
+          has_credential: true,
+        },
+        locale,
+        1,
+      );
       items.push({
-        id: 'missing-purchase-price',
+        id: `missing-agreement:${target.vendorId}`,
         priority: 4,
-        title:
-          keyCoverage.missingKeyCount === 1
-            ? format('1 key missing purchase price · {0}', [keyCoverage.firstMissing.providerName])
-            : format('{0} keys missing purchase price', [keyCoverage.missingKeyCount]),
-        detail:
-          callableModels.length > 0
-            ? t(
-                'Existing keys continue serving requests. Add purchase terms so this key joins available supply.',
-                '已有其他密钥继续承接服务；补充采购约定后该密钥将加入可用来源。',
-              )
-            : t(
-                'Add purchase terms so discovered models can become available.',
-                '补充采购约定后，已发现的模型即可完成就绪并对外服务。',
-              ),
-        actionLabel: t('Add purchase price', '补充采购价'),
-        to: keyCoverage.firstMissing.providerHref,
+        title: target.providerName,
+        subtitle: keyLine,
+        detail: target.hasVerifiedSiblingService
+          ? t('Other keys are still serving.', '其他密钥仍在服务。')
+          : t(
+              'Add purchase terms so this key can start serving models.',
+              '补充采购约定后，该密钥即可开始提供模型服务。',
+            ),
+        actionLabel: t('Add purchase agreement', '补充采购约定'),
+        agreementTarget: target,
       });
     }
 
@@ -574,15 +601,15 @@ export default function AdminOverviewPage() {
     outageModels.length,
     keyCoverage,
     belowCostCount,
-    callableModels.length,
     awaitingSellingModels.length,
     billingMode,
     snapshot?.pendingRegistrations,
+    locale,
     t,
     format,
   ]);
 
-  // 5. Today's real business accounts (never falsely claim "No business calls yet" when records exist!)
+  // 5. Today's verified business usage & actual settled customer debit (442, 445)
   const todayMatched = snapshot?.todayFinance?.matchedAttempts ?? 0n;
   const todayUnresolved = snapshot?.todayFinance?.unresolvedAttempts ?? 0n;
   const todayCharge = snapshot?.todayFinance?.customerChargeNanos ?? 0n;
@@ -610,29 +637,18 @@ export default function AdminOverviewPage() {
       };
     }
     if (todayMatched > 0n) {
-      const chargeLabel =
+      const chargePart =
         todayCharge > 0n
-          ? formatStatementMoney(todayCharge, currency)
+          ? format('Customer debit {0}', [formatStatementMoney(todayCharge, currency)])
           : t('No charge', '免扣款');
-      const title = format('{0} business calls · {1}', [
-        todayMatched.toLocaleString(),
-        chargeLabel,
-      ]);
       const subtitle =
         todayUnresolved > 0n
-          ? format('{0} pending verification · setup checks are excluded from customer bills.', [
-              todayUnresolved.toLocaleString(),
-            ])
-          : periodMatched > todayMatched
-            ? format('30-day total: {0} calls · {1}', [
-                periodMatched.toLocaleString(),
-                formatStatementMoney(periodCharge, currency),
-              ])
-            : t(
-                'Settled customer charges. Setup verification is recorded separately.',
-                '已核实客户扣款；接入验证单独记录，不计入客户账单。',
-              );
-      return { title, subtitle };
+          ? `${chargePart} · ${format('{0} pending verification', [todayUnresolved.toLocaleString()])}`
+          : chargePart;
+      return {
+        title: format('{0} business calls', [todayMatched.toLocaleString()]),
+        subtitle,
+      };
     }
     if (periodMatched > 0n) {
       return {
@@ -675,13 +691,73 @@ export default function AdminOverviewPage() {
     format,
   ]);
 
-  // 6. Active failover / incident operational status row (14-390light / 14-1360light)
+  // 6. Active failover / incident operational status row (ONLY for real observed active incidents)
   const hasAutoTakeover =
     autoSwitchedModels.length > 0 ||
-    (incidents.length > 0 && outageModels.length === 0 && callableModels.length > 0);
-  const hasServiceDegraded = incidents.length > 0 && outageModels.length > 0;
+    (incidents.items.length > 0 && outageModels.length === 0 && callableModels.length > 0);
+  const hasServiceDegraded = incidents.items.length > 0 && outageModels.length > 0;
+  const lastIncidentClock = incidents.lastObservedAt
+    ? formatShortClock(incidents.lastObservedAt, locale)
+    : '';
 
-  // 7. On-demand platform configuration summary (accurate per-key coverage, collapsed when operational)
+  // 7. Single unified service evidence line under hero (BT1 442 & 445).
+  // NEVER claims all-clear when incident or model status is unavailable/stale!
+  const heroSubtitle = useMemo(() => {
+    if (snapshot?.modelsError) {
+      return t('Could not check live model availability right now.', '暂时无法刷新模型可用状态。');
+    }
+    if (incidents.error) {
+      if (incidents.retrying) {
+        return lastIncidentClock
+          ? format('Incident log not updated (last checked {0}), retrying.', [lastIncidentClock])
+          : t('Incident log not updated yet, retrying.', '运行记录暂未更新，正在重试。');
+      }
+      return lastIncidentClock
+        ? format('Incident log last checked at {0}; will check again automatically.', [
+            lastIncidentClock,
+          ])
+        : t('Incident log temporarily unavailable.', '运行记录暂未更新。');
+    }
+    if (autoSwitchedModels.length > 0) {
+      return format('{0} model(s) switched source automatically; customer usage is unaffected.', [
+        autoSwitchedModels.length,
+      ]);
+    }
+    if (outageModels.length > 0 && callableModels.length > 0) {
+      return format('{0} model(s) currently have no healthy source; other models remain available.', [
+        outageModels.length,
+      ]);
+    }
+    if (outageModels.length > 0) {
+      return t(
+        'Connected sources are currently unavailable. Check Incidents or Providers to restore service.',
+        '当前已接入来源不可用，请查看运行记录或供应商状态。',
+      );
+    }
+    if (latestCallClock && callableModels.length > 0) {
+      return format('Last call succeeded · {0}', [latestCallClock]);
+    }
+    if (callableModels.length > 0) {
+      return t('Ready for business calls.', '已就绪，等待业务调用。');
+    }
+    return t(
+      'Providers connected. Complete purchase terms and selling prices so models become callable.',
+      '已接入供应商；确认采购价与标准售价后模型即可对外服务。',
+    );
+  }, [
+    snapshot?.modelsError,
+    incidents.error,
+    incidents.retrying,
+    lastIncidentClock,
+    autoSwitchedModels.length,
+    outageModels.length,
+    callableModels.length,
+    latestCallClock,
+    t,
+    format,
+  ]);
+
+  // 8. On-demand platform configuration summary (accurate per-key coverage, collapsed by default)
   const isEmptySetup = !loading && snapshot !== null && !snapshot.providersError && providers.length === 0;
   const setupSteps = useMemo<SetupStep[]>(() => {
     const modeLabel =
@@ -692,6 +768,7 @@ export default function AdminOverviewPage() {
     const priceCount = isCreditsMode ? snapshot?.unitTariffsCount : standardPrices.length;
     const priceError = isCreditsMode ? snapshot?.unitTariffsError : snapshot?.standardPricesError;
     const hasVerifiedPayment = Boolean((snapshot?.verifiedGateways ?? 0) > 0 || snapshot?.bankConfigured);
+    const firstMissingHref = keyCoverage.missingTargets[0]?.providerHref ?? '/admin/providers';
 
     return [
       {
@@ -726,33 +803,34 @@ export default function AdminOverviewPage() {
       {
         id: 'purchase-coverage',
         step: t('Purchase agreements', '采购约定'),
-        summary: snapshot?.providersError || snapshot?.modelsError
-          ? t('Purchase coverage could not be loaded.', '无法读取采购约定覆盖状态。')
-          : keyCoverage.totalEnabledKeys === 0
-            ? t('No enabled provider keys yet.', '暂无已启用供应商密钥。')
-            : keyCoverage.missingKeyCount > 0 && keyCoverage.noEvidenceKeyCount > 0
-              ? format('{0} of {1} enabled keys have purchase terms · {2} missing · {3} without model evidence', [
-                  keyCoverage.coveredKeyCount,
-                  keyCoverage.totalEnabledKeys,
-                  keyCoverage.missingKeyCount,
-                  keyCoverage.noEvidenceKeyCount,
-                ])
-              : keyCoverage.missingKeyCount > 0
-                ? format('{0} of {1} enabled keys have purchase terms · {2} missing', [
+        summary:
+          snapshot?.providersError || snapshot?.modelsError
+            ? t('Purchase coverage could not be loaded.', '无法读取采购约定覆盖状态。')
+            : keyCoverage.totalEnabledKeys === 0
+              ? t('No enabled provider keys yet.', '暂无已启用供应商密钥。')
+              : keyCoverage.missingKeyCount > 0 && keyCoverage.noEvidenceKeyCount > 0
+                ? format('{0} of {1} enabled keys have purchase terms · {2} missing · {3} without model evidence', [
                     keyCoverage.coveredKeyCount,
                     keyCoverage.totalEnabledKeys,
                     keyCoverage.missingKeyCount,
+                    keyCoverage.noEvidenceKeyCount,
                   ])
-                : keyCoverage.noEvidenceKeyCount > 0
-                  ? format('{0} of {1} enabled keys have purchase terms · {2} without model evidence', [
+                : keyCoverage.missingKeyCount > 0
+                  ? format('{0} of {1} enabled keys have purchase terms · {2} missing', [
                       keyCoverage.coveredKeyCount,
                       keyCoverage.totalEnabledKeys,
-                      keyCoverage.noEvidenceKeyCount,
+                      keyCoverage.missingKeyCount,
                     ])
-                  : format('{0} of {1} enabled keys have purchase terms', [
-                      keyCoverage.coveredKeyCount,
-                      keyCoverage.totalEnabledKeys,
-                    ]),
+                  : keyCoverage.noEvidenceKeyCount > 0
+                    ? format('{0} of {1} enabled keys have purchase terms · {2} without model evidence', [
+                        keyCoverage.coveredKeyCount,
+                        keyCoverage.totalEnabledKeys,
+                        keyCoverage.noEvidenceKeyCount,
+                      ])
+                    : format('{0} of {1} enabled keys have purchase terms', [
+                        keyCoverage.coveredKeyCount,
+                        keyCoverage.totalEnabledKeys,
+                      ]),
         ready:
           keyCoverage.totalEnabledKeys > 0 &&
           keyCoverage.missingKeyCount === 0 &&
@@ -766,10 +844,11 @@ export default function AdminOverviewPage() {
               : keyCoverage.totalEnabledKeys > 0
                 ? t('Covered', '已覆盖')
                 : t('Action needed', '待配置'),
-        actionLabel: keyCoverage.firstMissing
-          ? t('Add purchase price', '补充采购价')
-          : t('Open Providers', '前往供应商'),
-        to: keyCoverage.firstMissing?.providerHref ?? '/admin/providers',
+        actionLabel:
+          keyCoverage.missingKeyCount > 0
+            ? t('Add purchase price', '补充采购价')
+            : t('Open Providers', '前往供应商'),
+        to: firstMissingHref,
       },
       {
         id: 'pricing',
@@ -856,55 +935,6 @@ export default function AdminOverviewPage() {
     format,
   ]);
 
-  const heroSubtitle = useMemo(() => {
-    if (snapshot?.modelsError) {
-      return t('Could not check live model availability right now.', '暂时无法刷新模型可用状态。');
-    }
-    if (autoSwitchedModels.length > 0) {
-      return format('{0} model(s) switched source automatically; customer usage is unaffected.', [
-        autoSwitchedModels.length,
-      ]);
-    }
-    if (outageModels.length > 0 && callableModels.length > 0) {
-      return format('{0} model(s) currently have no healthy source; other models remain available.', [
-        outageModels.length,
-      ]);
-    }
-    if (outageModels.length > 0) {
-      return t(
-        'Connected sources are currently unavailable. Check Incidents or Providers to restore service.',
-        '当前已接入来源不可用，请查看运行记录或供应商状态。',
-      );
-    }
-    if (keyCoverage.missingKeyCount > 0 && callableModels.length > 0) {
-      return format('Service is running normally; {0} additional key(s) still need purchase terms.', [
-        keyCoverage.missingKeyCount,
-      ]);
-    }
-    if (snapshot?.incidentsError && callableModels.length > 0) {
-      return t(
-        'Could not check live upstream incidents right now; open Incidents to verify connection status.',
-        '暂时无法核对当前上游异常状态，请前往运行记录确认最新连接情况。',
-      );
-    }
-    if (callableModels.length > 0) {
-      return t('All active models are serving requests normally.', '所有已启用模型运行正常。');
-    }
-    return t(
-      'Providers connected. Complete purchase terms and selling prices so models become callable.',
-      '已接入供应商；确认采购价与标准售价后模型即可对外服务。',
-    );
-  }, [
-    snapshot?.modelsError,
-    snapshot?.incidentsError,
-    autoSwitchedModels.length,
-    outageModels.length,
-    callableModels.length,
-    keyCoverage.missingKeyCount,
-    t,
-    format,
-  ]);
-
   const initialLoading = (loading && !snapshot) || currencyReady === false;
 
   return (
@@ -920,6 +950,7 @@ export default function AdminOverviewPage() {
             title={t('Refresh', '刷新')}
             onClick={() => {
               reloadCurrency();
+              incidents.refreshNow();
               setRevision(value => value + 1);
             }}
           >
@@ -956,7 +987,7 @@ export default function AdminOverviewPage() {
         </section>
       ) : (
         <>
-          {/* B1 图14: Hero model availability (distinct callable models, never connections) */}
+          {/* B1 图14 + BT1 442/445: Hero model availability + single service evidence line */}
           <section className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0 flex-1 space-y-1">
               <h2 className="text-xl font-semibold tracking-tight text-foreground tabular-nums">
@@ -971,7 +1002,7 @@ export default function AdminOverviewPage() {
             </Button>
           </section>
 
-          {/* Impact-ordered exceptions needing human action (only when genuinely needed) */}
+          {/* BT1 442–445: Needs attention (omitted cleanly when empty; opens agreement dialog in place!) */}
           {exceptions.length > 0 && (
             <section aria-labelledby="admin-overview-exceptions-heading" className="space-y-2.5">
               <h3
@@ -986,29 +1017,49 @@ export default function AdminOverviewPage() {
                     key={item.id}
                     className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
                   >
-                    <div className="min-w-0 flex-1 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-0.5">
                       <p className="text-sm font-semibold text-foreground break-words">
                         {item.title}
                       </p>
+                      {item.subtitle && (
+                        <p className="text-xs text-muted-foreground tabular-nums break-words">
+                          {item.subtitle}
+                        </p>
+                      )}
                       <p className="text-xs leading-relaxed text-muted-foreground break-words">
                         {item.detail}
                       </p>
                     </div>
-                    <Button
-                      asChild
-                      variant={idx === 0 ? 'default' : 'outline'}
-                      size="sm"
-                      className="shrink-0"
-                    >
-                      <Link to={item.to}>{item.actionLabel}</Link>
-                    </Button>
+                    {item.agreementTarget ? (
+                      <Button
+                        type="button"
+                        variant={idx === 0 ? 'default' : 'outline'}
+                        size="sm"
+                        className="shrink-0"
+                        onClick={event => {
+                          termsTriggerRef.current = event.currentTarget;
+                          setTermsTarget(item.agreementTarget ?? null);
+                        }}
+                      >
+                        {item.actionLabel}
+                      </Button>
+                    ) : item.to ? (
+                      <Button
+                        asChild
+                        variant={idx === 0 ? 'default' : 'outline'}
+                        size="sm"
+                        className="shrink-0"
+                      >
+                        <Link to={item.to}>{item.actionLabel}</Link>
+                      </Button>
+                    ) : null}
                   </div>
                 ))}
               </div>
             </section>
           )}
 
-          {/* B1 图14: Today — real settled business accounts + active failover/incident status */}
+          {/* B1 图14 + BT1 442/445: Today — verified usage + actual active incidents */}
           <section aria-labelledby="admin-overview-today-heading" className="space-y-2.5">
             <h3
               id="admin-overview-today-heading"
@@ -1027,35 +1078,32 @@ export default function AdminOverviewPage() {
                   </p>
                 </div>
                 <Button asChild variant="outline" size="sm" className="shrink-0">
-                  <Link to="/admin/reports">{t('Finance & usage', '财务与用量')}</Link>
+                  <Link to="/admin/reports">
+                    {todayMatched > 0n || periodMatched > 0n
+                      ? t('View billing', '查看账单')
+                      : t('Finance & usage', '财务与用量')}
+                  </Link>
                 </Button>
               </div>
 
-              {(hasAutoTakeover || hasServiceDegraded || snapshot?.incidentsError) && (
+              {(hasAutoTakeover || hasServiceDegraded) && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-sm font-semibold text-foreground">
-                      {snapshot?.incidentsError
-                        ? t('Incident status temporarily unavailable', '暂时无法读取运行异常状态')
-                        : hasAutoTakeover
-                          ? t('Taken over automatically', '已自动接管')
-                          : t('Upstream connection issue', '上游连接异常')}
+                      {hasAutoTakeover
+                        ? t('Taken over automatically', '已自动接管')
+                        : t('Upstream connection issue', '上游连接异常')}
                     </p>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      {snapshot?.incidentsError
+                      {hasAutoTakeover
                         ? t(
-                            'Open Incidents to confirm whether any upstream key needs attention.',
-                            '请前往运行记录确认当前是否存在需要处理的上游异常。',
+                            'Monitoring primary source recovery automatically.',
+                            '正在监测主来源的恢复情况',
                           )
-                        : hasAutoTakeover
-                          ? t(
-                              'Monitoring primary source recovery automatically.',
-                              '正在监测主来源的恢复情况',
-                            )
-                          : t(
-                              'Some primary sources are currently unavailable; check incident details.',
-                              '部分主来源当前不可用，请查看运行记录。',
-                            )}
+                        : t(
+                            'Some primary sources are currently unavailable; check incident details.',
+                            '部分主来源当前不可用，请查看运行记录。',
+                          )}
                     </p>
                   </div>
                   <Button asChild variant="outline" size="sm" className="shrink-0">
@@ -1066,7 +1114,7 @@ export default function AdminOverviewPage() {
             </div>
           </section>
 
-          {/* Compact on-demand platform configuration disclosure (keeps all management entries reachable) */}
+          {/* Compact on-demand platform configuration disclosure */}
           <details className="group rounded-2xl border border-border/60 bg-card/60 px-5 py-3.5">
             <summary className="cursor-pointer list-none text-sm font-medium text-muted-foreground hover:text-foreground">
               {t('Platform configuration', '平台配置详情')}
@@ -1112,6 +1160,32 @@ export default function AdminOverviewPage() {
             </div>
           </details>
         </>
+      )}
+
+      {/* BT1 (443–444): Direct in-place procurement agreement dialog bound strictly by exact key ID & revision */}
+      {termsTarget && (
+        <ProcurementTermsDialog
+          open
+          token={token}
+          providerId={termsTarget.providerId}
+          providerName={termsTarget.providerName}
+          targetVendorId={termsTarget.vendorId}
+          targetKeyOrdinal={termsTarget.keyOrdinal}
+          targetKeyHint={termsTarget.keyHint}
+          targetKeyCreatedAt={termsTarget.keyCreatedAt}
+          targetCredentialVersion={termsTarget.credentialVersion}
+          onClose={() => setTermsTarget(null)}
+          onCloseAutoFocus={event => {
+            if (!termsTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            termsTriggerRef.current.focus();
+          }}
+          onSaved={() => {
+            setTermsTarget(null);
+            incidents.refreshNow();
+            setRevision(value => value + 1);
+          }}
+        />
       )}
     </div>
   );

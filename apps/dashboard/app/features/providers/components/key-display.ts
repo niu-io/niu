@@ -764,22 +764,54 @@ export function resolveConnectFeedback(
   locale: Locale,
 ): CredentialFeedback {
   if (result.outcome === 'duplicate' || result.duplicate) {
+    const ordinal =
+      typeof result.data?.key_ordinal === 'number' && result.data.key_ordinal > 0
+        ? result.data.key_ordinal
+        : null;
     return {
-      banner:
-        typeof result.data?.key_ordinal === 'number' && result.data.key_ordinal > 0
-          ? formatDuplicateKeyFeedback(result.data, locale, { includeDisambiguation: true })
-          : translateUI('This key already exists; no changes were made.', locale),
+      banner: ordinal
+        ? formatLocalizedMessage('This key is already saved as Key {0}.', [ordinal], locale)
+        : translateUI('This key already exists; no changes were made.', locale),
       highlightConnectionId: result.data?.id ?? null,
     };
   }
   const jobStatus = result.job?.status;
+  const addedOrdinal =
+    typeof result.data?.key_ordinal === 'number' && result.data.key_ordinal > 0
+      ? result.data.key_ordinal
+      : null;
   if (
     result.outcome === 'created' ||
     (result.outcome === 'idempotent' && jobStatus === 'succeeded')
   ) {
+    // BR1 (.157, 436): Show the added key identity and its actual readiness;
+    // never emit generic provider success while the new key still awaits price coverage!
+    const readyCount = result.job?.ready_count;
+    if (addedOrdinal && readyCount === 0) {
+      return {
+        banner: formatLocalizedMessage(
+          'Saved as Key {0}; checking purchase pricing.',
+          [addedOrdinal],
+          locale,
+        ),
+        highlightConnectionId: result.data?.id ?? null,
+      };
+    }
+    if (addedOrdinal && typeof readyCount === 'number' && readyCount > 0) {
+      return {
+        banner: formatLocalizedMessage(
+          'Added Key {0}; models are ready.',
+          [addedOrdinal],
+          locale,
+        ),
+        highlightConnectionId: result.data?.id ?? null,
+      };
+    }
     return {
-      banner: formatLocalizedMessage('{0} connected.', [providerName], locale),
-      highlightConnectionId: null,
+      banner: addedOrdinal
+        ? formatLocalizedMessage('Saved as Key {0}.', [addedOrdinal], locale)
+        : formatLocalizedMessage('{0} connected.', [providerName], locale),
+      highlightConnectionId: result.data?.id ?? null,
     };
   }
   if (result.outcome === 'idempotent' && jobStatus === 'failed') {

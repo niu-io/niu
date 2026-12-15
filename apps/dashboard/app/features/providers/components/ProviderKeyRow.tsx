@@ -11,8 +11,8 @@ import {
 import { isBuiltinPresetConnection, type ProviderConnection } from '../api';
 import {
   describeKeyStatus,
-  formatCreatedStamp,
   formatKeyIdentity,
+  formatLastUsedStamp,
   hasDuplicateSuffix,
   isKeyVerifying,
   optionalOperationalNote,
@@ -33,6 +33,7 @@ export type ProviderKeyRowProps = {
   showAddedTimestamp?: boolean;
   busy?: boolean;
   awaitingPricing?: boolean;
+  checkingPricing?: boolean;
   pricingSavedVerifying?: boolean;
   discoveryReceipt?: ProviderDiscoveryReceipt | null;
   nowMs?: number;
@@ -57,6 +58,7 @@ export default function ProviderKeyRow({
   showAddedTimestamp = false,
   busy = false,
   awaitingPricing = false,
+  checkingPricing = false,
   pricingSavedVerifying = false,
   discoveryReceipt = null,
   nowMs,
@@ -80,12 +82,12 @@ export default function ProviderKeyRow({
   const note = optionalOperationalNote(connection, providerName);
   const colliding = hasDuplicateSuffix(connection, siblings);
   const missingHint = connection.has_credential && !connection.credential_hint;
-  // BP1 (.155, 430 & 432): Show creation timestamp on the default row ONLY when
-  // disambiguating same-suffix keys / missing hint / explicit request (and no custom alias
-  // already distinguishes this key). Otherwise added time lives cleanly inside Key details (431).
+  // BP1 (.155, 430 & 432) + BR1 (436–438): Show added date ONLY when disambiguating
+  // identical suffixes / missing hint / explicit request (and no custom alias). Keep the
+  // entire date intact on one line (`whitespace-nowrap`).
   const addedDisambiguation =
     !note && (colliding || missingHint || showAddedTimestamp) && connection.created_at
-      ? formatCreatedStamp(connection.created_at, locale)
+      ? formatLastUsedStamp(connection.created_at, locale)
       : '';
   const status = describeKeyStatus(connection, siblings, locale, {
     omitAddedTimestamp: true,
@@ -100,6 +102,36 @@ export default function ProviderKeyRow({
   const isPreset = isBuiltinPresetConnection(connection, providerSlug);
   const canEditEndpoint = !isPreset && Boolean(onEditEndpoint);
 
+  const hasHealthyServingSibling = siblings.some(
+    other =>
+      other.id !== connection.id &&
+      other.enabled &&
+      !other.cooling_down &&
+      Boolean(other.last_used_at || other.verification_status === 'verified'),
+  );
+
+  // BR1 (.157/.158, 436–437): Distinguish automatic pricing check in progress vs
+  // genuinely confirmed missing purchase agreement.
+  const isCheckingAgreement =
+    checkingPricing &&
+    !awaitingPricing &&
+    !pricingSavedVerifying &&
+    connection.enabled &&
+    !verifying &&
+    !connection.last_used_at &&
+    status.tone === 'default';
+  const needsAgreementAction =
+    awaitingPricing &&
+    !pricingSavedVerifying &&
+    !isPaused &&
+    connection.enabled &&
+    !verifying &&
+    status.tone === 'default';
+  // On exceptional rows awaiting or checking purchase terms, keep the main row calm
+  // and uncluttered at 390px by moving Replace into More (`···`) and giving Add agreement
+  // its own dedicated line below the status text (436–437). Healthy keys keep direct Replace!
+  const moveReplaceToMore = needsAgreementAction || isCheckingAgreement;
+
   const primaryStatusClass =
     status.tone === 'danger'
       ? 'text-destructive'
@@ -110,8 +142,6 @@ export default function ProviderKeyRow({
           : 'text-muted-foreground';
 
   // L1 per-key discovery status beside this key's own masked hint (134, 136, 138).
-  // Never infer definitive key invalidity from a listing failure alone, never overwrite
-  // a serving key's real last-use line when healthy, and keep failed replace notes intact.
   const discoveryStatus = (() => {
     if (
       !discoveryReceipt ||
@@ -167,8 +197,7 @@ export default function ProviderKeyRow({
         }
         return null;
       default:
-        // AG1 261: Immediately after saving purchase terms, clear "Purchase price needed"
-        // and display verification status without requiring a full page reload.
+        // AG1 261: Immediately after saving purchase terms, clear missing-agreement prompt.
         if (pricingSavedVerifying && connection.enabled && !verifying && status.tone === 'default') {
           return {
             text: t(
@@ -179,11 +208,24 @@ export default function ProviderKeyRow({
             replacesPrimary: true,
           };
         }
-        // AF1 / Z1 231: Verified does NOT mean serving — when models on this key still
-        // lack procurement terms, state that explicitly on THIS key row!
-        if (awaitingPricing && !connection.last_used_at && status.tone === 'default') {
+        if (needsAgreementAction && !connection.last_used_at) {
           return {
-            text: t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价'),
+            text: t(
+              'Purchase agreement needed for this key.',
+              '还需要这把密钥的采购约定。',
+            ),
+            clickable: false,
+            replacesPrimary: true,
+          };
+        }
+        if (isCheckingAgreement) {
+          return {
+            text: hasHealthyServingSibling
+              ? t(
+                  'Checking purchase pricing; existing keys remain available.',
+                  '正在核对采购价，原有密钥可用。',
+                )
+              : t('Checking purchase pricing.', '正在核对采购价。'),
             clickable: false,
             replacesPrimary: true,
           };
@@ -191,6 +233,7 @@ export default function ProviderKeyRow({
         return null;
     }
   })();
+
   const showPricingSavedFallback =
     !discoveryStatus &&
     pricingSavedVerifying &&
@@ -200,15 +243,26 @@ export default function ProviderKeyRow({
   const showAwaitingPricingFallback =
     !discoveryStatus &&
     !pricingSavedVerifying &&
-    awaitingPricing &&
-    connection.enabled &&
-    !verifying &&
-    !connection.last_used_at &&
-    status.tone === 'default';
+    needsAgreementAction &&
+    !connection.last_used_at;
+  const showCheckingPricingFallback =
+    !discoveryStatus &&
+    !pricingSavedVerifying &&
+    !needsAgreementAction &&
+    isCheckingAgreement;
+
+  // BR1 (.158, 439): ONLY show "New key verified · replaced HH:MM" for a REAL replacement
+  // (`credential_effective_revision > 1` or `active_job.operation === 'replace' && status === 'succeeded'`),
+  // NEVER for an initial `connect` at version 1!
+  const isRealReplacement =
+    (connection.credential_effective_revision ?? 1) > 1 ||
+    (connection.active_job?.operation === 'replace' && connection.active_job?.status === 'succeeded');
   const rotatedTime =
     !discoveryStatus &&
     !showPricingSavedFallback &&
     !showAwaitingPricingFallback &&
+    !showCheckingPricingFallback &&
+    isRealReplacement &&
     connection.credential_rotated_at &&
     connection.enabled &&
     !verifying &&
@@ -220,188 +274,208 @@ export default function ProviderKeyRow({
 
   return (
     <>
-    <li
-      ref={rowRef}
-      tabIndex={-1}
-      data-connection-id={connection.id}
-      className={`flex items-center justify-between gap-3 px-4 py-3.5 transition-colors focus:outline-none sm:gap-4 ${
-        highlighted ? 'ring-2 ring-inset ring-primary bg-primary/[0.04]' : ''
-      }`}
-    >
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div>
-          <Button
-            ref={identityTriggerRef}
-            type="button"
-            variant="link"
-            className="h-auto p-0 text-left text-sm font-medium leading-snug text-foreground hover:text-primary break-words whitespace-normal"
-            onClick={() => {
-              detailTriggerRef.current = identityTriggerRef.current;
-              setDetailOpen(true);
-            }}
-          >
-            {identity}
-          </Button>
-        </div>
-        {note && (
-          <p className="text-xs text-muted-foreground break-words">
-            {note}
-          </p>
-        )}
-        {addedDisambiguation && (
-          <p className="text-xs text-muted-foreground tabular-nums break-words">
-            {format('Added {0}', [addedDisambiguation])}
-          </p>
-        )}
-        {discoveryStatus?.replacesPrimary ? (
-          discoveryStatus.clickable && onOpenDiscoveryResult ? (
-            <p className="text-xs leading-relaxed">
+      <li
+        ref={rowRef}
+        tabIndex={-1}
+        data-connection-id={connection.id}
+        className={`flex items-start justify-between gap-3 px-4 py-3.5 transition-colors focus:outline-none sm:gap-4 ${
+          highlighted ? 'ring-2 ring-inset ring-primary bg-primary/[0.04]' : ''
+        }`}
+      >
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="space-y-0.5">
+            <div>
               <Button
+                ref={identityTriggerRef}
                 type="button"
                 variant="link"
-                className="h-auto p-0 text-xs font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                onClick={event => onOpenDiscoveryResult(event.currentTarget)}
+                className="h-auto p-0 text-left text-sm font-medium leading-snug text-foreground hover:text-primary break-words whitespace-normal"
+                onClick={() => {
+                  detailTriggerRef.current = identityTriggerRef.current;
+                  setDetailOpen(true);
+                }}
               >
-                {discoveryStatus.text}
+                {identity}
               </Button>
+            </div>
+            {note && (
+              <p className="text-xs text-muted-foreground break-words">
+                {note}
+              </p>
+            )}
+            {addedDisambiguation && (
+              <p className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                {format('Added {0}', [addedDisambiguation])}
+              </p>
+            )}
+          </div>
+
+          {discoveryStatus?.replacesPrimary ? (
+            discoveryStatus.clickable && onOpenDiscoveryResult ? (
+              <p className="text-xs leading-relaxed">
+                <Button
+                  type="button"
+                  variant="link"
+                  className="h-auto p-0 text-xs font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  onClick={event => onOpenDiscoveryResult(event.currentTarget)}
+                >
+                  {discoveryStatus.text}
+                </Button>
+              </p>
+            ) : (
+              <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                {discoveryStatus.text}
+              </p>
+            )
+          ) : showPricingSavedFallback ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {t('Purchase price saved, waiting for model verification.', '采购价已保存，等待模型验证。')}
+            </p>
+          ) : showAwaitingPricingFallback ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {t('Purchase agreement needed for this key.', '还需要这把密钥的采购约定。')}
+            </p>
+          ) : showCheckingPricingFallback ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {hasHealthyServingSibling
+                ? t(
+                    'Checking purchase pricing; existing keys remain available.',
+                    '正在核对采购价，原有密钥可用。',
+                  )
+                : t('Checking purchase pricing.', '正在核对采购价。')}
+            </p>
+          ) : rotatedTime ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {format('New key verified · replaced {0}', [rotatedTime])}
             </p>
           ) : (
-            <p className="text-xs leading-relaxed text-muted-foreground break-words">
-              {discoveryStatus.text}
+            <p className={`text-xs leading-relaxed break-words tabular-nums ${primaryStatusClass}`}>
+              {status.primaryLine}
             </p>
-          )
-        ) : showPricingSavedFallback ? (
-          <p className="text-xs leading-relaxed text-muted-foreground break-words">
-            {t('Purchase price saved, waiting for model verification.', '采购价已保存，等待模型验证。')}
-          </p>
-        ) : showAwaitingPricingFallback ? (
-          <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 break-words">
-            {t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价')}
-          </p>
-        ) : rotatedTime ? (
-          <p className="text-xs leading-relaxed text-muted-foreground break-words">
-            {format('New key verified · replaced {0}', [rotatedTime])}
-          </p>
-        ) : (
-          <p className={`text-xs leading-relaxed break-words tabular-nums ${primaryStatusClass}`}>
-            {status.primaryLine}
-          </p>
-        )}
-        {status.secondaryLine && (
-          <p className="text-xs leading-relaxed text-muted-foreground break-words">
-            {status.secondaryLine}
-          </p>
-        )}
-      </div>
+          )}
 
-      <div className="flex shrink-0 items-center gap-1">
-        {awaitingPricing && !pricingSavedVerifying && !isPaused && onAddPurchasePrice && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={event => onAddPurchasePrice(connection, event.currentTarget)}
-          >
-            {t('Add purchase price', '补充采购价')}
-          </Button>
-        )}
-        {isPaused ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={event => onResume(connection, event.currentTarget)}
-          >
-            {t('Resume')}
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={event => onReplace(connection, event.currentTarget)}
-          >
-            {connection.has_credential ? t('Replace') : t('Add key')}
-          </Button>
-        )}
+          {status.secondaryLine && (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {status.secondaryLine}
+            </p>
+          )}
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              ref={moreButtonRef}
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              disabled={busy}
-              aria-label={format('More actions for {0}', [identity])}
-            >
-              <IconDots size={16} aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onSelect={() => {
-                detailTriggerRef.current = moreButtonRef.current;
-                setDetailOpen(true);
-              }}
-            >
-              {t('Key details', '密钥详情')}
-            </DropdownMenuItem>
-            {isPaused ? (
-              <DropdownMenuItem onSelect={() => onReplace(connection, moreButtonRef.current)}>
-                {t('Replace key')}
-              </DropdownMenuItem>
-            ) : connection.enabled && connection.has_credential ? (
-              <DropdownMenuItem onSelect={() => onPause(connection, moreButtonRef.current)}>
-                {t('Pause')}
-              </DropdownMenuItem>
-            ) : connection.has_credential ? (
-              <DropdownMenuItem onSelect={() => onResume(connection, moreButtonRef.current)}>
-                {t('Resume')}
-              </DropdownMenuItem>
-            ) : null}
-
-            {connection.has_credential && onLimitsAndHealth && (
-              <DropdownMenuItem onSelect={() => onLimitsAndHealth(connection, moreButtonRef.current)}>
-                {t('Limits & health')}
-              </DropdownMenuItem>
-            )}
-
-            {canEditEndpoint && (
-              <DropdownMenuItem onSelect={() => onEditEndpoint?.(connection, moreButtonRef.current)}>
-                {t('Edit endpoint')}
-              </DropdownMenuItem>
-            )}
-
-            {onDisconnect && !isPreset && connection.enabled && (
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={() => onDisconnect(connection, moreButtonRef.current)}
+          {/* BR1 (437): Give Add agreement its own clean row below status so 390px never crushes text */}
+          {needsAgreementAction && onAddPurchasePrice && (
+            <div className="pt-1.5">
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={busy}
+                onClick={event => onAddPurchasePrice(connection, event.currentTarget)}
               >
-                {t('Disconnect')}
+                {t('Add agreement', '补充约定')}
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1 pt-0.5">
+          {isPaused ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={event => onResume(connection, event.currentTarget)}
+            >
+              {t('Resume')}
+            </Button>
+          ) : !moveReplaceToMore ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={event => onReplace(connection, event.currentTarget)}
+            >
+              {connection.has_credential ? t('Replace') : t('Add key')}
+            </Button>
+          ) : null}
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                ref={moreButtonRef}
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={busy}
+                aria-label={format('More actions for {0}', [identity])}
+              >
+                <IconDots size={16} aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                onSelect={() => {
+                  detailTriggerRef.current = moreButtonRef.current;
+                  setDetailOpen(true);
+                }}
+              >
+                {t('Key details', '密钥详情')}
               </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    </li>
-    <ProviderKeyDetailDialog
-      open={detailOpen}
-      connection={connection}
-      siblings={siblings}
-      providerName={providerName}
-      fallbackOrdinal={fallbackOrdinal}
-      discoveryReceipt={discoveryReceipt}
-      onClose={() => setDetailOpen(false)}
-      onCloseAutoFocus={event => {
-        if (!detailTriggerRef.current?.isConnected) return;
-        event.preventDefault();
-        detailTriggerRef.current.focus();
-      }}
-    />
+              {(isPaused || moveReplaceToMore) && (
+                <DropdownMenuItem onSelect={() => onReplace(connection, moreButtonRef.current)}>
+                  {connection.has_credential ? t('Replace key') : t('Add key')}
+                </DropdownMenuItem>
+              )}
+              {!isPaused && connection.enabled && connection.has_credential ? (
+                <DropdownMenuItem onSelect={() => onPause(connection, moreButtonRef.current)}>
+                  {t('Pause')}
+                </DropdownMenuItem>
+              ) : !isPaused && connection.has_credential ? (
+                <DropdownMenuItem onSelect={() => onResume(connection, moreButtonRef.current)}>
+                  {t('Resume')}
+                </DropdownMenuItem>
+              ) : null}
+
+              {connection.has_credential && onLimitsAndHealth && (
+                <DropdownMenuItem onSelect={() => onLimitsAndHealth(connection, moreButtonRef.current)}>
+                  {t('Limits & health')}
+                </DropdownMenuItem>
+              )}
+
+              {canEditEndpoint && (
+                <DropdownMenuItem onSelect={() => onEditEndpoint?.(connection, moreButtonRef.current)}>
+                  {t('Edit endpoint')}
+                </DropdownMenuItem>
+              )}
+
+              {onDisconnect && !isPreset && connection.enabled && (
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => onDisconnect(connection, moreButtonRef.current)}
+                >
+                  {t('Disconnect')}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </li>
+      <ProviderKeyDetailDialog
+        open={detailOpen}
+        connection={connection}
+        siblings={siblings}
+        providerName={providerName}
+        fallbackOrdinal={fallbackOrdinal}
+        awaitingPricing={awaitingPricing}
+        pricingSavedVerifying={pricingSavedVerifying}
+        discoveryReceipt={discoveryReceipt}
+        onClose={() => setDetailOpen(false)}
+        onCloseAutoFocus={event => {
+          if (!detailTriggerRef.current?.isConnected) return;
+          event.preventDefault();
+          detailTriggerRef.current.focus();
+        }}
+      />
     </>
   );
 }

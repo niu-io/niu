@@ -372,15 +372,32 @@ export default function ProvidersView({
     return () => controller.abort();
   }, [canManage, token]);
 
-  // Quiet background poll ONLY while a key is actively verifying.
+  // Quiet background poll ONLY while a key is actively verifying or checking purchase pricing.
   const hasVerifying = useMemo(() => connections.some(isKeyVerifying), [connections]);
+  const hasCheckingPricing = useMemo(
+    () =>
+      connections.some(connection => {
+        if (!connection.enabled || connection.last_used_at || connection.cooling_down) return false;
+        if (pricingSavedVendorIds.has(connection.id)) return false;
+        const receipt = discoveryReceipts?.find(r => r.vendor_id === connection.id);
+        if ((receipt?.awaiting_pricing_models ?? 0) > 0) return false;
+        if ((receipt?.ready_models ?? 0) > 0) return false;
+        return Boolean(
+          connection.active_job?.operation === 'connect' &&
+            connection.active_job?.status === 'succeeded' &&
+            (connection.active_job?.ready_count ?? 0) === 0,
+        );
+      }),
+    [connections, discoveryReceipts, pricingSavedVendorIds],
+  );
   useEffect(() => {
-    if (!hasVerifying || !token || !canManage) return;
+    if ((!hasVerifying && !hasCheckingPricing) || !token || !canManage) return;
     const timer = window.setInterval(() => {
       void reloadConnections(undefined, true).catch(() => { /* Background verification poll retries on next cycle. */ });
-    }, 4500);
+      window.dispatchEvent(new Event('niu:provider-connections-updated'));
+    }, 3500);
     return () => window.clearInterval(timer);
-  }, [hasVerifying, token, canManage, reloadConnections]);
+  }, [hasVerifying, hasCheckingPricing, token, canManage, reloadConnections]);
 
   // Scroll to and focus the matching row on duplicate detection.
   useEffect(() => {
@@ -811,6 +828,23 @@ export default function ProvidersView({
               );
               const receipt =
                 discoveryReceipts?.find(r => r.vendor_id === connection.id) ?? null;
+              const isAwaiting = Boolean(
+                connection.enabled &&
+                  !pricingSavedVendorIds.has(connection.id) &&
+                  (receipt?.awaiting_pricing_models ?? 0) > 0,
+              );
+              const isChecking = Boolean(
+                connection.enabled &&
+                  !connection.last_used_at &&
+                  !connection.cooling_down &&
+                  !pricingSavedVendorIds.has(connection.id) &&
+                  !isAwaiting &&
+                  (receipt?.ready_models ?? 0) === 0 &&
+                  (!receipt || receipt.status === 'succeeded_nonempty' || receipt.status === 'unknown') &&
+                  connection.active_job?.operation === 'connect' &&
+                  connection.active_job?.status === 'succeeded' &&
+                  (connection.active_job?.ready_count ?? 0) === 0,
+              );
               return (
                 <ProviderKeyRow
                   key={connection.id}
@@ -822,11 +856,8 @@ export default function ProvidersView({
                   highlighted={highlightedConnectionId === connection.id}
                   busy={busy || resumingId === connection.id}
                   pricingSavedVerifying={pricingSavedVendorIds.has(connection.id)}
-                  awaitingPricing={Boolean(
-                    connection.enabled &&
-                      !pricingSavedVendorIds.has(connection.id) &&
-                      (receipt?.awaiting_pricing_models ?? 0) > 0,
-                  )}
+                  awaitingPricing={isAwaiting}
+                  checkingPricing={isChecking}
                   discoveryReceipt={receipt}
                   nowMs={nowMs}
                   onOpenDiscoveryResult={onOpenDiscoveryResult}

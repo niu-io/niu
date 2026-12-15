@@ -416,7 +416,7 @@ impl Store {
                     (i.credential_version IS NOT NULL AND i.credential_version < v.credential_effective_revision)
                     OR i.resolution_kind = 'credential_replaced'
                 ),
-                'credential_rotated_at', v.credential_rotated_at,
+                'credential_rotated_at', CASE WHEN v.credential_effective_revision > 1 THEN v.credential_rotated_at ELSE NULL END,
                 'resolution_kind', i.resolution_kind,
                 'provider', CASE WHEN p.id IS NULL OR p.slug IS NULL THEN NULL ELSE jsonb_build_object('id', p.id, 'name', p.name, 'slug', p.slug) END,
                 'status', CASE WHEN i.resolved_at IS NULL THEN 'active' ELSE 'resolved' END,

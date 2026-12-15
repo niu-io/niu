@@ -116,7 +116,7 @@ pub(crate) const VENDOR_DETAIL_JSON_SQL: &str = r#"jsonb_build_object(
     'key_ordinal', v.key_ordinal,
     'credential_hint', CASE WHEN octet_length(v.credential_ciphertext) > 0 THEN v.credential_hint ELSE NULL END,
     'credential_effective_revision', v.credential_effective_revision,
-    'credential_rotated_at', v.credential_rotated_at,
+    'credential_rotated_at', CASE WHEN v.credential_effective_revision > 1 THEN v.credential_rotated_at ELSE NULL END,
     'created_at', v.created_at,
     'updated_at', v.updated_at,
     'verification_status', v.verification_status,

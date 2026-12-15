@@ -11,11 +11,9 @@ import { useLocale as useUILocale } from '@/shell/ui-locale';
 import type { ProviderConnection } from '../api';
 import { sanitizeAuthorizedDestination } from './ProviderConnectionDetailsDialog';
 import {
-  formatCreatedStamp,
   formatKeyIdentity,
   formatLastUsedStamp,
   formatShortClock,
-  hasDuplicateSuffix,
   isKeyVerifying,
   localizeCredentialErrorCode,
   optionalOperationalNote,
@@ -23,12 +21,14 @@ import {
 import type { ProviderDiscoveryReceipt } from './ProviderDiscoveryDialog';
 
 /**
- * BP1 (.155, 431): Single-level per-credential detail dialog.
- * Displays strictly verified, already-loaded history scoped to THIS key with zero
- * network probes, zero mutations, and zero cost on open: last successful call,
- * automatic re-check outcome, latest replacement result, added time, optional
- * deliberate operator label, and sanitized destination when custom keys differ.
- * Never exposes raw API keys or internal IDs.
+ * BP1 (.155, 431) + BR1 (.158, 439): Single-level per-credential detail dialog.
+ * - Displays strictly verified, already-loaded history scoped to THIS key with zero
+ *   network probes, zero mutations, and zero cost on open.
+ * - Shows `Last replacement` ONLY for a real replacement operation (`active_job.operation
+ *   === 'replace'` OR `credential_effective_revision > 1` with `credential_rotated_at`);
+ *   NEVER infers a replacement from an initial connect (version 1), retry, or re-check.
+ * - Shows added time ONCE (no duplicate header timestamp).
+ * - Shows purchase-agreement status when a verified key is not yet serving due to missing terms.
  */
 export default function ProviderKeyDetailDialog({
   open,
@@ -36,6 +36,8 @@ export default function ProviderKeyDetailDialog({
   siblings,
   providerName,
   fallbackOrdinal = 1,
+  awaitingPricing = false,
+  pricingSavedVerifying = false,
   discoveryReceipt = null,
   onClose,
   onCloseAutoFocus,
@@ -45,6 +47,8 @@ export default function ProviderKeyDetailDialog({
   siblings: ReadonlyArray<ProviderConnection>;
   providerName?: string | null;
   fallbackOrdinal?: number;
+  awaitingPricing?: boolean;
+  pricingSavedVerifying?: boolean;
   discoveryReceipt?: ProviderDiscoveryReceipt | null;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
@@ -52,14 +56,13 @@ export default function ProviderKeyDetailDialog({
   const { locale, t: uiT, format: uiF } = useUILocale();
   const identity = formatKeyIdentity(connection, locale, fallbackOrdinal);
   const alias = optionalOperationalNote(connection, providerName);
-  const colliding = hasDuplicateSuffix(connection, siblings);
 
   const destination = sanitizeAuthorizedDestination(connection.api_base);
   const hasDistinctDestinations =
     siblings.length > 1 &&
     new Set(siblings.map(s => sanitizeAuthorizedDestination(s.api_base)).filter(Boolean)).size > 1;
 
-  // 1. Last successful use
+  // 1. Last successful use (kept strictly separate from automated verification/re-checks)
   const lastUsedLabel = connection.last_used_at
     ? uiF('{0} · Call succeeded', [formatLastUsedStamp(connection.last_used_at, locale)])
     : uiT('Not used yet', '尚未使用');
@@ -87,7 +90,10 @@ export default function ProviderKeyDetailDialog({
     return null;
   })();
 
-  // 3. Latest replacement / rotation outcome
+  // 3. Latest replacement / rotation outcome — ONLY for a real `replace` operation!
+  // BR1 (.158, 439): NEVER infer a replacement from initial `connect` (credential_effective_revision === 1)!
+  const hasRealRotation =
+    (connection.credential_effective_revision ?? 1) > 1 && Boolean(connection.credential_rotated_at);
   const replacementRow = (() => {
     const replaceJob =
       connection.active_job?.operation === 'replace' ? connection.active_job : null;
@@ -111,7 +117,7 @@ export default function ProviderKeyDetailDialog({
         return stamp ? `${stamp} · ${summary}` : summary;
       }
     }
-    if (connection.credential_rotated_at) {
+    if (hasRealRotation && connection.credential_rotated_at) {
       const stamp = formatLastUsedStamp(connection.credential_rotated_at, locale);
       const summary = uiT('Replaced with new key', '已替换为新密钥');
       return stamp ? `${stamp} · ${summary}` : summary;
@@ -119,10 +125,17 @@ export default function ProviderKeyDetailDialog({
     return null;
   })();
 
-  // 4. Added timestamp
+  // 4. Added timestamp (shown ONCE in the detail card — 439)
   const addedLabel = connection.created_at
-    ? formatCreatedStamp(connection.created_at, locale)
+    ? formatLastUsedStamp(connection.created_at, locale)
     : null;
+
+  // 5. Known non-serving reason when verified key awaits purchase agreement (BR1 439)
+  const agreementState: 'saving' | 'missing' | null = pricingSavedVerifying
+    ? 'saving'
+    : awaitingPricing && connection.enabled
+      ? 'missing'
+      : null;
 
   // Optional active diagnostic note (localized structured code only; never raw secrets/IDs)
   const currentErrorCode =
@@ -160,11 +173,6 @@ export default function ProviderKeyDetailDialog({
             {hasDistinctDestinations && destination && (
               <p className="text-xs text-muted-foreground break-all">{destination}</p>
             )}
-            {colliding && !alias && addedLabel && (
-              <p className="text-xs text-muted-foreground">
-                {uiF('Shares suffix with another key · added {0}', [addedLabel])}
-              </p>
-            )}
           </div>
 
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
@@ -200,8 +208,21 @@ export default function ProviderKeyDetailDialog({
             {addedLabel && (
               <div className="px-4 py-3 space-y-0.5">
                 <p className="font-medium text-foreground">{uiT('Added', '添加时间')}</p>
-                <p className="text-xs text-muted-foreground tabular-nums break-words">
+                <p className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
                   {addedLabel}
+                </p>
+              </div>
+            )}
+
+            {agreementState && (
+              <div className="px-4 py-3 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {uiT('Purchase agreement', '采购约定')}
+                </p>
+                <p className="text-xs text-muted-foreground break-words">
+                  {agreementState === 'saving'
+                    ? uiT('Saved, checking models', '已保存，正在核对模型')
+                    : uiT('Not confirmed yet', '尚未确认')}
                 </p>
               </div>
             )}
