@@ -79,6 +79,8 @@ export type AdminModelEntry = {
   canonical_model_id: string;
   display_name: string;
   stage: string;
+  combined_stage?: string;
+  scoped_stage?: string | null;
   ready_on_scope: boolean;
   served_elsewhere: boolean;
   ready_providers_globally: number;
@@ -126,52 +128,119 @@ type AdminModelsPayload = {
   data: AdminModelEntry[];
 };
 
-function modelStageSubtitle(
+function stageDisplayLabel(
+  stage: string,
+  t: (en: string, zh?: string) => string,
+): string {
+  switch (stage) {
+    case 'checking_pricing':
+      return t('Checking pricing', '正在核对价格');
+    case 'verifying':
+      return t('Verifying availability', '正在验证可用性');
+    case 'discovered':
+      return t('Preparing', '准备中');
+    case 'awaiting_pricing':
+      return t('Purchase price needed', '缺少采购价');
+    case 'pricing_required':
+      return t('Purchase price saved · Authorization needed', '采购价已保存 · 待授权使用');
+    case 'restricted':
+      return t('Unavailable in current region', '当前区域暂不可访问');
+    case 'mismatch_suspended':
+      return t('Suspended · version conflict', '已暂停 · 版本不一致');
+    case 'verification_failed':
+      return t('Verification did not pass', '验证未通过');
+    case 'paused':
+      return t('Paused', '已暂停');
+    default:
+      return t('Preparing', '准备中');
+  }
+}
+
+function modelRowAvailability(
   entry: AdminModelEntry,
+  scopedProvider: AdminModelsProviderItem | null,
   t: (en: string, zh?: string) => string,
   format: (en: string, values: ReadonlyArray<string | number>) => string,
-): string {
+): { primary: string; secondary?: string; serving: boolean } {
+  const distinctReadyProviders = new Set(
+    entry.sources.filter(s => s.stage === 'ready').map(s => s.provider_id),
+  ).size;
+  const totalReadyProviders = Math.max(
+    distinctReadyProviders,
+    entry.ready_providers_globally ?? 0,
+    entry.ready_provider_count ?? 0,
+  );
+  const serving = entry.ready_on_scope || totalReadyProviders > 0;
+
   if (entry.ready_on_scope) {
-    // AQ1 308–309: Count DISTINCT eligible providers (2 keys on Provider A + 1 key on Provider B = 2 providers!).
-    const distinctReadyProviders = new Set(
-      entry.sources.filter(s => s.stage === 'ready').map(s => s.provider_id),
-    ).size;
-    const providerCount = Math.max(distinctReadyProviders, entry.ready_provider_count, 1);
-    const providerLabel =
-      providerCount === 1
-        ? t('1 provider available', '1 家供应商可用')
-        : format('{0} providers available', [providerCount]);
-    return `${t('Serving normally', '服务正常')} · ${providerLabel}`;
-  }
-  const base = (() => {
-    switch (entry.stage) {
-      case 'checking_pricing':
-        return t('Checking pricing', '正在核对价格');
-      case 'verifying':
-        return t('Verifying availability', '正在验证可用性');
-      case 'discovered':
-        return t('Preparing', '准备中');
-      case 'awaiting_pricing':
-        return t('Purchase price needed', '缺少采购价');
-      case 'pricing_required':
-        return t('Purchase price saved · Authorization needed', '采购价已保存 · 待授权使用');
-      case 'restricted':
-        return t('Unavailable in current region', '当前区域暂不可访问');
-      case 'mismatch_suspended':
-        return t('Suspended · version conflict', '已暂停 · 版本不一致');
-      case 'verification_failed':
-        return t('Verification did not pass', '验证未通过');
-      case 'paused':
-        return t('Paused', '已暂停');
-      default:
-        return t('Preparing', '准备中');
+    if (totalReadyProviders > 1) {
+      return {
+        primary: format('{0} sources available · automatic selection', [totalReadyProviders]),
+        serving: true,
+      };
     }
-  })();
+    return {
+      primary: `${t('Serving normally', '服务正常')} · ${t('1 provider available', '1 家供应商可用')}`,
+      serving: true,
+    };
+  }
+
+  // BN1 (429): Scoped provider is not ready, while other authorized compatible source(s) are ready.
+  if (scopedProvider && totalReadyProviders > 0) {
+    const scopedSources = entry.sources.filter(s => s.provider_id === scopedProvider.id);
+    const hasScopedIssue = scopedSources.some(
+      s =>
+        s.error_code === 'cooling_down' ||
+        s.stage === 'verification_failed' ||
+        s.stage === 'verifying' ||
+        s.stage === 'paused' ||
+        s.stage === 'mismatch_suspended',
+    );
+    const observed = entry.observed_active_provider;
+    const observedIsReadyOtherProvider = Boolean(
+      observed &&
+        observed.provider_id !== scopedProvider.id &&
+        entry.sources.some(s => s.provider_id === observed.provider_id && s.stage === 'ready'),
+    );
+    const latestScopedIssueAt =
+      scopedSources
+        .map(s => s.last_checked_at)
+        .filter((v): v is string => Boolean(v))
+        .sort()
+        .at(-1) ?? null;
+    const observedCoversIssue =
+      !latestScopedIssueAt || !observed?.observed_at || observed.observed_at >= latestScopedIssueAt;
+
+    const primary =
+      hasScopedIssue && observedIsReadyOtherProvider && observedCoversIssue && observed
+        ? format('Serving normally · handled by {0}', [observed.provider_name])
+        : totalReadyProviders === 1
+          ? t('Available via 1 other source', '另外 1 个来源可用')
+          : format('Available via {0} other sources', [totalReadyProviders]);
+
+    const scopedRecovering = scopedSources.some(
+      s =>
+        s.error_code === 'cooling_down' ||
+        s.stage === 'verifying' ||
+        Boolean(s.revalidation_checking) ||
+        (s.stage === 'verification_failed' && Boolean(s.next_check_at)),
+    );
+    const secondary = scopedRecovering
+      ? format('{0} is recovering', [scopedProvider.name])
+      : format('{0}: {1}', [
+          scopedProvider.name,
+          stageDisplayLabel(entry.scoped_stage || entry.stage, t),
+        ]);
+
+    return { primary, secondary, serving: true };
+  }
+
+  const base = stageDisplayLabel(entry.stage, t);
   if (entry.served_elsewhere) {
     const elsewhereLabel = t('Available via another provider', '其他供应商当前可用');
-    return `${base} · ${elsewhereLabel}`;
+    return { primary: `${base} · ${elsewhereLabel}`, serving };
   }
-  return base;
+  return { primary: base, serving };
 }
 
 function localizeSourceError(
@@ -214,6 +283,7 @@ export default function AdminModelsPage() {
   const [payload, setPayload] = useState<AdminModelsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [errorKind, setErrorKind] = useState<'not_found' | 'transient' | 'forbidden' | null>(null);
   const [progressModelId, setProgressModelId] = useState<string | null>(null);
   const progressTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [discoveryProviderId, setDiscoveryProviderId] = useState<string | null>(null);
@@ -221,6 +291,7 @@ export default function AdminModelsPage() {
   const [termsTarget, setTermsTarget] = useState<{ id: string; name: string } | null>(null);
   const [proposalTarget, setProposalTarget] = useState<{ id: string; name: string } | null>(null);
   const termsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const transientRetryAttemptRef = useRef(0);
   const localeRef = useRef(locale);
   localeRef.current = locale;
 
@@ -237,6 +308,7 @@ export default function AdminModelsPage() {
       if (!context.token || !isAdmin) return;
       setLoading(true);
       setError('');
+      setErrorKind(null);
       const params = new URLSearchParams();
       if (providerParam) params.set('provider', providerParam);
       if (queryParam.trim()) params.set('q', queryParam.trim());
@@ -249,16 +321,36 @@ export default function AdminModelsPage() {
         if (!response.ok) {
           const currentLocale = localeRef.current;
           if (response.status === 404 && providerParam) {
-            throw new Error(translateUI('That provider was not found.', currentLocale));
+            if (!signal?.aborted) {
+              setPayload(null);
+              setErrorKind('not_found');
+              setError(translateUI('This provider link is unavailable', currentLocale));
+            }
+            return;
           }
-          throw new Error(translateUI('Could not load platform models.', currentLocale));
+          if (response.status === 401 || response.status === 403) {
+            if (!signal?.aborted) {
+              setPayload(null);
+              setErrorKind('forbidden');
+              setError(translateUI('Could not load platform models.', currentLocale));
+            }
+            return;
+          }
+          if (!signal?.aborted) {
+            setErrorKind('transient');
+            setError(translateUI('Could not load platform models.', currentLocale));
+          }
+          return;
         }
         const json = (await response.json()) as AdminModelsPayload;
         if (signal?.aborted) return;
+        transientRetryAttemptRef.current = 0;
+        setErrorKind(null);
         setPayload(json);
       } catch (err) {
         if (signal?.aborted) return;
         const currentLocale = localeRef.current;
+        setErrorKind('transient');
         setError(
           formatUserFacingError(
             err,
@@ -274,10 +366,46 @@ export default function AdminModelsPage() {
   );
 
   useEffect(() => {
+    setPayload(current => {
+      if (!current) return null;
+      const curSlug = current.provider?.slug ?? '';
+      const curId = current.provider?.id ?? '';
+      if (!providerParam) return current.provider ? null : current;
+      return curSlug === providerParam || curId === providerParam ? current : null;
+    });
+  }, [providerParam]);
+
+  useEffect(() => {
     const controller = new AbortController();
     void loadModels(controller.signal);
     return () => controller.abort();
   }, [loadModels]);
+
+  // BQ1 (434): Bounded automatic retry + online reconnection on transient scoped/index read failure.
+  useEffect(() => {
+    if (errorKind !== 'transient') {
+      transientRetryAttemptRef.current = 0;
+      return;
+    }
+    const delays = [1500, 4000, 8000];
+    let timer: number | null = null;
+    if (transientRetryAttemptRef.current < delays.length) {
+      const delay = delays[transientRetryAttemptRef.current];
+      transientRetryAttemptRef.current += 1;
+      timer = window.setTimeout(() => {
+        void loadModels();
+      }, delay);
+    }
+    const onOnline = () => {
+      transientRetryAttemptRef.current = 0;
+      void loadModels();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [errorKind, loadModels]);
 
   // O1 (.63) / Q1 (.65): coalesced due-time & visibility refresh preserving open dialogs & filters.
   const dueTimestamps = useMemo(() => {
@@ -412,37 +540,43 @@ export default function AdminModelsPage() {
     }
   }
 
+  const hideHeaderActionsForScopedStatus = Boolean(
+    providerParam && !payload && (errorKind === 'not_found' || errorKind === 'transient'),
+  );
+
   return (
     <div className="space-y-5 pb-6">
       <PageHeader
         title={uiT('Models', '模型')}
         action={
-          <div className="flex items-center gap-2">
-            <Button asChild variant="outline" size="sm">
-              <Link to="/admin/providers">{uiT('Manage providers', '管理供应商')}</Link>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              aria-label={loading ? uiT('Refreshing…', '正在刷新…') : uiT('Refresh', '刷新')}
-              title={loading ? uiT('Refreshing…', '正在刷新…') : uiT('Refresh', '刷新')}
-              disabled={loading}
-              onClick={() => void loadModels()}
-            >
-              <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
-            </Button>
-          </div>
+          hideHeaderActionsForScopedStatus ? undefined : (
+            <div className="flex items-center gap-2">
+              <Button asChild variant="outline" size="sm">
+                <Link to="/admin/providers">{uiT('Manage providers', '管理供应商')}</Link>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                type="button"
+                aria-label={loading ? uiT('Refreshing…', '正在刷新…') : uiT('Refresh', '刷新')}
+                title={loading ? uiT('Refreshing…', '正在刷新…') : uiT('Refresh', '刷新')}
+                disabled={loading}
+                onClick={() => void loadModels()}
+              >
+                <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
+              </Button>
+            </div>
+          )
         }
       />
 
       {scopedProvider && (
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <h2 className="text-lg font-semibold leading-snug text-foreground break-words">
-              {scopedProvider.name}
+              {uiF('Models provided by {0}', [scopedProvider.name])}
             </h2>
-            {scopedSummaryParts.length > 0 && (
+            {scopedSummaryParts.length > 0 && (payload?.data.length ?? 0) === 0 && (
               <p className="text-xs text-muted-foreground">
                 {scopedSummaryParts.join(' · ')}
               </p>
@@ -472,7 +606,39 @@ export default function AdminModelsPage() {
         </div>
       )}
 
-      {error && (
+      {errorKind === 'not_found' && providerParam ? (
+        <section
+          role="status"
+          className="max-w-md space-y-4 rounded-2xl border border-border bg-card p-6"
+        >
+          <p className="text-base font-semibold text-foreground">
+            {uiT('This provider link is unavailable', '此供应商链接不可用')}
+          </p>
+          <Button asChild>
+            <Link to="/admin/providers">{uiT('Back to providers', '返回供应商列表')}</Link>
+          </Button>
+        </section>
+      ) : errorKind === 'transient' && providerParam && !payload ? (
+        <section
+          role="status"
+          className="max-w-md space-y-4 rounded-2xl border border-border bg-card p-6"
+        >
+          <div className="space-y-1.5">
+            <p className="text-base font-semibold text-foreground">
+              {uiT('Temporarily unable to connect', '暂时无法连接')}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {uiT(
+                'Models will appear automatically once reconnected.',
+                '恢复连接后将自动显示模型。',
+              )}
+            </p>
+          </div>
+          <Button asChild variant="outline">
+            <Link to="/admin/providers">{uiT('Back to providers', '返回供应商列表')}</Link>
+          </Button>
+        </section>
+      ) : error ? (
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
             <span>{error}</span>
@@ -481,7 +647,7 @@ export default function AdminModelsPage() {
             </Button>
           </AlertDescription>
         </Alert>
-      )}
+      ) : null}
 
       {loading && !payload ? (
         <TableSkeleton rows={4} columns={2} label={uiT('Loading platform models…', '正在加载模型列表…')} />
@@ -491,7 +657,8 @@ export default function AdminModelsPage() {
           aria-label={uiT('Platform models', '平台模型列表')}
         >
           {payload.data.map(entry => {
-            const useHref = entry.ready_on_scope
+            const availability = modelRowAvailability(entry, scopedProvider, uiT, uiF);
+            const useHref = availability.serving
               ? buildWorkspaceUseHref(entry.canonical_model_id)
               : null;
             const showCanonicalSubtitle =
@@ -523,12 +690,17 @@ export default function AdminModelsPage() {
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground break-words">
-                    {modelStageSubtitle(entry, uiT, uiF)}
+                    {availability.primary}
                   </p>
+                  {availability.secondary && (
+                    <p className="text-xs text-muted-foreground break-words">
+                      {availability.secondary}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {entry.ready_on_scope ? (
+                  {availability.serving ? (
                     <>
                       <Button
                         type="button"
@@ -767,46 +939,37 @@ export default function AdminModelsPage() {
           }}
         >
           <DialogHeader>
-            <DialogTitle>{progressTarget?.display_name}</DialogTitle>
-            {progressTarget &&
-            progressTarget.display_name.trim().toLowerCase() !==
-              progressTarget.canonical_model_id.trim().toLowerCase() ? (
-              <DialogDescription className="font-mono text-xs break-all">
-                {progressTarget.canonical_model_id}
-              </DialogDescription>
-            ) : (
-              <DialogDescription className="sr-only">
-                {uiT('Model source status and verification details.', '模型来源状态与核验详情。')}
-              </DialogDescription>
-            )}
+            <DialogTitle>{uiT('Model sources', '模型来源')}</DialogTitle>
+            <DialogDescription className="sr-only">
+              {uiT('Model source status and verification details.', '模型来源状态与核验详情。')}
+            </DialogDescription>
           </DialogHeader>
 
           {progressTarget && (
             <div className="space-y-4">
-              {progressTarget.observed_active_provider && (
-                <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
-                  <span className="text-muted-foreground">
-                    {uiT('Latest observed traffic', '最近实际承接来源')}
-                  </span>
-                  <span className="font-medium text-foreground">
-                    {progressTarget.observed_active_provider.provider_name}
+              <div className="space-y-0.5">
+                <p className="font-semibold text-foreground break-words">
+                  {progressTarget.display_name}
+                </p>
+                {progressTarget.display_name.trim().toLowerCase() !==
+                  progressTarget.canonical_model_id.trim().toLowerCase() && (
+                  <p className="font-mono text-xs text-muted-foreground break-all">
+                    {progressTarget.canonical_model_id}
+                  </p>
+                )}
+                {progressTarget.observed_active_provider && (
+                  <p className="text-xs text-muted-foreground">
+                    {uiF('Latest call handled by {0}', [
+                      progressTarget.observed_active_provider.provider_name,
+                    ])}
                     {progressTarget.observed_active_provider.observed_at
                       ? ` · ${formatDiscoveryTimestamp(progressTarget.observed_active_provider.observed_at, locale, uiT) ?? ''}`
                       : ''}
-                  </span>
-                </div>
-              )}
+                  </p>
+                )}
+              </div>
 
-              {progressTarget.served_elsewhere && !progressTarget.ready_on_scope && (
-                <p className="text-xs text-muted-foreground">
-                  {uiT(
-                    'This model is currently available through another configured provider, while this connection is not serving it yet.',
-                    '该模型目前可由其他已配置供应商提供服务，但当前连接尚未就绪。',
-                  )}
-                </p>
-              )}
-
-              {/* AQ1 308–309: Group keys inside distinct providers, separating available from configured */}
+              {/* BN1 (428) + AQ1 (308–309): Show ALL authorized sources of this model, current filtered provider first */}
               {(() => {
                 const byProvider = new Map<
                   string,
@@ -831,6 +994,9 @@ export default function AdminModelsPage() {
                   }
                 }
                 const providerGroups = Array.from(byProvider.values()).sort((a, b) => {
+                  const aScoped = Boolean(scopedProvider && a.provider_id === scopedProvider.id);
+                  const bScoped = Boolean(scopedProvider && b.provider_id === scopedProvider.id);
+                  if (aScoped !== bScoped) return aScoped ? -1 : 1;
                   const aReady = a.sources.filter(s => s.stage === 'ready').length;
                   const bReady = b.sources.filter(s => s.stage === 'ready').length;
                   return bReady - aReady || a.provider_name.localeCompare(b.provider_name);
@@ -858,23 +1024,13 @@ export default function AdminModelsPage() {
                             : uiF('{0} of {1} keys available', [readyKeys, totalKeys])
                           : hasFailedOrCooling && anyOtherProviderServing
                             ? totalKeys === 1
-                              ? uiT('1 key unavailable · switched automatically', '1 把密钥暂不可用 · 已自动切换')
-                              : uiF('{0} keys unavailable · switched automatically', [totalKeys])
+                              ? uiT('1 key unavailable · recovering', '1 把密钥暂不可用 · 正在恢复')
+                              : uiF('{0} keys unavailable · recovering', [totalKeys])
                             : totalKeys === 1
                               ? uiT('1 key configured · not serving', '1 把密钥已配置 · 暂未提供服务')
                               : uiF('{0} keys configured · not serving', [totalKeys]);
-                      const providerHref =
-                        readyKeys === 0 && hasFailedOrCooling && anyOtherProviderServing
-                          ? '/admin/incidents'
-                          : readyKeys === 1 && totalKeys === 1
-                            ? `/admin/providers/${encodeURIComponent(group.provider_slug || group.provider_id)}/usage`
-                            : `/admin/providers/${encodeURIComponent(group.provider_slug || group.provider_id)}`;
-                      const providerActionLabel =
-                        readyKeys === 0 && hasFailedOrCooling && anyOtherProviderServing
-                          ? uiT('View history', '查看记录')
-                          : readyKeys === 1 && totalKeys === 1
-                            ? uiT('Usage & settlement', '用量与结算')
-                            : uiT('View keys', '查看密钥');
+                      const providerHref = `/admin/providers/${encodeURIComponent(group.provider_slug || group.provider_id)}`;
+                      const providerActionLabel = uiT('View keys', '查看密钥');
                       return (
                         <li key={group.provider_id} className="space-y-2.5 p-3 text-sm">
                           <div className="flex flex-wrap items-center justify-between gap-2">

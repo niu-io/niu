@@ -61,3 +61,19 @@ it.each([
 ])('preserves registration bookmarks at %s', (path, target) => {
   expect(resolveLegacyRedirectTarget(path, '?tab=old&status=pending', '#request', {})).toBe(target);
 });
+
+it.each([
+  ['/admin/providers/models', '?provider=127-0-0-1-5596', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/admin/providers/offers', '?provider=127-0-0-1-5596', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/admin/suppliers/models', '?supplier=127-0-0-1-5596', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/admin/providers/127-0-0-1-5596/models', '', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/admin/providers/127-0-0-1-5596/offers', '', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/admin/providers/127-0-0-1-5596/consumption', '', '', '/admin/providers/127-0-0-1-5596/usage'],
+  ['/admin/suppliers/127-0-0-1-5596/models', '', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/admin/suppliers/127-0-0-1-5596/offers', '?q=qwen', '#list', '/admin/models?q=qwen&provider=127-0-0-1-5596#list'],
+  ['/providers/models', '?provider=127-0-0-1-5596&q=qwen', '', '/admin/models?provider=127-0-0-1-5596&q=qwen'],
+  ['/providers/127-0-0-1-5596/models', '', '', '/admin/models?provider=127-0-0-1-5596'],
+  ['/suppliers/127-0-0-1-5596/models', '', '', '/admin/models?provider=127-0-0-1-5596'],
+])('BL1 (.151): redirects legacy %s%s directly to canonical scoped destination %s', (path, search, hash, expected) => {
+  expect(resolveLegacyRedirectTarget(path, search, hash, {})).toBe(expected);
+});

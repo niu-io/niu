@@ -1613,18 +1613,39 @@ impl Store {
 
         let scope_provider_id = scoped_provider.as_ref().map(|(id, _, _)| *id);
 
-        // Group sources by canonical_model_id within the requested scope.
-        let mut grouped: BTreeMap<String, Vec<AdminModelSourceRow>> = BTreeMap::new();
+        // BN1 (.153): Group ALL authorized sources by canonical_model_id first.
+        // A `?provider=` filter selects which models belong to the list, NEVER hiding
+        // the model's other authorized compatible sources or distorting real service availability.
+        let mut all_grouped: BTreeMap<String, Vec<AdminModelSourceRow>> = BTreeMap::new();
         for src in all_sources {
-            if let Some(pid) = scope_provider_id
-                && src.provider_id != pid
-            {
-                continue;
-            }
-            grouped
+            all_grouped
                 .entry(src.canonical_model_id.clone())
                 .or_default()
                 .push(src);
+        }
+
+        let mut grouped: BTreeMap<String, Vec<AdminModelSourceRow>> = BTreeMap::new();
+        for (canonical_id, mut sources) in all_grouped {
+            if let Some(pid) = scope_provider_id {
+                if !sources.iter().any(|s| s.provider_id == pid) {
+                    continue;
+                }
+                // Place the currently filtered provider's sources first (BN1 428),
+                // then other providers ordered by readiness and name.
+                sources.sort_by(|a, b| {
+                    let a_scoped = a.provider_id == pid;
+                    let b_scoped = b.provider_id == pid;
+                    b_scoped
+                        .cmp(&a_scoped)
+                        .then_with(|| {
+                            (b.effective_stage == ModelReadinessStage::Ready)
+                                .cmp(&(a.effective_stage == ModelReadinessStage::Ready))
+                        })
+                        .then_with(|| a.provider_name.to_lowercase().cmp(&b.provider_name.to_lowercase()))
+                        .then_with(|| a.key_ordinal.unwrap_or(i32::MAX).cmp(&b.key_ordinal.unwrap_or(i32::MAX)))
+                });
+            }
+            grouped.insert(canonical_id, sources);
         }
 
         let needle = search_query
@@ -1658,12 +1679,20 @@ impl Store {
                 }
             }
 
-            let mut best_stage = sources[0].effective_stage;
+            let mut combined_best_stage = sources[0].effective_stage;
             for src in &sources[1..] {
-                best_stage = stronger_stage(best_stage, src.effective_stage);
+                combined_best_stage = stronger_stage(combined_best_stage, src.effective_stage);
             }
 
-            let ready_on_scope = best_stage == ModelReadinessStage::Ready;
+            let scoped_best_stage = if let Some(pid) = scope_provider_id {
+                let mut scoped_iter = sources.iter().filter(|s| s.provider_id == pid);
+                let first = scoped_iter.next().map(|s| s.effective_stage).unwrap_or(combined_best_stage);
+                scoped_iter.fold(first, |acc, s| stronger_stage(acc, s.effective_stage))
+            } else {
+                combined_best_stage
+            };
+
+            let ready_on_scope = scoped_best_stage == ModelReadinessStage::Ready;
             let ready_providers_globally = global_ready_providers
                 .get(&canonical_id)
                 .map_or(0usize, BTreeSet::len);
@@ -1674,7 +1703,7 @@ impl Store {
                 None => false,
             };
 
-            match best_stage {
+            match scoped_best_stage {
                 ModelReadinessStage::Ready => total_ready += 1,
                 ModelReadinessStage::CheckingPricing => {
                     total_preparing += 1;
@@ -1694,7 +1723,7 @@ impl Store {
             }
 
             let distinct_providers: BTreeSet<Uuid> = sources.iter().map(|s| s.provider_id).collect();
-            let ready_providers_in_scope: BTreeSet<Uuid> = sources
+            let ready_providers_all: BTreeSet<Uuid> = sources
                 .iter()
                 .filter(|s| s.effective_stage == ModelReadinessStage::Ready)
                 .map(|s| s.provider_id)
@@ -1704,7 +1733,7 @@ impl Store {
                 .iter()
                 .find_map(|s| s.billing_summary.clone())
                 .unwrap_or_else(|| {
-                    if ready_on_scope {
+                    if ready_on_scope || ready_providers_globally > 0 {
                         "pay_as_you_go".to_owned()
                     } else {
                         "pricing_pending".to_owned()
@@ -1751,7 +1780,7 @@ impl Store {
                 })
                 .collect();
 
-            let sort_rank = match best_stage {
+            let sort_rank = match combined_best_stage {
                 ModelReadinessStage::Ready => 0,
                 ModelReadinessStage::Verifying
                 | ModelReadinessStage::CheckingPricing
@@ -1768,12 +1797,14 @@ impl Store {
                 json!({
                     "canonical_model_id": canonical_id,
                     "display_name": display_name,
-                    "stage": best_stage.as_str(),
+                    "stage": scoped_best_stage.as_str(),
+                    "combined_stage": combined_best_stage.as_str(),
+                    "scoped_stage": scope_provider_id.map(|_| scoped_best_stage.as_str()),
                     "ready_on_scope": ready_on_scope,
                     "served_elsewhere": served_elsewhere,
                     "ready_providers_globally": ready_providers_globally,
                     "provider_count": distinct_providers.len(),
-                    "ready_provider_count": ready_providers_in_scope.len(),
+                    "ready_provider_count": ready_providers_all.len(),
                     "billing_summary": billing_summary,
                     "currency": retail_currency,
                     "capabilities": capabilities,
@@ -3720,19 +3751,41 @@ impl Store {
     ) -> Result<BTreeMap<String, Value>, StoreError> {
         let rows = sqlx::query(
             r#"
-            SELECT DISTINCT ON (a.resource_id)
-                a.resource_id AS canonical_model_id,
-                pb.id AS provider_id,
-                pb.name AS provider_name,
-                pb.slug AS provider_slug,
-                m.vendor_id,
-                to_char(COALESCE(a.completed_at, a.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS observed_at
-            FROM attempts a
-            JOIN managed_attempt_routes m ON m.attempt_id = a.id
-            JOIN vendor_supplier_ownership own ON own.vendor_id = m.vendor_id
-            JOIN provider_businesses pb ON pb.id = own.provider_id AND pb.deleted_at IS NULL
-            WHERE a.execution = 'confirmed_completed'
-            ORDER BY a.resource_id, COALESCE(a.completed_at, a.created_at) DESC, a.id DESC
+            SELECT DISTINCT ON (canonical_model_id)
+                canonical_model_id,
+                provider_id,
+                provider_name,
+                provider_slug,
+                vendor_id,
+                observed_at
+            FROM (
+                SELECT
+                    COALESCE(
+                        CASE
+                            WHEN vm.alias IS NOT NULL
+                             AND NOT EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = vm.vendor_id)
+                             AND NOT (vm.capabilities ? 'video_schema')
+                            THEN niu_public_model_id(v.api_base, vm.upstream_model)
+                        END,
+                        vm.canonical_model_id,
+                        a.resource_id
+                    ) AS canonical_model_id,
+                    pb.id AS provider_id,
+                    pb.name AS provider_name,
+                    pb.slug AS provider_slug,
+                    m.vendor_id,
+                    COALESCE(a.completed_at, a.created_at) AS sort_ts,
+                    a.id AS attempt_id,
+                    to_char(COALESCE(a.completed_at, a.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS observed_at
+                FROM attempts a
+                JOIN managed_attempt_routes m ON m.attempt_id = a.id
+                JOIN vendor_supplier_ownership own ON own.vendor_id = m.vendor_id
+                JOIN provider_businesses pb ON pb.id = own.provider_id AND pb.deleted_at IS NULL
+                LEFT JOIN vendor_models vm ON vm.alias = COALESCE(m.model_alias, a.resource_id)
+                LEFT JOIN vendors v ON v.id = COALESCE(m.vendor_id, vm.vendor_id)
+                WHERE a.execution = 'confirmed_completed'
+            ) resolved
+            ORDER BY canonical_model_id, sort_ts DESC, attempt_id DESC
             "#,
         )
         .fetch_all(&self.pool)

@@ -114,18 +114,35 @@ export default function ProviderRenameDialog({
   const [loadingRevision, setLoadingRevision] = useState(false);
   const [error, setError] = useState('');
   const [conflictCurrentName, setConflictCurrentName] = useState<string | null>(null);
+  const conflictShownRevisionRef = useRef<number | null>(null);
   const baselineNameRef = useRef(initialName);
   const initialNameRef = useRef(initialName);
   initialNameRef.current = initialName;
   const userEditedRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const lastSelectionRef = useRef<{
+    start: number | null;
+    end: number | null;
+    direction?: 'forward' | 'backward' | 'none';
+  }>({ start: null, end: null });
   const saveController = useRef<AbortController | null>(null);
+
+  function captureInputSelection(el: HTMLInputElement | null) {
+    if (!el) return;
+    lastSelectionRef.current = {
+      start: el.selectionStart,
+      end: el.selectionEnd,
+      direction: el.selectionDirection ?? undefined,
+    };
+  }
 
   useEffect(() => {
     if (!open) {
       saveController.current?.abort();
       userEditedRef.current = false;
       setConflictCurrentName(null);
+      conflictShownRevisionRef.current = null;
+      lastSelectionRef.current = { start: null, end: null };
       setError('');
       setBusy(false);
       return;
@@ -136,6 +153,7 @@ export default function ProviderRenameDialog({
     const fallbackName = initialNameRef.current;
     userEditedRef.current = false;
     setConflictCurrentName(null);
+    conflictShownRevisionRef.current = null;
     setError('');
 
     const peeked = peekCachedGet<{ data: ProviderProfileSnapshot }>(token, path)?.data ?? null;
@@ -197,9 +215,20 @@ export default function ProviderRenameDialog({
     onClose();
   }
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
+  async function executeSave(confirmedRevision?: number) {
     if (busy || loadingRevision || !trimmed) return;
+    if (conflictCurrentName !== null && confirmedRevision === undefined) {
+      // BO1 (.154): While a conflict is in view, implicit submit (e.g. Enter in input)
+      // must NEVER invoke either decision; only explicit decision activation may confirm.
+      return;
+    }
+    if (
+      confirmedRevision !== undefined &&
+      conflictShownRevisionRef.current !== null &&
+      confirmedRevision !== conflictShownRevisionRef.current
+    ) {
+      return;
+    }
     if (isReservedBuiltinBrandName(trimmed)) {
       setError(
         uiT(
@@ -210,34 +239,32 @@ export default function ProviderRenameDialog({
       return;
     }
 
-    // BM1 (423): Capture focused input + caret/selection before save so a 409 conflict
-    // or error returns with exact focus and selection intact (never dropping to BODY).
-    const activeInput =
-      document.activeElement === inputRef.current ? inputRef.current : null;
-    const savedSelection = activeInput
-      ? {
-          start: activeInput.selectionStart,
-          end: activeInput.selectionEnd,
-          direction: activeInput.selectionDirection ?? undefined,
-        }
-      : null;
+    // BO1 (.152): Capture the insertion point and full selection from the input (whether
+    // submitted via keyboard Enter or pointer click on Save) so a conflict or error
+    // always returns focus and selection to the exact spot in the last edited field.
+    const elNow = inputRef.current;
+    if (elNow && document.activeElement === elNow) {
+      captureInputSelection(elNow);
+    }
+    const savedSelection = {
+      start: lastSelectionRef.current.start ?? elNow?.selectionStart ?? name.length,
+      end: lastSelectionRef.current.end ?? elNow?.selectionEnd ?? name.length,
+      direction: lastSelectionRef.current.direction ?? elNow?.selectionDirection ?? undefined,
+    };
     const restoreFocusAndSelection = () => {
-      if (!activeInput) return;
       const restore = () => {
         const el = inputRef.current;
         if (!el || !el.isConnected) return;
         el.focus({ preventScroll: true });
-        if (savedSelection && savedSelection.start !== null && savedSelection.end !== null) {
-          try {
-            el.setSelectionRange(
-              savedSelection.start,
-              savedSelection.end,
-              savedSelection.direction,
-            );
-          } catch {
-            /* Browser may restrict selection range on some input types. */
-          }
+        const maxLen = el.value.length;
+        const start = Math.min(savedSelection.start ?? maxLen, maxLen);
+        const end = Math.min(savedSelection.end ?? maxLen, maxLen);
+        try {
+          el.setSelectionRange(start, end, savedSelection.direction);
+        } catch {
+          /* Browser may restrict selection range on some input types. */
         }
+        captureInputSelection(el);
       };
       restore();
       window.requestAnimationFrame(restore);
@@ -267,18 +294,23 @@ export default function ProviderRenameDialog({
 
       let baselineName = baselineNameRef.current.trim();
       for (let attempt = 0; attempt <= MAX_AUTO_MERGE_RETRIES; attempt += 1) {
+        const targetRevision =
+          attempt === 0 && confirmedRevision !== undefined
+            ? confirmedRevision
+            : currentProfile.revision;
         try {
           const { data } = await request<{ data: ProviderProfileSnapshot }>(
             token,
             path,
             'PATCH',
-            { name: trimmed, expected_revision: currentProfile.revision },
+            { name: trimmed, expected_revision: targetRevision },
             controller.signal,
           );
           if (controller.signal.aborted) return;
           setProfile(data);
           baselineNameRef.current = data.name;
           setConflictCurrentName(null);
+          conflictShownRevisionRef.current = null;
           window.dispatchEvent(new Event('niu:provider-profile-updated'));
           window.dispatchEvent(new Event('niu:supplier-profile-updated'));
           onRenamed(data.name);
@@ -301,6 +333,7 @@ export default function ProviderRenameDialog({
           if (latest.name.trim() === trimmed) {
             baselineNameRef.current = latest.name;
             setConflictCurrentName(null);
+            conflictShownRevisionRef.current = null;
             window.dispatchEvent(new Event('niu:provider-profile-updated'));
             window.dispatchEvent(new Event('niu:supplier-profile-updated'));
             onRenamed(latest.name);
@@ -317,6 +350,7 @@ export default function ProviderRenameDialog({
           if (latest.name.trim() !== baselineName) {
             baselineName = latest.name.trim();
             baselineNameRef.current = latest.name;
+            conflictShownRevisionRef.current = latest.revision;
             setConflictCurrentName(latest.name);
             restoreFocusAndSelection();
             return;
@@ -346,6 +380,12 @@ export default function ProviderRenameDialog({
     }
   }
 
+  function handleFormSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (conflictCurrentName !== null) return;
+    void executeSave();
+  }
+
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) handleDismiss(); }}>
       <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
@@ -359,7 +399,7 @@ export default function ProviderRenameDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
+        <form onSubmit={handleFormSubmit} className="space-y-4">
           {conflictCurrentName !== null && (
             <div
               role="status"
@@ -387,10 +427,24 @@ export default function ProviderRenameDialog({
               readOnly={busy}
               aria-busy={busy}
               value={name}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  // BO1 (.154): During conflict comparison, text input Enter, key repeat,
+                  // or IME confirmation must NEVER invoke either decision.
+                  if (conflictCurrentName !== null || event.repeat || event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                  }
+                }
+              }}
+              onSelect={event => captureInputSelection(event.currentTarget)}
+              onKeyUp={event => captureInputSelection(event.currentTarget)}
+              onMouseUp={event => captureInputSelection(event.currentTarget)}
+              onBlur={event => captureInputSelection(event.currentTarget)}
               onChange={event => {
                 if (busy) return;
                 userEditedRef.current = true;
                 setName(event.target.value);
+                captureInputSelection(event.currentTarget);
                 setError('');
               }}
             />
@@ -409,13 +463,26 @@ export default function ProviderRenameDialog({
                   type="button"
                   variant="outline"
                   disabled={busy}
+                  onKeyDown={event => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                    }
+                  }}
                   onClick={() => finishWithSyncedServerName(conflictCurrentName)}
                 >
                   {uiT('Keep current name', '保留当前名称')}
                 </Button>
                 <Button
-                  type="submit"
+                  type="button"
                   disabled={busy || loadingRevision || !dirty || !profile}
+                  onKeyDown={event => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                    }
+                  }}
+                  onClick={() => {
+                    if (profile) void executeSave(profile.revision);
+                  }}
                 >
                   {busy ? uiT('Saving…') : uiT('Save new name', '保存新名称')}
                 </Button>
@@ -428,6 +495,11 @@ export default function ProviderRenameDialog({
                 <Button
                   type="submit"
                   disabled={busy || loadingRevision || !dirty || !profile}
+                  onKeyDown={event => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                    }
+                  }}
                 >
                   {busy ? uiT('Saving…') : uiT('Save')}
                 </Button>

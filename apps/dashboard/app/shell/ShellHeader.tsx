@@ -164,16 +164,34 @@ export default function ShellHeader({
     (adminSupplierId && (
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/usage` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/settlements` ||
+      trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/consumption` ||
       trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/usage` ||
-      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/settlements`
+      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/settlements` ||
+      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/consumption`
     )),
   );
+  // BQ1 (.156, 433–435): Preserve the requested task title whenever provider identity is
+  // unresolved — never show loading copy ("正在加载供应商…") or raw slugs/UUIDs in the title.
+  const unresolvedProviderTaskTitle = (() => {
+    const section = trimmedPath.split('/')[4] ?? '';
+    if (section === 'usage' || section === 'settlements' || section === 'consumption') {
+      return t('Usage & settlement', '用量与结算');
+    }
+    if (section === 'models' || section === 'offers') {
+      return t('Models', '模型');
+    }
+    return t('Providers', '供应商');
+  })();
   useEffect(() => {
-    if (!adminSupplierId || !adminSupplierName) return;
+    if (!adminSupplierId) return;
+    if (!adminSupplierName) {
+      document.title = `${unresolvedProviderTaskTitle} · ${brandingName}`;
+      return;
+    }
     document.title = isProviderOverview
       ? `${adminSupplierName} · ${brandingName}`
       : `${title} · ${adminSupplierName} · ${brandingName}`;
-  }, [adminSupplierId, adminSupplierName, brandingName, isProviderOverview, title]);
+  }, [adminSupplierId, adminSupplierName, brandingName, isProviderOverview, title, unresolvedProviderTaskTitle]);
   const headerRef = useRef<HTMLElement>(null);
   const tabsHost = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -359,10 +377,10 @@ export default function ShellHeader({
               </BreadcrumbLink>
             </BreadcrumbItem>
             <BreadcrumbSeparator className="hidden sm:block" />
-            {isProviderTabSurface ? (
+            {isProviderTabSurface || !adminSupplierName ? (
               <BreadcrumbItem className="min-w-0">
                 <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
-                  {adminSupplierName || t('Loading Provider…', '正在加载供应商…')}
+                  {adminSupplierName || unresolvedProviderTaskTitle}
                 </h1>
               </BreadcrumbItem>
             ) : (
@@ -373,7 +391,7 @@ export default function ShellHeader({
                       className="max-w-44 truncate sm:max-w-none"
                       to={`/admin/providers/${encodeURIComponent(adminSupplierId)}`}
                     >
-                      {adminSupplierName || t('Loading Provider…', '正在加载供应商…')}
+                      {adminSupplierName}
                     </ProductRailLink>
                   </BreadcrumbLink>
                 </BreadcrumbItem>

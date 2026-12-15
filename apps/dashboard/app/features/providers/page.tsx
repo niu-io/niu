@@ -1,14 +1,14 @@
 import { useEffect } from 'react';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
+import PageHeader from '@/components/PageHeader';
 import { WorkspaceShellSkeleton } from '@/components/PageSkeletons';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { canManagePlatform, useDashboardContext } from '@/shell/dashboard-context';
 import { providerPathSegment, resolveProvider } from '@/shell/provider-route';
 import ProviderAdministration from '@/features/provider-business/admin';
 import ProviderConfigurationPage from '@/features/provider-business/ProviderConfigurationPage';
-import { useLocation, useNavigate, useNavigation, useParams, useRevalidator, useSearchParams, type LoaderFunctionArgs } from 'react-router';
+import { Link, useLocation, useNavigate, useNavigation, useParams, useRevalidator, useSearchParams, type LoaderFunctionArgs } from 'react-router';
 import ProviderList from './ProviderList';
 
 const validSections = new Set(["usage"]);
@@ -46,21 +46,81 @@ export default function ProvidersRoute() {
   if (!activeProviderId) return <ProviderList />;
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeProviderId);
   const resolvedProvider = context.providerDirectory ? resolveProvider(activeProviderId, context.providerDirectory) : undefined;
+  const isUsageTask =
+    section === 'usage' || section === 'settlements' || section === 'consumption';
+  const isModelsTask = section === 'models' || section === 'offers';
+  const taskTitle = isUsageTask
+    ? uiT('Usage & settlement', '用量与结算')
+    : isModelsTask
+      ? uiT('Models', '模型')
+      : uiT('Providers', '供应商');
+
   if (context.providerDirectory ? !resolvedProvider : (!isUuid && context.providerDirectoryLoading)) {
     if (context.providerDirectoryLoading || (!context.providerDirectory && !isUuid)) {
-      return <WorkspaceShellSkeleton label={uiT("Loading Provider…")} />;
+      return (
+        <>
+          <PageHeader title={taskTitle} syncRouteTitle />
+          <WorkspaceShellSkeleton label={taskTitle} />
+        </>
+      );
     }
     if (context.providerDirectoryError) {
-      // An empty directory after a failed request does not prove the Provider is
-      // gone. Keep the route recoverable instead of reporting a false 404.
-      return <Alert variant="destructive">
-        <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-          <span>{uiT("The Provider directory could not be loaded. Retry before opening this Provider.")}</span>
-          {context.reloadProviderDirectory && <Button variant="outline" size="sm" onClick={context.reloadProviderDirectory}>{uiT("Retry Provider directory")}</Button>}
-        </AlertDescription>
-      </Alert>;
+      // BQ1 (434): Transient directory read failure — keep the original destination,
+      // provider, period, and safe filters intact while automatic bounded-backoff +
+      // online recovery runs in useProviderDirectory.
+      const recoveryCopy = isUsageTask
+        ? uiT(
+            'Usage & settlement will appear automatically once reconnected.',
+            '恢复连接后将自动显示用量与结算。',
+          )
+        : isModelsTask
+          ? uiT(
+              'Models will appear automatically once reconnected.',
+              '恢复连接后将自动显示模型。',
+            )
+          : uiT(
+              'Provider details will appear automatically once reconnected.',
+              '恢复连接后将自动显示供应商信息。',
+            );
+      return (
+        <div className="space-y-5 pb-6">
+          <PageHeader title={taskTitle} syncRouteTitle />
+          <section
+            role="status"
+            className="max-w-md space-y-4 rounded-2xl border border-border bg-card p-6"
+          >
+            <div className="space-y-1.5">
+              <p className="text-base font-semibold text-foreground">
+                {uiT('Temporarily unable to connect', '暂时无法连接')}
+              </p>
+              <p className="text-sm text-muted-foreground">{recoveryCopy}</p>
+            </div>
+            <Button asChild variant="outline">
+              <Link to="/admin/providers">{uiT('Back to providers', '返回供应商列表')}</Link>
+            </Button>
+          </section>
+        </div>
+      );
     }
-    return <p role="status">{uiT("Provider unavailable.")}</p>;
+    // BQ1 (433 & 435): Definitively unavailable or unauthorized provider link — neutral
+    // state with a single return action to the authorized provider directory (never
+    // exposing unresolved IDs, unhelpful retry, or falling back to another provider).
+    return (
+      <div className="space-y-5 pb-6">
+        <PageHeader title={taskTitle} syncRouteTitle />
+        <section
+          role="status"
+          className="max-w-md space-y-4 rounded-2xl border border-border bg-card p-6"
+        >
+          <p className="text-base font-semibold text-foreground">
+            {uiT('This provider link is unavailable', '此供应商链接不可用')}
+          </p>
+          <Button asChild>
+            <Link to="/admin/providers">{uiT('Back to providers', '返回供应商列表')}</Link>
+          </Button>
+        </section>
+      </div>
+    );
   }
   const canonicalSegment = resolvedProvider ? providerPathSegment(resolvedProvider) : activeProviderId;
   if (search.get("properties") === "supplier" || search.get("properties") === "provider") {
@@ -74,7 +134,17 @@ export default function ProvidersRoute() {
     );
   }
   if (section && !validSections.has(section)) {
-    if (section === "settlements") {
+    if (section === "models" || section === "offers") {
+      const query = new URLSearchParams(search);
+      query.delete('supplier');
+      query.set('provider', canonicalSegment);
+      return (
+        <CanonicalProviderRedirect
+          to={`/admin/models?${query.toString()}${location.hash}`}
+        />
+      );
+    }
+    if (section === "settlements" || section === "consumption") {
       return (
         <>
           <CanonicalProviderRedirect to={`/admin/providers/${encodeURIComponent(canonicalSegment)}/usage${location.search}${location.hash}`} />

@@ -262,22 +262,32 @@ describe('BJ1 + BM1 provider identity, connection details, rename conflict & in-
     // Tab 1 saves a concurrent name change -> revision 2
     serverProfile = { ...serverProfile, name: '星河云 · 2917', revision: 2 };
 
-    // Tab 2 proposes a different name, places caret at position 9, and submits via Enter with stale revision 1
+    // Tab 2 proposes a different name, selects [2, 6], clicks Save button with pointer (moving focus off input!)
     fireEvent.change(input, { target: { value: '星河专线 · 2917' } });
     input.focus();
-    input.setSelectionRange(9, 9);
-    expect(document.activeElement).toBe(input);
-    expect(input.selectionStart).toBe(9);
-    fireEvent.submit(input.form!);
+    input.setSelectionRange(2, 6);
+    fireEvent.select(input);
+    const saveBtn = screen.getByRole('button', { name: '保存' });
+    fireEvent.blur(input);
+    saveBtn.focus();
+    fireEvent.click(saveBtn);
 
-    // Automatically fetches current name while preserving user's proposed name, focus, and caret!
+    // BO1 (.152): Automatically fetches current name while returning focus AND full selection [2, 6] to input!
     expect(await screen.findByText('名称刚刚被修改')).toBeTruthy();
     expect(screen.getByText('当前名称：星河云 · 2917')).toBeTruthy();
     expect(input.value).toBe('星河专线 · 2917');
     expect(document.activeElement).toBe(input);
-    expect(input.selectionStart).toBe(9);
-    expect(input.selectionEnd).toBe(9);
+    expect(input.selectionStart).toBe(2);
+    expect(input.selectionEnd).toBe(6);
     expect(patches[0]).toEqual({ name: '星河专线 · 2917', expected_revision: 1 });
+
+    // BO1 (.154): Pressing Enter or form-submit inside input during conflict comparison MUST NOT write!
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.submit(input.form!);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(patches).toHaveLength(1);
+    expect(serverProfile.name).toBe('星河云 · 2917');
+    expect(document.activeElement).toBe(input);
 
     // Even if parent refreshes and updates initialName prop while dialog is open, typed input & conflict comparison stay intact!
     window.dispatchEvent(new Event('niu:provider-profile-updated'));
@@ -489,20 +499,32 @@ describe('BJ1 + BM1 provider identity, connection details, rename conflict & in-
     // Logo preset dropdown is preserved inside Edit profile dialog
     expect(screen.getByRole('button', { name: '默认标志' })).toBeTruthy();
 
-    // Concurrent same-field edit on website -> revision 2; submit while focused at caret 10
+    // Concurrent same-field edit on website -> revision 2; select [8, 12] and click Save with pointer
     serverProfile = { ...serverProfile, website_url: 'https://v2.example', revision: 2 };
     fireEvent.change(websiteInput, { target: { value: 'https://mine.example' } });
     websiteInput.focus();
-    websiteInput.setSelectionRange(10, 10);
-    fireEvent.submit(websiteInput.form!);
+    websiteInput.setSelectionRange(8, 12);
+    fireEvent.select(websiteInput);
+    const metaSaveBtn = screen.getByRole('button', { name: '保存' });
+    fireEvent.blur(websiteInput);
+    metaSaveBtn.focus();
+    fireEvent.click(metaSaveBtn);
 
-    // Shows comparison while keeping typed website, focus, and caret untouched even if parent refreshes
+    // BO1 (.152): Shows comparison while returning focus and full selection [8, 12] to last edited field
     expect(await screen.findByText('资料刚刚被修改')).toBeTruthy();
     expect(screen.getByText('当前网站：https://v2.example')).toBeTruthy();
     expect(websiteInput.value).toBe('https://mine.example');
     expect(document.activeElement).toBe(websiteInput);
-    expect(websiteInput.selectionStart).toBe(10);
-    expect(websiteInput.selectionEnd).toBe(10);
+    expect(websiteInput.selectionStart).toBe(8);
+    expect(websiteInput.selectionEnd).toBe(12);
+
+    // BO1 (.154): Pressing Enter or form-submit inside website input while conflict is open MUST NOT write!
+    const patchesBeforeEnter = patches.length;
+    fireEvent.keyDown(websiteInput, { key: 'Enter' });
+    fireEvent.submit(websiteInput.form!);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(patches.length).toBe(patchesBeforeEnter);
+    expect(serverProfile.website_url).toBe('https://v2.example');
 
     window.dispatchEvent(new Event('niu:provider-profile-updated'));
     await new Promise(resolve => setTimeout(resolve, 80));

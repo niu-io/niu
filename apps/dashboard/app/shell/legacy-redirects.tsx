@@ -6,6 +6,7 @@ import {
   type LoaderFunctionArgs,
 } from 'react-router';
 import {
+  buildAdminModelsScopeUrl,
   getActiveNavigationHash,
   providerSectionPath,
   resolveModelsRedirectTarget,
@@ -34,12 +35,21 @@ export function requestSuffix(request: Request): string {
 export function LegacyProviderPortalRedirect() {
   const { provider, supplier, section } = useParams();
   const location = useLocation();
+  const target = provider ?? supplier ?? '';
+  if (section === 'models' || section === 'offers') {
+    return (
+      <Navigate
+        replace
+        to={buildAdminModelsScopeUrl(target, location.search, location.hash)}
+      />
+    );
+  }
   const mapped = section ? providerSectionPath(section) : '';
   const suffix = mapped ? `/${mapped}` : '';
   return (
     <Navigate
       replace
-      to={`/admin/providers/${encodeURIComponent(provider ?? supplier ?? '')}${suffix}${location.search}${location.hash}`}
+      to={`/admin/providers/${encodeURIComponent(target)}${suffix}${location.search}${location.hash}`}
     />
   );
 }
@@ -47,6 +57,12 @@ export function LegacyProviderPortalRedirect() {
 export function legacyProviderPortalLoader({ request, params, context }: LoaderFunctionArgs) {
   if (shouldDeferLegacyRedirect(request, context)) return null;
   const target = params.provider ?? params.supplier ?? '';
+  if (params.section === 'models' || params.section === 'offers') {
+    const url = parseRequestUrl(request);
+    return redirect(
+      buildAdminModelsScopeUrl(target, url.search, url.hash || getActiveNavigationHash()),
+    );
+  }
   const mapped = params.section ? providerSectionPath(params.section) : '';
   const suffix = mapped ? `/${mapped}` : '';
   return redirect(`/admin/providers/${encodeURIComponent(target)}${suffix}${requestSuffix(request)}`);
@@ -121,6 +137,14 @@ export function LegacyAdminProviderSectionRedirect({ section }: { section: strin
   const provider = search.get('provider') ?? search.get('supplier');
   search.delete('provider');
   search.delete('supplier');
+  if (section === 'models' || section === 'offers') {
+    return (
+      <Navigate
+        to={buildAdminModelsScopeUrl(provider, location.search, location.hash)}
+        replace
+      />
+    );
+  }
   const mapped = providerSectionPath(section);
   return (
     <Navigate
@@ -142,6 +166,11 @@ export function legacyAdminProviderSectionLoader(section: string) {
     const provider = search.get('provider') ?? search.get('supplier');
     search.delete('provider');
     search.delete('supplier');
+    if (section === 'models' || section === 'offers') {
+      return redirect(
+        buildAdminModelsScopeUrl(provider, url.search, url.hash || getActiveNavigationHash()),
+      );
+    }
     const mapped = providerSectionPath(section);
     return redirect(
       `${
@@ -156,6 +185,14 @@ export function legacyAdminProviderSectionLoader(section: string) {
 export function LegacyAdminSupplierDetailRedirect() {
   const { supplierId, section } = useParams();
   const location = useLocation();
+  if (section === 'models' || section === 'offers') {
+    return (
+      <Navigate
+        to={buildAdminModelsScopeUrl(supplierId, location.search, location.hash)}
+        replace
+      />
+    );
+  }
   const mapped = section ? providerSectionPath(section) : '';
   const suffix = mapped ? `/${mapped}` : '';
   return (
@@ -168,6 +205,12 @@ export function LegacyAdminSupplierDetailRedirect() {
 
 export function legacyAdminSupplierDetailLoader({ request, params, context }: LoaderFunctionArgs) {
   if (shouldDeferLegacyRedirect(request, context)) return null;
+  if (params.section === 'models' || params.section === 'offers') {
+    const url = parseRequestUrl(request);
+    return redirect(
+      buildAdminModelsScopeUrl(params.supplierId, url.search, url.hash || getActiveNavigationHash()),
+    );
+  }
   const mapped = params.section ? providerSectionPath(params.section) : '';
   const suffix = mapped ? `/${mapped}` : '';
   return redirect(`/admin/providers/${encodeURIComponent(params.supplierId ?? '')}${suffix}${requestSuffix(request)}`);

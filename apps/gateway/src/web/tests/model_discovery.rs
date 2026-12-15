@@ -1061,6 +1061,35 @@ async fn custom_connect_terms_waiver_dual_source_takeover_and_restart_end_to_end
         "S1: incompatible Server C must be mismatch_suspended: {admin_models}"
     );
 
+    // BN1 (.153): Provider-scoped `/api/v1/admin/models?provider={prov_a_id}` filters
+    // which models appear while preserving ALL authorized sources (with prov A first)
+    // and true combined ready provider count (2, never 1)!
+    let (st_scoped, scoped_a) = call_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/models?provider={prov_a_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_scoped, StatusCode::OK, "{scoped_a}");
+    assert_eq!(scoped_a["data"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped_a["data"][0]["ready_on_scope"], true);
+    assert_eq!(scoped_a["data"][0]["ready_providers_globally"], 2, "{scoped_a}");
+    assert_eq!(scoped_a["data"][0]["ready_provider_count"], 2, "{scoped_a}");
+    assert_eq!(scoped_a["data"][0]["provider_count"], 3, "{scoped_a}");
+    let scoped_sources = scoped_a["data"][0]["sources"].as_array().unwrap();
+    assert_eq!(
+        scoped_sources[0]["provider_id"],
+        prov_a_id.to_string(),
+        "BN1: filtered provider must appear first in sources: {scoped_a}"
+    );
+    assert!(
+        scoped_sources
+            .iter()
+            .any(|s| s["provider_id"] == prov_b_id.to_string() && s["stage"] == "ready"),
+        "BN1: other ready provider B must remain visible in scoped sources: {scoped_a}"
+    );
+
     // 7. SIMULATE FULL GATEWAY RESTART (brand-new AppState + Router on the SAME PG17 pool)!
     let (mut _restarted_state, _) = setup_resale_state(&pool);
     crate::payments::readiness::configure_test_gateway(&mut _restarted_state).await;

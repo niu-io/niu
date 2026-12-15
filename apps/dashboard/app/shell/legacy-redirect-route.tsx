@@ -38,6 +38,22 @@ export function getActiveNavigationHash(): string {
   return activeNavigationHash;
 }
 
+export function buildAdminModelsScopeUrl(
+  provider: string | null | undefined,
+  search: string,
+  hash: string,
+): string {
+  const sp = new URLSearchParams(search);
+  sp.delete('supplier');
+  const trimmed = provider?.trim();
+  if (trimmed) {
+    sp.set('provider', trimmed);
+  } else {
+    sp.delete('provider');
+  }
+  return `/admin/models${sp.size ? `?${sp.toString()}` : ''}${hash}`;
+}
+
 export function providerSectionPath(section: string): string {
   return section === 'configuration' || section === 'api-keys' || section === 'connections'
     ? 'keys'
@@ -133,8 +149,27 @@ export function resolveLegacyRedirectTarget(
   }
 
   if ((parts[0] === 'providers' || parts[0] === 'suppliers') && parts.length >= 2) {
-    const target = params.provider ?? params.supplier ?? decodeURIComponent(parts[1]);
+    const first = decodeURIComponent(parts[1]);
+    if (parts.length === 2 && ADMIN_PROVIDER_STATIC_SECTIONS.has(first)) {
+      const sp = new URLSearchParams(search);
+      const provider = sp.get('provider') ?? sp.get('supplier');
+      sp.delete('provider');
+      sp.delete('supplier');
+      if (first === 'models' || first === 'offers') {
+        return buildAdminModelsScopeUrl(provider, search, hash);
+      }
+      const nextSection = providerSectionPath(first);
+      return `${
+        provider
+          ? `/admin/providers/${encodeURIComponent(provider)}${nextSection ? `/${nextSection}` : ''}`
+          : '/admin/providers'
+      }${sp.size ? '?' + sp.toString() : ''}${hash}`;
+    }
+    const target = params.provider ?? params.supplier ?? first;
     const sec = params.section ?? (parts[2] ? decodeURIComponent(parts[2]) : '');
+    if (sec === 'models' || sec === 'offers') {
+      return buildAdminModelsScopeUrl(target, search, hash);
+    }
     const mapped = sec ? providerSectionPath(sec) : '';
     const secSuffix = mapped ? `/${mapped}` : '';
     return `/admin/providers/${encodeURIComponent(target)}${secSuffix}${suffix}`;
@@ -172,10 +207,12 @@ export function resolveLegacyRedirectTarget(
       const provider = sp.get('provider') ?? sp.get('supplier');
       sp.delete('provider');
       sp.delete('supplier');
-      if (section === 'offers' && provider && !sp.has('view')) {
-        sp.set('view', 'text');
+      // BL1 (.151): Route legacy provider/supplier models & offers links directly to
+      // the canonical provider-scoped `/admin/models?provider=<slug>` view.
+      if (section === 'models' || section === 'offers') {
+        return buildAdminModelsScopeUrl(provider, search, hash);
       }
-      const nextSection = section === 'offers' ? 'models' : providerSectionPath(section);
+      const nextSection = providerSectionPath(section);
       return `${
         provider
           ? `/admin/providers/${encodeURIComponent(provider)}${nextSection ? `/${nextSection}` : ''}`
@@ -189,15 +226,13 @@ export function resolveLegacyRedirectTarget(
       if (actionSec === 'members') {
         return `/admin/providers/${encodeURIComponent(providerId)}${suffix}`;
       }
-      if (actionSec === 'offers') {
-        const sp = new URLSearchParams(search);
-        if (!sp.has('view')) sp.set('view', 'text');
-        return `/admin/providers/${encodeURIComponent(providerId)}/models${sp.size ? '?' + sp.toString() : ''}${hash}`;
+      if (actionSec === 'models' || actionSec === 'offers') {
+        return buildAdminModelsScopeUrl(providerId, search, hash);
       }
       if (actionSec === 'api-keys' || actionSec === 'configuration' || actionSec === 'connections') {
         return `/admin/providers/${encodeURIComponent(providerId)}/keys${suffix}`;
       }
-      if (actionSec === 'consumption') {
+      if (actionSec === 'consumption' || actionSec === 'settlements') {
         return `/admin/providers/${encodeURIComponent(providerId)}/usage${suffix}`;
       }
     }
@@ -205,6 +240,9 @@ export function resolveLegacyRedirectTarget(
     if (sub === 'suppliers' && parts.length >= 3) {
       const supplierId = params.supplierId ?? decodeURIComponent(parts[2]);
       const sec = params.section ?? (parts[3] ? decodeURIComponent(parts[3]) : '');
+      if (sec === 'models' || sec === 'offers') {
+        return buildAdminModelsScopeUrl(supplierId, search, hash);
+      }
       const mapped = sec ? providerSectionPath(sec) : '';
       const secSuffix = mapped ? `/${mapped}` : '';
       return `/admin/providers/${encodeURIComponent(supplierId)}${secSuffix}${suffix}`;

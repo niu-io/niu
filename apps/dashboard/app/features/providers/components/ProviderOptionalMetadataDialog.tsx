@@ -107,18 +107,46 @@ export default function ProviderOptionalMetadataDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [conflicts, setConflicts] = useState<ConflictingMetadataItem[]>([]);
+  const conflictShownRevisionRef = useRef<number | null>(null);
   const baselineRef = useRef<MetadataFields>({ website_url: '', description: '', logo_url: '' });
   const editedFieldsRef = useRef<Set<keyof MetadataFields>>(new Set());
   const websiteInputRef = useRef<HTMLInputElement>(null);
   const descriptionInputRef = useRef<HTMLTextAreaElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const lastEditedSelectionRef = useRef<{
+    field: keyof MetadataFields;
+    start: number | null;
+    end: number | null;
+    direction?: 'forward' | 'backward' | 'none';
+  } | null>(null);
   const saveController = useRef<AbortController | null>(null);
+
+  function captureFieldSelection(
+    field: keyof MetadataFields,
+    el: HTMLInputElement | HTMLTextAreaElement | null,
+  ) {
+    if (!el) return;
+    lastEditedSelectionRef.current = {
+      field,
+      start: el.selectionStart,
+      end: el.selectionEnd,
+      direction: el.selectionDirection ?? undefined,
+    };
+  }
+
+  function editableElementFor(field: keyof MetadataFields): HTMLInputElement | HTMLTextAreaElement | null {
+    if (field === 'website_url') return websiteInputRef.current;
+    if (field === 'description') return descriptionInputRef.current;
+    return logoInputRef.current;
+  }
 
   useEffect(() => {
     if (!open) {
       saveController.current?.abort();
       editedFieldsRef.current = new Set();
       setConflicts([]);
+      conflictShownRevisionRef.current = null;
+      lastEditedSelectionRef.current = null;
       setError('');
       setBusy(false);
       return;
@@ -128,6 +156,8 @@ export default function ProviderOptionalMetadataDialog({
     const controller = new AbortController();
     editedFieldsRef.current = new Set();
     setConflicts([]);
+    conflictShownRevisionRef.current = null;
+    lastEditedSelectionRef.current = null;
     setError('');
 
     const peeked = peekCachedGet<{ data: ProviderProfileSnapshot }>(token, path)?.data ?? null;
@@ -219,9 +249,20 @@ export default function ProviderOptionalMetadataDialog({
     onClose();
   }
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
+  async function executeSave(confirmedRevision?: number) {
     if (busy || loading || !profile) return;
+    if (conflicts.length > 0 && confirmedRevision === undefined) {
+      // BO1 (.154): While a conflict is in view, implicit submit (e.g. Enter in input)
+      // must NEVER invoke either decision; only explicit button activation may confirm.
+      return;
+    }
+    if (
+      confirmedRevision !== undefined &&
+      conflictShownRevisionRef.current !== null &&
+      confirmedRevision !== conflictShownRevisionRef.current
+    ) {
+      return;
+    }
 
     const initialChanged = changedFieldsAgainst(baselineRef.current);
     const activeChanged = initialChanged.length > 0
@@ -248,37 +289,47 @@ export default function ProviderOptionalMetadataDialog({
       return;
     }
 
-    const activeEditable =
-      document.activeElement === websiteInputRef.current
-        ? websiteInputRef.current
-        : document.activeElement === descriptionInputRef.current
-          ? descriptionInputRef.current
-          : document.activeElement === logoInputRef.current
-            ? logoInputRef.current
-            : null;
-    const savedSelection = activeEditable
-      ? {
-          start: activeEditable.selectionStart,
-          end: activeEditable.selectionEnd,
-          direction: activeEditable.selectionDirection ?? undefined,
-        }
-      : null;
+    // BO1 (.152): Capture active or last-edited field + exact selection range so pointer
+    // save, keyboard save, or a further conflict returns caret & selection intact.
+    if (document.activeElement === websiteInputRef.current) {
+      captureFieldSelection('website_url', websiteInputRef.current);
+    } else if (document.activeElement === descriptionInputRef.current) {
+      captureFieldSelection('description', descriptionInputRef.current);
+    } else if (document.activeElement === logoInputRef.current) {
+      captureFieldSelection('logo_url', logoInputRef.current);
+    }
+    const targetField: keyof MetadataFields =
+      lastEditedSelectionRef.current?.field ?? activeChanged[0] ?? 'website_url';
+    const targetElNow = editableElementFor(targetField);
+    const savedSelection = {
+      field: targetField,
+      start:
+        lastEditedSelectionRef.current?.field === targetField
+          ? lastEditedSelectionRef.current.start
+          : (targetElNow?.selectionStart ?? targetElNow?.value.length ?? 0),
+      end:
+        lastEditedSelectionRef.current?.field === targetField
+          ? lastEditedSelectionRef.current.end
+          : (targetElNow?.selectionEnd ?? targetElNow?.value.length ?? 0),
+      direction:
+        lastEditedSelectionRef.current?.field === targetField
+          ? lastEditedSelectionRef.current.direction
+          : (targetElNow?.selectionDirection ?? undefined),
+    };
     const restoreFocusAndSelection = () => {
-      if (!activeEditable) return;
       const restore = () => {
-        if (!activeEditable.isConnected) return;
-        activeEditable.focus({ preventScroll: true });
-        if (savedSelection && savedSelection.start !== null && savedSelection.end !== null) {
-          try {
-            activeEditable.setSelectionRange(
-              savedSelection.start,
-              savedSelection.end,
-              savedSelection.direction,
-            );
-          } catch {
-            /* Browser may restrict selection range on some input types. */
-          }
+        const el = editableElementFor(savedSelection.field);
+        if (!el || !el.isConnected) return;
+        el.focus({ preventScroll: true });
+        const maxLen = el.value.length;
+        const start = Math.min(savedSelection.start ?? maxLen, maxLen);
+        const end = Math.min(savedSelection.end ?? maxLen, maxLen);
+        try {
+          el.setSelectionRange(start, end, savedSelection.direction);
+        } catch {
+          /* Browser may restrict selection range on some input types. */
         }
+        captureFieldSelection(savedSelection.field, el);
       };
       restore();
       window.requestAnimationFrame(restore);
@@ -300,6 +351,7 @@ export default function ProviderOptionalMetadataDialog({
         if (remainingFields.length === 0) {
           baselineRef.current = latestNormBefore;
           setConflicts([]);
+          conflictShownRevisionRef.current = null;
           window.dispatchEvent(new Event('niu:provider-profile-updated'));
           window.dispatchEvent(new Event('niu:supplier-profile-updated'));
           onSaved();
@@ -308,8 +360,12 @@ export default function ProviderOptionalMetadataDialog({
         }
 
         // BM1 (425–426): Send ONLY changed fields with a revision precondition.
+        const targetRevision =
+          attempt === 0 && confirmedRevision !== undefined
+            ? confirmedRevision
+            : currentProfile.revision;
         const payload: Record<string, unknown> = {
-          expected_revision: currentProfile.revision,
+          expected_revision: targetRevision,
         };
         for (const field of remainingFields) {
           payload[field] = proposed[field];
@@ -327,6 +383,7 @@ export default function ProviderOptionalMetadataDialog({
           setProfile(data);
           baselineRef.current = normalizeMetadata(data);
           setConflicts([]);
+          conflictShownRevisionRef.current = null;
           window.dispatchEvent(new Event('niu:provider-profile-updated'));
           window.dispatchEvent(new Event('niu:supplier-profile-updated'));
           onSaved();
@@ -354,6 +411,7 @@ export default function ProviderOptionalMetadataDialog({
           if (stillDifferent.length === 0) {
             baselineRef.current = latestNorm;
             setConflicts([]);
+            conflictShownRevisionRef.current = null;
             window.dispatchEvent(new Event('niu:provider-profile-updated'));
             window.dispatchEvent(new Event('niu:supplier-profile-updated'));
             onSaved();
@@ -378,6 +436,7 @@ export default function ProviderOptionalMetadataDialog({
           if (sameFieldConflicts.length > 0) {
             baseline = latestNorm;
             baselineRef.current = latestNorm;
+            conflictShownRevisionRef.current = latest.revision;
             setConflicts(sameFieldConflicts);
             restoreFocusAndSelection();
             return;
@@ -406,6 +465,12 @@ export default function ProviderOptionalMetadataDialog({
     }
   }
 
+  function handleFormSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (conflicts.length > 0) return;
+    void executeSave();
+  }
+
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) handleDismiss(); }}>
       <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
@@ -419,7 +484,7 @@ export default function ProviderOptionalMetadataDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
+        <form onSubmit={handleFormSubmit} className="space-y-4">
           {conflicts.length > 0 && (
             <div
               role="status"
@@ -452,10 +517,20 @@ export default function ProviderOptionalMetadataDialog({
               aria-busy={busy}
               placeholder="https://example.com"
               value={websiteUrl}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && (conflicts.length > 0 || event.repeat || event.nativeEvent.isComposing)) {
+                  event.preventDefault();
+                }
+              }}
+              onSelect={event => captureFieldSelection('website_url', event.currentTarget)}
+              onKeyUp={event => captureFieldSelection('website_url', event.currentTarget)}
+              onMouseUp={event => captureFieldSelection('website_url', event.currentTarget)}
+              onBlur={event => captureFieldSelection('website_url', event.currentTarget)}
               onChange={event => {
                 if (busy) return;
                 editedFieldsRef.current.add('website_url');
                 setWebsiteUrl(event.target.value);
+                captureFieldSelection('website_url', event.currentTarget);
                 setError('');
               }}
             />
@@ -473,10 +548,15 @@ export default function ProviderOptionalMetadataDialog({
               aria-busy={busy}
               placeholder={uiT('Optional note for team members', '选填，供团队辨认来源')}
               value={description}
+              onSelect={event => captureFieldSelection('description', event.currentTarget)}
+              onKeyUp={event => captureFieldSelection('description', event.currentTarget)}
+              onMouseUp={event => captureFieldSelection('description', event.currentTarget)}
+              onBlur={event => captureFieldSelection('description', event.currentTarget)}
               onChange={event => {
                 if (busy) return;
                 editedFieldsRef.current.add('description');
                 setDescription(event.target.value);
+                captureFieldSelection('description', event.currentTarget);
                 setError('');
               }}
             />
@@ -514,10 +594,20 @@ export default function ProviderOptionalMetadataDialog({
                   aria-busy={busy}
                   placeholder={uiT('Leave blank for default logo', '留空使用默认标志')}
                   value={logoUrl}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && (conflicts.length > 0 || event.repeat || event.nativeEvent.isComposing)) {
+                      event.preventDefault();
+                    }
+                  }}
+                  onSelect={event => captureFieldSelection('logo_url', event.currentTarget)}
+                  onKeyUp={event => captureFieldSelection('logo_url', event.currentTarget)}
+                  onMouseUp={event => captureFieldSelection('logo_url', event.currentTarget)}
+                  onBlur={event => captureFieldSelection('logo_url', event.currentTarget)}
                   onChange={event => {
                     if (busy) return;
                     editedFieldsRef.current.add('logo_url');
                     setLogoUrl(event.target.value);
+                    captureFieldSelection('logo_url', event.currentTarget);
                     setError('');
                   }}
                 />
@@ -577,13 +667,26 @@ export default function ProviderOptionalMetadataDialog({
                   type="button"
                   variant="outline"
                   disabled={busy}
+                  onKeyDown={event => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                    }
+                  }}
                   onClick={() => finishWithSyncedServerProfile(profile)}
                 >
                   {uiT('Keep current profile', '保留当前资料')}
                 </Button>
                 <Button
-                  type="submit"
+                  type="button"
                   disabled={busy || loading || !dirty || !profile}
+                  onKeyDown={event => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                    }
+                  }}
+                  onClick={() => {
+                    if (profile) void executeSave(profile.revision);
+                  }}
                 >
                   {busy ? uiT('Saving…') : uiT('Save new profile', '保存新资料')}
                 </Button>
@@ -596,6 +699,11 @@ export default function ProviderOptionalMetadataDialog({
                 <Button
                   type="submit"
                   disabled={busy || loading || !dirty || !profile}
+                  onKeyDown={event => {
+                    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                    }
+                  }}
                 >
                   {busy ? uiT('Saving…') : uiT('Save')}
                 </Button>
