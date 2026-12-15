@@ -1788,7 +1788,40 @@ export type PlatformPricingHealth = {
     media_rates?: { meter: string; selling: ComparableMediaAmount; purchase: ComparableMediaAmount };
   }>;
 };
-export type RetailPriceRecord = RetailPublicationResult & { model_alias: string; currency: string; schedule: RetailSchedule; published_at: string; pricing_health?: PlatformPricingHealth };
+export type RetailChargeLine = {
+  kind: string;
+  tokens?: string;
+  rate_per_million_nanos?: string;
+  amount_nanos: string;
+  cached_tokens_included_at_same_rate?: string;
+};
+export type RetailChargeBreakdown = {
+  currency: string;
+  total_nanos: string;
+  lines: RetailChargeLine[];
+  cached_prompt_tokens_included_in_input?: string;
+  cached_prompt_rate_separate: boolean;
+  context_tier_minimum_input_tokens?: string;
+  request_fee_nanos?: string;
+  minimum_charge_nanos?: string;
+};
+export type RetailLatestCharge = {
+  model_alias: string;
+  workspace_name: string;
+  billed_at: string;
+  currency: string;
+  amount_nanos: string;
+  matches_current_revision: boolean;
+  breakdown: RetailChargeBreakdown;
+};
+export type RetailPriceRecord = RetailPublicationResult & {
+  model_alias: string;
+  currency: string;
+  schedule: RetailSchedule;
+  published_at: string;
+  pricing_health?: PlatformPricingHealth;
+  latest_charge?: RetailLatestCharge | null;
+};
 /** Advice only; request admission must select and pin again under its transaction. */
 export type RetailSelection = {
   price_id: string; model_alias: string; currency: string; version: string; current_standard_revision: string;

@@ -4,8 +4,8 @@ import { translateUI } from '@/shell/ui-locale';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import LegacyMediaContracts from './legacy-media';
-import { DirectorySpread, mediaPrice, PriceComparison, supplyStateOf, type PricingHealth } from './pricing-health';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { mediaPrice, PriceComparison, supplyStateOf, type PricingHealth } from './pricing-health';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { IconAlertTriangle, IconChevronDown, IconCurrencyDollar, IconSearch, IconDots, IconRefresh } from '@tabler/icons-react';
 import { ListRowsSkeleton, TableSkeleton } from '@/components/PageSkeletons';
@@ -15,7 +15,7 @@ import { usePlatformCurrency, type BillingMode } from '@/shell/platform-currency
 import PageHeader from '@/components/PageHeader';
 import ProviderLogo from '@/components/ProviderLogo';
 import { modelIdentity } from '@/lib/providers';
-import { money } from '@/lib/money';
+import { formatStatementMoney, money } from '@/lib/money';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -41,7 +41,36 @@ import {
   scaleTextScheduleByRate,
   type RetailPriceRowWithHealth,
 } from './currency-conversion';
-import type { RetailPriceRecord, RetailPriceHistory } from '@niu-io/sdk/admin';
+import type { RetailLatestCharge, RetailPriceRecord, RetailPriceHistory } from '@niu-io/sdk/admin';
+
+function looksLikeRawEndpointHost(value: string): boolean {
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return true;
+  if (/^https?:\/\//.test(trimmed)) return true;
+  if (/^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/[^\s]*)?$/.test(trimmed)) return true;
+  return false;
+}
+
+function formatChargeTimestamp(iso: string, locale: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  if (locale.toLowerCase().startsWith('zh')) {
+    const month = parsed.getMonth() + 1;
+    const day = parsed.getDate();
+    const hh = String(parsed.getHours()).padStart(2, '0');
+    const mm = String(parsed.getMinutes()).padStart(2, '0');
+    const ss = String(parsed.getSeconds()).padStart(2, '0');
+    return `${month} 月 ${day} 日 ${hh}:${mm}:${ss}`;
+  }
+  return parsed.toLocaleString(locale, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
 
 const base = '/api/v1/admin/pricing/standard-prices';
 const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(readUILocale()) : translateUI('Date unavailable');
@@ -75,6 +104,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
   const [alignDialogOpen, setAlignDialogOpen] = useState(false);
   const [convertDialogOpen, setConvertDialogOpen] = useState(false);
   const [failed, setFailed] = useState<string>(), [selected, setSelected] = useState<RetailPriceRecord | null>(null);
+  const [latestChargeRow, setLatestChargeRow] = useState<RetailPriceRecord | null>(null);
   const [editor, setEditor] = useState<{ kind: 'text' | 'media'; previous: RetailPriceRecord | null; initialModel?: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -235,8 +265,21 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
     },
     [],
   );
+  const standardPriceModelSet = useMemo(
+    () => new Set(rows.map(r => r.model_alias)),
+    [rows],
+  );
   const hideManualStandardPrompt =
     rows.length === 0 && (hasActiveSellingEntitlement || hasPendingSellingProposal);
+  const showPrimaryPublishButton = rows.length === 0 && !hideManualStandardPrompt;
+  const showFilterToolbar =
+    rows.length > 0 &&
+    (Boolean(filter.trim()) ||
+      supplyFilter !== 'all' ||
+      Boolean(cursor) ||
+      rows.length > 2 ||
+      belowCostCount > 0 ||
+      inactiveSupplyCount > 0);
   const currencyHeaderActions = mode === 'currency' ? (
     <>
       <Button variant="ghost" size="icon-sm" disabled={loading} aria-label={uiT("Refresh prices")} title={uiT("Refresh prices")} onClick={reloadFresh}>
@@ -249,14 +292,14 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {hideManualStandardPrompt && (
+          {!showPrimaryPublishButton && (
             <DropdownMenuItem disabled={!currency || (loading && !rows.length) || !!error || !!editor} onSelect={() => { dialogOpener.current = legacyOpener.current; setEditor({ kind: 'text', previous: null }); setEditorOpen(true); }}>{uiT("Publish text price")}</DropdownMenuItem>
           )}
           <DropdownMenuItem disabled={!currency || (loading && !rows.length) || !!error || !!editor} onSelect={() => { dialogOpener.current = legacyOpener.current; setEditor({ kind: 'media', previous: null }); setEditorOpen(true); }}>{uiT("Publish media price")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setLegacyOpen(true)}>{uiT("Existing media contracts")}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {!hideManualStandardPrompt && (
+      {showPrimaryPublishButton && (
         <Button ref={publishButton} size="sm" disabled={!currency || (loading && !rows.length) || !!error || !!editor} onClick={event => { dialogOpener.current = event.currentTarget; setEditor({ kind: 'text', previous: null }); setEditorOpen(true); }}>{uiT("Publish text price")}</Button>
       )}
     </>
@@ -283,6 +326,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
       <TabsContent value="currency" className="space-y-4">
         <SellingPolicyProposalBanner
           token={token}
+          standardPriceModels={standardPriceModelSet}
           onAuthorized={reloadFresh}
           onStateChange={handleSellingPolicyStateChange}
         />
@@ -373,7 +417,7 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
             </AlertDescription>
           </Alert>
         )}
-        {rows.length > 0 && (
+        {showFilterToolbar && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             {modelSearch}
             {supplyFilterControl}
@@ -382,18 +426,228 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
         {notice && <p role="status">{uiT(notice)}</p>}
         {error && <Alert variant="destructive"><AlertDescription>{uiT(error)} <Button variant="outline" disabled={loading} onClick={() => void load(failed, true)}>{uiT("Retry prices")}</Button></AlertDescription></Alert>}
         {loading && !rows.length && <TableSkeleton columns={4} rows={5} label={uiT("Loading standard prices…")} />}
-        {!!visible.length && <Table className="standard-price-directory" aria-label={uiT("Platform standard selling prices")}><TableHeader><TableRow>{[uiT('Model'), uiT('Standard price'), uiT('Unit spread', '单位价差'), uiT('Actions')].map((label, index) => <TableHead key={label} className={index === 3 ? 'text-right' : undefined}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{visible.map(row => {
-          const supply = supplyStateOf(row.pricing_health);
-          const providers = row.pricing_health?.active_providers ?? [];
-          const unsupplied = supply === 'inactive' || supply === 'unconfigured';
-          const below = unsupplied ? undefined : row.pricing_health?.checks.find(check => check.status === 'below_cost');
-          const loss = below?.rates?.find(rate => below.dimensions.some(item => item.dimension === rate.dimension && item.minimum_input_tokens === rate.minimum_input_tokens));
-          return <TableRow key={row.price_id} className={unsupplied ? 'opacity-75 transition-opacity hover:opacity-100' : undefined}><TableCell className="max-w-64 whitespace-normal"><p className="inline-flex items-center gap-2 font-medium break-words"><ProviderLogo provider={modelIdentity({ id: row.model_alias })} size="small" /><span>{row.model_alias}</span></p><div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"><span>{row.currency} · {row.schedule.kind === 'text' ? uiT("Text tokens") : row.schedule.meter === 'video_tokens' ? uiT("Video tokens") : row.schedule.meter === 'seconds' ? uiT("Seconds") : row.schedule.meter}</span>{currency && row.currency !== currency && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-400">{uiF("Not in {0}", [currency])}</Badge>}{supply === 'active' && <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal">{providers.length ? uiF("Active supply · {0}", [providers.join(', ')]) : uiT("Active supply", "有可用供应")}</Badge>}{supply === 'inactive' && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">{uiT("Supply inactive", "供应已停用")}</Badge>}{supply === 'unconfigured' && <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">{uiT("No active supply", "无可用供应")}</Badge>}</div></TableCell><TableCell data-label={uiT("Standard price")} className="min-w-0 sm:min-w-52 whitespace-normal tabular-nums"><SellingSchedule schedule={row.schedule} currency={row.currency} compact />
-            {below && <div className="mt-2 space-y-1"><Badge variant="destructive">{uiT("Below purchase cost", "低于采购成本")}</Badge>
-              {loss && <p className="text-sm">{uiT(loss.dimension)} · {below.provider} · {uiT("Standard selling price", "标准售价")} {money(loss.selling, row.currency)} · {uiT("Purchase price", "采购价")} {money(loss.purchase, row.currency)} / {uiT("million tokens", "百万 Token")}{loss.minimum_input_tokens !== '0' && ' · ≥ ' + BigInt(loss.minimum_input_tokens).toLocaleString() + ' ' + uiT("Tokens")}</p>}
-              {below.media_rates && <p className="text-sm">{below.provider} · {uiT("Purchase price", "采购价")} {mediaPrice(below.media_rates.purchase, row.currency, uiT(below.media_rates.meter))} · {uiT("Standard selling price", "标准售价")} {mediaPrice(below.media_rates.selling, row.currency, uiT(below.media_rates.meter))}</p>}
-            </div>}</TableCell><TableCell data-label={uiT("Unit spread", "单位价差")} className="whitespace-normal text-sm tabular-nums"><Link className="block underline decoration-dotted underline-offset-4 hover:decoration-solid" aria-label={`${uiT('View earnings', '查看收益')} · ${row.model_alias}`} to={`/admin/reports?${new URLSearchParams({ tab: 'unit-economics', model: row.model_alias, currency: row.currency, days: '7' })}`}><DirectorySpread health={row.pricing_health} currency={row.currency} /></Link></TableCell><TableCell><div className="flex items-center justify-end gap-1"><Button variant="ghost" size="sm" disabled={loading || !!error} onClick={event => { dialogOpener.current = event.currentTarget; setSelected(row); }}>{uiT("Compare prices", "核对价格")}</Button><DropdownMenu><DropdownMenuTrigger asChild><Button onPointerDownCapture={event => { dialogOpener.current = event.currentTarget; }} onFocus={event => { dialogOpener.current = event.currentTarget; }} variant="ghost" size="icon" aria-label={uiT("Actions")} disabled={loading || !!error}><IconDots /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={!!editor} onSelect={() => { setEditor({ kind: row.schedule.kind, previous: row }); setEditorOpen(true); }}>{uiT("Revise standard")}</DropdownMenuItem><DropdownMenuItem onSelect={() => setManaged(row)}>{uiT("Promotions")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></TableCell></TableRow>;
-        })}</TableBody></Table>}
+        {!!visible.length && (
+          <Table className="standard-price-directory block w-full" aria-label={uiT("Platform standard selling prices")}>
+            <TableHeader className="sr-only">
+              <TableRow>
+                <TableHead>{uiT('Model')}</TableHead>
+                <TableHead>{uiT('Standard price')}</TableHead>
+                <TableHead className="text-right">{uiT('Actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody className="block space-y-4">
+              {visible.map(row => {
+                const supply = supplyStateOf(row.pricing_health);
+                const namedProviders = (row.pricing_health?.active_providers ?? []).filter(
+                  name => !looksLikeRawEndpointHost(name),
+                );
+                const unsupplied = supply === 'inactive' || supply === 'unconfigured';
+                const below = unsupplied ? undefined : row.pricing_health?.checks.find(check => check.status === 'below_cost');
+                const loss = below?.rates?.find(rate => below.dimensions.some(item => item.dimension === rate.dimension && item.minimum_input_tokens === rate.minimum_input_tokens));
+                const showSupplyBadge =
+                  unsupplied ||
+                  (supply === 'active' && (inactiveSupplyCount > 0 || belowCostCount > 0) && namedProviders.length > 0);
+                const unitLabel =
+                  row.schedule.kind === 'text'
+                    ? uiT('Per million tokens', '每百万 Token')
+                    : row.schedule.meter === 'video_tokens'
+                      ? uiT('Video tokens')
+                      : row.schedule.meter === 'seconds'
+                        ? uiT('Seconds')
+                        : row.schedule.meter;
+                const statusLine = unsupplied
+                  ? unitLabel
+                  : uiF('Active · {0}', [unitLabel]);
+                const textSchedule = row.schedule.kind === 'text' ? row.schedule : null;
+                const extraRateRows: Array<{ label: string; value: string }> = [];
+                if (textSchedule) {
+                  if (textSchedule.cached_prompt_rate != null) {
+                    extraRateRows.push({
+                      label: uiT('Cache read', '缓存读取'),
+                      value: formatStatementMoney(textSchedule.cached_prompt_rate, row.currency),
+                    });
+                  }
+                  if (textSchedule.cache_write_prompt_rate != null) {
+                    extraRateRows.push({
+                      label: uiT('Cache write', '缓存写入'),
+                      value: formatStatementMoney(textSchedule.cache_write_prompt_rate, row.currency),
+                    });
+                  }
+                  if (textSchedule.reasoning_completion_rate != null) {
+                    extraRateRows.push({
+                      label: uiT('Reasoning', '推理输出'),
+                      value: formatStatementMoney(textSchedule.reasoning_completion_rate, row.currency),
+                    });
+                  }
+                  if (textSchedule.request_fee_nanos !== '0') {
+                    extraRateRows.push({
+                      label: uiT('Request fee', '单次请求费'),
+                      value: formatStatementMoney(textSchedule.request_fee_nanos, row.currency),
+                    });
+                  }
+                  if (textSchedule.minimum_charge_nanos !== '0') {
+                    extraRateRows.push({
+                      label: uiT('Minimum charge', '最低消费'),
+                      value: formatStatementMoney(textSchedule.minimum_charge_nanos, row.currency),
+                    });
+                  }
+                }
+                const latestCharge = row.latest_charge ?? null;
+
+                return (
+                  <TableRow
+                    key={row.price_id}
+                    className={`block rounded-2xl border border-border/70 bg-card p-5 transition-colors hover:bg-card${unsupplied ? ' opacity-75 hover:opacity-100' : ''}`}
+                  >
+                    <TableCell className="block p-0 whitespace-normal">
+                      <div className="space-y-4">
+                        <div className="space-y-1.5">
+                          <p className="inline-flex items-center gap-2.5 text-[15px] font-semibold text-foreground break-words">
+                            <ProviderLogo provider={modelIdentity({ id: row.model_alias })} size="small" />
+                            <span>{row.model_alias}</span>
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>{statusLine}</span>
+                            {currency && row.currency !== currency && (
+                              <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-400">
+                                {uiF("Not in {0}", [currency])}
+                              </Badge>
+                            )}
+                            {showSupplyBadge && supply === 'active' && (
+                              <Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal">
+                                {uiF("Active supply · {0}", [namedProviders.join(', ')])}
+                              </Badge>
+                            )}
+                            {supply === 'inactive' && (
+                              <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+                                {uiT("Supply inactive", "供应已停用")}
+                              </Badge>
+                            )}
+                            {supply === 'unconfigured' && (
+                              <Badge variant="outline" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+                                {uiT("No active supply", "无可用供应")}
+                              </Badge>
+                            )}
+                            {below && (
+                              <Badge variant="destructive" className="h-5 px-1.5 text-[11px] font-normal">
+                                {uiT("Below purchase cost", "低于采购成本")}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+
+                        {textSchedule ? (
+                          <div className="divide-y divide-border/60 text-sm">
+                            <div className="flex items-center justify-between gap-4 py-2.5 first:pt-0">
+                              <span className="text-muted-foreground">{uiT('Input', '输入')}</span>
+                              <span className="font-semibold text-foreground tabular-nums">
+                                {formatStatementMoney(textSchedule.prompt_rate, row.currency)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4 py-2.5 last:pb-0">
+                              <span className="text-muted-foreground">{uiT('Output', '输出')}</span>
+                              <span className="font-semibold text-foreground tabular-nums">
+                                {formatStatementMoney(textSchedule.completion_rate, row.currency)}
+                              </span>
+                            </div>
+                            {extraRateRows.map(extra => (
+                              <div key={extra.label} className="flex items-center justify-between gap-4 py-2.5 last:pb-0">
+                                <span className="text-muted-foreground">{extra.label}</span>
+                                <span className="font-semibold text-foreground tabular-nums">{extra.value}</span>
+                              </div>
+                            ))}
+                            {textSchedule.context_tiers.length > 0 && (
+                              <div className="pt-2.5">
+                                <SellingSchedule schedule={textSchedule} currency={row.currency} compact />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-sm tabular-nums">
+                            <SellingSchedule schedule={row.schedule} currency={row.currency} compact />
+                          </div>
+                        )}
+
+                        {below && (
+                          <div className="space-y-1 text-xs text-destructive">
+                            {loss && (
+                              <p>
+                                {uiT(loss.dimension)} · {below.provider} · {uiT("Standard selling price", "标准售价")} {money(loss.selling, row.currency)} · {uiT("Purchase price", "采购价")} {money(loss.purchase, row.currency)} / {uiT("million tokens", "百万 Token")}
+                                {loss.minimum_input_tokens !== '0' && ' · ≥ ' + BigInt(loss.minimum_input_tokens).toLocaleString() + ' ' + uiT("Tokens")}
+                              </p>
+                            )}
+                            {below.media_rates && (
+                              <p>
+                                {below.provider} · {uiT("Purchase price", "采购价")} {mediaPrice(below.media_rates.purchase, row.currency, uiT(below.media_rates.meter))} · {uiT("Standard selling price", "标准售价")} {mediaPrice(below.media_rates.selling, row.currency, uiT(below.media_rates.meter))}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={loading || !!error || !!editor}
+                            onClick={event => {
+                              dialogOpener.current = event.currentTarget;
+                              setEditor({ kind: row.schedule.kind, previous: row });
+                              setEditorOpen(true);
+                            }}
+                          >
+                            {uiT('Adjust price', '调整价格')}
+                          </Button>
+                          {latestCharge && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={loading || !!error}
+                              onClick={event => {
+                                dialogOpener.current = event.currentTarget;
+                                setLatestChargeRow(row);
+                              }}
+                            >
+                              {uiT('Latest charge', '最近扣款')}
+                            </Button>
+                          )}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                onPointerDownCapture={event => { dialogOpener.current = event.currentTarget; }}
+                                onFocus={event => { dialogOpener.current = event.currentTarget; }}
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={uiT("More actions")}
+                                disabled={loading || !!error}
+                              >
+                                <IconDots size={16} aria-hidden="true" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem onSelect={() => setSelected(row)}>
+                                {uiT("Compare prices & history", "对比成本与调价记录")}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => setManaged(row)}>
+                                {uiT("Promotions")}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem asChild>
+                                <Link to={`/admin/reports?${new URLSearchParams({ tab: 'unit-economics', model: row.model_alias, currency: row.currency, days: '7' })}`}>
+                                  {uiT("View realized margin", "查看实际毛利")}
+                                </Link>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
         {!loading && !error && !cursor && !visible.length && !hideManualStandardPrompt && <Empty className="min-h-48">
           <EmptyHeader><EmptyMedia variant="icon"><IconCurrencyDollar size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{rows.length ? uiT("No matching prices") : uiT("No standard prices yet")}</EmptyTitle></EmptyHeader>
           {(filter.trim() || supplyFilter !== 'all') && <EmptyContent><Button variant="outline" onClick={() => {
@@ -412,6 +666,13 @@ function Standards({ token, refreshModels }: { token: string; refreshModels: () 
     {managed && <PromotionsManager token={token} price={managed} onClose={() => { setManaged(null); reloadFresh(); }} onPublish={baseline => { setManaged(null); setPromotion(baseline); }} />}
     {promotion && <PromotionEditor token={token} baseline={promotion} onClose={() => { setPromotion(null); reloadFresh(); }} onSaved={() => { setPromotion(null); setNotice('Finite promotion published. Existing request prices are unchanged.'); reloadFresh(); }} />}
     {selected && <History key={selected.price_id} token={token} price={selected} onCloseAutoFocus={restorePricingFocus} onClose={() => setSelected(null)} />}
+    {latestChargeRow?.latest_charge && (
+      <LatestChargeDialog
+        charge={latestChargeRow.latest_charge}
+        onCloseAutoFocus={restorePricingFocus}
+        onClose={() => setLatestChargeRow(null)}
+      />
+    )}
     {alignDialogOpen && (
       <AlignBelowCostDialog
         token={token}
@@ -851,5 +1112,109 @@ function History({ token, price, onClose, onCloseAutoFocus }: { token: string; p
         </details>
       </SheetContent>
     </Sheet>
+  );
+}
+
+/**
+ * Y1 (.150, 224): Single-level dialog displaying the most recent actual settled debit
+ * under a standard price, derived strictly from the immutable billed rate snapshot
+ * (`customer_tariff_revisions`), never reconstructed using today's current schedule.
+ */
+function LatestChargeDialog({
+  charge,
+  onClose,
+  onCloseAutoFocus,
+}: {
+  charge: RetailLatestCharge;
+  onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
+}) {
+  const { locale, t: uiT, format: uiF } = useUILocale();
+  const formatLineLabel = (line: RetailLatestCharge['breakdown']['lines'][number]): string => {
+    const tokensText = line.tokens ? BigInt(line.tokens).toLocaleString(locale) : '';
+    switch (line.kind) {
+      case 'input':
+        return tokensText ? uiF('Input {0} tokens', [tokensText]) : uiT('Input', '输入');
+      case 'cached_input':
+        return tokensText ? uiF('Cache read {0} tokens', [tokensText]) : uiT('Cache read', '缓存读取');
+      case 'cache_write_input':
+        return tokensText ? uiF('Cache write {0} tokens', [tokensText]) : uiT('Cache write', '缓存写入');
+      case 'output':
+        return tokensText ? uiF('Output {0} tokens', [tokensText]) : uiT('Output', '输出');
+      case 'reasoning_output':
+        return tokensText ? uiF('Reasoning {0} tokens', [tokensText]) : uiT('Reasoning', '推理输出');
+      case 'request_fee':
+        return uiT('Request fee', '单次请求费');
+      case 'minimum_adjustment':
+        return uiT('Minimum charge adjustment', '最低消费补足');
+      default:
+        return uiT('Adjustment', '结算调整');
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
+      <DialogContent
+        className="w-[calc(100vw-2rem)] sm:max-w-md"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
+        <DialogHeader>
+          <DialogTitle>{uiT('Most recent charge', '最近一次扣款')}</DialogTitle>
+          <DialogDescription className="sr-only">
+            {`${charge.model_alias} · ${formatStatementMoney(charge.amount_nanos, charge.currency)}`}
+          </DialogDescription>
+        </DialogHeader>
+
+        <dl className="divide-y divide-border/70 text-sm">
+          <div className="flex items-center justify-between gap-4 py-3 first:pt-1">
+            <dt className="text-muted-foreground">{uiT('Model', '模型')}</dt>
+            <dd className="text-right font-semibold text-foreground break-words">
+              {charge.model_alias}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-4 py-3">
+            <dt className="text-muted-foreground">{uiT('Workspace', '工作空间')}</dt>
+            <dd className="text-right font-semibold text-foreground break-words">
+              {charge.workspace_name}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-4 py-3">
+            <dt className="text-muted-foreground">{uiT('Time', '时间')}</dt>
+            <dd className="text-right font-medium text-foreground tabular-nums">
+              {formatChargeTimestamp(charge.billed_at, locale)}
+            </dd>
+          </div>
+          {charge.breakdown.lines.map((line, idx) => (
+            <div key={`${line.kind}:${idx}`} className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-muted-foreground">{formatLineLabel(line)}</dt>
+              <dd className="text-right font-semibold text-foreground tabular-nums">
+                {formatStatementMoney(line.amount_nanos, charge.currency)}
+              </dd>
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-4 py-3 last:pb-1">
+            <dt className="text-muted-foreground">{uiT('Actual debit', '实际扣款')}</dt>
+            <dd className="text-right font-semibold text-foreground tabular-nums">
+              {formatStatementMoney(charge.amount_nanos, charge.currency)}
+            </dd>
+          </div>
+        </dl>
+
+        {!charge.matches_current_revision && (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {uiT(
+              'Settled using the rate active at call time, not recalculated with today’s price.',
+              '此笔按调用当时生效的价格版本结算，未按当前售价重算。',
+            )}
+          </p>
+        )}
+
+        <DialogFooter>
+          <Button type="button" onClick={onClose} className="w-full sm:w-auto">
+            {uiT('Close', '关闭')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

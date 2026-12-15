@@ -393,9 +393,10 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(modelTable).toContain('uiT("Not published")');
     expect(modelTable).toContain("uiT('Use', '使用')");
   });
-  it('shows unit spread in standard price rows and keeps publication time in the detail sheet', () => {
+  it('keeps latest charge receipts and cost comparison on demand while preserving publication time in the detail sheet (Y1 223–224)', () => {
     const page = readFileSync(join(appDir, 'features/retail-pricing/page.tsx'), 'utf8');
-    expect(page).toContain('<DirectorySpread health={row.pricing_health} currency={row.currency}');
+    expect(page).toContain('<LatestChargeDialog');
+    expect(page).toContain('<PriceComparison');
     expect(page).toContain('{date(price.published_at)}</SheetDescription>');
     expect(page).not.toContain('{date(row.published_at)}</TableCell>');
   });

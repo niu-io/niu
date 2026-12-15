@@ -56,10 +56,12 @@ function policyCoveredModels(policy: CommercialSellingPolicyRecord): string[] {
  */
 export default function SellingPolicyProposalBanner({
   token,
+  standardPriceModels,
   onAuthorized,
   onStateChange,
 }: {
   token: string;
+  standardPriceModels?: ReadonlySet<string>;
   onAuthorized?: () => void;
   onStateChange?: (state: { hasActiveEntitlement: boolean; hasProposals: boolean }) => void;
 }) {
@@ -138,9 +140,20 @@ export default function SellingPolicyProposalBanner({
     () => policies.filter(p => p.scope_type === 'workspace' && p.rule_kind === 'workspace_waiver'),
     [policies],
   );
+  // Y1 (.150, 223): Do not duplicate already-effective standard prices above the
+  // Standard Pricing list — only surface non-waiver policies that are still verifying
+  // or cover a model not yet listed in the standard price directory below.
   const otherPolicies = useMemo(
-    () => policies.filter(p => !(p.scope_type === 'workspace' && p.rule_kind === 'workspace_waiver')),
-    [policies],
+    () =>
+      policies.filter(p => {
+        if (p.scope_type === 'workspace' && p.rule_kind === 'workspace_waiver') return false;
+        if (p.effective_state === 'verifying') return true;
+        if (!standardPriceModels || standardPriceModels.size === 0) return true;
+        const covered = policyCoveredModels(p);
+        if (covered.length === 0) return true;
+        return !covered.every(model => standardPriceModels.has(model));
+      }),
+    [policies, standardPriceModels],
   );
   const visibleProposals = proposals.filter(p => !dismissedKinds.includes(p.kind));
   const waiverProposals = visibleProposals.filter(p => p.kind === 'workspace_waiver');

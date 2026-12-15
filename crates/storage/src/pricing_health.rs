@@ -1,7 +1,9 @@
 //! Platform-only, advisory price comparisons. Never used to authorize dispatch.
-use crate::{Store, StoreError};
+use crate::{AttemptCustomerTariff, RequestTokenCategories, Store, StoreError};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use sqlx::Row;
+use std::collections::{BTreeSet, HashMap};
+use uuid::Uuid;
 
 impl Store {
     /// Call only after platform authorization. Do not attach this projection to
@@ -23,6 +25,143 @@ impl Store {
                 .collect();
             row["pricing_health"] =
                 build_pricing_health(&schedule, row["currency"].as_str().unwrap_or(""), &matching);
+        }
+        Ok(())
+    }
+
+    /// Y1 (.150, 223–224): Attach the most recent actual settled customer debit
+    /// billed directly under each standard price head (`promotion_revision IS NULL`),
+    /// deriving itemized lines strictly from the immutable billed tariff revision
+    /// snapshot (`customer_tariff_revisions`), NEVER from today's current schedule.
+    /// Call only after explicit platform administrator authorization.
+    pub async fn annotate_standard_price_latest_charges(
+        &self,
+        rows: &mut [Value],
+    ) -> Result<(), StoreError> {
+        let price_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| r["price_id"].as_str().and_then(|s| Uuid::parse_str(s).ok()))
+            .collect();
+        if price_ids.is_empty() {
+            return Ok(());
+        }
+        let db_rows = sqlx::query(
+            r#"SELECT DISTINCT ON (rtm.price_id)
+                    rtm.price_id,
+                    rtm.standard_revision,
+                    a.resource_id AS model_alias,
+                    proj.name AS workspace_name,
+                    to_char(
+                        COALESCE(a.completed_at, a.created_at) AT TIME ZONE 'UTC',
+                        'YYYY-MM-DD"T"HH24:MI:SS"Z"'
+                    ) AS billed_at,
+                    c.currency,
+                    c.amount_nanos,
+                    a.prompt_tokens,
+                    a.completion_tokens,
+                    r.prompt_rate,
+                    r.completion_rate,
+                    r.cached_prompt_rate,
+                    r.reasoning_completion_rate,
+                    r.cache_write_prompt_rate,
+                    r.context_tiers,
+                    r.minimum_charge_nanos,
+                    r.request_fee_nanos,
+                    rtc.cached_input_tokens,
+                    rtc.reasoning_output_tokens,
+                    rtc.cache_write_input_tokens
+             FROM retail_text_materializations rtm
+             JOIN customer_charges c ON c.revision_id = rtm.revision_id
+             JOIN customer_activity_charges posted
+               ON posted.organization_id = c.organization_id
+              AND posted.project_id = c.project_id
+              AND posted.attempt_id = c.attempt_id
+             JOIN attempts a ON a.id = c.attempt_id
+             JOIN projects proj ON proj.id = c.project_id
+             JOIN customer_tariff_revisions r ON r.id = c.revision_id
+             LEFT JOIN request_token_categories rtc ON rtc.attempt_id = c.attempt_id
+             WHERE rtm.price_id = ANY($1)
+               AND rtm.promotion_revision IS NULL
+               AND a.execution = 'confirmed_completed'
+               AND a.prompt_tokens IS NOT NULL
+               AND a.completion_tokens IS NOT NULL
+             ORDER BY rtm.price_id, COALESCE(a.completed_at, a.created_at) DESC, c.attempt_id DESC"#,
+        )
+        .bind(&price_ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut by_price_id: HashMap<Uuid, (Uuid, Value)> = HashMap::with_capacity(db_rows.len());
+        for db_row in db_rows {
+            let price_id: Uuid = db_row.get("price_id");
+            let standard_revision: Uuid = db_row.get("standard_revision");
+            let context_tiers: Vec<crate::ContextPriceTier> =
+                match serde_json::from_value(db_row.get("context_tiers")) {
+                    Ok(tiers) => tiers,
+                    Err(_) => continue,
+                };
+            let currency: String = db_row.get("currency");
+            let tariff = AttemptCustomerTariff {
+                currency: currency.clone(),
+                prompt_rate: db_row.get("prompt_rate"),
+                completion_rate: db_row.get("completion_rate"),
+                cached_prompt_rate: db_row.get("cached_prompt_rate"),
+                reasoning_completion_rate: db_row.get("reasoning_completion_rate"),
+                cache_write_prompt_rate: db_row.get("cache_write_prompt_rate"),
+                context_tiers,
+                minimum_charge_nanos: db_row.get("minimum_charge_nanos"),
+                request_fee_nanos: db_row.get("request_fee_nanos"),
+            };
+            let prompt: i64 = db_row.get("prompt_tokens");
+            let completion: i64 = db_row.get("completion_tokens");
+            let settled_total: i64 = db_row.get("amount_nanos");
+            let categories = RequestTokenCategories {
+                cached_input_tokens: db_row.get("cached_input_tokens"),
+                cache_write_input_tokens: db_row.get("cache_write_input_tokens"),
+                reasoning_output_tokens: db_row.get("reasoning_output_tokens"),
+            };
+            let Some(breakdown) =
+                tariff.compute_breakdown(prompt, completion, Some(categories), settled_total)
+            else {
+                continue;
+            };
+            let Ok(breakdown_json) = serde_json::to_value(breakdown) else {
+                continue;
+            };
+            let billed_at: String = db_row.get("billed_at");
+            let model_alias: String = db_row.get("model_alias");
+            let workspace_name: String = db_row.get("workspace_name");
+            by_price_id.insert(
+                price_id,
+                (
+                    standard_revision,
+                    json!({
+                        "model_alias": model_alias,
+                        "workspace_name": workspace_name,
+                        "billed_at": billed_at,
+                        "currency": currency,
+                        "amount_nanos": settled_total.to_string(),
+                        "breakdown": breakdown_json,
+                    }),
+                ),
+            );
+        }
+
+        for row in rows {
+            let Some(price_id) = row["price_id"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            if let Some((billed_standard_rev, mut charge)) = by_price_id.remove(&price_id) {
+                let current_rev = row["revision"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok());
+                charge["matches_current_revision"] =
+                    json!(current_rev == Some(billed_standard_rev));
+                row["latest_charge"] = charge;
+            }
         }
         Ok(())
     }

@@ -14,5 +14,6 @@ export type RetailPriceRecord = RetailPublicationResult & {
     schedule: RetailSchedule;
     published_at: string;
     pricing_health?: PlatformPricingHealth;
+    latest_charge?: RetailLatestCharge | null;
 };
 ```

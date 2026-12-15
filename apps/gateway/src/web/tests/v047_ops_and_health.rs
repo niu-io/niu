@@ -575,3 +575,276 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
 
     upstream_task.abort();
 }
+
+/// Y1 (.150, 223–224): `GET /api/v1/admin/pricing/standard-prices` returns no
+/// `latest_charge` before real usage, attaches the exact itemized debit from the
+/// immutable billed tariff revision after a real call (42 input incl. 25 cached +
+/// 6 output at $1/$2 = $0.000054), and NEVER reconstructs that debit using a newer
+/// standard price after rates change.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn y1_standard_price_latest_charge_uses_immutable_billed_snapshot(pool: PgPool) {
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            let model = body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("qwen2.5-0.5b-instruct")
+                .to_owned();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "id": "chatcmpl-y1-receipt",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": 42,
+                        "completion_tokens": 6,
+                        "total_tokens": 48,
+                        "prompt_tokens_details": { "cached_tokens": 25 }
+                    }
+                })),
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+    let mut state = test_state(None, pool.clone());
+    crate::payments::readiness::configure_test_gateway(&mut state).await;
+    state
+        .store
+        .configure_platform_currency("USD")
+        .await
+        .unwrap();
+    state.vendor_cipher = Some(test_cipher());
+    let app = router(state.clone());
+
+    let (st, provider_resp) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers",
+        json!({"name": "Y1 Provider"}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{provider_resp}");
+    let provider_id: Uuid = provider_resp["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let (st, vendor_resp) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/providers/connections",
+        json!({
+            "name": "Y1 Primary Key",
+            "adapter": "openai",
+            "api_base": format!("http://{address}/v1"),
+            "api_key": "sk-y1-receipt-test-key",
+            "supplier_id": provider_id
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{vendor_resp}");
+    let vendor_id: Uuid = vendor_resp["data"]["id"].as_str().unwrap().parse().unwrap();
+
+    let alias = "Qwen2.5-0.5B-Instruct";
+    let (st, m) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/models"),
+        json!({
+            "alias": alias,
+            "upstream_model": alias,
+            "public_catalog": true,
+            "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{m}");
+
+    let offer_rev = state
+        .store
+        .publish_provider_offer(
+            provider_id,
+            &niu_storage::ProviderOfferInput {
+                model_alias: alias.into(),
+                currency: "USD".into(),
+                prompt_rate: "100000000".into(),
+                completion_rate: "200000000".into(),
+                expected_revision: None,
+            },
+        )
+        .await
+        .unwrap();
+    let offer_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM provider_offers WHERE provider_id=$1 AND model_alias=$2",
+    )
+    .bind(provider_id)
+    .bind(alias)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (st, auth_resp) = admin_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/providers/{provider_id}/offers/{offer_id}/authorization"),
+        json!({"rate_revision": offer_rev}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{auth_resp}");
+
+    // 1. Publish initial standard price ($1.00 / $2.00 per 1M tokens, no cache discount).
+    let (st, pub1) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        json!({
+            "model_alias": alias,
+            "currency": "USD",
+            "expected_version": "0",
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "1000000000",
+                "completion_rate": "2000000000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "context_tiers": [],
+                "minimum_charge_nanos": "0",
+                "request_fee_nanos": "0"
+            },
+            "idempotency_key": Uuid::new_v4().to_string(),
+            "reason": "Y1 initial standard price"
+        }),
+    )
+    .await;
+    assert!(st.is_success(), "{pub1}");
+
+    // Before real usage -> NO latest_charge!
+    let (st, list_before) = admin_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/pricing/standard-prices?limit=50",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_before}");
+    let row_before = list_before["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["model_alias"] == alias)
+        .unwrap();
+    assert!(row_before.get("latest_charge").is_none() || row_before["latest_charge"].is_null());
+
+    // 2. Execute one real settled call (42 input incl. 25 cached, 6 output -> $0.000054).
+    let scope = state.store.default_workspace().await.unwrap();
+    state
+        .store
+        .create_budget(scope, "USD", 10_000_000_000)
+        .await
+        .unwrap();
+    let issued = state
+        .store
+        .issue_key(scope, "y1 receipt key", &["*".into()], 3600)
+        .await
+        .unwrap();
+    let (st, chat_resp) = api_json(
+        &app,
+        Method::POST,
+        "/v1/chat/completions",
+        Some(&issued.token),
+        json!({
+            "model": alias,
+            "messages": [{"role": "user", "content": "hi"}]
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{chat_resp}");
+
+    let (st, list_after) = admin_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/pricing/standard-prices?limit=50",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_after}");
+    let row_after = list_after["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["model_alias"] == alias)
+        .unwrap();
+    let charge = &row_after["latest_charge"];
+    assert_eq!(charge["model_alias"], json!(alias));
+    assert_eq!(charge["amount_nanos"], json!("54000"));
+    assert_eq!(charge["currency"], json!("USD"));
+    assert_eq!(charge["matches_current_revision"], json!(true));
+    let lines = charge["breakdown"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["kind"], json!("input"));
+    assert_eq!(lines[0]["tokens"], json!("42"));
+    assert_eq!(lines[0]["amount_nanos"], json!("42000"));
+    assert_eq!(lines[1]["kind"], json!("output"));
+    assert_eq!(lines[1]["tokens"], json!("6"));
+    assert_eq!(lines[1]["amount_nanos"], json!("12000"));
+
+    // 3. Revise standard price to $5.00 / $10.00 -> historical debit MUST stay $0.000054!
+    let current_version = row_after["version"].as_str().unwrap().to_owned();
+    let (st, pub2) = admin_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/pricing/standard-prices",
+        json!({
+            "model_alias": alias,
+            "currency": "USD",
+            "expected_version": current_version,
+            "schedule": {
+                "kind": "text",
+                "prompt_rate": "5000000000",
+                "completion_rate": "10000000000",
+                "cached_prompt_rate": null,
+                "cache_write_prompt_rate": null,
+                "reasoning_completion_rate": null,
+                "context_tiers": [],
+                "minimum_charge_nanos": "0",
+                "request_fee_nanos": "0"
+            },
+            "idempotency_key": Uuid::new_v4().to_string(),
+            "reason": "Y1 rate revision"
+        }),
+    )
+    .await;
+    assert!(st.is_success(), "{pub2}");
+
+    let (st, list_revised) = admin_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/pricing/standard-prices?limit=50",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_revised}");
+    let row_revised = list_revised["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["model_alias"] == alias)
+        .unwrap();
+    let revised_charge = &row_revised["latest_charge"];
+    assert_eq!(revised_charge["amount_nanos"], json!("54000"));
+    assert_eq!(revised_charge["matches_current_revision"], json!(false));
+    let revised_lines = revised_charge["breakdown"]["lines"].as_array().unwrap();
+    assert_eq!(revised_lines[0]["amount_nanos"], json!("42000"));
+    assert_eq!(revised_lines[1]["amount_nanos"], json!("12000"));
+
+    upstream_task.abort();
+}

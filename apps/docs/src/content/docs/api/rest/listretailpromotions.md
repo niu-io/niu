@@ -1287,6 +1287,111 @@ Content type: `application/json`.
               }
             }
           }
+        },
+        "latest_charge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model_alias": {
+              "type": "string"
+            },
+            "workspace_name": {
+              "type": "string"
+            },
+            "billed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "amount_nanos": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "matches_current_revision": {
+              "type": "boolean"
+            },
+            "breakdown": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "currency": {
+                  "type": "string"
+                },
+                "total_nanos": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "tokens": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$"
+                      },
+                      "rate_per_million_nanos": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$"
+                      },
+                      "amount_nanos": {
+                        "type": "string",
+                        "pattern": "^-?[0-9]+$"
+                      },
+                      "cached_tokens_included_at_same_rate": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "amount_nanos"
+                    ]
+                  }
+                },
+                "cached_prompt_tokens_included_in_input": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                },
+                "cached_prompt_rate_separate": {
+                  "type": "boolean"
+                },
+                "context_tier_minimum_input_tokens": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                },
+                "request_fee_nanos": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                },
+                "minimum_charge_nanos": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                }
+              },
+              "required": [
+                "currency",
+                "total_nanos",
+                "lines",
+                "cached_prompt_rate_separate"
+              ]
+            }
+          },
+          "required": [
+            "model_alias",
+            "workspace_name",
+            "billed_at",
+            "currency",
+            "amount_nanos",
+            "matches_current_revision",
+            "breakdown"
+          ]
         }
       },
       "required": [
