@@ -29,6 +29,12 @@ A preset connection starts price discovery on its own. Refresh the official sche
 
 If the only copy of a private agreement is held by an authorized administrator, offer **Add agreement** from the account's purchase details. Accept the original document or table in that account context. Never require retyping rows or mapping columns. Show the recognized scope, effective period and changes alongside the source. An incomplete screenshot can supply evidence for visible cells but cannot establish omitted headings, exceptions or account applicability. Retrieve missing information from authorized sources first. Request only a missing original or an actual authorization when necessary. An extraction, including one produced by an agent, cannot authorize spending.
 
+### What an administrator sees
+
+On Provider detail, lead with available models. A compact **Purchase prices** row opens the applicable account schedule. Keep agreement entry off the connection form. Put the payable unit rates and conditions next to each model. Show the exact version, currency and unit, share identical calendar notes once and keep the original source accessible. An unverified list price must be labeled as a reference. Never present one editable discount for the whole Provider.
+
+For example, a December agreement may apply 80% of the current direct list rate to Flash text input, cache reads and output only. Show the six adjusted Flash rates across the two time bands. Leave Pro, separate search services, another account and the customer tariff unchanged. Affected rows link to the original clause, list rates and effective dates. An administrator can see which lines change without entering percentages or defining exclusions. Reimporting that agreement changes nothing. An unsigned or ambiguous amendment leaves the last valid terms in force only within their verified scope and period.
+
 ### Select the applicable basis
 
 1. Resolve the actual account and version. Keys that pay through one verified account can share that account's entitlements. A second key with an unknown owner cannot inherit the first key's terms.

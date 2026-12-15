@@ -32,6 +32,8 @@ After confirmation, present the saved key and the first ready models together. U
 
 Open a fresh conversation with the exact model. Show the workspace and applicable customer rates before sending. A click on **Use** cannot send a message or spend money. Honor an explicit authorized workspace. If the caller has no current workspace, reuse the sole eligible one. When several payers are possible and no prior choice exists, ask which workspace to bill. Do not infer a payer from list order. If an explicit choice is no longer eligible, preserve the draft and identify the access problem. Never silently charge another account. Revalidate that choice and the price when sending, including after a workspace change in another tab.
 
+If access disappears, protect the unsent message. Stop dispatch, hide prior conversation data and keep only the current author’s unsent input in the active editor while their session remains valid. Do not move text, attachments or a billing choice to another workspace. Keep a safe draft in place through internal navigation where permitted. Guard against losing the last copy on departure. Provide optional copy or export of permitted local text. Say “Saved” only for the exact acknowledged revision. Never save through revoked access. Recheck safely on reconnection or access restoration and resume editing in the original workspace without sending. An uncertain dispatch must be reconciled before offering another send.
+
 Keep the answer visible while the charge settles. Link the actual charge to its usage breakdown and show any remaining reservation separately. Never expose purchase terms or an upstream credential in this view.
 
 ### What counts as ready
@@ -42,7 +44,9 @@ Reuse valid authorization for its exact scope. If a commercial prerequisite is m
 
 ## Key management
 
-The directory shows recognizable masked tails and distinguishes active, paused, checking and failed states. Multiple keys have stable local numbers. Show every key on the detail page with its last successful use or an honest never-used state. Only masked identifiers leave the server. A tail is a display hint and cannot establish equality.
+The directory shows recognizable masked tails and distinguishes active, paused, checking and failed states. Multiple keys have stable local numbers. With one or two keys, show each without expansion in both the directory and detail. For larger groups keep the targeted or recently added key and a serving key visible, with a count revealing the full group. Keep search matches reachable. Show last successful use, distinguish a known absence of use from unavailable history, and separate business use from verification. Keep a ready model and **Use** visible in the first phone viewport for the two-key case. Only masked identifiers leave the server. A tail is a display hint and cannot establish equality.
+
+For example, a second key with the same suffix may belong to a different billing account. Show “Key 1 · •••• 4826 · In use” and “Key 2 · •••• 4826 · Not in use yet”. Explain that Key 1 continues to serve requests and give the specific reason for the delay in Key 2 details. Niu checks account coverage from authorized records. If a check is scheduled, show when. If only a private agreement can resolve the issue, ask its authorized owner for that document in purchase details. A generic pending label with no recovery path is insufficient. Never claim a retry or successful use without evidence.
 
 | Situation | Required outcome |
 | --- | --- |
