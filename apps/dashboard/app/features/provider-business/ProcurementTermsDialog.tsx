@@ -29,12 +29,49 @@ import {
   listProviderProcurementTerms,
   previewProviderProcurementTerms,
   ProviderRequestError,
+  writeMayHaveCommitted,
+  type ProviderCurrentActiveAgreement,
   type ProviderKeyAccount,
+  type ProviderProcurementTermsInput,
   type ProviderProcurementTermsListResponse,
   type ProviderProcurementTermsPreviewResponse,
+  type ProviderProcurementTermsRecord,
   type SellingAuthorizationInput,
   type WorkspaceSellingTarget,
 } from '@/features/providers/api';
+import {
+  buildAgreementConflictCopy,
+  doesLiveAgreementFulfillDraft,
+  recordToCurrentActiveAgreement,
+} from './agreement-conflict';
+import { blockRepeatedButtonActivation } from '@/features/retail-pricing/price-impact';
+
+const CONFLICT_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000] as const;
+const UNCERTAIN_RETRY_DELAYS_MS = [2500, 5000, 10000, 15000, 30000] as const;
+
+type AgreementConflictState =
+  | {
+      kind: 'reconciling';
+      retrying: boolean;
+    }
+  | {
+      kind: 'divergent';
+      liveAgreement: ProviderCurrentActiveAgreement;
+      reviewedPreviewDigest: string;
+      reviewedPriorVersion: number;
+      reviewedCredentialVersion: number | null;
+      reviewedAccountScopeKey: string;
+      reviewedScopeKey: string;
+    }
+  | {
+      kind: 'already_fulfilled';
+      liveAgreement: ProviderCurrentActiveAgreement;
+    }
+  | {
+      kind: 'incompatible';
+      reason: 'credential_changed' | 'credential_paused' | 'scope_changed' | 'permission_lost' | 'unavailable';
+      message: string;
+    };
 
 function formatCalendarDateLabel(yyyyMmDd: string, locale: string): string {
   const parts = yyyyMmDd.split('-').map(Number);
@@ -225,6 +262,7 @@ export function ProcurementTermsDialog({
   onClose,
   onCloseAutoFocus,
   onSaved,
+  onConflictRefresh,
 }: {
   open: boolean;
   token: string;
@@ -244,7 +282,10 @@ export function ProcurementTermsDialog({
     savedAsDraft?: boolean;
     workspaceName?: string;
     targetVendorId?: string | null;
+    savedTerm?: ProviderProcurementTermsRecord | null;
+    referenceStatus?: string | null;
   }) => void;
+  onConflictRefresh?: () => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
   const [termsInfo, setTermsInfo] = useState<ProviderProcurementTermsListResponse | null>(null);
@@ -258,23 +299,83 @@ export function ProcurementTermsDialog({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [dialogError, setDialogError] = useState('');
+  const [conflictState, setConflictState] = useState<AgreementConflictState | null>(null);
+  const [uncertainDelivery, setUncertainDelivery] = useState(false);
   const idemKeyRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewSeqRef = useRef(0);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const conflictGuardUntilRef = useRef(0);
+  const conflictAbortRef = useRef<AbortController | null>(null);
+  const conflictTimerRef = useRef<number | null>(null);
+  const conflictAttemptRef = useRef(0);
+  const uncertainTimerRef = useRef<number | null>(null);
+  const uncertainAttemptRef = useRef(0);
+  const pendingSubmissionRef = useRef<{
+    payload: ProviderProcurementTermsInput;
+    idempotencyKey: string;
+    savingDraft: boolean;
+    authorizedWaiver: boolean;
+    workspaceName?: string;
+    effectiveVendorId: string;
+    referenceStatus?: string | null;
+  } | null>(null);
+  const openedTargetRef = useRef<{
+    vendorId: string;
+    credentialVersion: number | null;
+    accountScopeKey: string | null;
+  } | null>(null);
+  const conflictStateRef = useRef<AgreementConflictState | null>(null);
+  conflictStateRef.current = conflictState;
+  const includeSellingAuthRef = useRef(false);
+  includeSellingAuthRef.current = includeSellingAuth;
   const [autoLockedVendorId, setAutoLockedVendorId] = useState<string | null>(null);
   const isTargetLocked = Boolean(targetVendorId || autoLockedVendorId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      conflictAbortRef.current?.abort();
+      if (conflictTimerRef.current !== null) window.clearTimeout(conflictTimerRef.current);
+      if (uncertainTimerRef.current !== null) window.clearTimeout(uncertainTimerRef.current);
+    };
+  }, []);
 
   // Load current provider keys, discovered models, and eligible workspaces when opened.
   useEffect(() => {
     if (!open || !token || !providerId) return;
     const controller = new AbortController();
+    conflictAbortRef.current?.abort();
+    if (conflictTimerRef.current !== null) {
+      window.clearTimeout(conflictTimerRef.current);
+      conflictTimerRef.current = null;
+    }
+    if (uncertainTimerRef.current !== null) {
+      window.clearTimeout(uncertainTimerRef.current);
+      uncertainTimerRef.current = null;
+    }
     setDialogError('');
+    setConflictState(null);
+    setUncertainDelivery(false);
     setClauseText(initialClauseText ?? '');
     setPreview(null);
     setIncludeSellingAuth(false);
     setSelectedVendorId(targetVendorId ?? '');
     setAutoLockedVendorId(null);
     idemKeyRef.current = null;
+    pendingSubmissionRef.current = null;
+    conflictAttemptRef.current = 0;
+    uncertainAttemptRef.current = 0;
+    conflictGuardUntilRef.current = 0;
+    openedTargetRef.current = targetVendorId
+      ? {
+          vendorId: targetVendorId,
+          credentialVersion: targetCredentialVersion ?? null,
+          accountScopeKey: null,
+        }
+      : null;
     previewSeqRef.current += 1;
 
     Promise.all([
@@ -285,6 +386,7 @@ export function ProcurementTermsDialog({
         if (controller.signal.aborted) return;
         setTermsInfo(tRes);
         const enabledKeys = Array.isArray(tRes?.enabled_keys) ? tRes.enabled_keys : [];
+        let resolvedVendor = targetVendorId ?? '';
         if (targetVendorId) {
           setSelectedVendorId(targetVendorId);
           setAutoLockedVendorId(null);
@@ -305,15 +407,27 @@ export function ProcurementTermsDialog({
             ),
           );
           if (awaitingVendorIds.length === 1) {
-            setSelectedVendorId(awaitingVendorIds[0]);
-            setAutoLockedVendorId(awaitingVendorIds[0]);
+            resolvedVendor = awaitingVendorIds[0];
+            setSelectedVendorId(resolvedVendor);
+            setAutoLockedVendorId(resolvedVendor);
           } else if (enabledKeys.length === 1) {
-            setSelectedVendorId(enabledKeys[0].vendor_id);
-            setAutoLockedVendorId(enabledKeys[0].vendor_id);
+            resolvedVendor = enabledKeys[0].vendor_id;
+            setSelectedVendorId(resolvedVendor);
+            setAutoLockedVendorId(resolvedVendor);
           } else {
+            resolvedVendor = '';
             setSelectedVendorId('');
             setAutoLockedVendorId(null);
           }
+        }
+        if (resolvedVendor) {
+          const matchedKey = (tRes?.keys ?? enabledKeys).find(k => k.vendor_id === resolvedVendor);
+          openedTargetRef.current = {
+            vendorId: resolvedVendor,
+            credentialVersion:
+              matchedKey?.credential_version ?? targetCredentialVersion ?? null,
+            accountScopeKey: null,
+          };
         }
         const ws = Array.isArray(pRes?.workspaces) ? pRes.workspaces : [];
         setWorkspaces(ws);
@@ -330,11 +444,10 @@ export function ProcurementTermsDialog({
       controller.abort();
       cancelAnimationFrame(raf);
     };
-  }, [open, token, providerId, targetVendorId, initialClauseText, uiT]);
+  }, [open, token, providerId, targetVendorId, targetCredentialVersion, initialClauseText, uiT]);
 
-  // Debounced live local-server preview (W1 208–209) so typing a pricing clause
-  // automatically displays the parsed purchase cost and (when applicable) the
-  // optional unchecked consent line without extra clicks.
+  // Debounced live local-server preview (W1 208–209).
+  // BW1 (.164 P0): Automatic preview NEVER clears an active conflictState!
   const runPreview = useCallback(
     async (text: string, vendorId: string): Promise<ProviderProcurementTermsPreviewResponse['data'] | null> => {
       const trimmed = text.trim();
@@ -352,6 +465,36 @@ export function ProcurementTermsDialog({
         });
         if (seq !== previewSeqRef.current) return null;
         setPreview(res.data);
+
+        // Pin initial opened target account scope before any conflict occurs.
+        if (!conflictStateRef.current) {
+          const prevOpened = openedTargetRef.current;
+          openedTargetRef.current = {
+            vendorId: prevOpened?.vendorId || res.data.target_key?.vendor_id || vendorId,
+            credentialVersion:
+              prevOpened?.credentialVersion ?? res.data.target_key?.credential_version ?? null,
+            accountScopeKey: prevOpened?.accountScopeKey ?? res.data.account_scope_key,
+          };
+        } else if (conflictStateRef.current.kind === 'divergent') {
+          // User edited draft while reviewing a conflict — keep conflict explicit and
+          // re-evaluate semantic equivalence or updated diff against the live server agreement!
+          const live =
+            res.data.current_active_agreement ?? conflictStateRef.current.liveAgreement;
+          if (doesLiveAgreementFulfillDraft(live, res.data) && !includeSellingAuthRef.current) {
+            setConflictState({ kind: 'already_fulfilled', liveAgreement: live });
+          } else {
+            setConflictState({
+              kind: 'divergent',
+              liveAgreement: live,
+              reviewedPreviewDigest: res.data.preview_digest ?? '',
+              reviewedPriorVersion: res.data.prior_active_term_version ?? live.version,
+              reviewedCredentialVersion: res.data.target_key?.credential_version ?? null,
+              reviewedAccountScopeKey: res.data.account_scope_key,
+              reviewedScopeKey: res.data.scope_key,
+            });
+          }
+        }
+
         const proposalWs = res.data.selling_authorization_proposal?.workspaces;
         if (Array.isArray(proposalWs) && proposalWs.length > 0) {
           setWorkspaces(proposalWs);
@@ -382,6 +525,13 @@ export function ProcurementTermsDialog({
 
   useEffect(() => {
     if (!open) return;
+    if (
+      conflictState?.kind === 'reconciling' ||
+      conflictState?.kind === 'incompatible' ||
+      uncertainDelivery
+    ) {
+      return;
+    }
     const trimmed = clauseText.trim();
     if (trimmed.length < 2) {
       setPreview(null);
@@ -391,7 +541,7 @@ export function ProcurementTermsDialog({
       void runPreview(trimmed, selectedVendorId);
     }, 260);
     return () => window.clearTimeout(timer);
-  }, [open, clauseText, selectedVendorId, runPreview]);
+  }, [open, clauseText, selectedVendorId, runPreview, conflictState?.kind, uncertainDelivery]);
 
   const allKeys: ProviderKeyAccount[] = Array.isArray(termsInfo?.keys)
     ? termsInfo.keys
@@ -461,8 +611,352 @@ export function ProcurementTermsDialog({
       ? proposalWorkspaces[0]
       : proposalWorkspaces.find(w => w.project_id === selectedWorkspaceId) ?? null;
 
-  async function handleSubmit() {
-    if (confirmBusy || !clauseText.trim()) return;
+  const latestConflictInputsRef = useRef({
+    clauseText,
+    effectiveVendorId,
+    includeSellingAuth,
+  });
+  latestConflictInputsRef.current = {
+    clauseText,
+    effectiveVendorId,
+    includeSellingAuth,
+  };
+
+  /**
+   * BW1 (.164 P0, 450–451): Authoritative in-place 409 conflict reconciliation.
+   * Persists the conflict explicitly through rechecks, revalidates credential/account/scope
+   * identity, compares exact semantics (451), and moves focus to the draft textarea rather
+   * than retaining focus on a write button or substituting a write at the old hit target.
+   */
+  const reconcileAgreementConflict = useCallback(async () => {
+    if (conflictTimerRef.current !== null) {
+      window.clearTimeout(conflictTimerRef.current);
+      conflictTimerRef.current = null;
+    }
+    conflictAbortRef.current?.abort();
+    const controller = new AbortController();
+    conflictAbortRef.current = controller;
+    setConflictState({ kind: 'reconciling', retrying: false });
+    setDialogError('');
+
+    try {
+      const snap = latestConflictInputsRef.current;
+      const [freshPreviewRes, freshTermsRes] = await Promise.all([
+        previewProviderProcurementTerms(
+          token,
+          providerId,
+          {
+            clause_text: snap.clauseText.trim(),
+            ...(snap.effectiveVendorId ? { vendor_id: snap.effectiveVendorId } : {}),
+          },
+          controller.signal,
+        ),
+        listProviderProcurementTerms(token, providerId, controller.signal),
+      ]);
+      if (controller.signal.aborted || !mountedRef.current) return;
+
+      conflictAttemptRef.current = 0;
+      const freshPreview = freshPreviewRes.data;
+      setTermsInfo(freshTermsRes);
+      setPreview(freshPreview);
+      onConflictRefresh?.();
+
+      // Revalidate credential existence, enabled status, revision, and account scope!
+      const opened = openedTargetRef.current;
+      const allServerKeys = Array.isArray(freshTermsRes?.keys)
+        ? freshTermsRes.keys
+        : Array.isArray(freshTermsRes?.enabled_keys)
+          ? freshTermsRes.enabled_keys
+          : [];
+      const expectedVendor = opened?.vendorId || snap.effectiveVendorId;
+      const matchedKey = expectedVendor
+        ? allServerKeys.find(k => k.vendor_id === expectedVendor) ?? null
+        : freshPreview.target_key ?? null;
+
+      if (
+        expectedVendor &&
+        (!matchedKey ||
+          freshPreview.missing_facts.some(
+            f => f.code === 'target_credential_not_found' || f.code === 'no_active_credential',
+          ))
+      ) {
+        setConflictState({
+          kind: 'incompatible',
+          reason: 'credential_changed',
+          message: uiT(
+            'This API key is no longer available. Your draft was not saved and was not applied to any other key.',
+            '该密钥已失效或已被移除。你的修改未保存，也不会应用到其他密钥。',
+          ),
+        });
+        return;
+      }
+
+      if (
+        (matchedKey && !matchedKey.enabled) ||
+        freshPreview.missing_facts.some(f => f.code === 'target_credential_paused')
+      ) {
+        setConflictState({
+          kind: 'incompatible',
+          reason: 'credential_paused',
+          message: uiT(
+            'This API key is currently paused. Your draft was not saved.',
+            '该密钥当前已暂停，本次修改尚未保存。',
+          ),
+        });
+        return;
+      }
+
+      const freshCredRev =
+        freshPreview.target_key?.credential_version ?? matchedKey?.credential_version ?? null;
+      if (
+        opened?.credentialVersion != null &&
+        freshCredRev != null &&
+        freshCredRev !== opened.credentialVersion
+      ) {
+        setConflictState({
+          kind: 'incompatible',
+          reason: 'credential_changed',
+          message: uiT(
+            'This API key was replaced while you were editing. Your draft was not saved and was not applied to the new key.',
+            '编辑期间该密钥已被替换。你的修改未保存，也不会自动应用到新密钥。',
+          ),
+        });
+        return;
+      }
+
+      if (
+        opened?.accountScopeKey &&
+        freshPreview.account_scope_key &&
+        freshPreview.account_scope_key !== opened.accountScopeKey
+      ) {
+        setConflictState({
+          kind: 'incompatible',
+          reason: 'scope_changed',
+          message: uiT(
+            'The applicable account scope changed while editing. Your draft was not saved.',
+            '编辑期间适用账户范围已变更，本次修改尚未保存。',
+          ),
+        });
+        return;
+      }
+
+      // Resolve authoritative current active agreement for this exact (account_scope_key, scope_key).
+      let liveAgreement: ProviderCurrentActiveAgreement | null =
+        freshPreview.current_active_agreement ?? null;
+      if (!liveAgreement && Array.isArray(freshTermsRes?.data)) {
+        const matchingActive = freshTermsRes.data
+          .filter(
+            rec =>
+              rec.status === 'active' &&
+              rec.account_scope_key === freshPreview.account_scope_key &&
+              rec.scope_key === freshPreview.scope_key,
+          )
+          .sort((a, b) => b.version - a.version);
+        if (matchingActive.length > 0) {
+          liveAgreement = recordToCurrentActiveAgreement(matchingActive[0]);
+        }
+      }
+
+      if (!liveAgreement) {
+        setConflictState({
+          kind: 'incompatible',
+          reason: 'unavailable',
+          message: uiT(
+            'The agreement state changed while saving. Your draft was preserved and was not saved.',
+            '保存期间采购约定状态已变更。已保留你的输入，本次修改尚未保存。',
+          ),
+        });
+        return;
+      }
+
+      // BW1 (451): Compare exact semantics (never rounded labels) to detect already-fulfilled terms.
+      if (doesLiveAgreementFulfillDraft(liveAgreement, freshPreview) && !snap.includeSellingAuth) {
+        setConflictState({ kind: 'already_fulfilled', liveAgreement });
+        return;
+      }
+
+      // BW1 (450): Divergent agreement saved elsewhere — keep draft editable, guard hit target
+      // against accidental double-taps, and move focus to the textarea (NEVER a write button).
+      conflictGuardUntilRef.current = Date.now() + 350;
+      setConflictState({
+        kind: 'divergent',
+        liveAgreement,
+        reviewedPreviewDigest: freshPreview.preview_digest ?? '',
+        reviewedPriorVersion: freshPreview.prior_active_term_version ?? liveAgreement.version,
+        reviewedCredentialVersion: freshCredRev,
+        reviewedAccountScopeKey: freshPreview.account_scope_key,
+        reviewedScopeKey: freshPreview.scope_key,
+      });
+      window.requestAnimationFrame(() => {
+        if (!mountedRef.current) return;
+        const el = textareaRef.current;
+        if (el && !el.disabled) {
+          el.focus({ preventScroll: true });
+          try {
+            const len = el.value.length;
+            el.setSelectionRange(len, len);
+          } catch {
+            /* ignore */
+          }
+        }
+      });
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
+      if (err instanceof ProviderRequestError && (err.status === 401 || err.status === 403)) {
+        conflictAttemptRef.current = 0;
+        setConflictState({
+          kind: 'incompatible',
+          reason: 'permission_lost',
+          message: uiT(
+            'Your administrator permission changed or your session expired. Your draft was not saved.',
+            '你的管理权限已变更或登录已过期，本次修改尚未保存。',
+          ),
+        });
+        return;
+      }
+      setConflictState({ kind: 'reconciling', retrying: true });
+      const delay =
+        CONFLICT_RETRY_DELAYS_MS[
+          Math.min(conflictAttemptRef.current, CONFLICT_RETRY_DELAYS_MS.length - 1)
+        ];
+      conflictAttemptRef.current += 1;
+      conflictTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) void reconcileAgreementConflict();
+      }, delay);
+    }
+  }, [onConflictRefresh, providerId, token, uiT]);
+
+  useEffect(() => {
+    if (conflictState?.kind !== 'reconciling' || !conflictState.retrying || !open) return;
+    const retryNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void reconcileAgreementConflict();
+    };
+    window.addEventListener('online', retryNow);
+    window.addEventListener('focus', retryNow);
+    document.addEventListener('visibilitychange', retryNow);
+    return () => {
+      window.removeEventListener('online', retryNow);
+      window.removeEventListener('focus', retryNow);
+      document.removeEventListener('visibilitychange', retryNow);
+    };
+  }, [conflictState, open, reconcileAgreementConflict]);
+
+  const executePendingSubmissionRef = useRef<() => Promise<void>>(async () => {});
+
+  const executePendingSubmission = useCallback(async () => {
+    const pending = pendingSubmissionRef.current;
+    if (!pending || submittingRef.current) return;
+    if (uncertainTimerRef.current !== null) {
+      window.clearTimeout(uncertainTimerRef.current);
+      uncertainTimerRef.current = null;
+    }
+    submittingRef.current = true;
+    setConfirmBusy(true);
+    setDialogError('');
+    try {
+      const res = await authorizeProviderProcurementTerms(
+        token,
+        providerId,
+        pending.payload,
+        { idempotencyKey: pending.idempotencyKey },
+      );
+      if (!mountedRef.current) return;
+      uncertainAttemptRef.current = 0;
+      setUncertainDelivery(false);
+      pendingSubmissionRef.current = null;
+      idemKeyRef.current = null;
+      onSaved?.({
+        authorizedWaiver: pending.authorizedWaiver,
+        savedAsDraft: pending.savingDraft,
+        workspaceName: pending.workspaceName,
+        targetVendorId: pending.effectiveVendorId || null,
+        savedTerm: res?.data ?? null,
+        referenceStatus: pending.referenceStatus ?? null,
+      });
+      onClose();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (writeMayHaveCommitted(err)) {
+        // BW1 (450): Uncertain delivery requires durable reconciliation of the exact original
+        // idempotency key and payload before permitting any new mutation.
+        setUncertainDelivery(true);
+        setDialogError('');
+        const delay =
+          UNCERTAIN_RETRY_DELAYS_MS[
+            Math.min(uncertainAttemptRef.current, UNCERTAIN_RETRY_DELAYS_MS.length - 1)
+          ];
+        uncertainAttemptRef.current += 1;
+        uncertainTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) void executePendingSubmissionRef.current();
+        }, delay);
+      } else if (err instanceof ProviderRequestError && err.status === 409) {
+        uncertainAttemptRef.current = 0;
+        setUncertainDelivery(false);
+        pendingSubmissionRef.current = null;
+        idemKeyRef.current = null;
+        conflictAttemptRef.current = 0;
+        void reconcileAgreementConflict();
+      } else {
+        uncertainAttemptRef.current = 0;
+        setUncertainDelivery(false);
+        pendingSubmissionRef.current = null;
+        idemKeyRef.current = null;
+        if (err instanceof ProviderRequestError && (err.status === 401 || err.status === 403)) {
+          setDialogError(
+            uiT(
+              'Your administrator permission changed or your session expired. Sign in again to save agreements.',
+              '你的管理权限已变更或登录已过期，请重新登录后再保存采购约定。',
+            ),
+          );
+        } else {
+          setDialogError(
+            err instanceof Error
+              ? uiT(err.message)
+              : uiT(
+                  'Could not save this agreement. Your input has been kept.',
+                  '暂未能保存条款，已保留输入内容，可稍后重试。',
+                ),
+          );
+        }
+      }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) setConfirmBusy(false);
+    }
+  }, [onClose, onSaved, providerId, reconcileAgreementConflict, token, uiT]);
+  executePendingSubmissionRef.current = executePendingSubmission;
+
+  useEffect(() => {
+    if (!uncertainDelivery || !pendingSubmissionRef.current || !open) return;
+    const retryNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void executePendingSubmissionRef.current();
+    };
+    window.addEventListener('online', retryNow);
+    window.addEventListener('focus', retryNow);
+    document.addEventListener('visibilitychange', retryNow);
+    return () => {
+      window.removeEventListener('online', retryNow);
+      window.removeEventListener('focus', retryNow);
+      document.removeEventListener('visibilitychange', retryNow);
+    };
+  }, [open, uncertainDelivery]);
+
+  async function handleSubmit(options?: { explicitConflictOverride?: boolean }) {
+    if (confirmBusy || submittingRef.current || !clauseText.trim()) return;
+    if (uncertainDelivery && pendingSubmissionRef.current) {
+      await executePendingSubmission();
+      return;
+    }
+    if (conflictState?.kind === 'reconciling' || conflictState?.kind === 'incompatible' || conflictState?.kind === 'already_fulfilled') {
+      return;
+    }
+    if (conflictState?.kind === 'divergent') {
+      if (!options?.explicitConflictOverride) return;
+      if (Date.now() < conflictGuardUntilRef.current) return;
+    }
+
     let activePreview = preview;
     if (!activePreview) {
       activePreview = await runPreview(clauseText, selectedVendorId);
@@ -472,36 +966,19 @@ export function ProcurementTermsDialog({
     if (savingDraft && !activePreview.can_save_draft) {
       return;
     }
-    if (!idemKeyRef.current) {
-      idemKeyRef.current = createIdempotencyKey(savingDraft ? 'proc-terms-draft' : 'proc-terms');
-    }
-    setConfirmBusy(true);
-    setDialogError('');
-    try {
-      if (savingDraft) {
-        await authorizeProviderProcurementTerms(
-          token,
-          providerId,
-          {
-            clause_text: clauseText.trim(),
-            ...(effectiveVendorId ? { vendor_id: effectiveVendorId } : {}),
-            ...(resolvedCredentialVersion != null
-              ? { expected_credential_version: resolvedCredentialVersion }
-              : {}),
-            save_as_draft: true,
-          },
-          { idempotencyKey: idemKeyRef.current },
-        );
-        idemKeyRef.current = null;
-        onSaved?.({
-          authorizedWaiver: false,
-          savedAsDraft: true,
-          targetVendorId: effectiveVendorId || null,
-        });
-        onClose();
-        return;
-      }
 
+    let payload: ProviderProcurementTermsInput;
+    let authorizedWaiver = false;
+    if (savingDraft) {
+      payload = {
+        clause_text: clauseText.trim(),
+        ...(effectiveVendorId ? { vendor_id: effectiveVendorId } : {}),
+        ...(resolvedCredentialVersion != null
+          ? { expected_credential_version: resolvedCredentialVersion }
+          : {}),
+        save_as_draft: true,
+      };
+    } else {
       let sellingAuth: SellingAuthorizationInput | undefined;
       const activeProposal = activePreview.selling_authorization_proposal;
       if (includeSellingAuth && activeProposal?.required) {
@@ -510,7 +987,6 @@ export function ProcurementTermsDialog({
           setDialogError(
             uiT('No current models are eligible for this authorization.', '当前没有符合条件的模型可供授权。'),
           );
-          setConfirmBusy(false);
           return;
         }
         if (activeProposal.recommended_scope_type === 'workspace') {
@@ -520,7 +996,6 @@ export function ProcurementTermsDialog({
               : selectedWorkspaceId;
           if (!wsId) {
             setDialogError(uiT('Select a workspace to authorize.', '请选择需要授权的工作空间。'));
-            setConfirmBusy(false);
             return;
           }
           sellingAuth = {
@@ -539,60 +1014,47 @@ export function ProcurementTermsDialog({
           };
         }
       }
+      authorizedWaiver = Boolean(sellingAuth);
 
-      await authorizeProviderProcurementTerms(
-        token,
-        providerId,
-        {
-          clause_text: clauseText.trim(),
-          ...(effectiveVendorId ? { vendor_id: effectiveVendorId } : {}),
-          ...(activePreview.effective_from ? { effective_from: activePreview.effective_from } : {}),
-          ...(activePreview.effective_until ? { effective_until: activePreview.effective_until } : {}),
-          ...(activePreview.preview_digest
-            ? { expected_preview_digest: activePreview.preview_digest }
-            : {}),
-          ...(resolvedCredentialVersion != null
-            ? { expected_credential_version: resolvedCredentialVersion }
-            : {}),
-          ...(activePreview.prior_active_term_version != null
-            ? { expected_prior_term_version: activePreview.prior_active_term_version }
-            : {}),
-          ...(sellingAuth ? { selling_authorization: sellingAuth } : {}),
-        },
-        { idempotencyKey: idemKeyRef.current },
-      );
+      const expectedDigest =
+        conflictState?.kind === 'divergent'
+          ? conflictState.reviewedPreviewDigest || activePreview.preview_digest
+          : activePreview.preview_digest;
+      const expectedPrior =
+        conflictState?.kind === 'divergent'
+          ? conflictState.reviewedPriorVersion
+          : (activePreview.prior_active_term_version ?? 0);
+      const expectedCred =
+        conflictState?.kind === 'divergent'
+          ? conflictState.reviewedCredentialVersion
+          : resolvedCredentialVersion;
 
-      idemKeyRef.current = null;
-      onSaved?.({
-        authorizedWaiver: Boolean(sellingAuth),
-        savedAsDraft: false,
-        workspaceName: targetWorkspace?.project_name,
-        targetVendorId: effectiveVendorId || null,
-      });
-      onClose();
-    } catch (err) {
-      if (err instanceof ProviderRequestError && err.status === 409) {
-        // AC1 246 / AB1: Keep the user's draft intact without reassigning the target!
-        setDialogError(
-          uiT(
-            'The target key, effective window, or agreement version changed since preview. Your draft was preserved; review the latest read-back before confirming.',
-            '目标密钥、生效区间或原有约定已在预览后发生变化。已保留您的草稿且未切换对象，请重新核对后再确认。',
-          ),
-        );
-        void runPreview(clauseText, effectiveVendorId);
-      } else {
-        setDialogError(
-          err instanceof Error
-            ? uiT(err.message)
-            : uiT(
-                'Could not save this agreement. Your input has been kept.',
-                '暂未能保存条款，已保留输入内容，可稍后重试。',
-              ),
-        );
-      }
-    } finally {
-      setConfirmBusy(false);
+      payload = {
+        clause_text: clauseText.trim(),
+        ...(effectiveVendorId ? { vendor_id: effectiveVendorId } : {}),
+        ...(activePreview.effective_from ? { effective_from: activePreview.effective_from } : {}),
+        ...(activePreview.effective_until ? { effective_until: activePreview.effective_until } : {}),
+        ...(expectedDigest ? { expected_preview_digest: expectedDigest } : {}),
+        ...(expectedCred != null ? { expected_credential_version: expectedCred } : {}),
+        expected_prior_term_version: expectedPrior,
+        ...(sellingAuth ? { selling_authorization: sellingAuth } : {}),
+      };
     }
+
+    const idempotencyKey =
+      idemKeyRef.current ||
+      createIdempotencyKey(savingDraft ? 'proc-terms-draft' : 'proc-terms');
+    idemKeyRef.current = idempotencyKey;
+    pendingSubmissionRef.current = {
+      payload,
+      idempotencyKey,
+      savingDraft,
+      authorizedWaiver,
+      workspaceName: targetWorkspace?.project_name,
+      effectiveVendorId,
+      referenceStatus: activePreview.reference_status ?? null,
+    };
+    await executePendingSubmission();
   }
 
   const canSaveAsDraftOnly = Boolean(
@@ -625,11 +1087,31 @@ export function ProcurementTermsDialog({
       ? `${proposal.currency} ${proposal.customer_prompt_per_million} / ${proposal.customer_completion_per_million} /1M`
       : uiT('Verified upstream rate', '按核实上游费率结算');
 
+  const conflictCopy = useMemo(() => {
+    if (
+      conflictState?.kind === 'divergent' ||
+      conflictState?.kind === 'already_fulfilled'
+    ) {
+      return buildAgreementConflictCopy(conflictState.liveAgreement, preview, locale);
+    }
+    return null;
+  }, [conflictState, preview, locale]);
+
+  const handleKeepCurrentAgreement = () => {
+    if (confirmBusy) return;
+    if (Date.now() < conflictGuardUntilRef.current) return;
+    onConflictRefresh?.();
+    onClose();
+  };
+
   return (
     <Dialog
       open={open}
       onOpenChange={next => {
-        if (!next && !confirmBusy) onClose();
+        if (!next && !confirmBusy) {
+          if (conflictState) onConflictRefresh?.();
+          onClose();
+        }
       }}
     >
       <DialogContent
@@ -638,9 +1120,11 @@ export function ProcurementTermsDialog({
       >
         <DialogHeader className="shrink-0">
           <DialogTitle>
-            {existingAgreementLabel
-              ? uiT('Update purchase agreement', '更新采购约定')
-              : uiT('Add purchase price', '补充采购价')}
+            {conflictState
+              ? uiT('Purchase agreement', '采购约定')
+              : existingAgreementLabel
+                ? uiT('Update purchase agreement', '更新采购约定')
+                : uiT('Add purchase price', '补充采购价')}
           </DialogTitle>
           <DialogDescription className="sr-only">
             {uiF('Enter the purchase agreement for {0}.', [providerName])}
@@ -650,12 +1134,19 @@ export function ProcurementTermsDialog({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           <div className="space-y-1 text-sm">
             <p className="font-semibold text-foreground break-words">
-              {keyIdentityText ? `${providerName} · ${keyIdentityText}` : providerName}
+              {conflictState
+                ? providerName
+                : keyIdentityText
+                  ? `${providerName} · ${keyIdentityText}`
+                  : providerName}
             </p>
+            {conflictState && keyIdentityText && (
+              <p className="text-xs text-muted-foreground break-words">{keyIdentityText}</p>
+            )}
             {keyAddedLine && (
               <p className="text-xs text-muted-foreground break-words">{keyAddedLine}</p>
             )}
-            {existingAgreementLabel && (
+            {!conflictState && existingAgreementLabel && (
               <p className="text-xs text-muted-foreground break-words">
                 {uiF('Current agreement: {0}', [existingAgreementLabel])}
               </p>
@@ -665,7 +1156,59 @@ export function ProcurementTermsDialog({
             )}
           </div>
 
-          {!isTargetLocked && enabledKeys.length > 1 && (
+          {/* BW1 (450–451): Explicit persistent conflict & already-fulfilled states */}
+          {conflictState?.kind === 'reconciling' && (
+            <p
+              role="status"
+              data-testid="agreement-conflict-reconciling"
+              className="text-sm leading-relaxed text-muted-foreground"
+            >
+              {conflictState.retrying
+                ? uiT(
+                    'This agreement changed elsewhere, and the latest terms could not be loaded yet. Your draft is preserved while retrying automatically.',
+                    '采购约定已在其他位置更新，暂时无法读取最新约定。已保留你的输入，正在自动重试。',
+                  )
+                : uiT(
+                    'This agreement changed elsewhere. Checking the current terms…',
+                    '采购约定已在其他位置更新，正在核对当前生效约定…',
+                  )}
+            </p>
+          )}
+
+          {conflictState?.kind === 'already_fulfilled' && conflictCopy && (
+            <div
+              role="status"
+              data-testid="agreement-already-fulfilled"
+              className="space-y-1 pt-1"
+            >
+              <p className="text-sm font-semibold text-foreground">{conflictCopy.fulfilledTitle}</p>
+              <p className="text-xs text-muted-foreground">
+                {uiT('No need to save again.', '无需再次保存。')}
+              </p>
+            </div>
+          )}
+
+          {conflictState?.kind === 'divergent' && conflictCopy && (
+            <p
+              role="status"
+              data-testid="agreement-conflict-notice"
+              className="text-sm leading-relaxed text-foreground"
+            >
+              {conflictCopy.headerNotice}
+            </p>
+          )}
+
+          {conflictState?.kind === 'incompatible' && (
+            <p
+              role="alert"
+              data-testid="agreement-conflict-incompatible"
+              className="text-sm leading-relaxed text-destructive"
+            >
+              {conflictState.message}
+            </p>
+          )}
+
+          {!conflictState && !isTargetLocked && enabledKeys.length > 1 && (
             <div className="space-y-2">
               <Label>{uiT('Account key', '适用密钥')}</Label>
               <DropdownMenu>
@@ -700,31 +1243,83 @@ export function ProcurementTermsDialog({
             </div>
           )}
 
-          <div className="space-y-2">
-            <Label htmlFor="w1-procurement-clause-input">
-              {uiT('Purchase agreement', '采购约定')}
-            </Label>
-            <Textarea
-              ref={textareaRef}
-              id="w1-procurement-clause-input"
-              rows={3}
-              value={clauseText}
-              disabled={confirmBusy}
-              onChange={event => {
-                setClauseText(event.target.value);
-                // W1 209: Revoke pending consent on ANY change!
-                setIncludeSellingAuth(false);
-                setDialogError('');
-                idemKeyRef.current = null;
-              }}
-              placeholder={uiT(
-                'Paste the pricing agreement from your contract',
-                '粘贴合同中的计价约定',
-              )}
-            />
-          </div>
+          {conflictState?.kind !== 'already_fulfilled' && (
+            <div className="space-y-2">
+              <Label htmlFor="w1-procurement-clause-input">
+                {conflictState?.kind === 'divergent'
+                  ? uiT('Your agreement', '你的约定')
+                  : uiT('Purchase agreement', '采购约定')}
+              </Label>
+              <Textarea
+                ref={textareaRef}
+                id="w1-procurement-clause-input"
+                rows={3}
+                value={clauseText}
+                disabled={confirmBusy || uncertainDelivery || conflictState?.kind === 'reconciling'}
+                onKeyDown={event => {
+                  // BW1 (450): Never submit on implicit Enter, Cmd/Ctrl+Enter during conflict/IME
+                  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                  }
+                }}
+                onChange={event => {
+                  setClauseText(event.target.value);
+                  // W1 209: Revoke pending consent on ANY change!
+                  setIncludeSellingAuth(false);
+                  setDialogError('');
+                  idemKeyRef.current = null;
+                }}
+                placeholder={uiT(
+                  'Paste the pricing agreement from your contract',
+                  '粘贴合同中的计价约定',
+                )}
+              />
+            </div>
+          )}
 
-          {preview && (
+          {/* BW1 (450): Live vs proposed comparison card during divergent conflict */}
+          {conflictState?.kind === 'divergent' && conflictCopy && (
+            <div
+              data-testid="agreement-conflict-comparison"
+              className="space-y-1.5 rounded-xl border border-border/80 bg-card px-4 py-3 text-sm"
+            >
+              <p className="font-semibold text-foreground">{conflictCopy.transitionTitle}</p>
+              {conflictCopy.costIllustration && (
+                <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">
+                  {conflictCopy.costIllustration}
+                </p>
+              )}
+              {preview?.effective_local_date && preview.effective_from_is_future && (
+                <p className="text-xs text-muted-foreground">
+                  {uiF('Effective from {0}', [
+                    formatCalendarDateLabel(preview.effective_local_date, locale),
+                  ])}
+                </p>
+              )}
+              {preview?.effective_until_inclusive_local_date && (
+                <p className="text-xs text-muted-foreground">
+                  {uiF('Applies through {0} (inclusive)', [
+                    formatCalendarDateLabel(preview.effective_until_inclusive_local_date, locale),
+                  ])}
+                </p>
+              )}
+            </div>
+          )}
+
+          {uncertainDelivery && (
+            <p
+              role="status"
+              data-testid="agreement-uncertain-retrying"
+              className="text-sm leading-relaxed text-muted-foreground"
+            >
+              {uiT(
+                'Could not confirm whether this agreement was saved. Your draft is preserved while retrying the original request.',
+                '暂时无法确认本次采购约定是否已保存，已保留你填写的内容，正在自动重试原请求。',
+              )}
+            </p>
+          )}
+
+          {!conflictState && preview && (
             <div className="space-y-3 border-t border-border pt-3 text-sm">
               {preview.unknown_cost_acknowledged ? (
                 /* AL1 277 / AN1 287: Unknown cost or historical observation with current uncertainty —
@@ -1188,7 +1783,59 @@ export function ProcurementTermsDialog({
         </div>
 
         <DialogFooter className="shrink-0 gap-2 pt-2">
-          {preview?.unknown_cost_acknowledged || preview?.readback?.non_binding_kind === 'negated_terms' ? (
+          {conflictState?.kind === 'already_fulfilled' ? (
+            <Button
+              type="button"
+              className="w-full sm:w-auto"
+              onClick={() => {
+                onConflictRefresh?.();
+                onClose();
+              }}
+            >
+              {uiT('Done', '完成')}
+            </Button>
+          ) : conflictState?.kind === 'divergent' && conflictCopy ? (
+            /* BW1 (450): Primary/default action keeps the live agreement; explicit secondary button changes it */
+            <div className="flex w-full flex-col gap-2 sm:flex-row-reverse sm:justify-start">
+              <Button
+                type="button"
+                className="w-full sm:w-auto"
+                disabled={confirmBusy}
+                onKeyDown={blockRepeatedButtonActivation}
+                onClick={handleKeepCurrentAgreement}
+              >
+                {conflictCopy.keepButtonLabel}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full sm:w-auto"
+                disabled={
+                  confirmBusy ||
+                  previewBusy ||
+                  !clauseText.trim() ||
+                  (preview !== null && !preview.ready_to_authorize)
+                }
+                onKeyDown={blockRepeatedButtonActivation}
+                onClick={() => void handleSubmit({ explicitConflictOverride: true })}
+              >
+                {confirmBusy ? uiT('Saving…', '正在保存…') : conflictCopy.changeButtonLabel}
+              </Button>
+            </div>
+          ) : conflictState?.kind === 'incompatible' || conflictState?.kind === 'reconciling' ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full sm:w-auto"
+              disabled={confirmBusy}
+              onClick={() => {
+                onConflictRefresh?.();
+                onClose();
+              }}
+            >
+              {uiT('Close', '关闭')}
+            </Button>
+          ) : preview?.unknown_cost_acknowledged || preview?.readback?.non_binding_kind === 'negated_terms' ? (
             <Button type="button" onClick={onClose}>
               {uiT('Close', '关闭')}
             </Button>
@@ -1216,9 +1863,12 @@ export function ProcurementTermsDialog({
                     proposalWorkspaces.length > 1 &&
                     !selectedWorkspaceId)
                 }
+                onKeyDown={blockRepeatedButtonActivation}
                 onClick={() => void handleSubmit()}
               >
-                {primarySubmitLabel}
+                {uncertainDelivery
+                  ? uiT('Retry exact save', '重试原保存请求')
+                  : primarySubmitLabel}
               </Button>
             </>
           )}

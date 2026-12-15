@@ -3963,6 +3963,7 @@ pub struct ProcurementTermsInput {
 struct ResolvedTermsDraft {
     target_key: Option<ProviderKeyAccountRow>,
     prior_active_term_version: Option<i64>,
+    current_active_agreement: Option<Value>,
     account_scope_key: String,
     account_verified: bool,
     scope_key: String,
@@ -4613,15 +4614,64 @@ async fn resolve_terms_draft(
         .list_provider_procurement_terms(provider_id)
         .await
         .map_err(ApiError::from_store)?;
-    let prior_active_term_version = existing_terms
+    let matching_active_terms: Vec<_> = existing_terms
         .iter()
         .filter(|t| {
             t.account_scope_key == account_scope_key
                 && t.scope_key == scope_key
                 && t.status == "active"
         })
-        .map(|t| t.version)
-        .max();
+        .collect();
+    let prior_active_term_version = matching_active_terms.iter().map(|t| t.version).max();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let current_active_term = matching_active_terms
+        .iter()
+        .copied()
+        .filter(|t| {
+            let from_ok = niu_storage::parse_rfc3339_ms_public(&t.effective_from)
+                .is_none_or(|ms| ms <= now_ms);
+            let until_ok = t
+                .effective_until
+                .as_deref()
+                .and_then(niu_storage::parse_rfc3339_ms_public)
+                .is_none_or(|ms| ms > now_ms);
+            from_ok && until_ok
+        })
+        .max_by_key(|t| t.version)
+        .or_else(|| matching_active_terms.iter().copied().max_by_key(|t| t.version));
+    let current_active_agreement = current_active_term.map(|t| {
+        json!({
+            "id": t.id,
+            "version": t.version,
+            "account_scope_key": t.account_scope_key,
+            "scope_key": t.scope_key,
+            "basis_kind": t.basis_kind,
+            "currency": t.currency,
+            "discount_bps": t.discount_bps,
+            "zhe_label_zh": t.discount_bps.and_then(format_bps_zhe_zh),
+            "payable_percent": t.discount_bps.map(format_bps_percent),
+            "example_payable": t.discount_bps.map(format_bps_percent),
+            "fixed_prompt_rate_nanos": t.fixed_prompt_rate.map(|v| v.to_string()),
+            "fixed_completion_rate_nanos": t.fixed_completion_rate.map(|v| v.to_string()),
+            "fixed_cached_prompt_rate_nanos": t.fixed_cached_prompt_rate.map(|v| v.to_string()),
+            "fixed_prompt_per_million": t.fixed_prompt_rate.map(format_nanos_per_million),
+            "fixed_completion_per_million": t.fixed_completion_rate.map(format_nanos_per_million),
+            "pricing_mode": t.pricing_mode,
+            "effective_from": t.effective_from,
+            "effective_until": t.effective_until,
+            "source_timezone": t.source_timezone,
+            "clause_text": t.clause_text,
+            "monthly_minimum_spend_nanos": t.monthly_minimum_spend_nanos.map(|v| v.to_string()),
+            "monthly_minimum_currency": t.monthly_minimum_currency,
+            "monthly_minimum_basis": t.monthly_minimum_basis,
+            "unresolved_qualifiers": t.unresolved_qualifiers,
+            "model_scope": t.model_scope,
+            "created_at": t.created_at,
+        })
+    });
 
     // AH1 264–265: Independently detect whether an existing open-ended (or longer) active
     // baseline will automatically resume after this bounded exception ends — NEVER invent one!
@@ -4812,6 +4862,7 @@ async fn resolve_terms_draft(
         ResolvedTermsDraft {
             target_key,
             prior_active_term_version,
+            current_active_agreement,
             account_scope_key,
             account_verified,
             scope_key,
@@ -5045,6 +5096,7 @@ pub async fn preview_terms(
             "preview_digest": draft.preview_digest,
             "target_key": draft.target_key.as_ref().map(serialize_key_row),
             "prior_active_term_version": draft.prior_active_term_version,
+            "current_active_agreement": draft.current_active_agreement,
             "account_scope_key": draft.account_scope_key,
             "account_verified": draft.account_verified,
             "scope_key": draft.scope_key,
@@ -5137,7 +5189,7 @@ pub async fn authorize_terms(
         ));
     }
     if let Some(expected_prior) = input.expected_prior_term_version
-        && draft.prior_active_term_version != Some(expected_prior)
+        && draft.prior_active_term_version.unwrap_or(0) != expected_prior
     {
         return Err(ApiError::conflict_message(
             "Another agreement version was saved since this preview was generated. Refresh and review again.",

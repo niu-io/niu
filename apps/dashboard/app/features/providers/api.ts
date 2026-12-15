@@ -766,6 +766,35 @@ export type ProviderProcurementTermsListResponse = {
   monthly_minimum_reconciliations?: ProviderMonthlyMinimumReconciliation[];
 };
 
+export type ProviderCurrentActiveAgreement = {
+  id: string;
+  version: number;
+  account_scope_key: string;
+  scope_key: string;
+  basis_kind: string;
+  currency: string;
+  discount_bps: number | null;
+  zhe_label_zh?: string | null;
+  payable_percent?: string | null;
+  example_payable?: string | null;
+  fixed_prompt_rate_nanos?: string | null;
+  fixed_completion_rate_nanos?: string | null;
+  fixed_cached_prompt_rate_nanos?: string | null;
+  fixed_prompt_per_million?: string | null;
+  fixed_completion_per_million?: string | null;
+  pricing_mode: string;
+  effective_from: string;
+  effective_until: string | null;
+  source_timezone: string;
+  clause_text: string;
+  monthly_minimum_spend_nanos?: string | null;
+  monthly_minimum_currency?: string | null;
+  monthly_minimum_basis?: string | null;
+  unresolved_qualifiers?: unknown;
+  model_scope?: Record<string, unknown>;
+  created_at?: string;
+};
+
 export type ProviderProcurementTermsPreviewResponse = {
   data: {
     ready_to_authorize: boolean;
@@ -775,6 +804,7 @@ export type ProviderProcurementTermsPreviewResponse = {
     preview_digest?: string;
     target_key?: ProviderKeyAccount | null;
     prior_active_term_version?: number | null;
+    current_active_agreement?: ProviderCurrentActiveAgreement | null;
     account_scope_key: string;
     account_verified: boolean;
     scope_key: string;
