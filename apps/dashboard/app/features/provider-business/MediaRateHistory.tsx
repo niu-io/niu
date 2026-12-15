@@ -61,7 +61,7 @@ function localDateNow(starts = '0') {
 }
 
 /** Niu media schedules; purchase and selling endpoints remain strictly separate. */
-export default function MediaRateHistory({ token, supplier, organization, canConfigure = true, providerView = false, allowPublish = true, showConfiguredModels = false, refreshSignal = 0 }: { token: string; canConfigure?: boolean; providerView?: boolean; allowPublish?: boolean; showConfiguredModels?: boolean; refreshSignal?: number } & ({ supplier: string; organization?: never } | { organization: string; supplier?: never })) {
+export default function MediaRateHistory({ token, supplier, organization, canConfigure = true, providerView = false, allowPublish = true, showConfiguredModels = false, refreshSignal = 0, withinDialog = false, onBackToModels }: { token: string; canConfigure?: boolean; providerView?: boolean; allowPublish?: boolean; showConfiguredModels?: boolean; refreshSignal?: number; withinDialog?: boolean; onBackToModels?: () => void } & ({ supplier: string; organization?: never } | { organization: string; supplier?: never })) {
   const { t: uiT } = useUILocale();
   const customer = organization !== undefined;
   const endpoint = customer ? `/api/v1/organizations/${encodeURIComponent(organization)}/billing/media-rates` : `/api/v1/admin/providers/${encodeURIComponent(supplier!)}/media-rates`;
@@ -93,9 +93,26 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
   const [now, setNow] = useState(() => BigInt(Math.floor(Date.now() / 1000)));
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(BigInt(Math.floor(Date.now() / 1000))), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+    const syncClock = () => setNow(BigInt(Math.floor(Date.now() / 1000)));
+    const currentSeconds = BigInt(Math.floor(Date.now() / 1000));
+    // Schedule an exact wakeup at the next effective-from or cutoff transition
+    // so rates switch from In effect -> Ended immediately without a 30s lag.
+    let soonestDeltaMs = 30_000;
+    for (const record of records) {
+      for (const boundary of [record.card.tariff.effective_from, cutoff(record)]) {
+        if (!boundary) continue;
+        const target = BigInt(boundary);
+        if (target > currentSeconds) {
+          const deltaSeconds = Number(target - currentSeconds);
+          if (Number.isFinite(deltaSeconds)) {
+            soonestDeltaMs = Math.min(soonestDeltaMs, Math.max(1_000, deltaSeconds * 1000 + 250));
+          }
+        }
+      }
+    }
+    const timer = setTimeout(syncClock, soonestDeltaMs);
+    return () => clearTimeout(timer);
+  }, [records, now]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -105,6 +122,7 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
     if (cached && !force) {
       setRecords(cached.data);
       setNext(cached.has_more ? cached.next_after : null);
+      setNow(BigInt(Math.floor(Date.now() / 1000)));
       setLoading(false);
     } else if (!cached) {
       setRecords([]);
@@ -115,6 +133,7 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
     void cachedGet<RatePage>(token, firstPagePath, { signal: controller.signal, force })
       .then(page => {
         if (controller.signal.aborted) return;
+        setNow(BigInt(Math.floor(Date.now() / 1000)));
         setRecords(page.data);
         setNext(page.has_more ? page.next_after : null);
       })
@@ -218,7 +237,13 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
     setBusy(true);
     try {
       await request(token, `${endpoint}/${encodeURIComponent(selected.card.revision)}/retire`, 'POST', { effective_until: seconds });
+      const retiredAt = BigInt(Math.max(Math.floor(Date.now() / 1000), seconds));
+      setNow(retiredAt);
+      setRecords(current => current.map(item => item.card.revision === selected.card.revision
+        ? { ...item, retirement_effective_until: String(seconds) }
+        : item));
       setSelected(null);
+      setRetiring(false);
       setNotice(uiT('Rate end date saved. Existing jobs keep their original price.'));
       setRevision(value => value + 1);
     } catch (reason) {
@@ -226,10 +251,73 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
     } finally { setBusy(false); }
   }
 
-  const editable = (record: RateRecord) => canConfigure && period(record, now) !== 'Ended';
+  const effectiveNow = (() => {
+    const current = BigInt(Math.floor(Date.now() / 1000));
+    if (current > now) return current;
+    return now;
+  })();
+  const editable = (record: RateRecord) => canConfigure && period(record, effectiveNow) !== 'Ended';
+
+  const detailContent = selected ? (
+    <div className="space-y-4">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+        <dt className="text-muted-foreground">{uiT("Specification")}</dt><dd>{selected.card.tariff.dimensions.resolution} · {selected.card.tariff.dimensions.reference_video ? uiT("Video reference") : uiT("No video reference")}</dd>
+        <dt className="text-muted-foreground">{customer ? uiT("Selling rate") : providerView ? uiT("Your payout rate") : uiT("Purchase rate")}</dt><dd>{currencySymbol(selected.card.tariff.currency)}{exactAmount(selected.card.tariff.amount_units, selected.card.tariff.decimal_places)}{" "}{uiT("per")}{" "}{quantity(selected.card.tariff.per_quantity)} {uiT(mediaMeterLabel(selected.card.tariff.meter,selected.card.tariff.per_quantity))}</dd>
+        {selected.card.tariff.minimum_quantity.numerator !== '0' && <><dt className="text-muted-foreground">{uiT("Minimum quantity")}</dt><dd>{quantity(selected.card.tariff.minimum_quantity)} {uiT(mediaMeterLabel(selected.card.tariff.meter, selected.card.tariff.minimum_quantity))}</dd></>}
+        <dt className="text-muted-foreground">{uiT("Starts")}</dt><dd>{date(selected.card.tariff.effective_from)}</dd>
+        <dt className="text-muted-foreground">{uiT("Ends")}</dt><dd>{date(cutoff(selected))}</dd>
+      </dl>
+      {customer && <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm"><dt className="text-muted-foreground">{uiT("Maximum billable quantity")}</dt><dd>{quantity((selected.card as CustomerMediaRateRecord['card']).maximum_quantity)} {uiT(mediaMeterLabel(selected.card.tariff.meter, (selected.card as CustomerMediaRateRecord['card']).maximum_quantity))}</dd></dl>}
+      {selected.card.discounts.length > 0 && <div><h3 className="mb-2 text-sm font-medium">{uiT("Discounts")}</h3><ul className="space-y-2 text-sm">{selected.card.discounts.map((discount, index) => {
+        const percent = discountPercent(discount.multiplier);
+        return <li key={index}>{percent !== null ? <>{percent}% {uiT("off")}</> : <>× {quantity(discount.multiplier)}</>}<div className="text-muted-foreground">{discount.dimensions ? `${discount.dimensions.model} · ${discount.dimensions.resolution} · ${discount.dimensions.reference_video ? uiT("Video reference") : uiT("No video reference")}` : uiT("All specifications")}{discount.offer && uiT("· Offer-specific")}{discount.customer && uiT("· Customer-specific")}</div><div className="text-muted-foreground">{date(discount.effective_from)} → {date(discount.effective_until)}</div></li>;
+      })}</ul></div>}
+      {retiring ? <form onSubmit={event => void retire(event)} className="space-y-4">
+        <p className="text-sm text-muted-foreground">{uiT("The end date is permanent. Existing jobs retain this rate; no job is cancelled or refunded.")}</p>
+        <div className="space-y-2"><Label htmlFor="media-rate-end">{uiT("End date")}</Label><Input id="media-rate-end" type="datetime-local" step="1" required value={end} onChange={event => setEnd(event.target.value)} disabled={busy} /></div>
+        {dialogError && <p role="alert" className="text-sm">{uiT(dialogError)}</p>}
+        <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={() => setRetiring(false)}>{uiT("Back")}</Button><Button type="submit" disabled={busy}>{busy ? uiT("Saving…") : uiT("Save end date")}</Button></div>
+      </form> : <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setSelected(null)}>{withinDialog ? uiT("Back to rates") : uiT("Close")}</Button>{editable(selected) && <Button type="button" variant="outline" onClick={() => edit(selected)}>{uiT("Edit rate")}</Button>}{canConfigure && selected.retirement_effective_until === null && period(selected, effectiveNow) !== 'Ended' && <Button type="button" onClick={() => { setEnd(localDateNow(selected.card.tariff.effective_from)); setRetiring(true); }}>{uiT("End rate")}</Button>}</div>}
+    </div>
+  ) : null;
+
+  // When rendered inside a parent Dialog, switch views inline within the single
+  // modal surface instead of stacking a second nested Dialog (single-level rule).
+  if (withinDialog && publishing) {
+    return (
+      <MediaRatePublisher
+        withinDialog
+        onBackToModels={onBackToModels}
+        token={token}
+        {...(customer ? { organization } : { supplier: supplier! })}
+        previous={editing}
+        existing={records}
+        initialModel={initialModel}
+        returnFocus={detailOpener}
+        onClose={() => { setEditing(undefined); setInitialModel(''); setPublishing(false); setNow(BigInt(Math.floor(Date.now() / 1000))); setRevision(value => value + 1); }}
+        onSaved={() => { setPublishing(false); setEditing(undefined); setInitialModel(''); setNow(BigInt(Math.floor(Date.now() / 1000))); setNotice(uiT(editing ? (customer ? 'Selling rate updated. Existing jobs keep their original price.' : 'Media rate updated. Existing jobs keep their original price.') : customer ? 'Media selling rate published.' : 'Media purchase rate published.')); setRevision(value => value + 1); setModelsRevision(value => value + 1); }}
+      />
+    );
+  }
+  if (withinDialog && selected) {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div>
+            <h3 className="text-base font-semibold leading-snug">{retiring ? uiT("End media rate") : customer ? uiT("Media selling rate") : providerView ? uiT("Agreed media payout rate") : uiT("Media purchase rate")}</h3>
+            <p className="text-sm text-muted-foreground">{selected.card.tariff.dimensions.model}</p>
+          </div>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setSelected(null); setRetiring(false); }}>
+            {uiT("Back to rates")}
+          </Button>
+        </div>
+        {detailContent}
+      </div>
+    );
+  }
 
   return <>
-    {(!customer || allowPublish) && <div className={`flex min-w-0 flex-wrap items-start justify-between gap-3 pb-4 ${providerView ? 'px-4 sm:px-6' : ''}`}><p className="max-w-xl text-sm text-muted-foreground">{customer ? uiT("Customer prices by model and specification.") : providerView ? uiT("Your agreed payouts by model and specification. Existing requests retain their original rate.") : uiT("Provider purchase rates by model and specification. These are separate from customer selling prices.")}</p>{canConfigure && allowPublish && <Button variant="outline" onClick={event => { detailOpener.current = event.currentTarget; setEditing(undefined); setInitialModel(''); setPublishing(true); }}>{customer ? uiT("Publish selling rate") : uiT("Publish media rate")}</Button>}</div>}
+    {(!customer || allowPublish) && <div className={`flex min-w-0 flex-wrap items-start justify-between gap-3 pb-4 ${providerView ? 'px-4 sm:px-6' : ''}`}><p className="max-w-xl text-sm text-muted-foreground">{customer ? uiT("Customer prices by model and specification.") : providerView ? uiT("Your agreed payouts by model and specification. Existing requests retain their original rate.") : uiT("Provider purchase rates by model and specification. These are separate from customer selling prices.")}</p>{canConfigure && allowPublish && <Button type="button" variant="outline" onClick={event => { detailOpener.current = event.currentTarget; setEditing(undefined); setInitialModel(''); setPublishing(true); }}>{customer ? uiT("Publish selling rate") : uiT("Publish media rate")}</Button>}</div>}
     {showConfiguredModels && !customer && canConfigure && <section className="mb-6" aria-labelledby="configured-video-models-heading">
       <div className="pb-3"><h3 id="configured-video-models-heading" className="text-sm font-medium">{uiT("Configured video models")}</h3><p className="max-w-2xl text-sm text-muted-foreground">{uiT("Every model with a saved video schema on this Provider. Saving a purchase rate creates or refreshes its offer for the current configuration; it does not change customer selling prices.")}</p></div>
       {modelsError && <div role="alert" className="pb-3 text-sm">{modelsError} <Button variant="ghost" size="sm" onClick={() => setModelsRevision(value => value + 1)}>{uiT("Refresh")}</Button></div>}
@@ -263,8 +351,8 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
           return <TableRow key={record.card.revision}>
             <TableCell><strong>{dimensions.model}</strong><div className="text-sm text-muted-foreground">{dimensions.resolution} · {dimensions.reference_video ? uiT("Video reference") : uiT("No video reference")}</div></TableCell>
             <TableCell>{currencySymbol(tariff.currency)}{exactAmount(tariff.amount_units, tariff.decimal_places)}<div className="text-sm text-muted-foreground">{uiT("per")}{" "}{quantity(tariff.per_quantity)} {uiT(mediaMeterLabel(tariff.meter,tariff.per_quantity))}</div></TableCell>
-            <TableCell>{date(tariff.effective_from)}<div className="text-sm text-muted-foreground">{date(cutoff(record))}</div>{customer && <Badge variant="secondary">{uiT(period(record, now))}</Badge>}</TableCell>
-            {!customer && <TableCell><Badge variant="secondary">{uiT(period(record, now))}</Badge></TableCell>}
+            <TableCell>{date(tariff.effective_from)}<div className="text-sm text-muted-foreground">{date(cutoff(record))}</div>{customer && <Badge variant="secondary">{uiT(period(record, effectiveNow))}</Badge>}</TableCell>
+            {!customer && <TableCell><Badge variant="secondary">{uiT(period(record, effectiveNow))}</Badge></TableCell>}
             <TableCell className="supplier-offer-actions">
               <div className="flex flex-wrap justify-end gap-1">
                 {editable(record) && <Button variant="ghost" size="sm" onClick={event => { detailOpener.current=event.currentTarget; edit(record); }}>{uiT("Edit rate")}<span className="sr-only">{" "}{uiT("for")}{" "}{dimensions.model}</span></Button>}
@@ -276,31 +364,12 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
       </Table></div>
       {next && <div className="px-6 py-4"><Button variant="outline" disabled={loading} onClick={() => void more()}>{loading ? uiT("Loading…") : uiT("Load more rates")}</Button></div>}
     </>}
-    <Dialog open={selected !== null} onOpenChange={open => { if (!open && !busy) setSelected(null); }}>
+    {!withinDialog && <Dialog open={selected !== null} onOpenChange={open => { if (!open && !busy) setSelected(null); }}>
       <DialogContent className="niu-modal vendor-dialog" onCloseAutoFocus={event=>{if(detailOpener.current?.isConnected){event.preventDefault();detailOpener.current.focus();}}}>
         <DialogHeader><DialogTitle>{retiring ? uiT("End media rate") : customer ? uiT("Media selling rate") : providerView ? uiT("Agreed media payout rate") : uiT("Media purchase rate")}</DialogTitle><DialogDescription>{selected?.card.tariff.dimensions.model}</DialogDescription></DialogHeader>
-        {selected && <>
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-            <dt className="text-muted-foreground">{uiT("Specification")}</dt><dd>{selected.card.tariff.dimensions.resolution} · {selected.card.tariff.dimensions.reference_video ? uiT("Video reference") : uiT("No video reference")}</dd>
-            <dt className="text-muted-foreground">{customer ? uiT("Selling rate") : providerView ? uiT("Your payout rate") : uiT("Purchase rate")}</dt><dd>{currencySymbol(selected.card.tariff.currency)}{exactAmount(selected.card.tariff.amount_units, selected.card.tariff.decimal_places)}{" "}{uiT("per")}{" "}{quantity(selected.card.tariff.per_quantity)} {uiT(mediaMeterLabel(selected.card.tariff.meter,selected.card.tariff.per_quantity))}</dd>
-            {selected.card.tariff.minimum_quantity.numerator !== '0' && <><dt className="text-muted-foreground">{uiT("Minimum quantity")}</dt><dd>{quantity(selected.card.tariff.minimum_quantity)} {uiT(mediaMeterLabel(selected.card.tariff.meter, selected.card.tariff.minimum_quantity))}</dd></>}
-            <dt className="text-muted-foreground">{uiT("Starts")}</dt><dd>{date(selected.card.tariff.effective_from)}</dd>
-            <dt className="text-muted-foreground">{uiT("Ends")}</dt><dd>{date(cutoff(selected))}</dd>
-          </dl>
-          {customer && <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm"><dt className="text-muted-foreground">{uiT("Maximum billable quantity")}</dt><dd>{quantity((selected.card as CustomerMediaRateRecord['card']).maximum_quantity)} {uiT(mediaMeterLabel(selected.card.tariff.meter, (selected.card as CustomerMediaRateRecord['card']).maximum_quantity))}</dd></dl>}
-          {selected.card.discounts.length > 0 && <div><h3 className="mb-2 text-sm font-medium">{uiT("Discounts")}</h3><ul className="space-y-2 text-sm">{selected.card.discounts.map((discount, index) => {
-            const percent = discountPercent(discount.multiplier);
-            return <li key={index}>{percent !== null ? <>{percent}% {uiT("off")}</> : <>× {quantity(discount.multiplier)}</>}<div className="text-muted-foreground">{discount.dimensions ? `${discount.dimensions.model} · ${discount.dimensions.resolution} · ${discount.dimensions.reference_video ? uiT("Video reference") : uiT("No video reference")}` : uiT("All specifications")}{discount.offer && uiT("· Offer-specific")}{discount.customer && uiT("· Customer-specific")}</div><div className="text-muted-foreground">{date(discount.effective_from)} → {date(discount.effective_until)}</div></li>;
-          })}</ul></div>}
-          {retiring ? <form onSubmit={event => void retire(event)} className="space-y-4">
-            <p className="text-sm text-muted-foreground">{uiT("The end date is permanent. Existing jobs retain this rate; no job is cancelled or refunded.")}</p>
-            <div className="space-y-2"><Label htmlFor="media-rate-end">{uiT("End date")}</Label><Input id="media-rate-end" type="datetime-local" step="1" required value={end} onChange={event => setEnd(event.target.value)} disabled={busy} /></div>
-            {dialogError && <p role="alert" className="text-sm">{uiT(dialogError)}</p>}
-            <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={() => setRetiring(false)}>{uiT("Back")}</Button><Button type="submit" disabled={busy}>{busy ? uiT("Saving…") : uiT("Save end date")}</Button></div>
-          </form> : <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => setSelected(null)}>{uiT("Close")}</Button>{editable(selected) && <Button variant="outline" onClick={() => edit(selected)}>{uiT("Edit rate")}</Button>}{canConfigure && selected.retirement_effective_until === null && period(selected, now) !== 'Ended' && <Button onClick={() => { setEnd(localDateNow(selected.card.tariff.effective_from)); setRetiring(true); }}>{uiT("End rate")}</Button>}</div>}
-        </>}
+        {detailContent}
       </DialogContent>
-    </Dialog>
-    {publishing && <MediaRatePublisher token={token} {...(customer ? { organization } : { supplier: supplier! })} previous={editing} existing={records} initialModel={initialModel} returnFocus={detailOpener} onClose={() => { setEditing(undefined); setInitialModel(''); setPublishing(false); setRevision(value => value + 1); }} onSaved={() => { setPublishing(false); setEditing(undefined); setInitialModel(''); setNotice(uiT(editing ? (customer ? 'Selling rate updated. Existing jobs keep their original price.' : 'Media rate updated. Existing jobs keep their original price.') : customer ? 'Media selling rate published.' : 'Media purchase rate published.')); setRevision(value => value + 1); setModelsRevision(value => value + 1); }} />}
+    </Dialog>}
+    {!withinDialog && publishing && <MediaRatePublisher token={token} {...(customer ? { organization } : { supplier: supplier! })} previous={editing} existing={records} initialModel={initialModel} returnFocus={detailOpener} onClose={() => { setEditing(undefined); setInitialModel(''); setPublishing(false); setNow(BigInt(Math.floor(Date.now() / 1000))); setRevision(value => value + 1); }} onSaved={() => { setPublishing(false); setEditing(undefined); setInitialModel(''); setNow(BigInt(Math.floor(Date.now() / 1000))); setNotice(uiT(editing ? (customer ? 'Selling rate updated. Existing jobs keep their original price.' : 'Media rate updated. Existing jobs keep their original price.') : customer ? 'Media selling rate published.' : 'Media purchase rate published.')); setRevision(value => value + 1); setModelsRevision(value => value + 1); }} />}
   </>;
 }

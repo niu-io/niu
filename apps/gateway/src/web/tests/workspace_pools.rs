@@ -325,13 +325,13 @@ async fn workspace_pool_api_enforces_delegation_scope_preview_and_revisions(pool
         ),
         (
             json!({"protocol":"chat","vision":true}),
-            "no_eligible_candidates",
-            json!("request_capability_not_supported"),
+            "candidates",
+            Value::Null,
         ),
         (
             json!({"protocol":"chat","reasoning":true}),
-            "no_eligible_candidates",
-            json!("request_capability_not_supported"),
+            "candidates",
+            Value::Null,
         ),
         (
             json!({"protocol":"chat","tools":true}),

@@ -70,14 +70,22 @@ Location: **path**. **Required.**
 {
   "type": "object",
   "required": [
-    "limit_nanos",
     "expected_revision"
   ],
   "properties": {
     "limit_nanos": {
       "type": "string",
       "pattern": "^[0-9]+$",
-      "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+      "description": "Optional cumulative cap as an exact nonnegative decimal integer."
+    },
+    "monthly_limit_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Optional monthly cap as an exact nonnegative decimal integer."
+    },
+    "monthly_timezone": {
+      "type": "string",
+      "description": "Optional IANA timezone for monthly reset boundaries."
     },
     "expected_revision": {
       "type": "string",
@@ -129,10 +137,6 @@ Invalid currency, decimal value or history query
 
 Authentication required
 
-### HTTP 402
-
-Limit is below existing workspace commitment
-
 ### HTTP 403
 
 Insufficient role permissions
@@ -143,7 +147,7 @@ Workspace unavailable in the authorized scope
 
 ### HTTP 409
 
-Revision conflict or unavailable currency account
+Limit is below existing workspace commitment, revision conflict, or unavailable currency account
 
 ### HTTP 422
 

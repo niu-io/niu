@@ -128,6 +128,10 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 .as_ref()
                 .is_some_and(|route| route.pool_alias.is_some() || pooled_key_count > 1);
         let vendor = resolved.managed_route.as_ref().map(|route| route.vendor_id);
+        let vendor_revision = resolved
+            .managed_route
+            .as_ref()
+            .map(|route| route.vendor_revision);
         let managed_model_alias = resolved
             .managed_route
             .as_ref()
@@ -259,6 +263,7 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
         super::common::record_per_model_health_outcome(
             &state,
             vendor,
+            vendor_revision,
             managed_model_alias.as_deref(),
             response.status().is_success(),
             failure,
@@ -283,7 +288,11 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
         }) {
             let _ = state
                 .store
-                .record_vendor_retry_after_cooldown(vendor_id, i64::from(retry_after.0))
+                .record_vendor_retry_after_cooldown_for_revision(
+                    vendor_id,
+                    vendor_revision,
+                    i64::from(retry_after.0),
+                )
                 .await;
         }
         let rejected = failure.is_some_and(|failure| {

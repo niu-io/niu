@@ -612,6 +612,7 @@ async fn inspect_request_input_inner(
             || matches!(
                 protocol,
                 crate::guardrails::input::Protocol::Embeddings
+                    | crate::guardrails::input::Protocol::Decisions
                     | crate::guardrails::input::Protocol::VideoText
             )
             || (body.get("stream").and_then(Value::as_bool) == Some(true)
@@ -831,6 +832,7 @@ fn collect_prompt_footprint(
         Protocol::Messages => &["system", "messages", "tools", "tool_choice"],
         Protocol::GenerateContent => &["systemInstruction", "contents", "tools", "toolConfig"],
         Protocol::Embeddings => &["input"],
+        Protocol::Decisions => &["state", "questions"],
         Protocol::VideoText => {
             walk_prompt_value(body, text_bytes, media_items);
             return;
@@ -1365,6 +1367,7 @@ fn request_evaluation_binding(
         crate::guardrails::input::Protocol::Responses => "responses",
         crate::guardrails::input::Protocol::Messages => "messages",
         crate::guardrails::input::Protocol::Embeddings => "embeddings",
+        crate::guardrails::input::Protocol::Decisions => "decisions",
         crate::guardrails::input::Protocol::GenerateContent => "generate_content",
         _ => return Err(invalid()),
     };
@@ -2196,6 +2199,7 @@ pub(super) struct ProviderResponse {
 pub(super) async fn record_per_model_health_outcome(
     state: &AppState,
     vendor_id: Option<uuid::Uuid>,
+    vendor_revision: Option<i64>,
     model_alias: Option<&str>,
     is_success: bool,
     failure: Option<niu_storage::RequestFailure>,
@@ -2214,8 +2218,8 @@ pub(super) async fn record_per_model_health_outcome(
         return;
     };
     let classification = match (failure.kind, failure.upstream_http_status) {
-        (niu_storage::RequestFailureKind::UpstreamRegionUnavailable, _) => {
-            Some(("region_unavailable", Some(403)))
+        (niu_storage::RequestFailureKind::UpstreamRegionUnavailable, status) => {
+            Some(("region_unavailable", status.map(i32::from).or(Some(451))))
         }
         (niu_storage::RequestFailureKind::UpstreamAccountRestricted, _) => {
             Some(("refused", Some(403)))
@@ -2231,7 +2235,14 @@ pub(super) async fn record_per_model_health_outcome(
     if let Some((status, http_status)) = classification {
         let _ = state
             .store
-            .record_vendor_model_unhealthy(vendor_id, alias, status, http_status, 900)
+            .record_vendor_model_unhealthy_for_revision(
+                vendor_id,
+                vendor_revision,
+                alias,
+                status,
+                http_status,
+                900,
+            )
             .await;
     }
 }

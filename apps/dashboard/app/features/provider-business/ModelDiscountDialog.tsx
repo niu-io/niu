@@ -106,7 +106,9 @@ export function ModelDiscountDialog({
       ? String(initialDiscountPercent)
       : '100',
   );
-  const [updateCustomerPrice, setUpdateCustomerPrice] = useState(!hasExistingCustomerPrice);
+  // Procurement confirmation stays decoupled from customer selling prices by default;
+  // operators explicitly opt in when they also want to publish or update customer retail prices.
+  const [updateCustomerPrice, setUpdateCustomerPrice] = useState(false);
   const [userToggledUpdateCustomer, setUserToggledUpdateCustomer] = useState(false);
   const [validationError, setValidationError] = useState('');
 

@@ -38,20 +38,16 @@ Use **Set up** on the customer row to resume saved steps later. If creation is
 unconfirmed, retry the same saved request or reload saved setup. Do not create
 another customer merely because a response was lost.
 
-## Give the owner access
+## Give the owner access and manage workspaces
 
-Create the company owner in the setup dialog. This owner manages users and all
-workspaces in that company, including shared funds. It does not grant installation
-administration or access to other customer companies.
-
-Configure the owner's supported password sign-in and arrange a secure handoff of
-the sign-in address and credentials. Niu does not send an invitation email. An
-existing configuration shows its saved email; **Reset password** is an explicit
-operation that signs the owner out of existing sessions. If saving is unconfirmed,
-reload the saved configuration before deliberately setting a new password.
+Create the customer organization, initial workspace, and one-time owner invitation atomically. The invited owner sets their own password via the invitation link rather than receiving an administrator-chosen plaintext password. From the customer's **Workspaces & members** tab, administrators can invite additional workspace members, revoke member access, configure workspace spending limits, delegate coding agents via `/connect`, or suspend and reactivate individual workspaces (`PUT /api/v1/workspaces/{workspace}/status`) or the entire customer (`PUT /api/v1/admin/customers/{customer}/status`) while keeping sibling workspaces, in-flight settlements, and financial ledgers intact.
 
 Ask the owner to sign in using the ordinary `/login` page and confirm the expected
 company and workspace. Do not give them the installation administrator credential.
+
+## Refunds, freezes, and financial transparency
+
+When a customer requests a refund on a cash-backed Credits purchase, Niu freezes the unused units separately (`pending_external_refund_freezes_nanos`) until verified payment-channel refund proof is received. Submitting a manual refund voucher records it strictly as pending verification and never certifies cash payout; verified external refund failures can be unfrozen back to the original purchase lot without erasing the audit trail. Simulated receipts remain isolated from real cash totals and cannot trigger external cash refunds.
 
 ## Verify the first useful request
 
@@ -96,13 +92,15 @@ still incur real upstream costs, so keep the environment and API keys private.
 
 您可以随时点击客户行上的**配置**（**Set up**）继续完成已保存的步骤。如果创建结果尚未确认，请重试同一笔已保存的请求或重新加载已保存的配置，切勿仅仅因为丢失了响应就重复创建另一个客户。
 
-## 为公司所有者开通访问权限
+## 为公司负责人开通访问权限并管理工作空间
 
-在配置对话框中创建公司所有者（owner）。该所有者可管理该公司下的成员及所有工作空间（包括共享资金），但不会获得安装实例管理权限或访问其他客户公司的权限。
+客户组织、初始工作空间与一次性负责人邀请会在同一事务中原子创建。负责人通过邀请链接自行设置密码，无需由管理员代设或传递明文密码。在客户详情页的**工作空间与成员**标签中，管理员可以直接邀请成员、撤销成员访问权限、前往设置工作空间消费限额、通过 `/connect` 委托编程代理，或单独停用/恢复某个工作空间（`PUT /api/v1/workspaces/{workspace}/status`）及整个客户（`PUT /api/v1/admin/customers/{customer}/status`），同时保持同组织下其他工作空间可用，并完整保留在途请求结算与不可删除的财务账本。
 
-为该所有者配置受支持的密码登录凭证，并通过安全渠道交付登录地址与凭证。Niu 不会自动发送邀请邮件。已有配置会显示已保存的邮箱；**重置密码**（**Reset password**）是一项显式操作，会使该所有者现有的登录会话全部下线。如果保存结果未确认，请先重新加载已保存的配置，再决定是否设置新密码。
+请让负责人使用普通的 `/login` 页面登录，并确认能看到预期的公司与工作空间。切勿向客户交付安装实例管理员凭证。
 
-请让所有者使用普通的 `/login` 页面登录，并确认能看到预期的公司与工作空间。切勿向客户交付安装实例管理员凭证。
+## 退款、冻结与财务透明
+
+当客户就现金购入的额度发起退款申请时，Niu 会先将未用额度独立冻结（`pending_external_refund_freezes_nanos`），在收到经支付渠道验签核实的退款证明前绝不计作已退现金。管理员人工登记退款凭证仅标记为待核对，不代表退款已到账；经渠道核实的退款失败可按原批次解冻恢复，并完整保留原始冲销与失败审计记录。模拟收款与真实资金严格隔离，绝不承诺退还现金。
 
 ## 验证首次有效请求
 

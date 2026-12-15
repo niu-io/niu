@@ -330,11 +330,12 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(retailPage).not.toMatch(/<\/DialogHeader>\s*<Button[^>]*>[^<]*Refresh history/);
   });
 
-  it('enforces the two-tab Provider detail (Configuration | Analytics), default-collapsed model policy, and zero Provider member UI', () => {
+  it('enforces the three-tab Provider detail (Keys | Terms | Usage & settlements), default-collapsed model policy, and zero Provider member UI', () => {
     const shellSections = readFileSync(join(appDir, 'shell/ShellSections.tsx'), 'utf8');
     expect(shellSections).not.toMatch(/\['members',\s*t\(/);
-    expect(shellSections).toContain("['config', t('Configuration', '配置')]");
-    expect(shellSections).toContain("['usage', t('Analytics', '统计')]");
+    expect(shellSections).toContain("['config', t('Keys', '密钥')]");
+    expect(shellSections).toContain("['models', t('Terms', '采购约定')]");
+    expect(shellSections).toContain("['usage', t('Usage & settlements', '用量与结算')]");
     const providerSettings = readFileSync(join(appDir, 'features/provider-business/ProviderSettings.tsx'), 'utf8');
     expect(providerSettings).not.toContain('../members');
     expect(providerSettings).not.toContain('Provider members');
@@ -830,8 +831,9 @@ describe('Provider setup and shared pricing', () => {
 
   it('preserves the public tariff when adding another route', () => {
     const actions = readFileSync(resolve(process.cwd(), 'app/features/provider-business/provider-model-actions.ts'), 'utf8');
-    expect(actions).toContain('const retail = retailPrices.get(publicId)');
-    expect(actions).toContain('!existingRetail || (!targetRoute.model.public_model_id && pricing.updateCustomerPrice)');
+    expect(actions).toContain('const resolvedPublicModelId = primary?.model.public_model_id ?? offer?.public_model_id ?? null;');
+    expect(actions).toContain('const retail = retailPrices.get(publicId) ?? null;');
+    expect(actions).toContain('!existingRetail || (!isShared && pricing.updateCustomerPrice)');
     expect(actions).toContain('model_alias: publicId');
   });
 });
@@ -842,5 +844,33 @@ it('keeps wide tables inside the dialog grid on mobile', () => {
   for (const file of ['branding/page.tsx', 'account/AccountProfile.tsx']) {
     const page = readFileSync(resolve(process.cwd(), 'app/features', file), 'utf8');
     expect(page).not.toMatch(/type="file"[^>]*className="sr-only"/);
+  }
+});
+
+it('enforces Niu brand mark in admin rail, narrow 2x3 six-tab layout, canonical supplier routes, and local-time defaults', () => {
+  const shellNav = readFileSync(resolve(process.cwd(), 'app/shell/ShellNavigation.tsx'), 'utf8');
+  expect(shellNav).not.toContain('IconShieldLock');
+  const surfaces = readFileSync(resolve(process.cwd(), 'app/styles/surfaces.css'), 'utf8');
+  expect(surfaces).toContain('.app-shell.is-admin-shell');
+  expect(surfaces).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
+  const providerDir = readFileSync(resolve(process.cwd(), 'app/shell/useProviderDirectory.ts'), 'utf8');
+  expect(providerDir).toContain("'consumption'");
+  expect(providerDir).toContain("'offers'");
+  const grants = readFileSync(resolve(process.cwd(), 'app/features/customers/grants.tsx'), 'utf8');
+  expect(grants).not.toContain("timeZone: 'UTC'");
+  const rejectDialog = readFileSync(resolve(process.cwd(), 'app/features/platform-settings/registration-dialogs.tsx'), 'utf8');
+  expect(rejectDialog).toContain('if (!trimmedNote)');
+  const agreements = readFileSync(resolve(process.cwd(), 'app/features/provider-business/ProviderProcurementAgreements.tsx'), 'utf8');
+  expect(agreements).not.toContain('/connections`');
+  const pageHeader = readFileSync(resolve(process.cwd(), 'app/components/PageHeader.tsx'), 'utf8');
+  expect(pageHeader).not.toContain('headerTitle.textContent');
+  expect(pageHeader).toContain('PageHeaderRouteTitleContext');
+  const theme = readFileSync(resolve(process.cwd(), 'app/shell/theme.ts'), 'utf8');
+  expect(theme).not.toContain('style.colorScheme =');
+  const printCss = readFileSync(resolve(process.cwd(), 'app/styles/print.css'), 'utf8');
+  expect(printCss).toMatch(/@page\s*\{[\s\S]*background:\s*#ffffff;/);
+  for (const file of ['grants.tsx', 'gift-corrections.tsx', 'unit-accounts.tsx']) {
+    const src = readFileSync(resolve(process.cwd(), 'app/features/customers', file), 'utf8');
+    expect(src).toContain('hasControlCharacters');
   }
 });

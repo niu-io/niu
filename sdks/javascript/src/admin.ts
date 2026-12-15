@@ -125,6 +125,13 @@ export type CustomerUnitPurchaseReversalRange = {
   payment_nanos: string;
   backing_nanos: string;
 };
+export type ExternalRefundStatus =
+  | 'simulated_credits_withdrawn'
+  | 'awaiting_external_refund'
+  | 'receipt_submitted_pending_verification'
+  | 'confirmed_external_refund'
+  | 'external_refund_failed'
+  | 'external_refund_failed_unfrozen';
 export type CustomerUnitPurchaseReversal = {
   id: string;
   order_id: string;
@@ -134,6 +141,7 @@ export type CustomerUnitPurchaseReversal = {
   display_precision: number;
   atoms_per_unit: '1000000000';
   provenance: 'purchased' | 'simulated';
+  cash_backed?: boolean;
   payment_currency: string;
   processor_minor_unit_nanos: '10000000';
   credit_atoms: string;
@@ -141,7 +149,30 @@ export type CustomerUnitPurchaseReversal = {
   refund_backing_nanos: string;
   reason: string;
   created_at: string;
+  external_refund_status?: ExternalRefundStatus;
+  external_refund_executed?: boolean;
+  external_refund_terminal?: boolean;
+  external_refund_unfrozen?: boolean;
+  external_refund_revision?: string;
+  external_refund_channel?: string | null;
+  external_refund_reference?: string | null;
+  external_refund_note?: string | null;
+  external_refund_failure_reason?: string | null;
+  external_refund_proof_id?: string | null;
+  external_refund_updated_at?: string;
   ranges: CustomerUnitPurchaseReversalRange[];
+};
+export type CustomerUnitPurchaseRefundReceiptInput = {
+  external_channel?: string | null;
+  external_reference: string;
+  note?: string | null;
+  expected_revision: string;
+  idempotency_key: string;
+};
+export type UnfreezeFailedPurchaseRefundInput = {
+  reason: string;
+  expected_revision: string;
+  idempotency_key: string;
 };
 export type CustomerUnitPurchaseReversalPreview = {
   order_id: string;
@@ -151,6 +182,10 @@ export type CustomerUnitPurchaseReversalPreview = {
   display_precision: number;
   atoms_per_unit: '1000000000';
   provenance: 'purchased' | 'simulated';
+  cash_backed?: boolean;
+  external_transfer_supported?: boolean;
+  payment_notification_verified?: boolean;
+  payment_notification_proof_count?: number;
   payment_currency: string;
   processor_minor_unit_nanos: '10000000';
   payment_nanos: string;
@@ -206,7 +241,7 @@ export type CustomerUnitSpendingLimitRevision = {
   actor_name: string;
 };
 export type ProviderServiceDescriptor = {
-  id: 'openrouter' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn'; name: string; protocol: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark'; api_base: string; website: string;
+  id: 'openrouter' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'typesafe' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn'; name: string; protocol: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark'; api_base: string; website: string;
   price_support: 'model_catalog' | 'native_ratios' | 'requires_qualification' | 'official_catalog_unqualified' | 'official_markdown' | 'official_page_json';
   price_source: string;
   adapter_version: string; capabilities: string[]; price_currency: string | null;
@@ -225,7 +260,7 @@ export type ProviderPriceEvidence = {
 };
 export type ProviderPriceVersion = { revision: string; adapter: string; integration_revision: number; evidence: ProviderPriceEvidence; captured_at_ms: number };
 export type ProviderCostEstimate = { basis:'advertised_quote_estimate'; status:'available'|'partial'|'unavailable'; totals:Array<{currency:string;amount:string}>; unknown_meters:string[]; unsupported_price_dimensions:string[]; complete_for_supplied_meters:boolean; is_actual_provider_charge:false };
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'typesafe' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
 /** Configuration identity only; does not establish upstream capability or pricing. */
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
@@ -243,7 +278,7 @@ export type PlatformCustomerOnboardingInput = {
   name?: string;
   account_kind?: 'personal' | 'organization';
   create_default_workspace?: boolean;
-  owner?: { name?: string | null; email: string; password: string } | null;
+  owner?: { name?: string | null; email: string; password?: string | null } | null;
   trial_credit_nanos?: string | null;
 };
 export type OnboardedPlatformCustomer = {
@@ -259,6 +294,19 @@ export type OnboardedPlatformCustomer = {
   owner_name: string | null;
   owner_email: string | null;
   trial_credit_nanos: string | null;
+  password_setup_path?: string | null;
+  password_setup_expires_at_unix?: number | null;
+  password_setup_email_sent?: boolean;
+};
+export type PlatformCustomerStatusResult = {
+  organization_id: string;
+  slug: string;
+  name: string;
+  active: boolean;
+  deactivated_at: string | null;
+  deactivated_reason: string | null;
+  in_flight_reservations: number;
+  unsettled_attempts: number;
 };
 export type OperatorRoleUpdate = { role: OperatorAccessRole; expected_role: OperatorAccessRole };
 export type OperatorAccessView = {
@@ -357,11 +405,25 @@ export type Workspace = WorkspaceRoute & {
   active_key_count: number; requests_30d: number;
   requests_by_day: Array<{ start_ms: number; request_count: number }>;
   last_request_at_ms: number | null;
+  deactivated_at?: string | null;
+  deactivated_reason?: string | null;
 };
 /** Current authenticated member only; installation tokens have no member profile. */
 export type MemberProfile = { name: string; email: string | null; avatar_data_url: string | null; revision: number };
 export type MemberProfileUpdate = { name: string; avatar_data_url?: string | null; expected_revision: number };
 export type MemberPreferences = { color_mode: 'system' | 'light' | 'dark' };
+
+export interface WorkspaceStatusResult {
+  organization_id: string;
+  project_id: string;
+  slug: string;
+  name: string;
+  active: boolean;
+  deactivated_at: string | null;
+  deactivated_reason: string | null;
+  in_flight_reservations: number;
+  unsettled_attempts: number;
+}
 
 export type WorkspaceInput = { name: string; slug?: string; spending_limit?: { currency: string; limit_nanos: string }; organization_id?: string | null };
 export type WorkspaceCreateOptions = RequestOptions & { idempotencyKey?: string };
@@ -433,11 +495,182 @@ export type ProviderProfileUpdate = {
 };
 export type SupplierProfileUpdate = ProviderProfileUpdate;
 
+export type VendorCredentialIdentity = {
+  vendor_id: string;
+  provider_id: string | null;
+  short_label: string;
+  key_alias: string | null;
+  key_last4: string | null;
+  same_last4_disambiguator: number;
+  account_scope_key: string | null;
+  added_at: string;
+  last_rotated_at: string | null;
+  paused_at: string | null;
+  retired_at: string | null;
+  last_verified_at: string | null;
+  last_verified_revision: number | null;
+  last_verification_status: string | null;
+  last_verification_summary: string | null;
+  active_vendor_revision: number;
+};
+export type VendorOnboardingJob = {
+  id: string;
+  vendor_id: string;
+  provider_id: string | null;
+  job_kind: 'connect' | 'rotate_candidate' | 'reverify' | 'refresh_pricing';
+  expected_vendor_revision: number;
+  candidate_revision: number | null;
+  candidate_last4: string | null;
+  candidate_account_scope_key: string | null;
+  status: 'queued' | 'running' | 'waiting_pricing' | 'waiting_verification' | 'waiting_confirmation' | 'succeeded' | 'failed' | 'cancelled';
+  phase: 'auth_check' | 'catalog_discovery' | 'pricing_evidence' | 'bounded_probe' | 'coverage_diff' | 'atomic_swap' | 'done';
+  claim_generation: number;
+  probe_budget_authorized: boolean;
+  probe_budget_cap_nanos: number;
+  probe_spent_nanos: number;
+  probe_payer: 'platform' | 'owner_account';
+  auto_publish_standard_price: boolean;
+  retail_publication_consent: boolean;
+  auto_publish_retail_margin_bps: number;
+  retail_publication_policy: Record<string, unknown>;
+  discovered_count: number;
+  priced_count: number;
+  verified_count: number;
+  ready_count: number;
+  missing_pricing_count: number;
+  error_code: string | null;
+  error_category: string | null;
+  error_message: string | null;
+  coverage_diff: Record<string, unknown>;
+  attempt_count: number;
+  next_retry_at: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+};
+export type VendorModelReadinessRecord = {
+  vendor_id: string;
+  model_alias: string;
+  upstream_model: string;
+  vendor_revision: number;
+  discovery_status: string;
+  pricing_status: string;
+  pricing_source_url: string | null;
+  pricing_source_digest: string | null;
+  pricing_observed_at: string | null;
+  pricing_basis: string | null;
+  pricing_details: Record<string, unknown>;
+  probe_status: string;
+  probe_response_model: string | null;
+  probe_usage: Record<string, unknown> | null;
+  probe_http_status: number | null;
+  probe_verified_at: string | null;
+  probe_cost_nanos: number;
+  callable_ready: boolean;
+  operator_disabled?: boolean;
+  next_check_at: string | null;
+  updated_at: string;
+};
+export type PlatformProbeExpenseRecord = {
+  id: string;
+  job_id: string;
+  vendor_id: string;
+  provider_id: string | null;
+  vendor_revision: number;
+  model_alias: string;
+  upstream_model: string;
+  payer: 'platform' | 'owner_account';
+  currency: string;
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  prompt_tokens: number | null;
+  cached_input_tokens: number | null;
+  completion_tokens: number | null;
+  reasoning_tokens: number | null;
+  settlement_status: 'settled' | 'reconciliation_required' | 'released_not_executed';
+  created_at: string;
+  settled_at: string | null;
+};
+export type OnboardProviderCredentialInput = {
+  preset_id?: string;
+  provider_id?: string;
+  name?: string;
+  key_alias?: string;
+  adapter?: 'openrouter' | 'openai' | 'anthropic' | 'gemini' | 'ark';
+  api_base?: string;
+  api_key: string;
+  account_scope_key?: string;
+  probe_budget_authorized?: boolean;
+  probe_budget_cap_nanos?: number;
+  auto_publish_standard_price?: boolean;
+  retail_publication_consent?: boolean;
+  auto_publish_retail_margin_bps?: number;
+  idempotency_key?: string;
+  personal_organization_id?: string;
+  access_scope?: 'commercial' | 'personal' | 'internal';
+};
+export type VerifyProviderCredentialInput = {
+  expected_revision: number;
+  probe_budget_authorized?: boolean;
+  probe_budget_cap_nanos?: number;
+  auto_publish_standard_price?: boolean;
+  retail_publication_consent?: boolean;
+  auto_publish_retail_margin_bps?: number;
+  idempotency_key?: string;
+};
+export type OnboardProviderCredentialResult = {
+  deduplicated: boolean;
+  vendor: Omit<ProviderCredential, 'supplier'>;
+  identity: VendorCredentialIdentity;
+  provider_id: string | null;
+  provider_slug: string | null;
+  provider_name: string | null;
+  job: VendorOnboardingJob | null;
+};
+export type ProviderCredentialOnboardingState = {
+  vendor: Omit<ProviderCredential, 'supplier'>;
+  identity: VendorCredentialIdentity | null;
+  latest_job: VendorOnboardingJob | null;
+  active_rotation: VendorOnboardingJob | null;
+  recent_jobs: VendorOnboardingJob[];
+  models: VendorModelReadinessRecord[];
+  probe_expenses: PlatformProbeExpenseRecord[];
+  active_offers_count: number;
+};
+export type RotateProviderCredentialCandidateInput = {
+  api_key: string;
+  expected_revision: number;
+  candidate_account_scope_key?: string;
+  probe_budget_authorized?: boolean;
+  probe_budget_cap_nanos?: number;
+  idempotency_key?: string;
+};
+export type ConfirmRotateProviderCredentialInput = {
+  approved_lost_models?: string[];
+  allow_unproven_account_deactivation?: boolean;
+};
+export type ProviderCredentialPauseImpact = {
+  vendor_id: string;
+  vendor_name: string;
+  vendor_revision: number;
+  enabled: boolean;
+  identity: VendorCredentialIdentity | null;
+  affected_models: Array<{
+    alias: string;
+    upstream_model: string;
+    remaining_healthy_sources: number;
+    active_offers: number;
+    loses_all_coverage: boolean;
+  }>;
+  affected_model_count: number;
+  models_losing_all_coverage: number;
+};
 export type ProviderCredential = {
   id: string; name: string; adapter: string; api_base: string;
   enabled: boolean; revision: number; has_credential: boolean;
   cooling_down?: boolean; cooldown_until?: string | null;
   owner_funded: boolean; access_scope: 'commercial' | 'personal' | 'internal'; supplier: { id: string; name: string } | null;
+  identity?: VendorCredentialIdentity | null;
 };
 export type SupplierCredential = ProviderCredential;
 /** Write-only secret input; creation does not establish upstream or commercial qualification. */
@@ -592,6 +825,64 @@ export type EPayConfigurationInput = {
   key: string; endpoint: string; notify_url: string; return_url: string;
   methods: Array<'alipay' | 'wxpay'>;
 };
+export type NativeProtocolKind = 'messages' | 'responses';
+export type QualifyProviderModelProtocolsInput = {
+  alias: string;
+  protocols?: NativeProtocolKind[];
+  apply_verified?: boolean;
+  expected_revision?: number;
+  probe_budget_authorized: boolean;
+  probe_budget_cap_nanos?: number;
+  idempotency_key: string;
+};
+export type NativeProtocolQualificationOutcome = {
+  verified: boolean;
+  streaming_verified?: boolean;
+  http_status: number | null;
+  has_native_structure: boolean;
+  has_usage: boolean;
+  settlement_status: 'settled' | 'reconciliation_required' | 'released_not_executed';
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  detail: string | null;
+};
+export type QualifyProviderModelProtocolsResult = {
+  job_id: string;
+  replayed: boolean;
+  vendor_id: string;
+  alias: string;
+  upstream_model: string;
+  currency: string;
+  probe_payer: 'platform' | 'owner_account';
+  probe_budget_cap_nanos: number;
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  has_uncertain_expense: boolean;
+  applied: boolean;
+  model_revision: number;
+  results: {
+    messages?: NativeProtocolQualificationOutcome;
+    responses?: NativeProtocolQualificationOutcome;
+  };
+  capabilities: Record<string, unknown>;
+};
+export type PlatformBankPaymentDetails = {
+  beneficiary: string;
+  bank: string;
+  account: string;
+  currency: string;
+};
+export type PlatformBankPaymentDetailsState = {
+  revision: string;
+  details: PlatformBankPaymentDetails | null;
+};
+export type PlatformBankPaymentDetailsInput = {
+  revision: string;
+  details: PlatformBankPaymentDetails | null;
+};
+export type CustomerBankPaymentDetails = PlatformBankPaymentDetails & {
+  memo: string;
+};
 
 export type BrandingConfiguration = { data: { revision: string; settings: BrandingSettings } };
 
@@ -632,6 +923,8 @@ export type ModelRoutePool = {
   candidates: ModelRoutePoolCandidate[];
   rules?: ModelRoutePoolRule[];
   default_action?: ModelRoutePoolDefaultAction;
+  selling_price_ready?: boolean;
+  callable_status?: 'ready' | 'missing_selling_price' | 'no_active_candidates' | 'disabled';
 };
 export type ModelRoutePoolInput = {
   alias: string;
@@ -663,6 +956,9 @@ export type ModelRoutePoolPreviewResult = {
   pool_alias: string;
   pool_slug: string;
   billing_mode: ModelRoutePoolBillingMode;
+  pricing_ready?: boolean;
+  blocking_reason?: string | null;
+  routable?: boolean;
   matched_rule: { id: string; name: string } | null;
   used_default_action: ModelRoutePoolDefaultAction | null;
   eligible_candidates: Array<{
@@ -776,9 +1072,39 @@ export type KeyIpPolicyRevision = KeyIpPolicy & { revision: string; recorded_at:
 /** Remaining key allowance only; company/workspace admission constraints still apply. */
 export type KeySpendingAccount = WorkspaceSpendingAccount & { remaining_nanos: string | null };
 export type KeySpendingLimitRevision = { currency: string; limit_nanos: string | null; revision: string; recorded_at: string; actor_kind: 'installation' | 'member'; actor_name: string };
-export type WorkspaceSpendingLimit = { currency: string; limit_nanos: string; committed_nanos: string; revision: string };
-export type WorkspaceSpendingAccount = { currency: string; limit_nanos: string | null; committed_nanos: string; revision: string | null };
-export type WorkspaceSpendingLimitRevision = { currency: string; limit_nanos: string; revision: string; recorded_at: string | null; source: 'configuration' | 'migration_baseline'; actor_kind: 'unknown' | 'installation' | 'member'; actor_name: string | null };
+export type WorkspaceSpendingLimit = {
+  currency: string;
+  limit_nanos: string | null;
+  monthly_limit_nanos: string | null;
+  monthly_timezone: string;
+  monthly_period_start: string;
+  monthly_resets_at: string;
+  committed_nanos: string;
+  monthly_committed_nanos: string;
+  revision: string;
+};
+export type WorkspaceSpendingAccount = {
+  currency: string;
+  limit_nanos: string | null;
+  monthly_limit_nanos: string | null;
+  monthly_timezone: string;
+  monthly_period_start: string;
+  monthly_resets_at: string;
+  committed_nanos: string;
+  monthly_committed_nanos: string;
+  revision: string | null;
+};
+export type WorkspaceSpendingLimitRevision = {
+  currency: string;
+  limit_nanos: string | null;
+  monthly_limit_nanos: string | null;
+  monthly_timezone: string;
+  revision: string;
+  recorded_at: string | null;
+  source: 'configuration' | 'migration_baseline';
+  actor_kind: 'unknown' | 'installation' | 'member' | 'platform_admin';
+  actor_name: string | null;
+};
 /** Agreed Provider rates in currency nanounits per million tokens. */
 export type ProviderRateInput = {
   context_tiers?: ContextPriceTier[];
@@ -1047,7 +1373,7 @@ export type CustomerBilling = {
 /** `qualified` is a compatibility readiness field, not proof of evidence review or live access. */
 export type ProviderOffer = {
   context_tiers?: ContextPriceTier[];
-  id: string; model_alias: string; revision: string; active: boolean; qualified: boolean; route_ready: boolean;
+  id: string; model_alias: string; public_model_id?: string | null; revision: string; active: boolean; qualified: boolean; route_ready: boolean;
   cached_prompt_rate?: string | null;
   reasoning_completion_rate?: string | null;
   cache_write_prompt_rate?: string | null;
@@ -1077,6 +1403,7 @@ export type ProviderSettlementInput = {
   currency?: string;
   from_ms?: number;
   cutoff_ms?: number;
+  amount_nanos?: string;
 };
 export type SupplierSettlementInput = ProviderSettlementInput;
 export type ProviderSettlementPreview = {
@@ -1701,6 +2028,15 @@ export type CustomerFinancialSummary = {
   external_invoice_receipts_nanos: string;
   cash_receipt_reference_conflicts: string;
   recorded_funding_reversals_nanos: string;
+  /** Verified confirmed external cash refunds in this interval. */
+  verified_external_cash_refunds_nanos?: string;
+  /** Purchased credit value frozen pending external refund verification; excluded from confirmed cash refunds. */
+  pending_external_refund_freezes_nanos?: string;
+  /** Failed refund requests unfrozen back to the customer account after confirmed non-execution. */
+  unfrozen_failed_refund_requests_nanos?: string;
+  unfrozen_failed_refund_count?: string;
+  /** Non-cash withdrawals of simulated or zero-cash-backed credits. */
+  simulated_credit_withdrawals_nanos?: string;
   issued_gifts_nanos: string;
   corrected_unused_gifts_nanos: string;
   recognized_revenue_nanos: string | null;
@@ -1770,13 +2106,131 @@ export type RetailPromotionPublication = {
 export type RetailPromotionRetirement = { effective_until: string; expected_version: string; idempotency_key: string; reason: string };
 /** Confidential platform-only advice; never a realized margin or dispatch authorization. */
 type ComparableMediaAmount = { amount_units: string; decimal_places: number; per_quantity: { numerator: string; denominator: string } };
+export type StructuredProcurementTerm = {
+  term_kind: 'multiplier' | 'dimension_override' | 'tiered_cap' | 'monthly_minimum' | 'quarterly_rebate' | 'free_allowance' | 'fixed_fee' | 'surcharge_threshold';
+  applies_to_dimension?: string | null;
+  multiplier_num?: number | null;
+  multiplier_den?: number | null;
+  threshold_nanos?: number | null;
+  extra_amount_nanos?: number | null;
+  cap_tokens?: number | null;
+  cap_months?: number | null;
+  minimum_spend_nanos?: number | null;
+  account_shared?: boolean;
+  effective_from: string;
+  effective_until?: string | null;
+  metadata?: Record<string, unknown>;
+};
+export type ParsedProcurementExpression = {
+  raw_expression: string;
+  intent: 'create_or_update' | 'cancel_target' | 'draft_only';
+  parse_status: 'deterministic' | 'draft_ambiguous' | 'draft_unsupported';
+  terms: StructuredProcurementTerm[];
+  parse_gaps: string[];
+  requires_verified_official_basis: boolean;
+  computation_tree: Record<string, unknown>;
+};
+export type ProcurementAgreementRecord = {
+  id: string;
+  provider_id: string;
+  vendor_id: string | null;
+  vendor_revision: number | null;
+  account_scope_key: string | null;
+  scope_kind: 'account' | 'credential' | 'model';
+  model_aliases: string[];
+  basis_kind: 'official_list' | 'channel_advertised' | 'custom_net';
+  currency: string;
+  timezone: string;
+  effective_from: string;
+  effective_until: string | null;
+  status: 'draft' | 'active' | 'scheduled' | 'superseded' | 'cancelled';
+  pricing_wait_status: 'resolved' | 'awaiting_official_reference' | 'missing_agreement';
+  revision: number;
+  raw_expression: string | null;
+  parse_status: 'deterministic' | 'draft_ambiguous' | 'draft_unsupported';
+  parse_gaps: string[];
+  terms_json: StructuredProcurementTerm[];
+  computation_tree: Record<string, unknown>;
+  created_by_kind: 'installation' | 'operator';
+  created_by_id: string | null;
+  created_at: string;
+  updated_at: string;
+  cancelled_at: string | null;
+};
+export type UpsertProcurementAgreementInput = {
+  vendor_id?: string | null;
+  vendor_revision?: number | null;
+  account_scope_key?: string | null;
+  scope_kind: 'account' | 'credential' | 'model';
+  model_aliases?: string[];
+  basis_kind: 'official_list' | 'channel_advertised' | 'custom_net';
+  currency: string;
+  timezone?: string;
+  effective_from: string;
+  effective_until?: string | null;
+  status?: 'draft' | 'active' | 'scheduled';
+  pricing_wait_status?: 'resolved' | 'awaiting_official_reference' | 'missing_agreement';
+  expected_revision?: number | null;
+  raw_expression?: string | null;
+  terms?: StructuredProcurementTerm[];
+  idempotency_key?: string;
+};
+export type ProviderEarningBreakdownRecord = {
+  attempt_id: string;
+  provider_id: string;
+  vendor_id: string | null;
+  vendor_revision: number | null;
+  account_scope_key: string | null;
+  model_alias: string;
+  offer_revision_id: string;
+  agreement_id: string | null;
+  agreement_revision: number | null;
+  currency: string;
+  timezone: string;
+  applied_time_band: string;
+  context_minimum_input_tokens: number | null;
+  reserved_bound_nanos: number | null;
+  base_unadjusted_nanos: number | null;
+  settled_payable_nanos: number | null;
+  settlement_certainty: 'verified' | 'pending_reconciliation' | 'uncertain';
+  supported_dimensions: Array<Record<string, unknown>>;
+  unsupported_dimensions: Array<Record<string, unknown>>;
+  reconciliation_status: 'not_required' | 'pending_reconciliation' | 'reconciled' | 'disputed';
+  reconciled_amount_nanos: number | null;
+  variance_nanos: number | null;
+  variance_reason: string | null;
+  reconciled_by_kind: 'installation' | 'operator' | null;
+  reconciled_by_id: string | null;
+  reconciled_at: string | null;
+  computation_tree: Record<string, unknown>;
+  created_at: string;
+};
+export type PlatformPricingHealthPendingSource = {
+  route?: string | null;
+  vendor_id?: string | null;
+  provider?: string | null;
+  provider_id?: string | null;
+  key_short_label?: string | null;
+  key_last4?: string | null;
+  same_last4_disambiguator?: number | null;
+  account_scope_key?: string | null;
+  pricing_wait_status: 'awaiting_official_reference' | 'missing_agreement';
+  pricing_observed_at?: string | null;
+  next_check_at?: string | null;
+};
 export type PlatformPricingHealth = {
   advisory: boolean;
   supply_status?: 'active' | 'inactive' | 'unconfigured';
   active_supply_routes?: number;
   active_providers?: string[];
+  pending_sources?: PlatformPricingHealthPendingSource[];
   checks: Array<{
-    route?: string | null; provider?: string | null;
+    route?: string | null; vendor_id?: string | null; provider?: string | null;
+    key_short_label?: string | null;
+    key_last4?: string | null;
+    same_last4_disambiguator?: number | null;
+    account_scope_key?: string | null;
+    pricing_observed_at?: string | null;
     status: 'below_cost' | 'missing_provider_price' | 'comparison_unavailable' | 'no_lower_unit_rates';
     message?: string;
     dimensions: Array<{ dimension: string; minimum_input_tokens: string }>;
@@ -2113,6 +2567,14 @@ export class NiuAdminClient {
       || [...input.reason].length > 500 || /[\u0000-\u001f\u007f-\u009f]/.test(input.reason)) throw new TypeError('Use a trimmed reversal reason');
     return this.request(`/organizations/${uuid(organizationId)}/billing/units/purchases/${uuid(orderId)}/reversals`, input, options, 'POST');
   }
+  recordCustomerUnitPurchaseRefundReceipt(organizationId: string, orderId: string, reversalId: string, input: CustomerUnitPurchaseRefundReceiptInput, options?: RequestOptions): Promise<{ data: CustomerUnitPurchaseReversal }> {
+    unitInteger(input.expected_revision, true); uuid(input.idempotency_key);
+    return this.request(`/organizations/${uuid(organizationId)}/billing/units/purchases/${uuid(orderId)}/reversals/${uuid(reversalId)}/receipt`, input, options, 'POST');
+  }
+  unfreezeFailedCustomerUnitPurchaseRefund(organizationId: string, orderId: string, reversalId: string, input: UnfreezeFailedPurchaseRefundInput, options?: RequestOptions): Promise<{ data: CustomerUnitPurchaseReversal }> {
+    unitInteger(input.expected_revision, true); uuid(input.idempotency_key);
+    return this.request(`/organizations/${uuid(organizationId)}/billing/units/purchases/${uuid(orderId)}/reversals/${uuid(reversalId)}/unfreeze`, input, options, 'POST');
+  }
   getCustomerUnitTextTariff(model: string, options?: RequestOptions): Promise<{ data: CustomerUnitTextTariff }> {
     if (!model || model !== model.trim() || [...model].length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(model)) throw new TypeError('Use a nonempty model alias');
     return this.request(`/admin/units/tariffs?${new URLSearchParams({model})}`, undefined, options);
@@ -2280,9 +2742,78 @@ export class NiuAdminClient {
     return this.request('/organizations', input, options, 'POST');
   }
 
-  /** Atomically onboard a customer account, Default workspace, optional owner sign-in, and optional trial credit in one transaction. */
+  /** Atomically onboard a customer account, Default workspace, optional owner sign-in or one-time self-set-password setup link, and optional trial credit in one transaction. */
   onboardPlatformCustomer(input: PlatformCustomerOnboardingInput, options?: CompanyCreateOptions): Promise<{ data: OnboardedPlatformCustomer }> {
     return this.apiRequest('/admin/customers', input, options, 'POST');
+  }
+
+  /** Pre-check whether an owner email is available before submitting customer onboarding. */
+  checkCustomerEmailAvailability(email: string, options?: RequestOptions): Promise<{ data: { email: string; available: boolean } }> {
+    return this.apiRequest(`/admin/customers/availability?email=${encodeURIComponent(email)}`, undefined, options, 'GET');
+  }
+
+  /** Suspend or reactivate a customer organization while preserving financial history and in-flight settlements. */
+  setPlatformCustomerStatus(
+    customer: string,
+    input: { active: boolean; reason?: string | null },
+    options?: RequestOptions,
+  ): Promise<{ data: PlatformCustomerStatusResult }> {
+    return this.apiRequest(`/admin/customers/${encodeURIComponent(customer)}/status`, input, options, 'PUT');
+  }
+
+  /** Read Platform Admin overview snapshot (deduplicated today's requests, recent evidence, pending decisions). */
+  getPlatformOverview(query: { timezone?: string } = {}, options?: RequestOptions): Promise<{ data: Record<string, unknown> }> {
+    const suffix = query.timezone ? `?timezone=${encodeURIComponent(query.timezone)}` : '';
+    return this.apiRequest(`/admin/overview${suffix}`, undefined, options);
+  }
+
+  /** List deduplicated customer requests across all workspaces as Platform Administrator (no message content or raw UUIDs). */
+  listAdminRequests(
+    query: { workspace?: string; customer?: string; outcome?: string; model?: string; before?: string; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<{ summary: Record<string, unknown>; workspaces: Array<Record<string, unknown>>; data: Array<Record<string, unknown>>; next_before: string | null }> {
+    const params = new URLSearchParams();
+    if (query.workspace) params.set('workspace', query.workspace);
+    if (query.customer) params.set('customer', query.customer);
+    if (query.outcome) params.set('outcome', query.outcome);
+    if (query.model) params.set('model', query.model);
+    if (query.before) params.set('before', query.before);
+    if (query.limit !== undefined) params.set('limit', String(query.limit));
+    const suffix = params.toString() ? `?${params.toString()}` : '';
+    return this.apiRequest(`/admin/requests${suffix}`, undefined, options);
+  }
+
+  /** Read routing, token, customer billing, and provider payable evidence by public run reference (e.g. run-1). */
+  getAdminRequestEvidence(reference: string, options?: RequestOptions): Promise<{ data: Record<string, unknown> }> {
+    return this.apiRequest(`/admin/requests/${encodeURIComponent(reference)}`, undefined, options);
+  }
+
+  /** Read a customer workspace's spending limits as Platform Administrator without workspace membership impersonation. */
+  adminListWorkspaceSpendingLimits(
+    workspaceId: string,
+    options?: RequestOptions & { timezone?: string },
+  ): Promise<{ data: WorkspaceSpendingAccount[] }> {
+    const query = options?.timezone ? `?timezone=${encodeURIComponent(options.timezone)}` : '';
+    return this.apiRequest(`/admin/workspaces/${uuid(workspaceId)}/limits${query}`, undefined, options);
+  }
+
+  /** Set a customer workspace's cumulative and/or monthly spending limit as Platform Administrator guarded by expected_revision. */
+  adminSetWorkspaceSpendingLimit(
+    workspaceId: string,
+    currency: string,
+    input: { limit_nanos?: string; monthly_limit_nanos?: string; monthly_timezone?: string; expected_revision: string },
+    options?: RequestOptions,
+  ): Promise<{ data: { revision: string } }> {
+    return this.apiRequest(`/admin/workspaces/${uuid(workspaceId)}/limits/${encodeURIComponent(currency)}`, input, options, 'PUT');
+  }
+
+  /** Suspend or reactivate an individual workspace independently without affecting sibling workspaces. */
+  setWorkspaceStatus(
+    workspace: string,
+    input: { active: boolean; reason?: string | null },
+    options?: RequestOptions,
+  ): Promise<{ data: WorkspaceStatusResult }> {
+    return this.apiRequest(`/workspaces/${encodeURIComponent(workspace)}/status`, input, options, 'PUT');
   }
 
   /** Rename an organization while preserving its immutable slug and UUID. */
@@ -2383,6 +2914,30 @@ export class NiuAdminClient {
     return this.request('/admin/payments/epay', input, options, 'PUT');
   }
 
+  /** Platform administrator read of offline bank transfer details. */
+  getBankPaymentDetails(options?: RequestOptions): Promise<{ data: PlatformBankPaymentDetailsState }> {
+    return this.apiRequest('/admin/payments/bank', undefined, options);
+  }
+
+  /** Revision-checked update or clearing (details: null) of offline bank transfer details. */
+  saveBankPaymentDetails(
+    input: PlatformBankPaymentDetailsInput,
+    options?: RequestOptions,
+  ): Promise<{ data: PlatformBankPaymentDetailsState }> {
+    if (!/^(0|[1-9][0-9]*)$/.test(input.revision)) {
+      throw new TypeError('Provide the current bank payment details revision');
+    }
+    return this.apiRequest('/admin/payments/bank', input, options, 'PUT');
+  }
+
+  /** Read customer-facing bank transfer instructions and per-organization payment memo. */
+  getCustomerBankPaymentDetails(
+    organizationId: string,
+    options?: RequestOptions,
+  ): Promise<{ data: CustomerBankPaymentDetails | null }> {
+    return this.apiRequest(`/organizations/${uuid(organizationId)}/billing/bank`, undefined, options);
+  }
+
   /** Platform-only durable operation metadata. Reads never modify configuration. */
   listPlatformAuditEvents(query: PlatformAuditQuery = {}, options?: RequestOptions): Promise<PlatformAuditPage> {
     return this.request('/admin/audit' + platformAuditQuery(query), undefined, options);
@@ -2479,13 +3034,14 @@ export class NiuAdminClient {
     return this.apiRequest(`/admin/registrations/${uuid(registrationId)}/approve`, input, options, 'POST');
   }
 
-  /** Reject a pending Limited Preview registration without provisioning an account. */
+  /** Reject a pending Limited Preview registration without provisioning an account. A non-empty note explaining the rejection reason is required. */
   rejectRegistration(
     registrationId: string,
-    input: { expected_revision: string; note?: string },
+    input: { expected_revision: string; note: string },
     options?: RequestOptions,
   ): Promise<{ data: RegistrationRequestRecord; notification_sent?: boolean }> {
     if (!/^[1-9][0-9]*$/.test(input.expected_revision)) throw new TypeError('Provide the current registration revision');
+    if (typeof input.note !== 'string' || !input.note.trim()) throw new TypeError('Provide a non-empty rejection reason note');
     return this.apiRequest(`/admin/registrations/${uuid(registrationId)}/reject`, input, options, 'POST');
   }
 
@@ -2791,16 +3347,18 @@ export class NiuAdminClient {
       if (new Set(entries).size !== entries.length) throw new TypeError('Select each earning entry only once');
       return this.request(`/admin/providers/${uuid(providerId)}/settlements`, { idempotency_key: uuid(input.idempotency_key), payment_reference: reference, attempt_ids: entries }, options);
     }
-    const { currency, cutoff_ms, from_ms } = input;
+    const { currency, cutoff_ms, from_ms, amount_nanos } = input;
     if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) throw new TypeError('Use one uppercase ISO 4217 currency code');
     if (typeof cutoff_ms !== 'number' || !Number.isInteger(cutoff_ms) || cutoff_ms < 0 || cutoff_ms > 253402300799999) throw new TypeError('Use a cutoff in Unix milliseconds within the supported range');
     if (from_ms !== undefined && (!Number.isInteger(from_ms) || from_ms < 0 || from_ms >= cutoff_ms)) throw new TypeError('Use a period start before the cutoff');
+    if (amount_nanos !== undefined && (typeof amount_nanos !== 'string' || !/^[1-9][0-9]*$/.test(amount_nanos))) throw new TypeError('Use a positive decimal integer string for amount_nanos');
     return this.request(`/admin/providers/${uuid(providerId)}/settlements`, {
       idempotency_key: uuid(input.idempotency_key),
       payment_reference: reference,
       currency,
       ...(from_ms !== undefined ? { from_ms } : {}),
       cutoff_ms,
+      ...(amount_nanos !== undefined ? { amount_nanos } : {}),
     }, options);
   }
   recordSupplierSettlement(supplierId: string, input: SupplierSettlementInput, options?: RequestOptions): Promise<{ data: { id: string } }> {
@@ -3612,6 +4170,128 @@ export class NiuAdminClient {
     if (input.create_supplier && input.supplier_id !== undefined) throw new Error('Choose a new or existing Provider');
     return this.request('/admin/providers/connections', { ...input, ...(input.supplier_id === undefined ? {} : { supplier_id: uuid(input.supplier_id) }), ...(input.personal_organization_id === undefined ? {} : { personal_organization_id: uuid(input.personal_organization_id) }) }, options);
   }
+  /** One-step durable Provider onboarding with server-keyed deduplication, live official pricing, and optional bounded verification. */
+  onboardProviderCredential(input: OnboardProviderCredentialInput, options?: RequestOptions): Promise<{ data: OnboardProviderCredentialResult }> {
+    return this.request('/admin/providers/connections/onboard', { ...input, ...(input.provider_id === undefined ? {} : { provider_id: uuid(input.provider_id) }), ...(input.personal_organization_id === undefined ? {} : { personal_organization_id: uuid(input.personal_organization_id) }) }, options);
+  }
+  /** Durable read of onboarding / rotation progress, per-model readiness, and platform probe expenses. */
+  getProviderCredentialOnboarding(id: string, options?: RequestOptions): Promise<{ data: ProviderCredentialOnboardingState }> {
+    return this.request(`/admin/providers/connections/${uuid(id)}/onboarding`, undefined, options);
+  }
+  /** Authorize and start durable live verification on an already-saved credential (e.g., continuing after free discovery). */
+  startProviderCredentialVerification(id: string, input: VerifyProviderCredentialInput, options?: RequestOptions): Promise<{ data: VendorOnboardingJob }> {
+    if (!Number.isSafeInteger(input.expected_revision) || input.expected_revision < 1) throw new Error('Provide the current configuration revision');
+    return this.request(`/admin/providers/connections/${uuid(id)}/verify`, input, options);
+  }
+  /** Stage a replacement API key candidate for live verification and coverage diff BEFORE cutover. */
+  startProviderCredentialRotation(id: string, input: RotateProviderCredentialCandidateInput, options?: RequestOptions): Promise<{ data: VendorOnboardingJob }> {
+    if (!Number.isSafeInteger(input.expected_revision) || input.expected_revision < 1) throw new Error('Provide the current configuration revision');
+    return this.request(`/admin/providers/connections/${uuid(id)}/rotate`, input, options);
+  }
+  /** Explicitly confirm swapping a waiting_confirmation rotation candidate after reviewing lost models or procurement account scope. */
+  confirmProviderCredentialRotation(id: string, jobId: string, input: ConfirmRotateProviderCredentialInput = {}, options?: RequestOptions): Promise<{ data: { vendor: Omit<ProviderCredential, 'supplier'>; job: VendorOnboardingJob; reauthorized_offers: number } }> {
+    return this.request(`/admin/providers/connections/${uuid(id)}/rotate/${uuid(jobId)}/confirm`, input, options);
+  }
+  /** Cancel an in-progress candidate rotation without interrupting the active key. */
+  cancelProviderCredentialRotation(id: string, jobId: string, options?: RequestOptions): Promise<{ data: VendorOnboardingJob }> {
+    return this.request(`/admin/providers/connections/${uuid(id)}/rotate/${uuid(jobId)}/cancel`, {}, options);
+  }
+  /** Revision-pinned pause impact preview showing affected models and remaining healthy sibling sources. */
+  getProviderCredentialPauseImpact(id: string, options?: RequestOptions): Promise<{ data: ProviderCredentialPauseImpact }> {
+    return this.request(`/admin/providers/connections/${uuid(id)}/impact`, undefined, options);
+  }
+  /** Pause an active credential with optimistic revision check; stamps paused_at and stops new dispatch. */
+  pauseProviderCredential(id: string, expectedRevision: number, options?: RequestOptions): Promise<{ data: Omit<ProviderCredential, 'supplier'> }> {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('Provide the current configuration revision');
+    return this.request(`/admin/providers/connections/${uuid(id)}/pause`, { expected_revision: expectedRevision }, options);
+  }
+  /** Update only the display alias of a Provider credential without incrementing vendors.revision or invalidating verified models/offers. */
+  renameProviderCredentialAlias(id: string, keyAlias: string, options?: RequestOptions): Promise<{ data: Record<string, unknown> }> {
+    return this.request(`/admin/providers/connections/${uuid(id)}`, { key_alias: keyAlias }, options, 'PATCH');
+  }
+  /** Live-verify native Messages and/or Responses support on a saved model under bounded platform probe authorization without invalidating existing procurement agreements or active offers. */
+  qualifyProviderModelProtocols(
+    id: string,
+    input: QualifyProviderModelProtocolsInput,
+    options?: RequestOptions,
+  ): Promise<{ data: QualifyProviderModelProtocolsResult }> {
+    if (typeof input.alias !== 'string' || !input.alias.trim()) {
+      throw new TypeError('Provide the model alias to qualify');
+    }
+    if (input.probe_budget_authorized !== true) {
+      throw new TypeError('Explicit probe_budget_authorized=true is required for bounded paid protocol probes');
+    }
+    const idempotencyKey = uuid(input.idempotency_key);
+    return this.request(
+      `/admin/providers/connections/${uuid(id)}/protocols`,
+      { ...input, idempotency_key: idempotencyKey },
+      options,
+      'POST',
+    );
+  }
+  /** Persist a durable re-verification job to re-verify and atomically resume a paused credential (returns 202 while verifying). */
+  resumeProviderCredential(
+    id: string,
+    expectedRevision: number,
+    options?: RequestOptions & {
+      probeBudgetCapNanos?: number | null;
+      autoPublishStandardPrice?: boolean;
+      retailPublicationConsent?: boolean;
+      autoPublishRetailMarginBps?: number | null;
+      idempotencyKey?: string;
+    },
+  ): Promise<{ data: { status: string; id: string; enabled: boolean; revision: number; vendor: Omit<ProviderCredential, 'supplier'>; job: VendorOnboardingJob } }> {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('Provide the current configuration revision');
+    return this.request(
+      `/admin/providers/connections/${uuid(id)}/resume`,
+      {
+        expected_revision: expectedRevision,
+        ...(options?.probeBudgetCapNanos !== undefined ? { probe_budget_cap_nanos: options.probeBudgetCapNanos } : {}),
+        ...(options?.autoPublishStandardPrice !== undefined ? { auto_publish_standard_price: options.autoPublishStandardPrice } : {}),
+        ...(options?.retailPublicationConsent !== undefined ? { retail_publication_consent: options.retailPublicationConsent } : {}),
+        ...(options?.autoPublishRetailMarginBps !== undefined ? { auto_publish_retail_margin_bps: options.autoPublishRetailMarginBps } : {}),
+        ...(options?.idempotencyKey ? { idempotency_key: options.idempotencyKey } : {}),
+      },
+      options,
+    );
+  }
+  /** Deterministically parse a human procurement agreement expression into structured terms and explicit draft gaps. */
+  parseProcurementAgreementExpression(input: { expression: string; effective_from: string; effective_until?: string | null }, options?: RequestOptions): Promise<{ data: ParsedProcurementExpression }> {
+    return this.request('/admin/providers/agreements/parse', input, options);
+  }
+  /** List full procurement agreement schedules (active, scheduled/future, caps, monthly minimums, rebates) for a Provider. */
+  listProcurementAgreements(providerId: string, query: { vendor_id?: string; include_inactive?: boolean } = {}, options?: RequestOptions): Promise<{ data: ProcurementAgreementRecord[] }> {
+    const params = new URLSearchParams();
+    if (query.vendor_id) params.set('vendor_id', uuid(query.vendor_id));
+    if (query.include_inactive) params.set('include_inactive', 'true');
+    const suffix = params.toString() ? `?${params.toString()}` : '';
+    return this.request(`/admin/providers/${uuid(providerId)}/agreements${suffix}`, undefined, options);
+  }
+  /** Create or supersede a scoped procurement agreement with optimistic concurrency check. */
+  upsertProcurementAgreement(providerId: string, input: UpsertProcurementAgreementInput, options?: RequestOptions): Promise<{ data: ProcurementAgreementRecord }> {
+    return this.request(`/admin/providers/${uuid(providerId)}/agreements`, input, options);
+  }
+  /** Explicitly cancel a procurement agreement by revision without creating any replacement discount. */
+  cancelProcurementAgreement(providerId: string, agreementId: string, expectedRevision: number, options?: RequestOptions): Promise<{ data: ProcurementAgreementRecord }> {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('Provide the current agreement revision');
+    return this.request(`/admin/providers/${uuid(providerId)}/agreements/${uuid(agreementId)}/cancel`, { expected_revision: expectedRevision }, options);
+  }
+  /** Read-only inspection of OpenRouter per-endpoint pricing and conditional overrides for one model (`author/slug`). */
+  getOpenRouterModelEndpoints(model: string, options?: RequestOptions): Promise<{ data: Record<string, unknown> }> {
+    return this.request(`/admin/providers/openrouter/endpoints?model=${encodeURIComponent(model)}`, undefined, options);
+  }
+  /** Read itemized provider payable breakdowns (supported vs unsupported dimensions, pinned agreement, reconciliation status). */
+  listProviderEarningBreakdowns(providerId: string, query: { only_pending?: boolean; limit?: number } = {}, options?: RequestOptions): Promise<{ data: ProviderEarningBreakdownRecord[] }> {
+    const params = new URLSearchParams();
+    if (query.only_pending) params.set('only_pending', 'true');
+    if (query.limit !== undefined) params.set('limit', String(query.limit));
+    const suffix = params.toString() ? `?${params.toString()}` : '';
+    return this.request(`/admin/providers/${uuid(providerId)}/breakdowns${suffix}`, undefined, options);
+  }
+  /** Audited reconciliation of an uncertain or pending-reconciliation provider payable breakdown against supplier invoice evidence. Pass exact decimal integer strings for large nanounit values up to i64::MAX. */
+  reconcileProviderAttemptBreakdown(attemptId: string, input: { reconciled_amount_nanos: string | number; variance_reason: string }, options?: RequestOptions): Promise<{ data: ProviderEarningBreakdownRecord }> {
+    return this.request(`/admin/providers/attempts/${uuid(attemptId)}/reconcile`, input, options);
+  }
   /** Explicit bounded discovery and idempotent private model import; no inference or billing setup. */
   importPersonalProviderModels(id: string, options?: RequestOptions): Promise<{ data: { imported: number; discovered: number }; discovery: Record<string, unknown> }> {
     return this.request(`/admin/providers/connections/${uuid(id)}/import`, {}, options);
@@ -3714,9 +4394,13 @@ export class NiuAdminClient {
     return this.request(`/workspaces/${uuid(workspaceId)}/incidents${cursor}`, undefined, requestOptions);
   }
 
-  listConnectionIncidents(page: { status?: 'active' | 'resolved'; before?: string } = {}, options?: RequestOptions): Promise<{ data: PlatformConnectionIncident[]; next_before: string | null; coverage: { request_observed: true; proactive_probe: 'not_configured' } }> {
+  listConnectionIncidents(page: { status?: 'active' | 'resolved'; before?: string; limit?: number } = {}, options?: RequestOptions): Promise<{ data: PlatformConnectionIncident[]; next_before: string | null; coverage: { request_observed: true; proactive_probe: 'not_configured' } }> {
     if (page.before !== undefined && !/^incident-[1-9][0-9]*$/.test(page.before)) throw new TypeError('Use the incident reference from the next page cursor');
-    const query = new URLSearchParams(page);
+    if (page.limit !== undefined && (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 50)) throw new TypeError('Use an integer incident page limit between 1 and 50');
+    const query = new URLSearchParams();
+    if (page.status !== undefined) query.set('status', page.status);
+    if (page.before !== undefined) query.set('before', page.before);
+    if (page.limit !== undefined) query.set('limit', String(page.limit));
     return this.request(`/admin/incidents${query.size ? `?${query}` : ''}`, undefined, options);
   }
 
@@ -3931,8 +4615,12 @@ export class NiuAdminClient {
   }
 
   /** Currency discovery exposes this workspace's commitments, never company funds. */
-  listWorkspaceSpendingLimits(scope: TenantScope, options?: RequestOptions): Promise<{ data: WorkspaceSpendingAccount[] }> {
-    return this.request(`/workspaces/${uuid(scope.projectId)}/spending-limit`, undefined, options);
+  listWorkspaceSpendingLimits(
+    scope: TenantScope,
+    options?: RequestOptions & { timezone?: string },
+  ): Promise<{ data: WorkspaceSpendingAccount[] }> {
+    const query = options?.timezone ? `?timezone=${encodeURIComponent(options.timezone)}` : '';
+    return this.request(`/workspaces/${uuid(scope.projectId)}/spending-limit${query}`, undefined, options);
   }
 
   getWorkspaceSpendingLimit(scope: TenantScope, currency: string, options?: RequestOptions): Promise<{ data: WorkspaceSpendingLimit | null }> {
@@ -3941,11 +4629,29 @@ export class NiuAdminClient {
   }
 
   /** Owner-only retail limit; never changes company funds or procurement budgets. */
-  setWorkspaceSpendingLimit(scope: TenantScope, currency: string, input: { limit_nanos: string; expected_revision: string }, options?: RequestOptions): Promise<{ data: { revision: string } }> {
+  setWorkspaceSpendingLimit(
+    scope: TenantScope,
+    currency: string,
+    input: { limit_nanos?: string; monthly_limit_nanos?: string; monthly_timezone?: string; expected_revision: string },
+    options?: RequestOptions,
+  ): Promise<{ data: { revision: string } }> {
     if (!/^[A-Z]{3}$/.test(currency)) throw new TypeError('Use an uppercase currency code');
     const exact = (value: unknown, maximum: bigint) => typeof value === 'string' && /^\d+$/.test(value) && BigInt(value) <= maximum;
-    if (!exact(input.limit_nanos, 9223372036854775807n) || !exact(input.expected_revision, 9223372036854775806n)) throw new TypeError('Use exact nonnegative amounts and revision');
-    return this.request(`/workspaces/${uuid(scope.projectId)}/spending-limit/${encodeURIComponent(currency)}`, { limit_nanos: input.limit_nanos, expected_revision: input.expected_revision }, options, 'PUT');
+    if (!exact(input.expected_revision, 9223372036854775806n)) throw new TypeError('Use exact nonnegative amounts and revision');
+    if (input.limit_nanos === undefined && input.monthly_limit_nanos === undefined) {
+      throw new TypeError('Use exact nonnegative amounts and revision');
+    }
+    if (input.limit_nanos !== undefined && !exact(input.limit_nanos, 9223372036854775807n)) {
+      throw new TypeError('Use exact nonnegative amounts and revision');
+    }
+    if (input.monthly_limit_nanos !== undefined && !exact(input.monthly_limit_nanos, 9223372036854775807n)) {
+      throw new TypeError('Use exact nonnegative amounts and revision');
+    }
+    const payload: Record<string, unknown> = { expected_revision: input.expected_revision };
+    if (input.limit_nanos !== undefined) payload.limit_nanos = input.limit_nanos;
+    if (input.monthly_limit_nanos !== undefined) payload.monthly_limit_nanos = input.monthly_limit_nanos;
+    if (input.monthly_timezone !== undefined) payload.monthly_timezone = input.monthly_timezone;
+    return this.request(`/workspaces/${uuid(scope.projectId)}/spending-limit/${encodeURIComponent(currency)}`, payload, options, 'PUT');
   }
 
   listWorkspaceSpendingLimitHistory(scope: TenantScope, currency: string, query: { beforeRevision?: string; limit?: number } = {}, options?: RequestOptions): Promise<{ data: WorkspaceSpendingLimitRevision[]; next_before_revision: string | null }> {

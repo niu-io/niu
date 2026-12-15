@@ -555,7 +555,16 @@ impl Store {
     ) -> Result<Vec<Value>, StoreError> {
         Ok(sqlx::query_scalar(
             "SELECT jsonb_build_object(\
-                'id',v.id,'name',v.name,'adapter',v.adapter,\
+                'id',v.id,'name',COALESCE(NULLIF(m.key_alias,''),v.name),'vendor_name',v.name,'key_alias',m.key_alias,\
+                'short_label',m.short_label,'key_last4',m.key_last4,'same_last4_disambiguator',m.same_last4_disambiguator,\
+                'account_scope_key',m.account_scope_key,\
+                'paused_at',CASE WHEN m.paused_at IS NOT NULL THEN to_char(m.paused_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,\
+                'last_verified_at',CASE WHEN m.last_verified_at IS NOT NULL THEN to_char(m.last_verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,\
+                'last_verified_revision',m.last_verified_revision,\
+                'last_verification_status',m.last_verification_status,\
+                'last_verification_summary',m.last_verification_summary,\
+                'active_vendor_revision',COALESCE(m.active_vendor_revision,v.revision),\
+                'adapter',v.adapter,\
                 'api_base',v.api_base,'enabled',v.enabled,'revision',v.revision,\
                 'has_credential',octet_length(v.credential_ciphertext) > 0,\
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),\
@@ -565,10 +574,11 @@ impl Store {
                 'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
              ) \
              FROM vendors v \
+             LEFT JOIN vendor_credential_metadata m ON m.vendor_id=v.id \
              LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id \
              LEFT JOIN provider_businesses p ON p.id=o.provider_id \
              WHERE ($1::uuid IS NULL OR p.id=$1) \
-             ORDER BY p.name NULLS LAST,v.name,v.id",
+             ORDER BY p.name NULLS LAST,COALESCE(NULLIF(m.key_alias,''),v.name),v.id",
         )
         .bind(supplier)
         .fetch_all(&self.pool)
@@ -924,7 +934,8 @@ impl Store {
                      SELECT 1 FROM vendor_models existing \
                      WHERE existing.upstream_model=$3 \
                        AND niu_vendor_serves_model($2, existing.alias) \
-                 )",
+                 ) \
+                 ON CONFLICT (alias) DO NOTHING",
             )
                 .bind(&entry.alias).bind(vendor).bind(&entry.upstream_model).bind(publish_public_catalog).bind(entry.enabled && owner_funded && policy_enabled).bind(entry.capabilities)
                 .execute(&mut *tx).await.map_err(map_vendor_write_error)?;
@@ -1002,6 +1013,18 @@ impl Store {
             .await
             .map_err(map_vendor_write_error)?;
         }
+        sqlx::query(
+            "UPDATE vendor_credential_metadata
+             SET retired_at = COALESCE(retired_at, clock_timestamp()),
+                 active_vendor_revision = $2,
+                 updated_at = clock_timestamp()
+             WHERE vendor_id = $1",
+        )
+        .bind(id)
+        .bind(revision)
+        .execute(&mut *transaction)
+        .await
+        .map_err(map_vendor_write_error)?;
         insert_audit(&mut transaction, id, None, "vendor_retired", revision).await?;
         self.commit_route_write(transaction).await?;
         self.vendor(id).await
@@ -1170,6 +1193,20 @@ impl Store {
             }
         }
 
+        if key_changed {
+            sqlx::query(
+                "UPDATE vendor_credential_metadata \
+                 SET credential_secret_revision = $2, \
+                     active_vendor_revision = $2, \
+                     last_rotated_at = clock_timestamp(), \
+                     updated_at = clock_timestamp() \
+                 WHERE vendor_id = $1",
+            )
+            .bind(vendor.id)
+            .bind(vendor.revision)
+            .execute(&mut *transaction)
+            .await?;
+        }
         self.commit_route_write(transaction).await?;
         Ok((vendor, reauthorized))
     }
@@ -1195,7 +1232,17 @@ impl Store {
             "SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
                 'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
-                    AND NOT (m.capabilities ? 'video_schema') THEN niu_public_model_id(v.api_base,m.upstream_model) END,
+                    AND NOT (m.capabilities ? 'video_schema') THEN COALESCE(
+                        niu_public_model_id(v.api_base,m.upstream_model),
+                        (SELECT p.alias
+                         FROM model_route_pools p
+                         WHERE p.organization_id IS NULL
+                           AND p.provider_managed
+                           AND p.enabled
+                           AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                         ORDER BY p.alias ASC
+                         LIMIT 1)
+                    ) END,
                 'public_catalog',m.public_catalog,'enabled',m.enabled,
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",
@@ -1256,6 +1303,30 @@ impl Store {
                 (model, "vendor_model_created")
             }
             Some(expected_revision) => {
+                let previous: Option<(String, Value, Option<Value>)> = sqlx::query_as(
+                    "SELECT upstream_model, capabilities, pricing \
+                     FROM vendor_models \
+                     WHERE alias=$1 AND vendor_id=$2 AND revision=$3 FOR UPDATE",
+                )
+                .bind(&input.alias)
+                .bind(vendor_id)
+                .bind(expected_revision)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                let Some((prev_upstream, prev_caps, prev_pricing)) = previous else {
+                    return Err(StoreError::Conflict);
+                };
+                if prev_upstream == input.upstream_model
+                    && prev_pricing == input.pricing
+                    && only_native_text_protocol_capabilities_changed(
+                        &prev_caps,
+                        &input.capabilities,
+                    )
+                {
+                    sqlx::query("SELECT set_config('niu.protocol_qualification', 'v1', true)")
+                        .execute(&mut *transaction)
+                        .await?;
+                }
                 let query = format!(
                     "UPDATE vendor_models SET upstream_model=$1,public_catalog=$2,enabled=$3, \
                      capabilities=$4,pricing=$5,revision=revision+1,updated_at=now() \
@@ -1282,6 +1353,69 @@ impl Store {
             vendor_id,
             Some(&model.alias),
             action,
+            model.revision,
+        )
+        .await?;
+        self.commit_route_write(transaction).await?;
+        Ok(model)
+    }
+
+    /// Persist verified native text protocol capability flags (`supports_responses`,
+    /// `supports_messages*`) without invalidating active supplier offers or forcing
+    /// procurement agreements to be re-signed.
+    pub async fn update_vendor_model_native_protocols(
+        &self,
+        vendor_id: Uuid,
+        alias: &str,
+        capabilities: Value,
+        expected_revision: Option<i64>,
+    ) -> Result<VendorModelView, StoreError> {
+        let mut transaction = self.begin_route_write().await?;
+        sqlx::query("SELECT id FROM vendors WHERE id=$1 FOR SHARE")
+            .bind(vendor_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(StoreError::Conflict)?;
+        let current: Option<(i64, Value)> = sqlx::query_as(
+            "SELECT revision, capabilities FROM vendor_models \
+             WHERE alias=$1 AND vendor_id=$2 FOR UPDATE",
+        )
+        .bind(alias)
+        .bind(vendor_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((current_revision, current_caps)) = current else {
+            return Err(StoreError::Conflict);
+        };
+        if let Some(expected) = expected_revision
+            && current_revision != expected
+        {
+            return Err(StoreError::Conflict);
+        }
+        if !only_native_text_protocol_capabilities_changed(&current_caps, &capabilities) {
+            return Err(StoreError::InvalidVendor);
+        }
+        sqlx::query("SELECT set_config('niu.protocol_qualification', 'v1', true)")
+            .execute(&mut *transaction)
+            .await?;
+        let query = format!(
+            "UPDATE vendor_models SET capabilities=$1, revision=revision+1, updated_at=now() \
+             WHERE alias=$2 AND vendor_id=$3 AND revision=$4 RETURNING {MODEL_COLUMNS}"
+        );
+        let model = sqlx::query_as::<_, VendorModelView>(&query)
+            .bind(&capabilities)
+            .bind(alias)
+            .bind(vendor_id)
+            .bind(current_revision)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(map_vendor_write_error)?
+            .ok_or(StoreError::Conflict)?;
+        insert_audit(
+            &mut transaction,
+            vendor_id,
+            Some(&model.alias),
+            "vendor_model_protocols_qualified",
             model.revision,
         )
         .await?;
@@ -1693,6 +1827,123 @@ impl Store {
         .bind(vendor_id)
         .fetch_one(&mut **tx)
         .await?)
+    }
+
+    /// List ALL enabled commercial model aliases matching one canonical public model ID
+    /// (or exact alias) across all Providers and credentials, ranked by:
+    ///   1. Active qualified commercial offer readiness
+    ///   2. Lowest effective agreement-adjusted cost score (`prompt + completion` after active
+    ///      `procurement_agreements` rational multiplier)
+    ///   3. Exact alias match tie-breaker
+    ///   4. Deterministic alias order
+    ///
+    /// Used by runtime multi-source routing so pausing, cooling down, or failing source #1
+    /// seamlessly routes the EXACT same calling model name to source #2 without 404.
+    pub async fn list_canonical_commercial_aliases(
+        &self,
+        canonical_or_alias: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "WITH matched AS (
+                SELECT m.alias,
+                       m.vendor_id,
+                       v.revision AS vendor_revision,
+                       meta.account_scope_key,
+                       o.provider_id,
+                       COALESCE(
+                           o.active
+                           AND niu_offer_qualification_current(o.provider_id, o.id, o.current_revision),
+                           FALSE
+                       ) AS offer_ready,
+                       r.currency,
+                       r.prompt_rate,
+                       r.completion_rate
+                FROM vendor_models m
+                JOIN vendors v ON v.id = m.vendor_id
+                LEFT JOIN vendor_credential_metadata meta ON meta.vendor_id = m.vendor_id
+                LEFT JOIN provider_offers o ON o.model_alias = m.alias AND o.vendor_id = m.vendor_id
+                LEFT JOIN provider_offer_revisions r ON r.id = o.current_revision AND r.rate_kind = 'text'
+                WHERE m.enabled
+                  AND NOT EXISTS (
+                      SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = m.vendor_id
+                  )
+                  AND NOT (m.capabilities ? 'video_schema')
+                  AND (
+                      m.alias = $1
+                      OR niu_public_model_id(v.api_base, m.upstream_model) = $1
+                      OR EXISTS (
+                          SELECT 1
+                          FROM model_route_pools p
+                          WHERE p.alias = $1
+                            AND p.organization_id IS NULL
+                            AND p.provider_managed
+                            AND p.enabled
+                            AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                      )
+                  )
+            ), scored AS (
+                SELECT mt.alias,
+                       mt.offer_ready,
+                       CASE
+                           WHEN mt.prompt_rate IS NULL OR mt.completion_rate IS NULL THEN NULL
+                           ELSE (
+                               (mt.prompt_rate::numeric + mt.completion_rate::numeric)
+                               * COALESCE((
+                                   SELECT (
+                                       SELECT COALESCE(
+                                           (elem->>'multiplier_num')::numeric / NULLIF((elem->>'multiplier_den')::numeric, 0),
+                                           1
+                                       )
+                                       FROM jsonb_array_elements(a.terms_json) elem
+                                       WHERE elem->>'term_kind' IN ('multiplier', 'free_allowance', 'tiered_cap')
+                                         AND elem->>'applies_to_dimension' IS NULL
+                                       LIMIT 1
+                                   )
+                                   FROM procurement_agreements a
+                                   WHERE a.provider_id = mt.provider_id
+                                     AND a.status IN ('active', 'scheduled')
+                                     AND a.parse_status = 'deterministic'
+                                     AND a.currency = mt.currency
+                                     AND a.effective_from <= clock_timestamp()
+                                     AND (a.effective_until IS NULL OR a.effective_until > clock_timestamp())
+                                     AND (cardinality(a.model_aliases) = 0 OR mt.alias = ANY(a.model_aliases))
+                                     AND (
+                                         (a.scope_kind = 'credential' AND a.vendor_id = mt.vendor_id
+                                             AND (a.vendor_revision IS NULL OR a.vendor_revision = mt.vendor_revision))
+                                         OR (a.scope_kind = 'account' AND mt.account_scope_key IS NOT NULL
+                                             AND a.account_scope_key IS NOT NULL
+                                             AND a.account_scope_key = mt.account_scope_key)
+                                         OR (a.scope_kind = 'model' AND mt.alias = ANY(a.model_aliases)
+                                             AND (a.vendor_id IS NULL OR a.vendor_id = mt.vendor_id)
+                                             AND (a.vendor_revision IS NULL OR a.vendor_revision = mt.vendor_revision)
+                                             AND (a.account_scope_key IS NULL OR (mt.account_scope_key IS NOT NULL AND a.account_scope_key = mt.account_scope_key)))
+                                     )
+                                   ORDER BY CASE
+                                       WHEN a.scope_kind = 'credential' AND a.vendor_revision IS NOT NULL THEN 1
+                                       WHEN a.scope_kind = 'credential' THEN 2
+                                       WHEN a.scope_kind = 'account' THEN 3
+                                       ELSE 4
+                                   END ASC,
+                                   a.effective_from DESC,
+                                   a.revision DESC
+                                   LIMIT 1
+                               ), 1)
+                           )
+                       END AS effective_cost_score
+                FROM matched mt
+            )
+            SELECT alias
+            FROM scored
+            ORDER BY offer_ready DESC,
+                     effective_cost_score ASC NULLS LAST,
+                     (alias = $1) DESC,
+                     alias ASC
+            LIMIT 32",
+        )
+        .bind(canonical_or_alias)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 
     /// Read the bounded pool's eligible mappings in one database statement.
@@ -2244,6 +2495,27 @@ fn validate_model(input: &VendorModelInput) -> Result<(), StoreError> {
         }
     }
     Ok(())
+}
+
+const NATIVE_TEXT_PROTOCOL_CAPABILITY_KEYS: &[&str] = &[
+    "supports_responses",
+    "supports_messages",
+    "supports_messages_streaming",
+    "supports_messages_tools",
+    "supports_messages_streaming_tools",
+];
+
+fn only_native_text_protocol_capabilities_changed(old: &Value, new: &Value) -> bool {
+    let (Some(old_obj), Some(new_obj)) = (old.as_object(), new.as_object()) else {
+        return false;
+    };
+    let strip = |obj: &serde_json::Map<String, Value>| {
+        obj.iter()
+            .filter(|(key, _)| !NATIVE_TEXT_PROTOCOL_CAPABILITY_KEYS.contains(&key.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<serde_json::Map<String, Value>>()
+    };
+    strip(old_obj) == strip(new_obj)
 }
 
 fn validate_text(value: &str, max_chars: usize) -> Result<(), StoreError> {

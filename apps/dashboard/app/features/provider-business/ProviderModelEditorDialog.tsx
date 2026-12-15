@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
-import ModelMappingForm from '@/features/providers/components/ModelMappingForm';
+import ModelMappingForm, { type NativeProtocolQualificationResponse } from '@/features/providers/components/ModelMappingForm';
 import {
   request,
   type ModelWrite,
@@ -31,6 +31,7 @@ export function ProviderModelEditorDialog({
   onChangeConnection,
   onClose,
   onSave,
+  onProtocolsQualified,
 }: {
   token: string;
   canManage: boolean;
@@ -42,6 +43,7 @@ export function ProviderModelEditorDialog({
   onChangeConnection: (connectionId: string) => void;
   onClose: () => void;
   onSave: (input: ModelWrite) => Promise<void>;
+  onProtocolsQualified?: () => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const [videoSubViewOpen, setVideoSubViewOpen] = useState(false);
@@ -60,6 +62,34 @@ export function ProviderModelEditorDialog({
   }, [editor?.connectionId, editor?.model?.alias]);
 
   const selectedConnection = connections.find(connection => connection.id === editor?.connectionId);
+
+  async function qualifyProtocols(): Promise<NativeProtocolQualificationResponse> {
+    if (!editor?.model || !selectedConnection) {
+      throw new Error('Select a saved model first.');
+    }
+    const protocols = selectedConnection.adapter === 'anthropic' ? ['messages'] : ['messages', 'responses'];
+    const idempotencyKey = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : '00000000-0000-4000-8000-000000000000';
+    const result = await request<{ data: NativeProtocolQualificationResponse }>(
+      token,
+      `/api/v1/admin/providers/connections/${encodeURIComponent(selectedConnection.id)}/protocols`,
+      'POST',
+      {
+        alias: editor.model.alias,
+        protocols,
+        apply_verified: true,
+        expected_revision: editor.model.revision,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 2_000_000,
+        idempotency_key: idempotencyKey,
+      },
+    );
+    if (result.data.applied) {
+      onProtocolsQualified?.();
+    }
+    return result.data;
+  }
 
   async function loadCatalog() {
     if (!editor || !canManage || catalogLoading) return;
@@ -129,6 +159,7 @@ export function ProviderModelEditorDialog({
           catalogLoading={catalogLoading}
           catalogError={catalogError}
           onRetryCatalog={() => void loadCatalog()}
+          onQualifyProtocols={editor.model && canManage ? qualifyProtocols : undefined}
           disabled={busy}
           onCancel={() => { setVideoSubViewOpen(false); onClose(); }}
           onSave={onSave}
@@ -185,6 +216,7 @@ export function ProviderModelEditorDialog({
               catalogLoading={catalogLoading}
               catalogError={catalogError}
               onRetryCatalog={() => void loadCatalog()}
+              onQualifyProtocols={editor.model && canManage ? qualifyProtocols : undefined}
               disabled={busy}
               onCancel={() => { setVideoSubViewOpen(false); onClose(); }}
               onSave={onSave}

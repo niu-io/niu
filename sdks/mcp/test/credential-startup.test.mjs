@@ -106,7 +106,7 @@ test('connect_guide works unauthenticated, credential errors preserve exact caus
   assert.equal(errText.includes('niu-connect'),false);
  }finally{child.kill();await exited;await rm(dir,{recursive:true,force:true});}
 
- // Verify NIU_MCP_TOOLSETS=all over stdio exposes all 57 tools
+ // Verify NIU_MCP_TOOLSETS=all over stdio exposes all 58 tools
  const dirAll=await mkdtemp(join(tmpdir(),'niu-mcp-all-'));
  const childAll=spawn(process.execPath,[fileURLToPath(new URL('../bin/niu-mcp.mjs',import.meta.url))],{cwd:dirAll,env:{...process.env,NIU_API_KEY:'',NIU_BASE_URL:'',NIU_MCP_TOOLSETS:'all',NIU_CREDENTIAL_FILE:join(dirAll,'credential.json')},stdio:['pipe','pipe','pipe']});
  let outputAll='';const repliesAll=new Map();
@@ -116,6 +116,6 @@ test('connect_guide works unauthenticated, credential errors preserve exact caus
   childAll.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})+'\n');
   const deadline=Date.now()+10000;
   while(!repliesAll.has(1)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));
-  assert.equal(repliesAll.get(1).result.tools.length,57);
+  assert.equal(repliesAll.get(1).result.tools.length,58);
  }finally{childAll.kill();await exitedAll;await rm(dirAll,{recursive:true,force:true});}
 });

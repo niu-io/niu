@@ -17,6 +17,10 @@ export type ModelCheckState = { identity: string; sequence: number; pending: boo
 
 export type ResolvedModelRow = {
   alias: string;
+  /** Unified calling and retail identity (canonical or provider-managed pool alias when present, else route alias). */
+  publicId: string;
+  /** True when this route is backed by a shared canonical or provider-managed unified identity. */
+  isSharedIdentity: boolean;
   routes: ModelRowEntry[];
   primary: ModelRowEntry | undefined;
   offer: ProviderOffer | null;
@@ -106,7 +110,8 @@ export function ProviderModelsTable({
         </TableHeader>
         <TableBody>
           {rows.map(info => {
-            const { alias, primary } = info;
+            const { alias, publicId, primary } = info;
+            const displayAlias = publicId;
             const isRowBusy = rowBusy === alias;
             const media = info.offer?.rate_kind === 'media' || info.routes.some(r => !!r.model.capabilities.video_schema);
             const check = primary ? checks[`${primary.connection.id}:${primary.model.alias}`] : undefined;
@@ -118,7 +123,7 @@ export function ProviderModelsTable({
                 {commercialEnabled && (
                   <TableCell data-field="select" className="align-middle">
                     <Checkbox
-                      aria-label={uiF('Select {0}', [alias])}
+                      aria-label={uiF('Select {0}', [displayAlias])}
                       checked={selectedAliases.has(alias)}
                       onCheckedChange={() => onToggleRow(alias)}
                     />
@@ -129,7 +134,7 @@ export function ProviderModelsTable({
                   <div className="flex items-center gap-2">
                     <ProviderLogo
                       provider={modelIdentity({
-                        id: alias,
+                        id: displayAlias,
                         upstream_model: primary?.model.upstream_model,
                         catalog: primary?.model.capabilities?.catalog,
                       })}
@@ -137,15 +142,15 @@ export function ProviderModelsTable({
                     />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium break-all">{primary?.model.upstream_model ?? alias}</span>
+                        <span className="font-medium break-all">{primary?.model.upstream_model ?? displayAlias}</span>
                         {capabilities.slice(0, 2).map(label => (
                           <Badge key={label} variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
                             {label}
                           </Badge>
                         ))}
                       </div>
-                      {primary && primary.model.upstream_model !== alias && (
-                        <p className="font-mono text-xs text-muted-foreground break-all">{alias}</p>
+                      {primary && primary.model.upstream_model !== displayAlias && (
+                        <p className="font-mono text-xs text-muted-foreground break-all">{displayAlias}</p>
                       )}
                       {currentCheck?.error ? (
                         <p className="text-xs text-destructive" role="alert">{uiT(currentCheck.error)}</p>
@@ -230,7 +235,7 @@ export function ProviderModelsTable({
                     )}
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button type="button" size="icon-xs" variant="ghost" aria-label={uiF('More actions for {0}', [alias])}>
+                        <Button type="button" size="icon-xs" variant="ghost" aria-label={uiF('More actions for {0}', [displayAlias])}>
                           <IconDots size={15} />
                         </Button>
                       </DropdownMenuTrigger>

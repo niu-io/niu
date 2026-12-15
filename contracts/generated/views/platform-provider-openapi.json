@@ -77,7 +77,7 @@
     },
     {
       "name": "Audit and recovery",
-      "description": "Audit events and financial recovery controls."
+      "description": "Platform overview, audit events and financial recovery controls."
     }
   ],
   "x-tagGroups": [
@@ -1364,6 +1364,309 @@
           },
           "503": {
             "description": "Storage unavailable"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Branded consumption units"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/receipt": {
+      "post": {
+        "operationId": "submitCustomerUnitPurchaseRefundReceipt",
+        "summary": "Submit an external refund voucher reference for pending verification",
+        "description": "Platform administration required. Submits an external refund voucher reference for a cash-backed Credits purchase reversal, transitioning strictly to receipt_submitted_pending_verification. Manual operator input can never confirm an external refund (confirmed_external_refund requires cryptographic payment-channel refund verification matching merchant, original transaction, unique refund id, currency, and exact refund amount). Simulated and zero-cash-backing purchases, pending/unknown reversals, and terminal states are rejected with 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "order",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "reversal",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "external_reference",
+                  "expected_revision",
+                  "idempotency_key"
+                ],
+                "properties": {
+                  "external_channel": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "external_reference": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500
+                  },
+                  "expected_revision": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Purchase reversal updated to receipt_submitted_pending_verification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "external_refund_status",
+                        "external_refund_revision"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "external_refund_status": {
+                          "type": "string"
+                        },
+                        "external_refund_revision": {
+                          "type": "string"
+                        },
+                        "external_refund_channel": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "external_refund_reference": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid voucher fields"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Purchase reversal not found"
+          },
+          "409": {
+            "description": "Stale revision, already pending/terminal, duplicate reference, simulated purchase, or conflicting idempotency reuse"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Branded consumption units"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/organizations/{organization}/billing/units/purchases/{order}/reversals/{reversal}/unfreeze": {
+      "post": {
+        "operationId": "unfreezeFailedCustomerUnitPurchaseRefund",
+        "summary": "Unfreeze original purchase ranges after a verified external refund failure",
+        "description": "Platform administration required. Releases frozen purchase lot ranges back to the customer's original cash-backed purchase lot ONLY when the reversal holds a verified external_refund_failed proof from the payment channel. Transitions irreversibly to external_refund_failed_unfrozen while preserving original reversal and failure audit records.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "order",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "reversal",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason",
+                  "expected_revision",
+                  "idempotency_key"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "expected_revision": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*$"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Purchase reversal unfrozen and original lot ranges restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "external_refund_status",
+                        "external_refund_revision"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "external_refund_status": {
+                          "type": "string"
+                        },
+                        "external_refund_revision": {
+                          "type": "string"
+                        },
+                        "external_refund_unfrozen": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid reason or revision"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Purchase reversal not found"
+          },
+          "409": {
+            "description": "Reversal is not in verified external_refund_failed state, stale revision, or conflicting idempotency reuse"
           }
         },
         "x-niu-implementation": "implemented",
@@ -4905,6 +5208,327 @@
         }
       }
     },
+    "/api/v1/admin/overview": {
+      "get": {
+        "operationId": "getPlatformOverview",
+        "summary": "Read platform admin overview summary and deduplicated today's requests",
+        "description": "Platform administration only. Returns real today's requests deduplicated by logical operation_id, top recent requests with billing/provider evidence, pending reconciliation count, credentials needing procurement decisions, and platform-automatic jobs.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "timezone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "IANA timezone name for today's day boundary (defaults to UTC)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Platform overview snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "timezone",
+                        "window_start",
+                        "window_end",
+                        "today_requests",
+                        "recent_requests",
+                        "pending_reconciliation_count",
+                        "missing_agreement_credentials",
+                        "awaiting_official_pricing_credentials",
+                        "active_onboarding_jobs"
+                      ],
+                      "properties": {
+                        "timezone": {
+                          "type": "string"
+                        },
+                        "window_start": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "window_end": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "today_requests": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        "recent_requests": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "pending_reconciliation_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "missing_agreement_credentials": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "awaiting_official_pricing_credentials": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "active_onboarding_jobs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Audit and recovery"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/requests": {
+      "get": {
+        "operationId": "listAdminRequests",
+        "summary": "List deduplicated customer requests across all workspaces for platform administration",
+        "description": "Platform administration only. Returns deduplicated requests across all customer workspaces with filterable workspace slugs, token usage (including cached prompt tokens), customer billing, and provider payable summaries without exposing prompt/response content or internal UUIDs.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "direct_completed",
+                "auto_failover",
+                "not_executed",
+                "pending_verification"
+              ]
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Platform request list with summary and workspace filter list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "summary",
+                    "workspaces",
+                    "data",
+                    "next_before"
+                  ],
+                  "properties": {
+                    "summary": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "workspaces": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "next_before": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Request logs and usage"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/requests/{reference}": {
+      "get": {
+        "operationId": "getAdminRequestEvidence",
+        "summary": "Read routing, token, customer charge, and provider payable evidence for a request",
+        "description": "Platform administration only. Resolves a request by its public reference (e.g. run-1) and returns multi-attempt routing, token counts (including cached prompt tokens), customer charges, and provider payables without exposing message content or internal UUIDs.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Request routing and billing evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Request reference not found"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Request logs and usage"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
     "/api/v1/admin/currency": {
       "put": {
         "operationId": "configurePlatformCurrency",
@@ -5348,6 +5972,182 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/workspaces/{workspace}/limits": {
+      "get": {
+        "operationId": "adminListWorkspaceSpendingLimits",
+        "summary": "List workspace spending limits as platform administrator",
+        "description": "Platform administration only. Returns spending limit summaries per customer account currency for the specified workspace without requiring customer workspace membership.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional IANA timezone for previewing monthly reset boundaries when no monthly limit is saved yet."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace spending summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/WorkspaceSpendingSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Workspace not found"
+          }
+        },
+        "tags": [
+          "Customer balances"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/workspaces/{workspace}/limits/{currency}": {
+      "put": {
+        "operationId": "adminSetWorkspaceSpendingLimit",
+        "summary": "Set a workspace spending limit as platform administrator",
+        "description": "Platform administration only. Updates the spending limit for a customer workspace in the specified currency guarded by expected_revision, recording the real platform administrator in audit history without requiring workspace membership.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "currency",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceSpendingInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated spending limit revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "revision"
+                      ],
+                      "properties": {
+                        "revision": {
+                          "type": "string",
+                          "pattern": "^[0-9]+$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid currency or decimal value"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Workspace not found"
+          },
+          "409": {
+            "description": "Limit is below existing workspace commitment, revision conflict, or unavailable currency account"
+          }
+        },
+        "tags": [
+          "Customer balances"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
           "scope": "platform"
         }
       }
@@ -9381,8 +10181,7 @@
                     ],
                     "additionalProperties": false,
                     "required": [
-                      "email",
-                      "password"
+                      "email"
                     ],
                     "properties": {
                       "name": {
@@ -9397,10 +10196,14 @@
                         "maxLength": 254
                       },
                       "password": {
-                        "type": "string",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
                         "minLength": 8,
                         "maxLength": 1024,
-                        "writeOnly": true
+                        "writeOnly": true,
+                        "description": "Optional explicit initial password. Omit to mint a one-time self-set-password setup link so administrators never handle plaintext credentials."
                       }
                     }
                   },
@@ -9443,6 +10246,56 @@
             "installation_admin"
           ],
           "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/customers/availability": {
+      "get": {
+        "operationId": "checkCustomerEmailAvailability",
+        "summary": "Check whether a customer owner email is available before onboarding",
+        "description": "Explicit platform administration required. Checks whether the supplied email address is already bound to an existing sign-in account so administrators receive immediate feedback before submitting atomic customer onboarding. Final uniqueness remains enforced atomically inside POST /api/v1/admin/customers.",
+        "x-niu-implementation": "implemented",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 254
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Availability status"
+          },
+          "400": {
+            "description": "Invalid email format"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "tags": [
+          "Customer balances"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
           "scope": "platform"
         }
       }
@@ -9493,6 +10346,84 @@
             "installation_admin"
           ],
           "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/customers/{customer}/status": {
+      "put": {
+        "operationId": "setPlatformCustomerStatus",
+        "summary": "Suspend or reactivate a customer organization while preserving financial history",
+        "description": "Explicit platform administration required. Suspending a customer immediately blocks new inference dispatches across all its API keys while allowing in-flight attempts to settle and keeping all financial ledgers, balances, and request history read-only and non-deletable.",
+        "x-niu-implementation": "implemented",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "customer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "active"
+                ],
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated customer lifecycle status and in-flight settlement counts"
+          },
+          "400": {
+            "description": "Invalid reason"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Customer not found"
+          }
+        },
+        "tags": [
+          "Customer balances"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
           "scope": "platform"
         }
       }
@@ -9730,6 +10661,11 @@
                     "external_invoice_receipts_nanos",
                     "cash_receipt_reference_conflicts",
                     "recorded_funding_reversals_nanos",
+                    "verified_external_cash_refunds_nanos",
+                    "pending_external_refund_freezes_nanos",
+                    "unfrozen_failed_refund_requests_nanos",
+                    "unfrozen_failed_refund_count",
+                    "simulated_credit_withdrawals_nanos",
                     "issued_gifts_nanos",
                     "corrected_unused_gifts_nanos",
                     "recognized_revenue_nanos",
@@ -9845,7 +10781,32 @@
                     "recorded_funding_reversals_nanos": {
                       "type": "string",
                       "pattern": "^-?[0-9]+$",
-                      "description": "Ledger reversals of verified funding; not proof of an external refund transfer."
+                      "description": "Verified cash funding reversals and confirmed external cash refunds; excludes unverified pending refund freezes."
+                    },
+                    "verified_external_cash_refunds_nanos": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Cryptographically verified confirmed external cash refunds in this interval."
+                    },
+                    "pending_external_refund_freezes_nanos": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Frozen purchased credit value awaiting external payment-channel refund verification; excluded from confirmed refunds."
+                    },
+                    "unfrozen_failed_refund_requests_nanos": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Refund request freezes restored after confirmed non-executing external refund failure."
+                    },
+                    "unfrozen_failed_refund_count": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Count of unfrozen failed external refund requests."
+                    },
+                    "simulated_credit_withdrawals_nanos": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Non-cash withdrawals of simulated or zero-cash-backed credit lots."
                     },
                     "corrected_unused_gifts_nanos": {
                       "type": "string",
@@ -12176,6 +13137,15 @@
             "schema": {
               "type": "string",
               "pattern": "^incident-[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
             }
           }
         ],
@@ -17206,6 +18176,122 @@
         }
       }
     },
+    "/api/v1/admin/payments/bank": {
+      "get": {
+        "operationId": "getPlatformBankPaymentDetails",
+        "summary": "Read platform bank wire transfer details",
+        "description": "Platform administration required. Returns the current revision and optional bank transfer instructions configured for manual customer top-ups.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current bank transfer configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformBankPaymentDetailsState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "tags": [
+          "Customer payments"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      },
+      "put": {
+        "operationId": "savePlatformBankPaymentDetails",
+        "summary": "Save or clear platform bank wire transfer details",
+        "description": "Platform administration with write permission required. Guarded by optimistic revision. Pass details: null to clear configured bank instructions. Never records customer funding.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-niu-implementation": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformBankPaymentDetailsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved bank transfer configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PlatformBankPaymentDetailsState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid revision or incomplete bank details"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "409": {
+            "description": "Revision conflict"
+          }
+        },
+        "tags": [
+          "Customer payments"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
     "/api/v1/admin/payments/epay": {
       "get": {
         "operationId": "getPlatformEPayConfiguration",
@@ -18101,6 +19187,2135 @@
           ],
           "required_capability": "read",
           "scope": "provider"
+        }
+      }
+    },
+    "/api/v1/admin/providers/agreements/parse": {
+      "post": {
+        "operationId": "parseProviderProcurementAgreement",
+        "summary": "Parse and preview a procurement agreement expression without persisting",
+        "description": "Platform administration only. Deterministically parses human-entered procurement terms (multipliers, per-modality discounts, caps, monthly minimums, quarterly rebates, threshold surcharges, and cancellation intents) into exact rational terms, an evaluation order tree, and explicit draft gaps. Performs zero database writes.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expression",
+                  "effective_from"
+                ],
+                "properties": {
+                  "expression": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "effective_from": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "effective_until": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deterministic parse preview and any ambiguity gaps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "intent",
+                        "parse_status",
+                        "parse_gaps",
+                        "terms",
+                        "computation_tree"
+                      ],
+                      "properties": {
+                        "intent": {
+                          "type": "string"
+                        },
+                        "parse_status": {
+                          "type": "string",
+                          "enum": [
+                            "deterministic",
+                            "needs_clarification"
+                          ]
+                        },
+                        "parse_gaps": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "terms": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        },
+                        "computation_tree": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parse input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/openrouter/endpoints": {
+      "get": {
+        "operationId": "listOpenRouterModelEndpoints",
+        "summary": "Inspect OpenRouter per-endpoint pricing and conditional overrides",
+        "description": "Platform administration only. Read-only inspection of OpenRouter endpoint-level channel pricing, context tiers, and conditional overrides for a model.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-endpoint OpenRouter pricing snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "type": "string"
+                        },
+                        "endpoints": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing model query parameter"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "502": {
+            "description": "Upstream catalog endpoint unavailable"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/attempts/{attempt_id}/reconcile": {
+      "post": {
+        "operationId": "reconcileProviderAttemptPayable",
+        "summary": "Reconcile a pending Provider payable breakdown against invoice evidence",
+        "description": "Platform administration only. Records an exact non-negative 64-bit integer nanounit payable (accepted as a decimal integer string or integer up to i64::MAX) and variance reason for a pending or uncertain attempt, updating unified payables and financial summaries with an audit trail.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reconciled_amount_nanos",
+                  "variance_reason"
+                ],
+                "properties": {
+                  "reconciled_amount_nanos": {
+                    "description": "Exact non-negative nanounit payable as a decimal integer string (preferred to prevent floating-point loss) or integer up to i64::MAX.",
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]{1,19}$"
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    ]
+                  },
+                  "variance_reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reconciled Provider payable breakdown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "attempt_id",
+                        "reconciliation_status"
+                      ],
+                      "properties": {
+                        "attempt_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "reconciliation_status": {
+                          "type": "string"
+                        },
+                        "reconciled_amount_nanos": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "variance_reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid nanounit amount or empty variance_reason"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Attempt breakdown not found"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/{id}/agreements": {
+      "get": {
+        "operationId": "listProviderProcurementAgreements",
+        "summary": "List procurement agreements for a Provider",
+        "description": "Platform administration only. Returns active, scheduled, draft, and optionally cancelled/historical procurement agreements scoped to the Provider, a specific credential, or its proven procurement account. Strictly excluded from customer surfaces.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "vendor_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider procurement agreements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "provider_id",
+                          "scope_kind",
+                          "basis_kind",
+                          "currency",
+                          "timezone",
+                          "effective_from",
+                          "status",
+                          "revision"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "provider_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "vendor_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid"
+                          },
+                          "vendor_revision": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "account_scope_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "scope_kind": {
+                            "type": "string",
+                            "enum": [
+                              "account",
+                              "credential",
+                              "model"
+                            ]
+                          },
+                          "model_aliases": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "basis_kind": {
+                            "type": "string",
+                            "enum": [
+                              "official_list",
+                              "channel_advertised",
+                              "custom_net"
+                            ]
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "timezone": {
+                            "type": "string"
+                          },
+                          "effective_from": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "effective_until": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "draft",
+                              "active",
+                              "scheduled",
+                              "expired",
+                              "cancelled",
+                              "superseded"
+                            ]
+                          },
+                          "pricing_wait_status": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "raw_expression": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "parse_status": {
+                            "type": "string"
+                          },
+                          "parse_gaps": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "terms": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          },
+                          "computation_tree": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      },
+      "post": {
+        "operationId": "upsertProviderProcurementAgreement",
+        "summary": "Create or revise a Provider procurement agreement",
+        "description": "Platform administration only. Persists a versioned procurement agreement scoped to a Provider account or credential revision without altering customer selling prices. Ambiguous expressions are saved strictly as draft (`parse_status = needs_clarification`). Returns 409 Conflict with `active_agreement` when `expected_revision` is stale.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "scope_kind",
+                  "basis_kind",
+                  "currency",
+                  "effective_from"
+                ],
+                "properties": {
+                  "vendor_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "vendor_revision": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "account_scope_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope_kind": {
+                    "type": "string",
+                    "enum": [
+                      "account",
+                      "credential",
+                      "model"
+                    ]
+                  },
+                  "model_aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "basis_kind": {
+                    "type": "string",
+                    "enum": [
+                      "official_list",
+                      "channel_advertised",
+                      "custom_net"
+                    ]
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  },
+                  "timezone": {
+                    "type": "string"
+                  },
+                  "effective_from": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "effective_until": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "active",
+                      "scheduled"
+                    ]
+                  },
+                  "pricing_wait_status": {
+                    "type": "string"
+                  },
+                  "expected_revision": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "raw_expression": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "terms": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "idempotency_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Procurement agreement saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "provider_id",
+                        "status",
+                        "revision"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "provider_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "revision": {
+                          "type": "integer"
+                        },
+                        "parse_status": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid agreement scope, currency, or cancellation expression"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "409": {
+            "description": "Revision conflict with latest active_agreement snapshot"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/{id}/agreements/{agreement_id}/cancel": {
+      "post": {
+        "operationId": "cancelProviderProcurementAgreement",
+        "summary": "Cancel a Provider procurement agreement",
+        "description": "Platform administration only. Explicitly cancels an active, scheduled, or draft procurement agreement guarded by `expected_revision` without creating any replacement discount.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "agreement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancelled procurement agreement record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status",
+                        "revision"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "revision": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid expected_revision"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Agreement not found"
+          },
+          "409": {
+            "description": "Revision conflict"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/{id}/breakdowns": {
+      "get": {
+        "operationId": "listProviderPayableBreakdowns",
+        "summary": "List itemized Provider payable breakdowns",
+        "description": "Platform administration only. Returns per-attempt procurement payable breakdowns including pinned agreement revision, supported vs. unsupported modality/pricing dimensions, exact decimal integer nanounit amounts, and reconciliation status. Uncertain payables remain pending reconciliation and are never silently coerced to zero.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "only_pending",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Itemized Provider payable breakdowns",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "attempt_id",
+                          "currency",
+                          "reconciliation_status"
+                        ],
+                        "properties": {
+                          "attempt_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "reconciliation_status": {
+                            "type": "string"
+                          },
+                          "computed_amount_nanos": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "reconciled_amount_nanos": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "reserved_upper_bound_nanos": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "supported_dimensions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          },
+                          "unsupported_dimensions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Providers"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/onboard": {
+      "post": {
+        "operationId": "onboardProviderConnection",
+        "summary": "Onboard a Provider credential with durable discovery and optional bounded verification",
+        "description": "Platform administration only. Saves an encrypted Provider API key, deduplicates identical keys within the same security domain via keyed HMAC fingerprint without resurrecting paused keys, and launches a durable background onboarding job (catalog discovery, official pricing resolution, optional platform-borne bounded live probe, and opt-in standard retail price publication when explicit consent is recorded).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "api_key"
+                ],
+                "properties": {
+                  "preset_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "provider_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "key_alias": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "adapter": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "api_base": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "api_key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "account_scope_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probe_budget_authorized": {
+                    "type": "boolean"
+                  },
+                  "probe_budget_cap_nanos": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "auto_publish_standard_price": {
+                    "type": "boolean"
+                  },
+                  "retail_publication_consent": {
+                    "type": "boolean"
+                  },
+                  "auto_publish_retail_margin_bps": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 9999
+                  },
+                  "idempotency_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "personal_organization_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "access_scope": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing identical credential located in the same security domain (deduplicated)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "deduplicated",
+                        "vendor_id"
+                      ],
+                      "properties": {
+                        "deduplicated": {
+                          "type": "boolean"
+                        },
+                        "vendor_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "provider_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "job": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Credential saved and durable onboarding job accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "deduplicated",
+                        "vendor_id"
+                      ],
+                      "properties": {
+                        "deduplicated": {
+                          "type": "boolean"
+                        },
+                        "vendor_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "provider_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "job": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid preset, API key, consent, or endpoint settings"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "409": {
+            "description": "Conflicting provider or credential state"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/onboarding": {
+      "get": {
+        "operationId": "getProviderConnectionOnboardingState",
+        "summary": "Read durable onboarding and rotation state for a Provider credential",
+        "description": "Platform administration only. Returns current credential revision, active or recent onboarding/rotation job progress, probe spend and coverage diff, and per-model pricing/verification readiness.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable onboarding and readiness snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "vendor_id"
+                      ],
+                      "properties": {
+                        "vendor_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "latest_job": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "additionalProperties": true
+                        },
+                        "models": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/verify": {
+      "post": {
+        "operationId": "verifyProviderConnection",
+        "summary": "Start bounded live verification on a saved Provider credential",
+        "description": "Platform administration only. Starts a lease-fenced verification job on an existing credential revision without re-entering the secret. Enforces explicit operator consent before publishing standard selling prices.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "probe_budget_authorized": {
+                    "type": "boolean"
+                  },
+                  "probe_budget_cap_nanos": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "auto_publish_standard_price": {
+                    "type": "boolean"
+                  },
+                  "retail_publication_consent": {
+                    "type": "boolean"
+                  },
+                  "auto_publish_retail_margin_bps": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 9999
+                  },
+                  "idempotency_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Verification job started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid revision or missing publication consent"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          },
+          "409": {
+            "description": "Stale credential revision or active job conflict"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/rotate": {
+      "post": {
+        "operationId": "startProviderConnectionRotation",
+        "summary": "Stage and verify a candidate replacement key before atomic cutover",
+        "description": "Platform administration only. Stages a candidate API key encrypted under the target revision without interrupting the active key. Verifies model coverage and procurement account scope before cutting over; pauses at `waiting_confirmation` if coverage narrows or procurement scope differs.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "api_key",
+                  "expected_revision"
+                ],
+                "properties": {
+                  "api_key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "candidate_account_scope_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probe_budget_authorized": {
+                    "type": "boolean"
+                  },
+                  "probe_budget_cap_nanos": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "idempotency_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Candidate rotation job accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid API key or revision"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          },
+          "409": {
+            "description": "Duplicate credential, stale revision, or active rotation conflict"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/rotate/{job_id}/confirm": {
+      "post": {
+        "operationId": "confirmProviderConnectionRotation",
+        "summary": "Confirm atomic cutover for a staged Provider key rotation",
+        "description": "Platform administration only. Explicitly authorizes cutting over a `waiting_confirmation` candidate key after verifying coverage reduction and procurement account scope changes inside a single transaction.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "approved_lost_models": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "allow_unproven_account_deactivation": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Candidate key atomically promoted to live credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "vendor",
+                        "job",
+                        "reauthorized_offers"
+                      ],
+                      "properties": {
+                        "vendor": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        "job": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        "reauthorized_offers": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid confirmation payload"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Rotation job not found"
+          },
+          "409": {
+            "description": "Rotation job is not awaiting confirmation or state changed"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/rotate/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancelProviderConnectionRotation",
+        "summary": "Cancel a staged Provider key rotation without interrupting the active key",
+        "description": "Platform administration only. Cancels an active or waiting candidate key rotation and erases the staged candidate ciphertext while keeping the current live key uninterrupted.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled rotation job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Rotation job not found"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/impact": {
+      "get": {
+        "operationId": "getProviderConnectionPauseImpact",
+        "summary": "Preview model availability impact of pausing a Provider credential",
+        "description": "Platform administration only. Computes revision-pinned pause impact listing models currently served by this key and whether sibling fallback sources remain available.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pause impact preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "vendor_id",
+                        "revision"
+                      ],
+                      "properties": {
+                        "vendor_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "revision": {
+                          "type": "integer"
+                        },
+                        "affected_models": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "read",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/pause": {
+      "post": {
+        "operationId": "pauseProviderConnection",
+        "summary": "Pause a Provider credential immediately while preserving in-flight settlement",
+        "description": "Platform administration only. Revision-fenced pause that immediately stops new request dispatch on this credential while letting in-flight requests settle under their pinned agreement.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Paused credential state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "enabled",
+                        "revision"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          },
+          "409": {
+            "description": "Stale expected_revision"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
+    "/api/v1/admin/providers/connections/{id}/resume": {
+      "post": {
+        "operationId": "resumeProviderConnection",
+        "summary": "Re-verify and resume a paused Provider credential",
+        "description": "Platform administration only. Persists a durable re-verification job while keeping the credential paused and isolated until live auth, catalog, pricing, and bounded verification pass; then atomically re-enables ONLY verified models.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "probe_budget_cap_nanos": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "auto_publish_standard_price": {
+                    "type": "boolean"
+                  },
+                  "retail_publication_consent": {
+                    "type": "boolean"
+                  },
+                  "auto_publish_retail_margin_bps": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 9999
+                  },
+                  "idempotency_key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Durable re-verification job accepted; credential remains paused until verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "vendor",
+                        "job"
+                      ],
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "verifying"
+                          ]
+                        },
+                        "vendor": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
+                        "job": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          },
+          "409": {
+            "description": "Stale expected_revision or retired credential"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
         }
       }
     },
@@ -19253,6 +22468,13 @@
                           "model_alias": {
                             "type": "string"
                           },
+                          "public_model_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Shared retail and inference identity for this offer's route when backed by a canonical or provider-managed multi-source pool. model_alias remains the Provider route key."
+                          },
                           "active": {
                             "type": "boolean"
                           },
@@ -20312,6 +23534,14 @@
                         "minimum": 0,
                         "maximum": 253402300799999,
                         "description": "Inclusive upper bound on earning creation time, Unix milliseconds."
+                      },
+                      "amount_nanos": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "pattern": "^[1-9][0-9]*$",
+                        "description": "Optional exact positive decimal integer nanos for a partial/split payment allocated FIFO through cutoff_ms without exceeding unpaid payables. Omit to settle the full unpaid amount through cutoff_ms."
                       }
                     }
                   }
@@ -20683,6 +23913,117 @@
             }
           }
         ],
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      },
+      "patch": {
+        "operationId": "renameProviderConnectionAlias",
+        "summary": "Rename a Provider API key alias without rotating or invalidating its revision",
+        "description": "Platform administration only. Updates ONLY vendor_credential_metadata.key_alias (initializing metadata for legacy connections if needed) without modifying vendors.revision or invalidating bound contracts and verification evidence.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key_alias"
+                ],
+                "properties": {
+                  "key_alias": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated credential metadata identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "vendor_id",
+                        "short_label",
+                        "active_vendor_revision"
+                      ],
+                      "properties": {
+                        "vendor_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "short_label": {
+                          "type": "string"
+                        },
+                        "key_alias": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "active_vendor_revision": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid key alias"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Platform administration required"
+          },
+          "404": {
+            "description": "Credential not found"
+          }
+        },
         "x-niu-implementation": "implemented",
         "tags": [
           "Provider API connections"
@@ -24447,6 +27788,132 @@
         }
       }
     },
+    "/api/v1/admin/providers/connections/{id}/protocols": {
+      "post": {
+        "operationId": "qualifyProviderModelProtocols",
+        "summary": "Live-verify native Messages and Responses support on a Provider model under bounded probe authorization",
+        "description": "Platform administration required. Enforces the same paid-probe safety gates as onboarding: requires explicit probe_budget_authorized=true, a client-supplied idempotency_key, verified procurement pricing on the target model, and a conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Records every probe attempt in vendor_onboarding_job_probes and platform_probe_expenses before dispatch; replays with the same idempotency_key return durable results without re-sending paid upstream requests. Never infers protocol support from Chat Completions and never downgrades previously verified sibling protocols. When apply_verified is true (default), persists only newly verified protocol flags without invalidating active supplier offers or forcing procurement re-signing.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "alias",
+                  "probe_budget_authorized",
+                  "idempotency_key"
+                ],
+                "properties": {
+                  "alias": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "protocols": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "messages",
+                        "responses"
+                      ]
+                    }
+                  },
+                  "apply_verified": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "probe_budget_authorized": {
+                    "type": "boolean"
+                  },
+                  "probe_budget_cap_nanos": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 50000000
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-protocol live qualification outcomes, recorded platform probe expense accounting, and resulting model capabilities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ProviderModelProtocolQualificationResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing probe authorization, exceeded budget cap, or incompatible connection/model."
+          },
+          "401": {
+            "description": "Invalid or expired administrative credential."
+          },
+          "403": {
+            "description": "Platform administration permission required."
+          },
+          "404": {
+            "description": "Provider connection or model alias does not exist."
+          },
+          "409": {
+            "description": "Missing verified procurement pricing or concurrent model revision conflict."
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Provider API connections"
+        ],
+        "x-niu-authority": {
+          "audience": "platform",
+          "principals": [
+            "platform_admin",
+            "installation_admin"
+          ],
+          "required_capability": "platform_admin",
+          "scope": "platform"
+        }
+      }
+    },
     "/api/v1/admin/members/{operator}/role": {
       "parameters": [
         {
@@ -27394,6 +30861,100 @@
           }
         }
       },
+      "WorkspaceSpendingSummary": {
+        "type": "object",
+        "required": [
+          "currency",
+          "limit_nanos",
+          "monthly_limit_nanos",
+          "monthly_timezone",
+          "monthly_period_start",
+          "monthly_resets_at",
+          "revision",
+          "committed_nanos",
+          "monthly_committed_nanos"
+        ],
+        "properties": {
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Cumulative spending cap as an exact nonnegative decimal integer, or null."
+          },
+          "monthly_limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Calendar-month spending cap as an exact nonnegative decimal integer, or null."
+          },
+          "monthly_timezone": {
+            "type": "string",
+            "description": "IANA timezone used for monthly reset boundaries (defaults to UTC)."
+          },
+          "monthly_period_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "monthly_resets_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+          },
+          "committed_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Cumulative committed usage as an exact nonnegative decimal integer."
+          },
+          "monthly_committed_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Current calendar month committed usage as an exact nonnegative decimal integer."
+          }
+        }
+      },
+      "WorkspaceSpendingInput": {
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "limit_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional cumulative cap as an exact nonnegative decimal integer."
+          },
+          "monthly_limit_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Optional monthly cap as an exact nonnegative decimal integer."
+          },
+          "monthly_timezone": {
+            "type": "string",
+            "description": "Optional IANA timezone for monthly reset boundaries."
+          },
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+          }
+        },
+        "additionalProperties": false
+      },
       "RetailSelection": {
         "type": "object",
         "additionalProperties": false,
@@ -29529,6 +33090,84 @@
           }
         ]
       },
+      "PlatformBankPaymentDetailsState": {
+        "type": "object",
+        "required": [
+          "revision",
+          "details"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "details": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlatformBankPaymentDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PlatformBankPaymentDetails": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "beneficiary",
+          "bank",
+          "account",
+          "currency"
+        ],
+        "properties": {
+          "beneficiary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "bank": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          }
+        }
+      },
+      "PlatformBankPaymentDetailsInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "details"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "details": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlatformBankPaymentDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "EPayConfiguration": {
         "type": "object",
         "additionalProperties": false,
@@ -30041,6 +33680,156 @@
           }
         },
         "description": "Confidential route procurement configuration, separate from customer selling tariffs. max_output_tokens is optional (null/omitted inherits catalog.max_completion_tokens). Combined charges at the configured bounds must fit a signed 64-bit nanounit amount; invalid or overflowing configurations are rejected. Personal-owned credentials require null pricing."
+      },
+      "ProviderModelProtocolQualificationResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job_id",
+          "replayed",
+          "vendor_id",
+          "alias",
+          "upstream_model",
+          "currency",
+          "probe_payer",
+          "probe_budget_cap_nanos",
+          "reserved_bound_nanos",
+          "actual_cost_nanos",
+          "has_uncertain_expense",
+          "applied",
+          "model_revision",
+          "results",
+          "capabilities"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "vendor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "upstream_model": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "probe_payer": {
+            "type": "string",
+            "enum": [
+              "platform",
+              "owner_account"
+            ]
+          },
+          "probe_budget_cap_nanos": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reserved_bound_nanos": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actual_cost_nanos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "has_uncertain_expense": {
+            "type": "boolean"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "model_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "results": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "messages": {
+                "$ref": "#/components/schemas/NativeProtocolQualificationOutcome"
+              },
+              "responses": {
+                "$ref": "#/components/schemas/NativeProtocolQualificationOutcome"
+              }
+            }
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/VendorCapabilities"
+          }
+        }
+      },
+      "NativeProtocolQualificationOutcome": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verified",
+          "http_status",
+          "has_native_structure",
+          "has_usage",
+          "settlement_status",
+          "reserved_bound_nanos",
+          "actual_cost_nanos",
+          "detail"
+        ],
+        "properties": {
+          "verified": {
+            "type": "boolean"
+          },
+          "streaming_verified": {
+            "type": "boolean"
+          },
+          "http_status": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "has_native_structure": {
+            "type": "boolean"
+          },
+          "has_usage": {
+            "type": "boolean"
+          },
+          "settlement_status": {
+            "type": "string",
+            "enum": [
+              "settled",
+              "reconciliation_required",
+              "released_not_executed"
+            ]
+          },
+          "reserved_bound_nanos": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actual_cost_nanos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "MemberRoleUpdate": {
         "type": "object",

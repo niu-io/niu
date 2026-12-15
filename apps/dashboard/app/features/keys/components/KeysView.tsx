@@ -46,6 +46,7 @@ type KeyRequestNotice =
   | { kind: 'unconfirmed'; pending: PendingKeyMutation; error?: string }
   | { kind: 'committed'; pending: PendingKeyMutation; key: ProjectKey }
   | { kind: 'rejected'; error: string };
+const DEFAULT_KEY_TTL_SECONDS = 30 * 86400;
 const expiryOptions = [{ label: '7 days', seconds: 7 * 86400 }, { label: '30 days', seconds: 30 * 86400 }, { label: '90 days', seconds: 90 * 86400 }, { label: '1 year', seconds: 365 * 86400 }, { label: 'Never', seconds: null }];
 
 function baseUrl() {
@@ -123,7 +124,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
   const [dialog, setDialog] = useState<KeyDialog>(null);
   const [name, setName] = useState('');
   const [copyError, setCopyError] = useState('');
-  const [ttl, setTtl] = useState<number|null>(null);
+  const [ttl, setTtl] = useState<number|null>(DEFAULT_KEY_TTL_SECONDS);
   const [allowedModels, setAllowedModels] = useState<string[]>(['*']);
   const [showAdvancedPolicies, setShowAdvancedPolicies] = useState(false);
   const {currency:spendingCurrency} = usePlatformCurrency();
@@ -334,7 +335,7 @@ export default function KeysView({ token, models, canWrite, initialScope, loader
 
   function openCreate() {
     setName('');
-    setTtl(null);
+    setTtl(DEFAULT_KEY_TTL_SECONDS);
     setAllowedModels(['*']);
     setShowAdvancedPolicies(false);
     setSpendingAmount('');

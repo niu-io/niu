@@ -167,6 +167,8 @@ async fn migration_0435_atomically_publishes_new_generation_without_emptying_act
             }],
             rules: vec![],
             default_action: niu_storage::RoutePoolDefaultAction::Candidates,
+            selling_price_ready: None,
+            callable_status: None,
         })
         .await
         .unwrap();

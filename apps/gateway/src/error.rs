@@ -49,6 +49,28 @@ impl ApiError {
         }
     }
 
+    pub fn spending_limit_below_committed() -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::CONFLICT,
+            kind: "spending_limit_below_committed",
+            message: Cow::Borrowed(
+                "Spending limit cannot be lower than the amount already used in this period.",
+            ),
+            retry_after_seconds: None,
+        }
+    }
+
+    pub(crate) fn conflict_message(message: &'static str) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::CONFLICT,
+            kind: "conflict_error",
+            message: Cow::Borrowed(message),
+            retry_after_seconds: None,
+        }
+    }
+
     pub fn from_store(error: niu_storage::StoreError) -> Self {
         // Storage methods translate trigger failures they observe. This catch
         // keeps errors returned from custom SQL in other paths on the same

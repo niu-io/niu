@@ -1152,7 +1152,19 @@ pub(super) async fn execute_generate_content_attempt(
         let value = provider_json(response)
             .await
             .map_err(|_| ApiError::upstream_invalid_response())?;
-        let response = normalize(value, public_model, &validator)?;
+        let (response, modality_details) = normalize(value, public_model, &validator)?;
+        if !modality_details.is_empty()
+            && state
+                .store
+                .save_request_modality_token_details(dispatch.attempt, &modality_details)
+                .await
+                .is_err()
+        {
+            tracing::warn!(
+                attempt_id = %dispatch.attempt,
+                "modality token details could not be saved before settlement"
+            );
+        }
         if let Some((prompt, completion)) = response.usage {
             usage_attempt.report(&json!({"prompt_tokens":prompt,"completion_tokens":completion}));
         }
@@ -1538,18 +1550,21 @@ fn normalize(
     value: Value,
     public_model: &str,
     validator: &crate::streaming::GenerateContentOutputValidator,
-) -> Result<ProviderResponse, ApiError> {
+) -> Result<(ProviderResponse, Vec<niu_storage::ModalityTokenDetail>), ApiError> {
     let invalid = ApiError::upstream_invalid_response;
     let projected = crate::streaming::sanitize_buffered_response(&value, public_model, validator);
     if !projected.valid {
         return Err(invalid());
     }
-    Ok(ProviderResponse {
-        response: buffered_json_response(projected.sanitized),
-        completed: true,
-        usage: projected.usage,
-        token_categories: projected.token_categories,
-        provider_model: projected.provider_model,
-        finish_reasons: projected.finish_reasons,
-    })
+    Ok((
+        ProviderResponse {
+            response: buffered_json_response(projected.sanitized),
+            completed: true,
+            usage: projected.usage,
+            token_categories: projected.token_categories,
+            provider_model: projected.provider_model,
+            finish_reasons: projected.finish_reasons,
+        },
+        projected.modality_details,
+    ))
 }

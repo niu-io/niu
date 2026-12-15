@@ -165,15 +165,16 @@ fn validate_recipient_name(name: Option<&str>) -> Result<Option<String>, StoreEr
 }
 
 /// A current operator must still hold Owner authority over the exact target
-/// scope. Installation credentials are not stored as invitation creators and
-/// are accepted as-is by the caller's own authorization.
+/// scope (or active platform administration authority). Installation
+/// credentials are not stored as invitation creators and are accepted as-is by
+/// the caller's own authorization.
 async fn operator_still_owner(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     operator_id: Uuid,
     target: OperatorScope,
 ) -> Result<bool, StoreError> {
-    let row: Option<(String, Uuid, Option<Uuid>, bool)> = sqlx::query_as(
-        "SELECT role, organization_id, project_id, revoked_at IS NOT NULL \
+    let row: Option<(String, Uuid, Option<Uuid>, bool, bool)> = sqlx::query_as(
+        "SELECT role, organization_id, project_id, revoked_at IS NOT NULL, platform_admin \
          FROM admin_operators WHERE id = $1 FOR SHARE",
     )
     .bind(operator_id)
@@ -181,10 +182,11 @@ async fn operator_still_owner(
     .await?;
     Ok(matches!(
         row,
-        Some((ref role, organization_id, project_id, false))
-            if role == "owner"
-                && organization_id == target.organization_id
-                && project_id.is_none_or(|project| target.project_id == Some(project))
+        Some((ref role, organization_id, project_id, false, platform_admin))
+            if platform_admin
+                || (role == "owner"
+                    && organization_id == target.organization_id
+                    && project_id.is_none_or(|project| target.project_id == Some(project)))
     ))
 }
 

@@ -457,7 +457,8 @@ pub struct OnboardCustomerOwnerInput {
     #[serde(default)]
     name: Option<String>,
     email: String,
-    password: String,
+    #[serde(default)]
+    password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -516,11 +517,11 @@ fn default_true() -> bool {
 ///               "owner": {
 ///                 "type": ["object", "null"],
 ///                 "additionalProperties": false,
-///                 "required": ["email", "password"],
+///                 "required": ["email"],
 ///                 "properties": {
 ///                   "name": { "type": ["string", "null"], "maxLength": 200 },
 ///                   "email": { "type": "string", "maxLength": 254 },
-///                   "password": { "type": "string", "minLength": 8, "maxLength": 1024, "writeOnly": true }
+///                   "password": { "type": ["string", "null"], "minLength": 8, "maxLength": 1024, "writeOnly": true, "description": "Optional explicit initial password. Omit to mint a one-time self-set-password setup link so administrators never handle plaintext credentials." }
 ///                 }
 ///               },
 ///               "trial_credit_nanos": {
@@ -611,13 +612,29 @@ pub async fn onboard_customer(
                 .or(explicit_name)
                 .unwrap_or(email_prefix)
                 .to_owned();
+            let explicit_password = owner_in.password.filter(|p| !p.is_empty());
+            let issue_password_setup_link = explicit_password.is_none();
+            let raw_password = explicit_password.unwrap_or_else(|| {
+                // High-entropy unusable placeholder — never returned or logged; the owner
+                // chooses their real password via the single-use setup link.
+                format!(
+                    "NiuSetup!{}{}",
+                    Uuid::new_v4().simple(),
+                    Uuid::new_v4().simple()
+                )
+            });
             let password_hash = crate::admin::passwords::hash_member_password_for_admin(
                 &state,
                 &headers,
-                owner_in.password,
+                raw_password,
             )
             .await?;
-            Some((owner_name, trimmed_email.to_owned(), password_hash))
+            Some((
+                owner_name,
+                trimmed_email.to_owned(),
+                password_hash,
+                issue_password_setup_link,
+            ))
         }
         None => None,
     };
@@ -627,7 +644,7 @@ pub async fn onboard_customer(
         .or_else(|| {
             prepared_owner
                 .as_ref()
-                .map(|(owner_name, _, _)| owner_name.clone())
+                .map(|(owner_name, _, _, _)| owner_name.clone())
         })
         .ok_or_else(|| ApiError::invalid_request("Customer name is required"))?;
 
@@ -638,13 +655,14 @@ pub async fn onboard_customer(
             account_kind,
             &currency,
             input.create_default_workspace,
-            prepared_owner
-                .as_ref()
-                .map(|(name, email, password_hash)| CustomerOwnerOnboarding {
+            prepared_owner.as_ref().map(
+                |(name, email, password_hash, issue_password_setup_link)| CustomerOwnerOnboarding {
                     name,
                     email,
                     password_hash,
-                }),
+                    issue_password_setup_link: *issue_password_setup_link,
+                },
+            ),
             trial_credit_nanos,
             creation_key.as_deref(),
             actor,
@@ -652,7 +670,141 @@ pub async fn onboard_customer(
         .await
         .map_err(ApiError::from_store)?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "data": created }))))
+    let mut email_sent = false;
+    if let (Some(setup_path), Some(recipient_email), Some(mailer), Some(auth)) = (
+        created.password_setup_path.as_deref(),
+        created.owner_email.as_deref(),
+        state.email.as_deref(),
+        state.password_auth.as_deref(),
+    ) {
+        let setup_url = format!("{}{}", auth.origin(), setup_path);
+        let brand = crate::admin::passwords::brand_display_name(&state).await;
+        email_sent = mailer
+            .send_password_reset(recipient_email, &setup_url, &brand)
+            .await
+            .is_ok();
+    }
+
+    let mut payload =
+        serde_json::to_value(&created).map_err(|_| ApiError::storage_unavailable())?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("password_setup_email_sent".to_owned(), json!(email_sent));
+    }
+
+    Ok((StatusCode::CREATED, Json(json!({ "data": payload }))))
+}
+
+#[derive(Deserialize)]
+pub struct CustomerEmailAvailabilityQuery {
+    email: String,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/customers/availability",
+///   "method": "get",
+///   "operation": {
+///     "operationId": "checkCustomerEmailAvailability",
+///     "summary": "Check whether a customer owner email is available before onboarding",
+///     "description": "Explicit platform administration required. Checks whether the supplied email address is already bound to an existing sign-in account so administrators receive immediate feedback before submitting atomic customer onboarding. Final uniqueness remains enforced atomically inside POST /api/v1/admin/customers.",
+///     "x-niu-implementation": "implemented",
+///     "security": [{ "bearerAuth": [] }],
+///     "parameters": [
+///       { "name": "email", "in": "query", "required": true, "schema": { "type": "string", "maxLength": 254 } }
+///     ],
+///     "responses": {
+///       "200": { "description": "Availability status" },
+///       "400": { "description": "Invalid email format" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Platform administration required" }
+///     }
+///   }
+/// }
+/// ```
+pub async fn check_customer_email_availability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CustomerEmailAvailabilityQuery>,
+) -> Result<Json<Value>, ApiError> {
+    state.authorize_platform_headers(&headers).await?;
+    let trimmed = query.email.trim();
+    if !niu_storage::is_valid_email_address(trimmed) {
+        return Err(ApiError::invalid_request("Enter a valid email address"));
+    }
+    let available = state
+        .store
+        .customer_email_available(trimmed)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({
+        "data": {
+            "email": trimmed.to_ascii_lowercase(),
+            "available": available
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomerStatusInput {
+    active: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/customers/{customer}/status",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "setPlatformCustomerStatus",
+///     "summary": "Suspend or reactivate a customer organization while preserving financial history",
+///     "description": "Explicit platform administration required. Suspending a customer immediately blocks new inference dispatches across all its API keys while allowing in-flight attempts to settle and keeping all financial ledgers, balances, and request history read-only and non-deletable.",
+///     "x-niu-implementation": "implemented",
+///     "security": [{ "bearerAuth": [] }],
+///     "parameters": [
+///       { "name": "customer", "in": "path", "required": true, "schema": { "type": "string" } }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "additionalProperties": false,
+///             "required": ["active"],
+///             "properties": {
+///               "active": { "type": "boolean" },
+///               "reason": { "type": ["string", "null"], "maxLength": 500 }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": { "description": "Updated customer lifecycle status and in-flight settlement counts" },
+///       "400": { "description": "Invalid reason" },
+///       "401": { "description": "Authentication required" },
+///       "403": { "description": "Platform administration required" },
+///       "404": { "description": "Customer not found" }
+///     }
+///   }
+/// }
+/// ```
+pub async fn set_customer_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(customer): Path<String>,
+    Json(input): Json<CustomerStatusInput>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = actor(&state, &headers).await?;
+    let updated = state
+        .store
+        .set_organization_active(&customer, input.active, input.reason.as_deref(), actor)
+        .await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({ "data": updated })))
 }
 
 /// ```openapi

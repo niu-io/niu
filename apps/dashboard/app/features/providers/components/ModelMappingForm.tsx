@@ -33,7 +33,7 @@ const capabilityChoices: Array<{ key: CapabilityKey; label: string; help: string
 
 function choiceVisible(key: CapabilityKey, adapter?: ProviderAdapter) {
   if (!adapter) return true;
-  if (key.startsWith('supports_messages')) return adapter === 'openrouter' || adapter === 'anthropic';
+  if (key.startsWith('supports_messages')) return adapter === 'openrouter' || adapter === 'anthropic' || adapter === 'openai';
   if (key.startsWith('supports_generate_content')) return adapter === 'gemini';
   if (key === 'supports_responses' || key.startsWith('supports_embedding')) {
     return adapter === 'openrouter' || adapter === 'openai' || adapter === 'ark';
@@ -41,7 +41,37 @@ function choiceVisible(key: CapabilityKey, adapter?: ProviderAdapter) {
   return adapter === 'openrouter' || adapter === 'openai' || adapter === 'ark' || adapter === 'gemini';
 }
 
-export default function ModelMappingForm({ connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog }: {
+export type NativeProtocolCheckOutcome = {
+  verified: boolean;
+  streaming_verified?: boolean;
+  http_status: number | null;
+  has_native_structure: boolean;
+  has_usage: boolean;
+  settlement_status: 'settled' | 'reconciliation_required' | 'released_not_executed';
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  detail: string | null;
+};
+
+export type NativeProtocolQualificationResponse = {
+  job_id: string;
+  replayed: boolean;
+  currency: string;
+  probe_payer: 'platform' | 'owner_account';
+  probe_budget_cap_nanos: number;
+  reserved_bound_nanos: number;
+  actual_cost_nanos: number | null;
+  has_uncertain_expense: boolean;
+  applied: boolean;
+  model_revision: number;
+  results: {
+    messages?: NativeProtocolCheckOutcome;
+    responses?: NativeProtocolCheckOutcome;
+  };
+  capabilities: Partial<ModelCapabilities>;
+};
+
+export default function ModelMappingForm({ connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
   connectionField?: ReactNode;
   ownerFunded?: boolean;
   accessScope?: 'commercial' | 'personal' | 'internal';
@@ -56,6 +86,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   onSubViewChange?: (active: boolean) => void;
   onCancel: () => void;
   onRetryCatalog?: () => void;
+  onQualifyProtocols?: () => Promise<NativeProtocolQualificationResponse>;
   onSave: (input: ModelWrite) => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
@@ -88,6 +119,9 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
+  const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
+  const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
+  const [protocolError, setProtocolError] = useState('');
   const visibleCatalog = catalog
     .filter(item => !catalogQuery || `${item.name} ${item.id}`.toLowerCase().includes(catalogQuery.toLowerCase()))
     .slice(0, 12);
@@ -103,7 +137,30 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     });
     setCatalogQuery('');
     setCatalogOpen(false);
+    setProtocolResult(null);
+    setProtocolError('');
   }, [model?.alias, model?.revision, internalShared, adapter]);
+
+  async function runProtocolQualification() {
+    if (!onQualifyProtocols || qualifyingProtocols) return;
+    setQualifyingProtocols(true);
+    setProtocolError('');
+    try {
+      const outcome = await onQualifyProtocols();
+      setProtocolResult(outcome);
+      if (outcome.capabilities) {
+        setCapabilities(current => ({ ...current, ...outcome.capabilities }));
+      }
+    } catch (err) {
+      setProtocolError(
+        err instanceof Error && err.message
+          ? uiT(err.message)
+          : uiT('Native protocol verification failed.', '原生协议实测失败。'),
+      );
+    } finally {
+      setQualifyingProtocols(false);
+    }
+  }
 
   function chooseProviderModel(item: ProviderCatalogModel) {
     setUpstreamModel(item.id);
@@ -264,6 +321,61 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     <fieldset className="model-capabilities" disabled={disabled}>
       <legend>{uiT("Model capabilities & overrides", "模型能力与覆盖开关")}</legend>
       <p>{uiT("Standard Chat capabilities (function tools, streaming tools, structured output) are enabled by default for OpenAI-compatible Chat models. Uncheck only to disable a broken or unsupported upstream feature.", "OpenAI 兼容对话模型默认启用标准能力（函数工具、流式工具与结构化输出）；仅在上游不支持或存在故障时取消勾选以主动关闭。")}</p>
+      {model && onQualifyProtocols && (adapter === 'openai' || adapter === 'openrouter' || adapter === 'anthropic') && !capabilities.supports_embeddings && !capabilities.video_schema && (
+        <div className="space-y-2 rounded-md border border-border/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
+              <p className="text-xs text-muted-foreground">{uiT("Platform pays bounded probe cost (up to $0.002) using verified pricing and records it in probe expenses. Existing procurement agreements and already-verified protocols stay intact.", "由平台支付本次实测费用（上限 $0.002），须先有已核实的采购价并计入平台验证费用台账；不影响既有采购约定与已验证协议。")}</p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || qualifyingProtocols}
+              onClick={() => void runProtocolQualification()}
+            >
+              {qualifyingProtocols
+                ? uiT("Verifying…", "实测中…")
+                : uiT("Authorize & verify Messages / Responses", "确认费用上限并实测 Messages 与 Responses")}
+            </Button>
+          </div>
+          {protocolError && <p role="alert" className="text-xs text-destructive">{protocolError}</p>}
+          {protocolResult && (
+            <div role="status" className="space-y-1 text-xs text-muted-foreground">
+              {protocolResult.results.messages && (
+                <p>
+                  <strong className="text-foreground">{uiT("Messages API:", "Messages 协议：")}</strong>{' '}
+                  {protocolResult.results.messages.verified
+                    ? protocolResult.results.messages.streaming_verified
+                      ? uiT("Verified (buffered and streaming)", "已验证（支持非流式与流式）")
+                      : uiT("Verified (buffered only)", "已验证（仅支持非流式）")
+                    : (protocolResult.results.messages.detail || uiT("Not verified", "未通过验证"))}
+                </p>
+              )}
+              {protocolResult.results.responses && (
+                <p>
+                  <strong className="text-foreground">{uiT("Responses API:", "Responses 协议：")}</strong>{' '}
+                  {protocolResult.results.responses.verified
+                    ? uiT("Verified", "已验证")
+                    : (protocolResult.results.responses.detail || uiT("Not verified", "未通过验证"))}
+                </p>
+              )}
+              <p>
+                {protocolResult.has_uncertain_expense
+                  ? uiT("Probe expense pending reconciliation (upstream usage or execution uncertain; not retried automatically).", "本次实测费用待核对（上游执行或用量不确定，系统未自动重发）。")
+                  : uiT(
+                      `Recorded probe expense: ${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency} (cap ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}).`,
+                      `已记入平台验证费用：${((protocolResult.actual_cost_nanos ?? 0) / 1_000_000_000).toFixed(6)} ${protocolResult.currency}（上限 ${(protocolResult.probe_budget_cap_nanos / 1_000_000_000).toFixed(3)} ${protocolResult.currency}）。`,
+                    )}
+              </p>
+              {protocolResult.applied && (
+                <p className="text-foreground">{uiT("Verified protocols saved and active across routing pools without re-signing procurement.", "已保存已验证协议并在路由池即时生效，既有采购约定保持有效。")}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div className="model-capability-grid">
         {capabilityChoices.filter(choice => choiceVisible(choice.key, adapter)).map(choice => {
           const dependent = (choice.key === 'supports_streaming_tool_calls' && (!capabilities.supports_tool_calls || (adapter === 'gemini' && !capabilities.supports_generate_content_streaming)))

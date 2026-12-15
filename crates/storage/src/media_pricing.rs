@@ -394,11 +394,22 @@ impl Store {
         attempt: Uuid,
         bound: &MediaLiabilityBound,
     ) -> Result<i64, StoreError> {
-        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(scope.organization_id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(StoreError::Conflict)?;
+        let scope_active: Option<bool> = sqlx::query_scalar(
+            "SELECT (o.deactivated_at IS NULL AND p.deactivated_at IS NULL) \
+             FROM organizations o \
+             JOIN projects p ON p.organization_id = o.id AND p.id = $2 \
+             WHERE o.id = $1 \
+             FOR SHARE OF o, p",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match scope_active {
+            None => return Err(StoreError::Conflict),
+            Some(false) => return Err(StoreError::Unauthorized),
+            Some(true) => {}
+        }
         let value: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM customer_media_attempt_pricing WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3")
             .bind(scope.organization_id).bind(scope.project_id).bind(attempt)
             .fetch_optional(&mut **tx).await?.ok_or(StoreError::Conflict)?;

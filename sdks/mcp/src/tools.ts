@@ -27,6 +27,7 @@ import {
   createImage,
   createMessage,
   createResponse,
+  createSystemOne,
   createVideoJob,
   deleteVideoResults,
   estimateVideo,
@@ -162,6 +163,11 @@ export async function callTool(
       }
       case "create_image": {
         return await handleCreateImage(client, raw);
+      }
+      case "create_systemone": {
+        const { body, options } = parseSystemOneArgs(raw);
+        const { data, meta } = await createSystemOne(client, body, options);
+        return text(JSON.stringify(attachMeta(data, meta)));
       }
       case "list_video_models": {
         rejectUnknownKeys(raw, [], "list_video_models");
@@ -1126,6 +1132,122 @@ function parseMessagesArgs(
     body,
     options: {
       anthropicBeta,
+      logPayloads: optionalBoolean(input.log_payloads, "log_payloads"),
+      evaluation: optionalString(input.evaluation, "evaluation"),
+      routingContext: parseRoutingContext(input.routing_context),
+      taskId: optionalString(input.task_id, "task_id"),
+    },
+  };
+}
+
+function parseSystemOneArgs(raw: unknown): {
+  body: Record<string, unknown>;
+  options: GatewayRequestOptions;
+} {
+  const input = parseObjectArgs(
+    raw,
+    [
+      "model",
+      "state",
+      "questions",
+      "assets",
+      "extra",
+      "danger_zone_images",
+      "danger_zone_long_context",
+      "log_payloads",
+      "evaluation",
+      "routing_context",
+      "task_id",
+    ],
+    "create_systemone",
+    MAX_MULTIMODAL_ARGUMENTS,
+  );
+  const model = assertModelName(input.model, "model");
+  const state = input.state;
+  const validState =
+    typeof state === "string" ||
+    Array.isArray(state) ||
+    (state !== null && typeof state === "object");
+  if (!validState) {
+    throw new Error("state must be a string, JSON object, or JSON array");
+  }
+  const questions = input.questions;
+  if (questions === null || typeof questions !== "object" || Array.isArray(questions)) {
+    throw new Error("questions must be a non-empty object of typed question definitions");
+  }
+  const qEntries = Object.entries(questions as Record<string, unknown>);
+  if (qEntries.length === 0) {
+    throw new Error("questions must contain at least one named question");
+  }
+  for (const [qName, qVal] of qEntries) {
+    if (qName.trim() === "") {
+      throw new Error("question names must be non-empty");
+    }
+    if (qVal === null || typeof qVal !== "object" || Array.isArray(qVal)) {
+      throw new Error(
+        `question "${qName}" must be an object with a non-empty string "type" field (noul, choice, score, or box)`,
+      );
+    }
+    const qObj = qVal as Record<string, unknown>;
+    const qType = typeof qObj.type === "string" ? qObj.type.trim() : "";
+    if (!qType) {
+      throw new Error(`question "${qName}" requires a non-empty string "type" field`);
+    }
+    if (qType === "choice") {
+      const criteria = qObj.criteria;
+      if (
+        criteria === null ||
+        typeof criteria !== "object" ||
+        Array.isArray(criteria) ||
+        Object.keys(criteria as Record<string, unknown>).length === 0 ||
+        Object.keys(criteria as Record<string, unknown>).length > 255
+      ) {
+        throw new Error(`choice question "${qName}" requires a non-empty criteria object (1-255 options)`);
+      }
+    } else if (qType === "score") {
+      const criteria = qObj.criteria;
+      if (!Array.isArray(criteria) || criteria.length === 0 || criteria.length > 10) {
+        throw new Error(`score question "${qName}" requires a non-empty criteria array (1-10 levels)`);
+      }
+    }
+  }
+  if (input.assets !== undefined) {
+    if (
+      input.assets === null ||
+      typeof input.assets !== "object" ||
+      Array.isArray(input.assets) ||
+      Object.keys(input.assets as Record<string, unknown>).length === 0
+    ) {
+      throw new Error("assets must be a non-empty object when provided");
+    }
+  }
+  let extraFields: Record<string, unknown> = {};
+  if (input.extra !== undefined) {
+    if (input.extra === null || typeof input.extra !== "object" || Array.isArray(input.extra)) {
+      throw new Error("extra must be a JSON object when provided");
+    }
+    extraFields = Object.fromEntries(
+      Object.entries(input.extra as Record<string, unknown>).filter(([k]) => !PROTO_KEYS.has(k)),
+    );
+  }
+  const parseDangerZone = (val: unknown, field: string): boolean | string | undefined => {
+    if (val === undefined) return undefined;
+    if (typeof val === "boolean") return val;
+    if (typeof val === "string" && val.trim() !== "") return val.trim();
+    throw new Error(`${field} must be a boolean or non-empty string`);
+  };
+  const body: Record<string, unknown> = {
+    ...extraFields,
+    model,
+    state,
+    questions,
+    ...(input.assets !== undefined ? { assets: input.assets } : {}),
+  };
+  return {
+    body,
+    options: {
+      dangerZoneImages: parseDangerZone(input.danger_zone_images, "danger_zone_images"),
+      dangerZoneLongContext: parseDangerZone(input.danger_zone_long_context, "danger_zone_long_context"),
       logPayloads: optionalBoolean(input.log_payloads, "log_payloads"),
       evaluation: optionalString(input.evaluation, "evaluation"),
       routingContext: parseRoutingContext(input.routing_context),
@@ -2555,6 +2677,63 @@ export const toolDefinitions = [
     },
   },
   {
+    name: "create_systemone",
+    description:
+      "Call Niu's native TypeSafe / Jev System One endpoint (/v1/systemone) under the decisions protocol. Evaluates named typed questions (noul, choice, score, box, or future native question primitives) against a shared state in a single call so shared input tokens are billed once. Preserves faithful upstream responses without routing structured payloads to ordinary chat sources.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["model", "state", "questions"],
+      properties: {
+        model: { type: "string", minLength: 1 },
+        state: {
+          description: "Shared input state (string, JSON object, or JSON array) evaluated across all questions.",
+          oneOf: [{ type: "string" }, { type: "object" }, { type: "array" }],
+        },
+        questions: {
+          type: "object",
+          minProperties: 1,
+          description:
+            "Named map of typed question objects ({ type: 'noul' | 'choice' | 'score' | 'box' | string, instructions?, criteria?, ... }). Bare strings are rejected.",
+          additionalProperties: {
+            type: "object",
+            required: ["type"],
+            properties: {
+              type: { type: "string", minLength: 1 },
+              instructions: { type: "string" },
+              criteria: {},
+            },
+          },
+        },
+        assets: {
+          type: "object",
+          minProperties: 1,
+          description: "Optional named asset map keyed by placeholder referenced in state.",
+        },
+        extra: {
+          type: "object",
+          description: "Optional additional native TypeSafe request fields forwarded verbatim.",
+        },
+        danger_zone_images: {
+          oneOf: [{ type: "boolean" }, { type: "string", minLength: 1 }],
+          description: "Forwarded as TypeSafe-Danger-Zone-Images when supported upstream.",
+        },
+        danger_zone_long_context: {
+          oneOf: [{ type: "boolean" }, { type: "string", minLength: 1 }],
+          description: "Forwarded as TypeSafe-Danger-Zone-Long-Context when supported upstream.",
+        },
+        log_payloads: { type: "boolean" },
+        evaluation: {
+          type: "string",
+          description:
+            "Opt-in evaluation-slug@revision/sample binding. Requires evaluations:read and an exact protocol-bound input hash.",
+        },
+        routing_context: ROUTING_CONTEXT_SCHEMA,
+        task_id: { type: "string" },
+      },
+    },
+  },
+  {
     name: "create_embeddings",
     description:
       "Create OpenAI-compatible text embeddings (/v1/embeddings) on Niu routes with embeddings enabled. Requires an explicit model and string or string[] input.",
@@ -3018,6 +3197,7 @@ const TOOL_TOOLSETS: Readonly<Record<string, readonly ToolsetGroup[]>> = {
   create_response: ["native_protocols"],
   create_message: ["native_protocols"],
   generate_content: ["native_protocols"],
+  create_systemone: ["native_protocols"],
   create_embeddings: ["native_protocols"],
   create_image: ["native_protocols", "media"],
   list_video_models: ["video"],

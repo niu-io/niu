@@ -134,7 +134,7 @@ export const OFFICIAL_PROVIDER_CATALOGS: Record<OfficialProviderId, OfficialRefe
   google: {
     providerId: 'google',
     providerLabel: 'Google AI Studio',
-    sourceUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
+    sourceUrl: 'https://aistudio.google.com/docs/pricing.md',
     snapshotDate: OFFICIAL_REFERENCE_SNAPSHOT_DATE,
     defaultCurrency: 'USD',
     models: [
@@ -375,17 +375,11 @@ export function resolveOfficialProviderCatalog({
 
 function normalizeModelLookupKey(raw: string): string {
   let key = raw.trim().toLowerCase();
-  // Strip leading `models/` (Gemini) or `<provider>/` prefix.
+  // Strip ONLY leading `models/` (Gemini resource path) or `<provider>/` route prefix.
+  // Never strip `-preview`, `-latest`, `-exp`, or snapshot suffixes to inherit GA rates.
   if (key.startsWith('models/')) key = key.slice('models/'.length);
   const slash = key.indexOf('/');
   if (slash !== -1) key = key.slice(slash + 1);
-  // Strip `@latest` / `:latest` tags.
-  key = key.replace(/[@:](latest|preview|exp)$/i, '');
-  // Strip common date snapshot suffixes: -20250514, -2025-04-14, -001, -preview-05-06.
-  key = key
-    .replace(/-(20\d{2}-\d{2}-\d{2}|20\d{6})(?:-[a-z0-9]+)?$/i, '')
-    .replace(/-(preview|exp)(?:-\d{2}-\d{2})?$/i, '')
-    .replace(/-\d{3}$/i, '');
   return key;
 }
 
@@ -396,36 +390,16 @@ function matchEntryInCatalog(
   const normalizedCandidates = candidates
     .map(c => c.trim())
     .filter(Boolean)
-    .flatMap(c => {
-      const lower = c.toLowerCase();
-      const withoutPrefix = lower.includes('/') ? lower.slice(lower.indexOf('/') + 1) : lower;
-      const stripped = normalizeModelLookupKey(c);
-      return [withoutPrefix, stripped];
-    });
+    .map(normalizeModelLookupKey);
 
-  // Pass 1: exact normalized match.
+  // Exact normalized model/explicit-alias match only (never inheriting GA prices onto preview/latest/exp).
   for (const cand of normalizedCandidates) {
     for (const entry of catalog.models) {
       const keys = [entry.model, ...(entry.matchPrefixes ?? [])];
       if (keys.some(k => k.toLowerCase() === cand)) return entry;
     }
   }
-  // Pass 2: longest prefix match bounded by `-` or `.` (avoids gpt-4.1 matching gpt-4.1-mini).
-  let best: { entry: OfficialReferencePriceEntry; len: number } | null = null;
-  for (const cand of normalizedCandidates) {
-    for (const entry of catalog.models) {
-      const keys = [entry.model, ...(entry.matchPrefixes ?? [])];
-      for (const rawKey of keys) {
-        const key = rawKey.toLowerCase();
-        if (cand.startsWith(`${key}-`) || cand.startsWith(`${key}.`)) {
-          if (!best || key.length > best.len) {
-            best = { entry, len: key.length };
-          }
-        }
-      }
-    }
-  }
-  return best?.entry ?? null;
+  return null;
 }
 
 /**

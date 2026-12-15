@@ -155,6 +155,7 @@ export function preloadRouteChunk(pathname: string): void {
     else if (sub === 'payments' || sub === 'payment-gateways') void routeImporters.payments();
     else if (sub === 'branding') void routeImporters.branding();
     else if (sub === 'audit' || sub === 'audit-logs') void routeImporters.auditLogs();
+    else if (sub === 'requests') void routeImporters.globalActivity();
     else if (sub === 'incidents') void routeImporters.incidents();
     else if (sub === 'settings') void routeImporters.platformSettings();
     return;

@@ -1,15 +1,16 @@
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { providerPathSegment } from '@/shell/provider-route';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { providerAvailability, type ProviderSetup } from './provider-setup';
 import ProviderMark from './components/ProviderMark';
 import { identifyProvider } from '@/lib/providers';
-import { providerPreset, type ProviderPreset } from './provider-presets';
+import { matchesProviderPresetQuery, providerPreset, type ProviderPreset } from './provider-presets';
 import ProviderConnectDialog from './components/ProviderConnectDialog';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import PageHeader from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,20 +18,41 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu';
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
+import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { IconDots as MoreHorizontal, IconPlus as Plus, IconChevronDown, IconServer2 } from '@tabler/icons-react';
 import { providerLogoPresets, providerLogoIsMonochrome } from './provider-logos';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { fetchQuery, invalidateForMutation, peekQuery } from '@/lib/query-cache';
 import { prefetchRouteIntent } from '@/shell/prefetch';
-import { prefetchGet, request, writeMayHaveCommitted } from './api';
+import { prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, type OnboardProviderCredentialResult, type ProviderAdapter } from './api';
 
 type ProviderSummary = ProviderSetup & { id: string; slug?: string; name: string; logo_url?: string; api_keys?: number; models?: number; members?: number };
 const PROVIDERS_PATH = '/api/v1/admin/providers';
+const CUSTOM_PROBE_CAP_NANOS = 2_000_000; // $0.002 USD default single-run verification cap
+
+const PRESET_PRIORITY: Record<string, number> = {
+  google: 0,
+  deepseek: 1,
+  typesafe: 2,
+  openrouter: 3,
+  openai: 4,
+  anthropic: 5,
+};
+
+function sortPresetsGoogleFirst(items: ProviderPreset[]): ProviderPreset[] {
+  return [...items].sort((a, b) => {
+    const pa = PRESET_PRIORITY[a.id] ?? 99;
+    const pb = PRESET_PRIORITY[b.id] ?? 99;
+    if (pa !== pb) return pa - pb;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export default function ProviderList() {
   const { t: uiT, format: uiF } = useUILocale();
   const { token } = useDashboardContext();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const scope = token || 'public';
   const initialProviders = token ? peekQuery<{ data: ProviderSummary[] }>(scope, PROVIDERS_PATH)?.data ?? null : null;
   const [providers, setProviders] = useState<ProviderSummary[] | null>(initialProviders);
@@ -42,9 +64,15 @@ export default function ProviderList() {
   const [presetError, setPresetError] = useState('');
   const [presetsLoading, setPresetsLoading] = useState(true);
   const [preset, setPreset] = useState<ProviderPreset | null>(null);
+  const [presetQuery, setPresetQuery] = useState('');
   const [dialog, setDialog] = useState<'add' | 'delete' | ''>('');
   const [selected, setSelected] = useState<ProviderSummary | null>(null);
   const [name, setName] = useState('');
+  const [customAdapter, setCustomAdapter] = useState<ProviderAdapter>('openai');
+  const [customApiBase, setCustomApiBase] = useState('');
+  const [customApiKey, setCustomApiKey] = useState('');
+  const [customProbeAuthorized, setCustomProbeAuthorized] = useState(true);
+  const [customPublishAtCost, setCustomPublishAtCost] = useState(false);
   const [description, setDescription] = useState('');
   const [website, setWebsite] = useState('');
   const [logo, setLogo] = useState('');
@@ -52,6 +80,7 @@ export default function ProviderList() {
   const addTrigger = useRef<HTMLButtonElement | null>(null);
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
   const actionTriggers = useRef(new Map<string, HTMLButtonElement>());
+
   useEffect(() => {
     const controller = new AbortController();
     const force = lastRevision.current !== revision;
@@ -75,30 +104,94 @@ export default function ProviderList() {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [scope, token, revision]);
+
   useEffect(() => {
     const controller = new AbortController();
     setPresetsLoading(true); setPresetError(''); setProviderPresets([]);
-    void request<{data:ProviderServiceDescriptor[]}>(token, '/api/v1/admin/providers/presets', 'GET', undefined, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setProviderPresets(result.data.map(providerPreset)); })
-      .catch(reason => { if (!controller.signal.aborted) setPresetError(reason instanceof Error ? reason.message : 'Could not load Provider presets.'); })
+    void request<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', 'GET', undefined, controller.signal)
+      .then(result => {
+        if (!controller.signal.aborted) {
+          setProviderPresets(sortPresetsGoogleFirst(result.data.map(providerPreset)));
+        }
+      })
+      .catch(reason => {
+        if (!controller.signal.aborted) {
+          setPresetError(reason instanceof Error ? reason.message : 'Could not load Provider presets.');
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setPresetsLoading(false); });
     return () => controller.abort();
   }, [token, revision]);
+
+  // Support deep link `/admin/providers?connect=google` to open the preset onboarding dialog directly.
+  const requestedConnect = searchParams.get('connect')?.trim().toLowerCase() ?? '';
+  useEffect(() => {
+    if (!requestedConnect || !providerPresets.length || preset) return;
+    const matched = providerPresets.find(item => item.id.toLowerCase() === requestedConnect);
+    if (matched) {
+      setPreset(matched);
+      const next = new URLSearchParams(searchParams);
+      next.delete('connect');
+      setSearchParams(next, { replace: true });
+    }
+  }, [requestedConnect, providerPresets, preset, searchParams, setSearchParams]);
+
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
+    setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
+    setCustomProbeAuthorized(true); setCustomPublishAtCost(false);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
+
   const deletionBlocked = Boolean(selected && ((selected.api_keys ?? 0) > 0 || (selected.models ?? 0) > 0 || (selected.offers ?? 0) > 0 || (selected.members ?? 0) > 0));
+
   async function save(event: FormEvent) {
     event.preventDefault(); if (busy || (dialog === 'delete' && deletionBlocked)) return;
     setBusy(true); setError('');
     try {
-      const result = await request<{ data?: { id?: string; slug?: string } }>(token, '/api/v1/admin/providers' + (selected ? '/' + encodeURIComponent(selected.id) : ''), dialog === 'delete' ? 'DELETE' : 'POST', dialog === 'delete' ? undefined : {
-        name: name.trim(),
-        ...(description.trim() && { description: description.trim() }),
-        ...(website.trim() && { website_url: website.trim() }),
-        ...(logo.trim() && { logo_url: logo.trim() }),
-      });
+      if (dialog === 'add' && customApiBase.trim() && customApiKey.trim()) {
+        const autoPublish = customProbeAuthorized && customPublishAtCost;
+        const onboarded = await request<{ data: OnboardProviderCredentialResult }>(
+          token,
+          '/api/v1/admin/providers/connections/onboard',
+          'POST',
+          {
+            name: name.trim(),
+            adapter: customAdapter,
+            api_base: customApiBase.trim(),
+            api_key: customApiKey.trim(),
+            probe_budget_authorized: customProbeAuthorized,
+            probe_budget_cap_nanos: customProbeAuthorized ? CUSTOM_PROBE_CAP_NANOS : 0,
+            auto_publish_standard_price: autoPublish,
+            retail_publication_consent: autoPublish,
+          },
+        );
+        invalidateForMutation(token, PROVIDERS_PATH, 'POST');
+        setDialog('');
+        setCustomApiKey('');
+        window.dispatchEvent(new Event('niu:provider-profile-updated'));
+        window.dispatchEvent(new Event('niu:provider-connections-updated'));
+        const segment = onboarded?.data?.provider_slug || onboarded?.data?.provider_id;
+        if (segment) {
+          navigate('/admin/providers/' + encodeURIComponent(segment));
+        } else {
+          setRevision(value => value + 1);
+        }
+        return;
+      }
+      const result = await request<{ data?: { id?: string; slug?: string } }>(
+        token,
+        '/api/v1/admin/providers' + (selected ? '/' + encodeURIComponent(selected.id) : ''),
+        dialog === 'delete' ? 'DELETE' : 'POST',
+        dialog === 'delete'
+          ? undefined
+          : {
+              name: name.trim(),
+              ...(description.trim() && { description: description.trim() }),
+              ...(website.trim() && { website_url: website.trim() }),
+              ...(logo.trim() && { logo_url: logo.trim() }),
+            },
+      );
       invalidateForMutation(token, PROVIDERS_PATH, dialog === 'delete' ? 'DELETE' : 'POST');
       if (dialog === 'add') {
         setDialog('');
@@ -115,56 +208,426 @@ export default function ProviderList() {
       if (dialog === 'add' && writeMayHaveCommitted(reason)) {
         setDialog('');
         setError('Provider creation could not be confirmed. Refresh the list before adding another Provider; the previous request may have saved it.');
-      } else setError(dialog === 'delete' ? 'This Provider could not be deleted. Providers with API keys or offers must retain their records.' : reason instanceof Error ? reason.message : 'Could not save Provider.');
+      } else {
+        setError(
+          dialog === 'delete'
+            ? 'This Provider could not be deleted. Providers with API keys or offers must retain their records.'
+            : reason instanceof Error
+              ? reason.message
+              : 'Could not save Provider.',
+        );
+      }
+    } finally {
+      setBusy(false);
     }
-    finally { setBusy(false); }
   }
+
   const visible = providers ?? [];
-  return <>
-    {preset && <ProviderConnectDialog key={preset.id} preset={preset} onCloseAutoFocus={event => {
-      const target = dialogTrigger.current?.isConnected ? dialogTrigger.current : addTrigger.current;
-      if (target?.isConnected) { event.preventDefault(); target.focus(); }
-    }} onClose={() => setPreset(null)} onSaved={() => { invalidateForMutation(token, PROVIDERS_PATH, 'POST'); setRevision(value => value + 1); window.dispatchEvent(new Event('niu:provider-profile-updated')); }} />}
-    <PageHeader title={uiT("Providers")} action={<Button ref={addTrigger} className="header-icon-action" aria-label={uiT("Add Provider")} title={uiT("Add Provider")} onClick={event => { dialogTrigger.current = event.currentTarget; open('add'); }}><Plus className="size-4" /><span>{uiT("Add Provider")}</span></Button>} />
-    <div className="empty-region space-y-5 pb-5 pt-0">
-      <p className="text-sm text-muted-foreground">{uiT("Choose a preset below to connect with an API key. For a custom endpoint, add a Provider first.", "使用下方预设，填写密钥即可接入。自定义接口请先添加供应商。")}</p>
+  const filteredConfigured = useMemo(() => {
+    const q = presetQuery.trim().toLowerCase();
+    if (!q) return visible;
+    return visible.filter(p => p.name.toLowerCase().includes(q) || (p.slug ?? '').toLowerCase().includes(q));
+  }, [visible, presetQuery]);
 
-      <h2 className="text-[15px] font-semibold">{uiT("Configured Providers")}</h2>
-      {error && !dialog && <p role="alert">{uiT(error)}<Button variant="ghost" onClick={() => setRevision(value => value + 1)}>{uiT("Retry")}</Button></p>}
-      {loading ? <TableSkeleton columns={3} rows={5} label={uiT("Loading Providers…")} /> : !visible.length ? !error && <Empty className="min-h-36 py-7"><EmptyHeader><EmptyMedia variant="icon"><IconServer2 size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No Providers yet. Choose one below to connect.")}</EmptyDescription></EmptyHeader></Empty> : <ul className="space-y-2" aria-label={uiT("Configured Providers")}>
-        {visible.map(provider => { const availability = providerAvailability(provider); const warmProvider = () => { prefetchRouteIntent('providers'); if (token) prefetchGet(token, `/api/v1/admin/providers/${encodeURIComponent(provider.id)}`); }; const activeCount = provider.ready_offers ?? 0; return <li key={provider.id} className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5">
-          <div className="flex min-w-48 flex-1 items-center gap-3"><ProviderMark url={provider.logo_url} preset={providerPresets.find(item => item.name.toLowerCase() === provider.name.toLowerCase() || item.id === identifyProvider(provider.name)?.id)} /><Link className="min-w-0 break-words font-medium hover:underline" to={'/admin/providers/' + encodeURIComponent(providerPathSegment(provider))} onMouseEnter={warmProvider} onFocus={warmProvider}>{provider.name}</Link></div>
-          <div className="min-w-48 flex-[2]"><Badge className="whitespace-normal" variant={availability.usable ? "secondary" : "outline"}>{uiT(availability.label)}</Badge><p className="mt-1 text-xs text-muted-foreground">{availability.usable ? (activeCount === 1 ? uiT("1 model active", "1 个模型可用") : uiF("{0} models active", [activeCount])) : uiT(availability.detail)}</p></div>
-          <div className="flex shrink-0 items-center justify-end gap-2 sm:w-52"><Button asChild={availability.section !== 'refresh'} onClick={availability.section === 'refresh' ? () => setRevision(value => value + 1) : undefined} variant="outline" size="sm">{availability.section === 'refresh' ? uiT(availability.action) : <Link to={'/admin/providers/' + encodeURIComponent(providerPathSegment(provider)) + (availability.section === 'config' || availability.section === 'models' ? '' : '/' + availability.section)} onMouseEnter={warmProvider} onFocus={warmProvider}>{uiT(availability.action)}</Link>}</Button><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" ref={node => { if (node) actionTriggers.current.set(provider.id, node); else actionTriggers.current.delete(provider.id); }} onClick={event => { dialogTrigger.current = event.currentTarget; }} onFocus={event => { dialogTrigger.current = event.currentTarget; }} aria-label={uiF("Actions for {0}", [provider.name])}><MoreHorizontal /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><Link to={'/admin/providers/' + encodeURIComponent(providerPathSegment(provider))} onMouseEnter={warmProvider} onFocus={warmProvider}>{uiT("Configure", "配置供应商")}</Link></DropdownMenuItem><DropdownMenuItem asChild><Link to={'/admin/providers/' + encodeURIComponent(providerPathSegment(provider)) + '/usage'} onMouseEnter={warmProvider} onFocus={warmProvider}>{uiT("Analytics", "统计")}</Link></DropdownMenuItem><DropdownMenuItem variant="destructive" onSelect={() => { dialogTrigger.current = actionTriggers.current.get(provider.id) ?? null; open('delete', provider); }}>{uiT("Delete Provider")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>
-        </li>; })}
-      </ul>}
-      <section aria-labelledby="provider-presets-title" className="space-y-3">
-        <h2 id="provider-presets-title" className="text-[15px] font-semibold">{uiT("Available Providers")}</h2>
+  const availablePresets = useMemo(
+    () =>
+      providerPresets.filter(
+        item =>
+          !visible.some(
+            p =>
+              p.name.toLowerCase() === item.name.toLowerCase() ||
+              identifyProvider(p.name)?.id === item.id,
+          ) && matchesProviderPresetQuery(item, presetQuery),
+      ),
+    [providerPresets, visible, presetQuery],
+  );
 
-        {presetError && <p role="alert">{uiT(presetError)}<Button variant="ghost" onClick={() => setRevision(value => value + 1)}>{uiT("Retry")}</Button></p>}
-        {loading || presetsLoading ? <TableSkeleton columns={2} rows={5} label={uiT("Loading Providers…")} /> : providers && <ul className="space-y-2" aria-label={uiT("Available Providers")}>
-          {providerPresets.filter(item => !visible.some(p => p.name.toLowerCase() === item.name.toLowerCase() || identifyProvider(p.name)?.id === item.id)).map(item => <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 rounded-[var(--radius-panel)] bg-card px-4 py-3"><span className="flex min-w-0 items-center gap-3 font-medium"><ProviderMark preset={item} /><span>{item.name}</span></span><Button variant="outline" size="sm" onClick={event => { dialogTrigger.current = event.currentTarget; setPreset(item); }} aria-label={uiF("Connect {0}", [item.name])}>{uiT("Connect")}</Button></li>)}
-        </ul>}
-      </section>
-    </div>
-    <Dialog open={Boolean(dialog)} onOpenChange={open => { if (!open && !busy) setDialog(''); }}><DialogContent className="niu-modal max-h-[calc(100dvh-2rem)] overflow-y-auto" onCloseAutoFocus={event => { if (dialogTrigger.current?.isConnected) { event.preventDefault(); dialogTrigger.current.focus(); } }}><DialogHeader><DialogTitle>{dialog === 'delete' ? uiF("Delete {0}?", [selected?.name]) : uiT("Add Provider")}</DialogTitle><DialogDescription>{dialog === 'delete' ? deletionBlocked ? uiT("This Provider has API keys or models and cannot be deleted. Audit history is retained.") : uiT("Deleting the Provider retains its audit history.", "删除供应商后仍保留审计记录。") : uiT("Enter a name to create the Provider. Add an API key on its page.", "填写名称创建供应商，再到供应商页面添加 API 密钥。")}</DialogDescription></DialogHeader><form onSubmit={event => void save(event)} className="space-y-5">{dialog !== 'delete' && <fieldset disabled={busy} className="space-y-4">
-          <div className="space-y-2"><Label htmlFor="supplier-name">{uiT("Provider name")}</Label><Input id="supplier-name" autoFocus maxLength={100} required value={name} onChange={event => setName(event.target.value)} placeholder={uiT("e.g. OpenRouter")} /></div>
-          <div className="space-y-2"><Label htmlFor="provider-create-website">{uiT("Website (optional)")}</Label><Input id="provider-create-website" type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" /></div>
-          <div className="space-y-2"><Label htmlFor="provider-create-description">{uiT("Description (optional)")}</Label><Textarea id="provider-create-description" rows={3} maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder={uiT("A short description of this Provider.")} /></div>
-          <div className="space-y-2">
-            <Label htmlFor="provider-create-logo">{uiT("Logo URL (optional)")}</Label>
-            <div className="flex min-w-0 items-center gap-3"><ProviderMark url={logo} /><Input id="provider-create-logo" type="url" maxLength={2048} value={logo} onChange={event => setLogo(event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="provider-create-logo-help" /></div>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild><Button type="button" variant="outline" aria-label={uiT("Choose Provider logo")} disabled={busy}>{providerLogoPresets.find(preset => preset.url === logo)?.name ?? (logo ? uiT("Custom logo") : uiT("Default logo"))}<IconChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuRadioGroup value={logo} onValueChange={setLogo}>
-                  <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT("Default logo")}</DropdownMenuRadioItem>
-                  {providerLogoPresets.map(preset => <DropdownMenuRadioItem key={preset.name} value={preset.url}><img src={preset.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(preset.url) ? ' dark:invert' : ''}`} />{preset.name}</DropdownMenuRadioItem>)}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <p id="provider-create-logo-help" className="text-sm text-muted-foreground">{uiT("Choose a preset or enter a public image URL. Leave empty to use the default logo.")}</p>
-          </div>
-        </fieldset>}{error && <p role="alert" className="text-destructive">{error}</p>}<DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setDialog('')}>{uiT("Cancel")}</Button><Button variant={dialog === 'delete' ? 'destructive' : 'default'} disabled={busy || (dialog === 'delete' ? deletionBlocked : !name.trim())}>{busy ? dialog === 'delete' ? uiT("Deleting…") : uiT("Adding…") : dialog === 'delete' ? uiT("Delete Provider") : uiT("Add Provider")}</Button></DialogFooter></form></DialogContent></Dialog>
-  </>;
+  return (
+    <>
+      {preset && (
+        <ProviderConnectDialog
+          key={preset.id}
+          preset={preset}
+          onCloseAutoFocus={event => {
+            const target = dialogTrigger.current?.isConnected ? dialogTrigger.current : addTrigger.current;
+            if (target?.isConnected) { event.preventDefault(); target.focus(); }
+          }}
+          onClose={() => setPreset(null)}
+          onSaved={() => {
+            invalidateForMutation(token, PROVIDERS_PATH, 'POST');
+            setRevision(value => value + 1);
+            window.dispatchEvent(new Event('niu:provider-profile-updated'));
+          }}
+        />
+      )}
+
+      <PageHeader
+        title={uiT('Providers')}
+        action={
+          <Button
+            ref={addTrigger}
+            variant="outline"
+            size="sm"
+            onClick={event => { dialogTrigger.current = event.currentTarget; open('add'); }}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            <span>{uiT('Custom provider', '自定义接入')}</span>
+          </Button>
+        }
+      />
+
+      <div className="space-y-7 pb-6">
+        {/* Search first — clean unified discovery bar, zero placeholder slabs */}
+        <div className="flex flex-wrap items-center gap-3">
+          <Input
+            type="search"
+            value={presetQuery}
+            onChange={event => setPresetQuery(event.target.value)}
+            placeholder={uiT('Search providers (Google, DeepSeek, TypeSafe, OpenRouter)…', '搜索供应商（Google、DeepSeek、TypeSafe、OpenRouter）…')}
+            aria-label={uiT('Search Providers', '搜索供应商')}
+            className="w-full max-w-md"
+          />
+        </div>
+
+        {error && !dialog && (
+          <p role="alert" className="flex items-center gap-2 text-sm text-destructive">
+            <span>{uiT(error)}</span>
+            <Button variant="ghost" size="sm" onClick={() => setRevision(value => value + 1)}>{uiT('Retry')}</Button>
+          </p>
+        )}
+
+        {loading ? (
+          <TableSkeleton columns={3} rows={5} label={uiT('Loading Providers…')} />
+        ) : (
+          <>
+            {/* Connected providers section (only shown when at least one exists; zero empty box!) */}
+            {visible.length > 0 && (
+              <section aria-labelledby="configured-providers-title" className="space-y-2.5">
+                <h2 id="configured-providers-title" className="text-sm font-medium text-muted-foreground">
+                  {uiT('Connected', '已接入')}
+                </h2>
+                {filteredConfigured.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">{uiT('No connected providers match your search.', '没有匹配的已接入供应商。')}</p>
+                ) : (
+                  <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Configured Providers')}>
+                    {filteredConfigured.map(provider => {
+                      const availability = providerAvailability(provider);
+                      const warmProvider = () => {
+                        prefetchRouteIntent('providers');
+                        if (token) prefetchGet(token, `/api/v1/admin/providers/${encodeURIComponent(provider.id)}`);
+                      };
+                      const activeCount = provider.ready_offers ?? 0;
+                      const detailHref = '/admin/providers/' + encodeURIComponent(providerPathSegment(provider));
+                      return (
+                        <li key={provider.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-3.5">
+                          <div className="flex min-w-48 flex-1 items-center gap-3">
+                            <ProviderMark
+                              url={provider.logo_url}
+                              preset={providerPresets.find(
+                                item =>
+                                  item.name.toLowerCase() === provider.name.toLowerCase() ||
+                                  item.id === identifyProvider(provider.name)?.id,
+                              )}
+                            />
+                            <div className="min-w-0">
+                              <Link
+                                className="block truncate font-medium text-foreground hover:underline"
+                                to={detailHref}
+                                onMouseEnter={warmProvider}
+                                onFocus={warmProvider}
+                              >
+                                {provider.name}
+                              </Link>
+                              <p className="text-xs text-muted-foreground">
+                                {availability.usable
+                                  ? activeCount === 1
+                                    ? uiT('1 model active', '1 个模型可用')
+                                    : uiF('{0} models active', [activeCount])
+                                  : uiT(availability.detail)}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Badge variant={availability.usable ? 'secondary' : 'outline'}>
+                              {uiT(availability.label)}
+                            </Badge>
+                            <Button
+                              asChild={availability.section !== 'refresh'}
+                              onClick={availability.section === 'refresh' ? () => setRevision(value => value + 1) : undefined}
+                              variant="outline"
+                              size="sm"
+                            >
+                              {availability.section === 'refresh' ? (
+                                uiT(availability.action)
+                              ) : (
+                                <Link
+                                  to={
+                                    detailHref +
+                                    (availability.section === 'config' || availability.section === 'models'
+                                      ? ''
+                                      : '/' + availability.section)
+                                  }
+                                  onMouseEnter={warmProvider}
+                                  onFocus={warmProvider}
+                                >
+                                  {uiT(availability.action)}
+                                </Link>
+                              )}
+                            </Button>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  ref={node => {
+                                    if (node) actionTriggers.current.set(provider.id, node);
+                                    else actionTriggers.current.delete(provider.id);
+                                  }}
+                                  onClick={event => { dialogTrigger.current = event.currentTarget; }}
+                                  onFocus={event => { dialogTrigger.current = event.currentTarget; }}
+                                  aria-label={uiF('Actions for {0}', [provider.name])}
+                                >
+                                  <MoreHorizontal />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem asChild>
+                                  <Link to={detailHref} onMouseEnter={warmProvider} onFocus={warmProvider}>
+                                    {uiT('Configure', '配置供应商')}
+                                  </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem asChild>
+                                  <Link to={detailHref + '/usage'} onMouseEnter={warmProvider} onFocus={warmProvider}>
+                                    {uiT('Usage & Billing', '用量与结算')}
+                                  </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  variant="destructive"
+                                  onSelect={() => {
+                                    dialogTrigger.current = actionTriggers.current.get(provider.id) ?? null;
+                                    open('delete', provider);
+                                  }}
+                                >
+                                  {uiT('Delete Provider')}
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            )}
+
+            {/* Available Providers directory: Google AI Studio FIRST, hairline-separated rows */}
+            <section aria-labelledby="provider-presets-title" className="space-y-2.5">
+              <h2 id="provider-presets-title" className="text-sm font-medium text-muted-foreground">
+                {uiT('Available Providers')}
+              </h2>
+              {presetError && (
+                <p role="alert" className="flex items-center gap-2 text-sm text-destructive">
+                  <span>{uiT(presetError)}</span>
+                  <Button variant="ghost" size="sm" onClick={() => setRevision(value => value + 1)}>{uiT('Retry')}</Button>
+                </p>
+              )}
+              {presetsLoading ? (
+                <TableSkeleton columns={2} rows={5} label={uiT('Loading Providers…')} />
+              ) : availablePresets.length === 0 && presetQuery.trim() ? (
+                <Empty className="min-h-20 py-4">
+                  <EmptyHeader>
+                    <EmptyDescription>{uiT('No matching Providers found.', '未找到匹配的供应商。')}</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <ul className="divide-y divide-border/70 border-y border-border/70" aria-label={uiT('Available Providers')}>
+                  {availablePresets.map(item => (
+                    <li key={item.id} className="flex min-w-0 items-center justify-between gap-4 py-3.5">
+                      <span className="flex min-w-0 items-center gap-3 font-medium text-foreground">
+                        <ProviderMark preset={item} />
+                        <span className="truncate">{item.name}</span>
+                      </span>
+                      <Button
+                        variant={item.id === 'google' && visible.length === 0 ? 'default' : 'outline'}
+                        size="sm"
+                        onClick={event => { dialogTrigger.current = event.currentTarget; setPreset(item); }}
+                        aria-label={uiF('Connect {0}', [item.name])}
+                      >
+                        {uiT('Connect')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+
+      <Dialog open={Boolean(dialog)} onOpenChange={nextOpen => { if (!nextOpen && !busy) setDialog(''); }}>
+        <DialogContent
+          className="niu-modal max-h-[calc(100dvh-2rem)] overflow-y-auto"
+          onCloseAutoFocus={event => {
+            if (dialogTrigger.current?.isConnected) {
+              event.preventDefault();
+              dialogTrigger.current.focus();
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{dialog === 'delete' ? uiF('Delete {0}?', [selected?.name]) : uiT('Custom provider', '自定义接入')}</DialogTitle>
+            <DialogDescription>
+              {dialog === 'delete'
+                ? deletionBlocked
+                  ? uiT('This Provider has API keys or models and cannot be deleted. Audit history is retained.')
+                  : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')
+                : uiT(
+                    'Enter the provider name, API endpoint, and API key to connect in one step.',
+                    '填写供应商名称、接口地址与 API 密钥即可一步完成接入。',
+                  )}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={event => void save(event)} className="space-y-5">
+            {dialog !== 'delete' && (
+              <fieldset disabled={busy} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="supplier-name">{uiT('Provider name')}</Label>
+                  <Input
+                    id="supplier-name"
+                    autoFocus
+                    maxLength={100}
+                    required
+                    value={name}
+                    onChange={event => setName(event.target.value)}
+                    placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="custom-provider-base">{uiT('API base URL', 'API 接口地址')}</Label>
+                  <Input
+                    id="custom-provider-base"
+                    type="url"
+                    maxLength={2048}
+                    value={customApiBase}
+                    onChange={event => setCustomApiBase(event.target.value)}
+                    placeholder="https://api.example.com/v1"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>{uiT('API format', '接口协议')}</Label>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="outline" disabled={busy} aria-label={uiT('API format', '接口协议')}>
+                        <span>{uiT(providerAdapterApiLabels[customAdapter])}</span>
+                        <IconChevronDown aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuRadioGroup value={customAdapter} onValueChange={val => setCustomAdapter(val as ProviderAdapter)}>
+                        {(['openai', 'anthropic', 'gemini', 'openrouter', 'ark'] as const).map(adapter => (
+                          <DropdownMenuRadioItem key={adapter} value={adapter}>{uiT(providerAdapterApiLabels[adapter])}</DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="custom-provider-key">{uiT('Provider API key', '供应商 API 密钥')}</Label>
+                  <Input
+                    id="custom-provider-key"
+                    type="password"
+                    autoComplete="new-password"
+                    maxLength={8192}
+                    value={customApiKey}
+                    onChange={event => setCustomApiKey(event.target.value)}
+                    placeholder={uiT('Paste your API key', '粘贴您的 API 密钥')}
+                  />
+                </div>
+                {customApiBase.trim() && customApiKey.trim() && (
+                  <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border/70 p-3 text-sm">
+                    <div className="flex items-start gap-2.5">
+                      <Checkbox
+                        id="custom-probe-auth"
+                        checked={customProbeAuthorized}
+                        onCheckedChange={checked => {
+                          const next = checked === true;
+                          setCustomProbeAuthorized(next);
+                          if (!next) setCustomPublishAtCost(false);
+                        }}
+                        disabled={busy}
+                        className="mt-0.5"
+                      />
+                      <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs leading-snug">
+                        {uiT(
+                          'Platform pays verification cost, up to $0.002 this run.',
+                          '由平台支付验证费用，本次最多 $0.002。',
+                        )}
+                      </Label>
+                    </div>
+                    {customProbeAuthorized && (
+                      <div className="flex items-start gap-2.5 border-t border-border/60 pt-2.5">
+                        <Checkbox
+                          id="custom-retail-consent"
+                          checked={customPublishAtCost}
+                          onCheckedChange={checked => setCustomPublishAtCost(checked === true)}
+                          disabled={busy}
+                          className="mt-0.5"
+                        />
+                        <Label htmlFor="custom-retail-consent" className="cursor-pointer text-xs leading-snug">
+                          {uiT(
+                            'Publish verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.',
+                            '为已验证且没有售价的模型按采购价发布，不改变已有售价或客户权限。',
+                          )}
+                        </Label>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <details>
+                  <summary className="cursor-pointer text-sm text-muted-foreground">{uiT('Optional profile details', '可选品牌资料')}</summary>
+                  <div className="mt-3 space-y-4">
+                    <div className="space-y-2"><Label htmlFor="provider-create-website">{uiT('Website (optional)')}</Label><Input id="provider-create-website" type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" /></div>
+                    <div className="space-y-2"><Label htmlFor="provider-create-description">{uiT('Description (optional)')}</Label><Textarea id="provider-create-description" rows={3} maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} placeholder={uiT('A short description of this Provider.')} /></div>
+                    <div className="space-y-2">
+                      <Label htmlFor="provider-create-logo">{uiT('Logo URL (optional)')}</Label>
+                      <div className="flex min-w-0 items-center gap-3"><ProviderMark url={logo} /><Input id="provider-create-logo" type="url" maxLength={2048} value={logo} onChange={event => setLogo(event.target.value)} placeholder="https://example.com/logo.png" aria-describedby="provider-create-logo-help" /></div>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild><Button type="button" variant="outline" aria-label={uiT('Choose Provider logo')} disabled={busy}>{providerLogoPresets.find(p => p.url === logo)?.name ?? (logo ? uiT('Custom logo') : uiT('Default logo'))}<IconChevronDown aria-hidden="true" /></Button></DropdownMenuTrigger>
+                        <DropdownMenuContent align="start">
+                          <DropdownMenuRadioGroup value={logo} onValueChange={setLogo}>
+                            <DropdownMenuRadioItem value=""><IconServer2 aria-hidden="true" />{uiT('Default logo')}</DropdownMenuRadioItem>
+                            {providerLogoPresets.map(p => <DropdownMenuRadioItem key={p.name} value={p.url}><img src={p.src} alt="" className={`size-4 object-contain${providerLogoIsMonochrome(p.url) ? ' dark:invert' : ''}`} />{p.name}</DropdownMenuRadioItem>)}
+                          </DropdownMenuRadioGroup>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      <p id="provider-create-logo-help" className="text-sm text-muted-foreground">{uiT('Choose a preset or enter a public image URL. Leave empty to use the default logo.')}</p>
+                    </div>
+                  </div>
+                </details>
+              </fieldset>
+            )}
+            {error && <p role="alert" className="text-destructive">{error}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setDialog('')}>{uiT('Cancel')}</Button>
+              <Button
+                variant={dialog === 'delete' ? 'destructive' : 'default'}
+                disabled={busy || (dialog === 'delete' ? deletionBlocked : !name.trim() || (Boolean(customApiKey.trim()) !== Boolean(customApiBase.trim()) && Boolean(customApiKey.trim())))}
+              >
+                {busy
+                  ? dialog === 'delete'
+                    ? uiT('Deleting…')
+                    : uiT('Adding…')
+                  : dialog === 'delete'
+                    ? uiT('Delete Provider')
+                    : customApiBase.trim() && customApiKey.trim()
+                      ? uiT('Connect Provider', '接入供应商')
+                      : uiT('Add Provider')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }

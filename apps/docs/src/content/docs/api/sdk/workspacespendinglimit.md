@@ -10,8 +10,13 @@ description: "Generated TypeScript declaration for WorkspaceSpendingLimit"
 ```typescript
 export type WorkspaceSpendingLimit = {
     currency: string;
-    limit_nanos: string;
+    limit_nanos: string | null;
+    monthly_limit_nanos: string | null;
+    monthly_timezone: string;
+    monthly_period_start: string;
+    monthly_resets_at: string;
     committed_nanos: string;
+    monthly_committed_nanos: string;
     revision: string;
 };
 ```

@@ -428,6 +428,7 @@ impl Messages {
         StreamCompletion {
             usage,
             token_categories,
+            modality_details: Vec::new(),
             provider_model: self.provider_model.clone(),
             invalid_output: false,
             finish_reasons: Some(vec![niu_storage::RequestChoiceFinish {

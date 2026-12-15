@@ -1,25 +1,30 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
+  IconAlertTriangle,
   IconCheck,
-  IconCircleDashed,
+  IconClock,
   IconRefresh,
-  IconUserCheck,
+  IconSparkles,
 } from '@tabler/icons-react';
-import type { PlatformRegistrationQueuePage } from '@niu-io/sdk';
+import type { PlatformRegistrationQueuePage, ProviderServiceDescriptor } from '@niu-io/sdk';
+import type { PlatformConnectionIncident } from '@niu-io/sdk/admin';
 import PageHeader from '@/components/PageHeader';
 import { TableSkeleton } from '@/components/PageSkeletons';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { loadIncidents } from '@/features/incidents/api';
 import { request } from '@/features/providers/api';
+import ProviderConnectDialog from '@/features/providers/components/ProviderConnectDialog';
+import ProviderMark from '@/features/providers/components/ProviderMark';
+import { providerPreset, type ProviderPreset } from '@/features/providers/provider-presets';
 import type { ProviderSetup } from '@/features/providers/provider-setup';
+import { money as formatMoney } from '@/lib/money';
+import { invalidateForMutation } from '@/lib/query-cache';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { providerPathSegment } from '@/shell/provider-route';
-import { useLocale } from '@/shell/ui-locale';
-import { workspacePathSegment } from '@/shell/workspace-route';
+import { readLocale, useLocale } from '@/shell/ui-locale';
 
 type ProviderSummary = ProviderSetup & {
   id: string;
@@ -27,509 +32,789 @@ type ProviderSummary = ProviderSetup & {
   name: string;
 };
 
-type GatewayVerification = {
-  gateway: string;
-  account_verified?: boolean | null;
-  callback_verified?: boolean;
-  currency_supported?: boolean;
-  checkout_enabled?: boolean;
-  ready: boolean;
+type OverviewTodayRequests = {
+  total_requests: number;
+  direct_completed: number;
+  auto_failover: number;
+  not_executed: number;
+  pending_verification: number;
+  raw_attempts: number;
 };
 
-type PlatformConfigResponse = {
-  data: {
-    payment_gateways: { name: string; configured: boolean }[];
-    verification?: {
-      currency_configured: boolean;
-      gateways: GatewayVerification[];
-    };
-  };
+type OverviewRecentRequest = {
+  reference: string;
+  attempt_id?: string;
+  created_at: string;
+  customer_name: string;
+  customer_slug: string;
+  workspace_name: string;
+  workspace_slug: string;
+  model_alias: string;
+  provider_name: string | null;
+  provider_slug: string | null;
+  attempt_count: number;
+  outcome: 'direct_completed' | 'auto_failover' | 'not_executed' | 'pending_verification';
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  customer_charge_nanos: string;
+  customer_charge_currency: string | null;
+  provider_cost_nanos: string;
+  provider_cost_currency: string | null;
+  settlement_certainty: string;
 };
 
-type BankConfigResponse = {
-  data: {
-    details: { beneficiary: string; bank: string; account: string; currency: string } | null;
-  };
+type MissingAgreementCredential = {
+  provider_id: string;
+  provider_slug: string;
+  provider_name: string;
+  vendor_id: string;
+  vendor_revision: number;
+  key_alias: string | null;
+  short_label: string | null;
+  key_last4: string | null;
+  model_count: number;
+  models: string[];
 };
 
-type OverviewSnapshot = {
-  providers: ProviderSummary[] | null;
-  providersError: boolean;
-  standardPricesCount: number | null;
-  standardPricesMore: boolean;
-  standardPricesError: boolean;
-  unitTariffsCount: number | null;
-  unitTariffsError: boolean;
-  verifiedGateways: number | null;
-  pendingGateways?: GatewayVerification[];
-  configuredGateways: number | null;
-  bankConfigured: boolean | null;
-  paymentsError: boolean;
-  pendingRegistrations: number | null;
-  registrationsError: boolean;
-  routePoolsCount: number | null;
-  routePoolsMore: boolean;
-  routePoolsError: boolean;
-  customersCount: number | null;
-  customersMore: boolean;
-  customersError: boolean;
+type AwaitingOfficialCredential = {
+  provider_id: string;
+  provider_slug: string;
+  provider_name: string;
+  vendor_id: string;
+  key_alias: string | null;
+  short_label: string | null;
+  key_last4: string | null;
+  model_count: number;
+  next_check_at: string | null;
 };
 
-type StepStatus = 'ready' | 'action' | 'optional' | 'unavailable';
+type ActiveOnboardingJobItem = {
+  job_id: string;
+  provider_id: string | null;
+  provider_slug: string | null;
+  provider_name: string | null;
+  vendor_id: string;
+  key_alias: string | null;
+  short_label: string | null;
+  key_last4: string | null;
+  job_kind: string;
+  status: string;
+  phase: string;
+  discovered_count: number;
+  ready_count: number;
+  error_code: string | null;
+  next_retry_at: string | null;
+  updated_at: string;
+};
 
-type ChecklistStep = {
+type PlatformOverviewData = {
+  timezone: string;
+  window_start: string;
+  window_end: string;
+  today_requests: OverviewTodayRequests;
+  recent_requests: OverviewRecentRequest[];
+  pending_reconciliation_count: number;
+  missing_agreement_credentials: MissingAgreementCredential[];
+  awaiting_official_pricing_credentials: AwaitingOfficialCredential[];
+  active_onboarding_jobs: ActiveOnboardingJobItem[];
+};
+
+type IncidentMonitorState = {
+  items: PlatformConnectionIncident[];
+  checked: boolean;
+  error: boolean;
+  checkedAtMs: number | null;
+};
+
+type DecisionItem = {
   id: string;
-  step: string;
-  summary: string;
-  status: StepStatus;
-  statusLabel: string;
+  title: string;
+  detail: string;
   actionLabel: string;
   to: string;
 };
 
+const FALLBACK_GOOGLE_PRESET: ProviderPreset = {
+  id: 'google',
+  name: 'Google AI Studio',
+  adapter: 'gemini',
+  apiBase: 'https://generativelanguage.googleapis.com/v1beta',
+  website: 'https://aistudio.google.com/apikey',
+  integration: 'google',
+  searchAliases: ['google', 'gemini', 'ai studio', '谷歌'],
+};
+
+function formatLocalTime(iso: string | null | undefined, locale: string): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return new Intl.DateTimeFormat(locale, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(parsed);
+}
+
+function formatCredentialName(
+  item: {
+    key_alias?: string | null;
+    short_label?: string | null;
+    key_last4?: string | null;
+  },
+  fallbackLabel: string,
+): string {
+  const parts: string[] = [];
+  if (item.key_alias?.trim()) parts.push(item.key_alias.trim());
+  else if (item.short_label?.trim()) parts.push(item.short_label.trim());
+  if (item.key_last4?.trim()) parts.push(`…${item.key_last4.trim()}`);
+  return parts.join(' · ') || fallbackLabel;
+}
+
 export default function AdminOverviewPage() {
-  const { token, workspace, workspaces } = useDashboardContext();
-  const { currency, billingMode, ready: currencyReady, failed: currencyFailed, reload: reloadCurrency } = usePlatformCurrency();
+  const { token } = useDashboardContext();
+  const { currency, ready: currencyReady, failed: currencyFailed, reload: reloadCurrency } = usePlatformCurrency();
   const { t, format } = useLocale();
-  const isInternal = false;
-  const [snapshot, setSnapshot] = useState<OverviewSnapshot | null>(null);
+  const locale = readLocale() === 'zh-CN' ? 'zh-CN' : 'en-US';
+
+  const [providers, setProviders] = useState<ProviderSummary[] | null>(null);
+  const [providersError, setProvidersError] = useState(false);
+  const [overview, setOverview] = useState<PlatformOverviewData | null>(null);
+  const [overviewError, setOverviewError] = useState(false);
+  const [pendingRegistrations, setPendingRegistrations] = useState<number>(0);
+  const [googlePreset, setGooglePreset] = useState<ProviderPreset>(FALLBACK_GOOGLE_PRESET);
+  const [connectOpen, setConnectOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [revision, setRevision] = useState(0);
+  const overviewRequestRef = useRef<AbortController | null>(null);
+  const refreshIncidentsRef = useRef<(() => void) | null>(null);
+  const [incidentMonitor, setIncidentMonitor] = useState<IncidentMonitorState>({
+    items: [],
+    checked: false,
+    error: false,
+    checkedAtMs: null,
+  });
 
-  const loadOverview = useCallback(async (signal: AbortSignal) => {
+  const localTimeZone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  }, []);
+
+  const loadAll = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
-    const [
-      providersRes,
-      poolsRes,
-      pricesRes,
-      unitsRes,
-      unitMediaRes,
-      paymentCfgRes,
-      bankRes,
-      registrationsRes,
-      customersRes,
-    ] = await Promise.allSettled([
+    const tzParam = encodeURIComponent(localTimeZone);
+    const [providersRes, overviewRes, registrationsRes, presetsRes] = await Promise.allSettled([
       request<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers', 'GET', undefined, signal),
-      request<{ data: { provider_managed?: boolean }[]; has_more?: boolean }>(token, '/api/v1/admin/routing/index?limit=50', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<{ data: unknown[]; next_after: string | null }>(token, '/api/v1/admin/pricing/standard-prices?limit=50', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<{ data?: { text_tariffs?: unknown[] } }>(token, '/api/v1/admin/units', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<{ data?: unknown[] }>(token, '/api/v1/admin/units/media/tariffs', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<PlatformConfigResponse>(token, '/api/v1/admin/configuration', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<BankConfigResponse>(token, '/api/v1/admin/payments/bank', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<PlatformRegistrationQueuePage>(token, '/api/v1/admin/registrations?status=pending&limit=1', 'GET', undefined, signal),
-      isInternal
-        ? Promise.resolve(null)
-        : request<{ data: unknown[]; next_after: string | null }>(token, '/api/v1/admin/customers?limit=50', 'GET', undefined, signal),
+      request<{ data: PlatformOverviewData }>(token, `/api/v1/admin/overview?timezone=${tzParam}`, 'GET', undefined, signal),
+      request<PlatformRegistrationQueuePage>(token, '/api/v1/admin/registrations?status=pending&limit=1', 'GET', undefined, signal),
+      request<{ data: ProviderServiceDescriptor[] }>(token, '/api/v1/admin/providers/presets', 'GET', undefined, signal),
     ]);
-
     if (signal.aborted) return;
 
-    const providers = providersRes.status === 'fulfilled' && Array.isArray(providersRes.value?.data)
-      ? providersRes.value.data
-      : null;
+    if (providersRes.status === 'fulfilled' && Array.isArray(providersRes.value?.data)) {
+      setProviders(providersRes.value.data);
+      setProvidersError(false);
+    } else {
+      setProviders(null);
+      setProvidersError(true);
+    }
 
-    const pools = poolsRes.status === 'fulfilled' && Array.isArray(poolsRes.value?.data) ? poolsRes.value : null;
-    const prices = pricesRes.status === 'fulfilled' && pricesRes.value && Array.isArray(pricesRes.value.data)
-      ? pricesRes.value
-      : null;
-    const unitTariffsPayload = unitsRes.status === 'fulfilled' ? unitsRes.value?.data : null;
-    const unitMediaPayload = unitMediaRes.status === 'fulfilled' ? unitMediaRes.value?.data : null;
-    const unitTariffsCount = unitTariffsPayload || unitMediaPayload
-      ? (Array.isArray(unitTariffsPayload?.text_tariffs) ? unitTariffsPayload.text_tariffs.length : 0)
-        + (Array.isArray(unitMediaPayload) ? unitMediaPayload.length : 0)
-      : null;
+    if (overviewRes.status === 'fulfilled' && overviewRes.value?.data) {
+      setOverview(overviewRes.value.data);
+      setOverviewError(false);
+    } else {
+      setOverview(null);
+      setOverviewError(true);
+    }
 
-    const paymentCfg = paymentCfgRes.status === 'fulfilled' ? paymentCfgRes.value?.data ?? null : null;
-    const bankCfg = bankRes.status === 'fulfilled' ? bankRes.value?.data ?? null : null;
-    const registrations = registrationsRes.status === 'fulfilled' ? registrationsRes.value : null;
-    const customers = customersRes.status === 'fulfilled' && customersRes.value && Array.isArray(customersRes.value.data)
-      ? customersRes.value
-      : null;
+    if (registrationsRes.status === 'fulfilled' && registrationsRes.value?.counts) {
+      setPendingRegistrations(registrationsRes.value.counts.pending);
+    }
 
-    setSnapshot({
-      providers,
-      providersError: providersRes.status === 'rejected',
-      standardPricesCount: prices ? prices.data.length : null,
-      standardPricesMore: Boolean(prices?.next_after),
-      standardPricesError: !isInternal && pricesRes.status === 'rejected',
-      unitTariffsCount,
-      unitTariffsError: !isInternal && unitsRes.status === 'rejected',
-      pendingGateways: paymentCfg?.verification?.gateways.filter(proof =>
-        !proof.ready && paymentCfg.payment_gateways.some(item => item.configured && item.name.toLowerCase() === proof.gateway.toLowerCase())),
-      verifiedGateways: paymentCfg?.verification?.gateways
-        ? paymentCfg.verification.gateways.filter(item => item.ready).length
-        : paymentCfg
-          ? 0
-          : null,
-      configuredGateways: paymentCfg?.payment_gateways
-        ? paymentCfg.payment_gateways.filter(item => item.configured).length
-        : null,
-      bankConfigured: bankCfg ? Boolean(bankCfg.details) : null,
-      paymentsError: !isInternal && paymentCfgRes.status === 'rejected' && bankRes.status === 'rejected',
-      pendingRegistrations: registrations ? registrations.counts.pending : null,
-      registrationsError: !isInternal && registrationsRes.status === 'rejected',
-      routePoolsCount: pools ? pools.data.filter(pool => !pool.provider_managed).length : null,
-      routePoolsMore: Boolean(pools?.has_more),
-      routePoolsError: poolsRes.status === 'rejected',
-      customersCount: customers ? customers.data.length : null,
-      customersMore: Boolean(customers?.next_after),
-      customersError: !isInternal && customersRes.status === 'rejected',
-    });
+    if (presetsRes.status === 'fulfilled' && Array.isArray(presetsRes.value?.data)) {
+      const found = presetsRes.value.data.find(item => item.id === 'google');
+      if (found) setGooglePreset(providerPreset(found));
+    }
+
     setLoading(false);
-  }, [token, isInternal]);
+  }, [token, localTimeZone]);
+
+  const triggerOverviewLoad = useCallback(() => {
+    if (!token) return;
+    overviewRequestRef.current?.abort();
+    const controller = new AbortController();
+    overviewRequestRef.current = controller;
+    void loadAll(controller.signal);
+  }, [token, loadAll]);
 
   useEffect(() => {
-    if (!token) return;
+    triggerOverviewLoad();
+    return () => overviewRequestRef.current?.abort();
+  }, [triggerOverviewLoad]);
+
+  // Single unified active-incident monitor (only meaningful once at least one Provider exists).
+  const hasConnectedProviders = Boolean(providers && providers.length > 0);
+  useEffect(() => {
+    if (!token || !hasConnectedProviders) return;
     const controller = new AbortController();
-    void loadOverview(controller.signal);
-    return () => controller.abort();
-  }, [token, revision, loadOverview]);
+    let pending = false;
+    let errored = false;
+    let retryTimer: number | undefined;
 
-  const workspaceHref = workspace
-    ? `/workspaces/${encodeURIComponent(workspacePathSegment(workspace, workspaces))}`
-    : '/workspaces';
+    function scheduleNext(delayMs: number) {
+      window.clearTimeout(retryTimer);
+      if (!controller.signal.aborted) {
+        retryTimer = window.setTimeout(() => void refreshIncidents(), delayMs);
+      }
+    }
 
-  const providers = snapshot?.providers ?? [];
-  const enabledKeys = providers.reduce((sum, item) => sum + (item.enabled_api_keys ?? 0), 0);
-  const savedKeys = providers.reduce((sum, item) => sum + (item.configured_api_keys ?? item.api_keys ?? 0), 0);
-  const enabledRoutes = providers.reduce((sum, item) => sum + (item.enabled_model_routes ?? 0), 0);
-  const savedRoutes = providers.reduce((sum, item) => sum + (item.models ?? 0), 0);
-  const readyOffers = providers.reduce((sum, item) => sum + (item.ready_offers ?? 0), 0);
-  const totalOffers = providers.reduce((sum, item) => sum + (item.offers ?? 0), 0);
-  const firstOfferAttentionProvider = providers.find(item => (item.ready_offers ?? 0) === 0 && (item.enabled_model_routes ?? 0) > 0);
+    async function refreshIncidents() {
+      if (pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const page = await loadIncidents(token, 'active', controller.signal);
+        if (!controller.signal.aborted) {
+          errored = false;
+          setIncidentMonitor({
+            items: page.data,
+            checked: true,
+            error: false,
+            checkedAtMs: Date.now(),
+          });
+          scheduleNext(30_000);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          errored = true;
+          setIncidentMonitor(current => ({
+            ...current,
+            checked: true,
+            error: true,
+          }));
+          scheduleNext(5_000);
+        }
+      } finally {
+        pending = false;
+      }
+    }
 
-  const steps: ChecklistStep[] = [];
+    function handleWake() {
+      if (document.visibilityState === 'hidden') return;
+      if (errored || !pending) void refreshIncidents();
+    }
 
-  if (isInternal) {
-    steps.push({
-      id: 'providers',
-      step: t('Providers', '模型供应商'),
-      summary: snapshot?.providersError
-        ? t('Provider status could not be loaded.', '无法读取供应商状态。')
-        : providers.length === 0
-          ? t('Choose a Provider preset and enter its API key to import models for internal workspaces.', '选择供应商预设并填入上游 API 密钥，即可为内部工作空间导入模型。')
-          : format(
-              '{0} Providers · {1} enabled connections ({2} saved) · {3} enabled model routes ({4} saved)',
-              [providers.length, enabledKeys, savedKeys, enabledRoutes, savedRoutes],
-            ),
-      status: snapshot?.providersError
-        ? 'unavailable'
-        : enabledKeys > 0 && enabledRoutes > 0
-          ? 'ready'
-          : 'action',
-      statusLabel: snapshot?.providersError
-        ? t('Unavailable', '暂不可用')
-        : enabledKeys > 0 && enabledRoutes > 0
-          ? t('Configured', '已配置')
-          : t('Action needed', '待配置'),
-      actionLabel: providers.length === 0 ? t('Connect Provider', '接入供应商') : t('Manage Providers', '管理供应商'),
-      to: '/admin/providers',
-    });
+    refreshIncidentsRef.current = () => {
+      void refreshIncidents();
+    };
+    void refreshIncidents();
+    window.addEventListener('online', handleWake);
+    window.addEventListener('focus', handleWake);
+    document.addEventListener('visibilitychange', handleWake);
+    return () => {
+      refreshIncidentsRef.current = null;
+      controller.abort();
+      window.clearTimeout(retryTimer);
+      window.removeEventListener('online', handleWake);
+      window.removeEventListener('focus', handleWake);
+      document.removeEventListener('visibilitychange', handleWake);
+    };
+  }, [token, hasConnectedProviders]);
 
-    steps.push({
-      id: 'custom-models',
-      step: t('Custom models', '自定义模型'),
-      summary: snapshot?.routePoolsError
-        ? t('Custom model status could not be loaded.', '无法读取自定义模型状态。')
-        : snapshot?.routePoolsCount
-          ? format('{0}{1} custom models configured for failover or conditional routing.', [
-              snapshot.routePoolsCount,
-              snapshot.routePoolsMore ? '+' : '',
-            ])
-          : t('Optional. Direct Provider models work without custom models; use this only to combine multiple routes under one alias.', '可选项。直连模型无需配置此项；仅在需要将多路模型聚合成同一别名、容灾或分流时使用。'),
-      status: snapshot?.routePoolsError ? 'unavailable' : snapshot?.routePoolsCount ? 'ready' : 'optional',
-      statusLabel: snapshot?.routePoolsError
-        ? t('Unavailable', '暂不可用')
-        : snapshot?.routePoolsCount
-          ? t('Configured', '已配置')
-          : t('Optional', '可选'),
-      actionLabel: t('Open Custom models', '管理自定义模型'),
-      to: '/admin/routing',
-    });
-
-    steps.push({
-      id: 'workspace',
-      step: t('Workspace API keys', '工作空间密钥'),
-      summary: t('Issue workspace API keys, connect your coding agent, or test directly in Generations.', '在工作空间内创建 API 密钥、连接编码 Agent，或直接在多模态生成页测试调用。'),
-      status: enabledRoutes > 0 ? 'ready' : 'optional',
-      statusLabel: enabledRoutes > 0 ? t('Ready to try', '可开始使用') : t('Waiting on models', '等待模型接入'),
-      actionLabel: t('Open workspace', '前往工作空间'),
-      to: workspaceHref,
-    });
-  } else {
-    const modeLabel = billingMode === 'credits'
-      ? t('Branded Credits', '自定义积分')
-      : t('Currency billing', '货币计费');
-
-    steps.push({
-      id: 'currency',
-      step: t('Billing', '计费'),
-      summary: currencyFailed && !currency
-        ? t('Platform currency could not be loaded.', '无法读取平台币种。')
-        : currency
-          ? [currency, modeLabel].join(' · ')
-          : t('Set the platform currency once before publishing prices, onboarding customers, or verifying payments.', '在发布价格、创建客户或验证支付网关前，需先完成一次性的平台币种设置。'),
-      status: currencyFailed && !currency
-        ? 'unavailable'
-        : currency
-          ? 'ready'
-          : 'action',
-      statusLabel: currencyFailed && !currency
-        ? t('Unavailable', '暂不可用')
-        : currency
-          ? t('Configured', '已配置')
-          : t('Required first', '需优先配置'),
-      actionLabel: currency ? t('Review settings', '查看设置') : t('Set currency', '设置币种'),
-      to: '/admin/settings',
-    });
-
-    steps.push({
-      id: 'supply',
-      step: t('Providers', '模型供应商'),
-      summary: snapshot?.providersError
-        ? t('Provider status could not be loaded.', '无法读取供应商状态。')
-        : providers.length === 0
-          ? t('Connect at least one Provider API key and enable the models you plan to resell.', '至少接入一个供应商连接，并启用计划对外提供的模型路由。')
-          : format('{0} Providers · {1} enabled connections ({2} saved) · {3} enabled routes ({4} saved)', [
-              providers.length,
-              enabledKeys,
-              savedKeys,
-              enabledRoutes,
-              savedRoutes,
-            ]),
-      status: snapshot?.providersError
-        ? 'unavailable'
-        : enabledKeys > 0 && enabledRoutes > 0
-          ? 'ready'
-          : 'action',
-      statusLabel: snapshot?.providersError
-        ? t('Unavailable', '暂不可用')
-        : enabledKeys > 0 && enabledRoutes > 0
-          ? t('Configured', '已配置')
-          : t('Action needed', '待配置'),
-      actionLabel: providers.length === 0 ? t('Connect Provider', '接入供应商') : t('Manage Providers', '管理供应商'),
-      to: '/admin/providers',
-    });
-
-    steps.push({
-      id: 'offers',
-      step: t('Purchase offers', '采购报价'),
-      summary: snapshot?.providersError
-        ? t('Offer readiness could not be loaded.', '无法读取采购报价就绪状态。')
-        : readyOffers > 0
-          ? format('{0} of {1} commercial offers are ready to supply. Customer selling prices remain separate.', [readyOffers, totalOffers])
-          : t('Review purchase prices on the Provider page.', '请在供应商页面核对采购价。'),
-      status: snapshot?.providersError
-        ? 'unavailable'
-        : readyOffers > 0
-          ? 'ready'
-          : 'action',
-      statusLabel: snapshot?.providersError
-        ? t('Unavailable', '暂不可用')
-        : readyOffers > 0
-          ? t('Ready to supply', '供给就绪')
-          : t('Action needed', '待授权'),
-      actionLabel: firstOfferAttentionProvider ? t('Review Provider', '查看供应商') : t('Open Providers', '前往供应商'),
-      to: firstOfferAttentionProvider
-        ? `/admin/providers/${encodeURIComponent(providerPathSegment(firstOfferAttentionProvider))}`
-        : '/admin/providers',
-    });
-
-    const isCreditsMode = billingMode === 'credits';
-    const priceCount = isCreditsMode ? snapshot?.unitTariffsCount : snapshot?.standardPricesCount;
-    const priceError = isCreditsMode ? snapshot?.unitTariffsError : snapshot?.standardPricesError;
-    steps.push({
-      id: 'pricing',
-      step: t('Standard prices', '标准售价'),
-      summary: priceError
-        ? t('Customer pricing status could not be loaded.', '无法读取客户定价状态。')
-        : priceCount && priceCount > 0
-          ? isCreditsMode
-            ? format('{0} Branded Credits tariffs published.', [priceCount])
-            : format('{0}{1} standard currency prices published.', [priceCount, snapshot?.standardPricesMore ? '+' : ''])
-          : t('Publish customer selling prices for your ready models in the active billing mode.', '在当前生效的计费模式下，为已就绪的模型发布客户售价。'),
-      status: priceError
-        ? 'unavailable'
-        : priceCount && priceCount > 0
-          ? 'ready'
-          : 'action',
-      statusLabel: priceError
-        ? t('Unavailable', '暂不可用')
-        : priceCount && priceCount > 0
-          ? t('Published', '已发布')
-          : t('Action needed', '待定价'),
-      actionLabel: t('Manage pricing', '配置定价'),
-      to: isCreditsMode ? '/admin/pricing?tab=credits' : '/admin/pricing',
-    });
-
-    const hasVerifiedPayment = Boolean((snapshot?.verifiedGateways ?? 0) > 0 || snapshot?.bankConfigured);
-    const missingPaymentChecks = snapshot?.pendingGateways?.flatMap(proof => {
-      const checks: string[] = [];
-      if (proof.gateway.toLowerCase() === 'stripe' && proof.account_verified !== true) checks.push(t('Merchant account', '商户账户'));
-      if (proof.callback_verified === false) checks.push(t('Payment notifications', '支付通知'));
-      if (proof.checkout_enabled === false) checks.push(t('Checkout', '收款开关'));
-      if (proof.currency_supported === false) checks.push(t('Currency', '币种'));
-      return checks.length ? [`${proof.gateway} · ${checks.join(' / ')}`] : [];
-    }) ?? [];
-    steps.push({
-      id: 'payments',
-      step: t('Payments', '收款'),
-      summary: snapshot?.paymentsError
-        ? t('Payment configuration status could not be loaded.', '无法读取收款配置状态。')
-        : hasVerifiedPayment
-          ? format('{0} verified online gateways · Bank transfer {1}.', [
-              snapshot?.verifiedGateways ?? 0,
-              snapshot?.bankConfigured ? t('configured', '已配置') : t('not configured', '未配置'),
-            ])
-          : (snapshot?.configuredGateways ?? 0) > 0
-            ? missingPaymentChecks.length ? missingPaymentChecks.join(' · ') : t('Open payment settings to check account and notification readiness.', '请在收款配置中核对商户账户与支付通知状态。')
-            : t('Verify an online payment gateway or configure bank transfer details so customers can top up balances.', '验证在线支付网关或配置对公转账资料，以便客户自助充值（也可在客户管理中手工授信/发放赠金）。'),
-      status: snapshot?.paymentsError
-        ? 'unavailable'
-        : hasVerifiedPayment
-          ? 'ready'
-          : 'optional',
-      statusLabel: snapshot?.paymentsError
-        ? t('Unavailable', '暂不可用')
-        : hasVerifiedPayment
-          ? t('Verified', '已就绪')
-          : t('Not verified', '未验证'),
-      actionLabel: t('Open Payments', '管理收款'),
-      to: '/admin/settings?tab=payments',
-    });
-
-    steps.push({
-      id: 'customers',
-      step: t('Customers', '客户'),
-      summary: snapshot?.customersError
-        ? t('Customer directory status could not be loaded.', '无法读取客户目录状态。')
-        : format('{0}{1} customer companies · {2} pending registration requests.', [
-            snapshot?.customersCount ?? 0,
-            snapshot?.customersMore ? '+' : '',
-            snapshot?.pendingRegistrations ?? 0,
-          ]),
-      status: snapshot?.customersError
-        ? 'unavailable'
-        : (snapshot?.pendingRegistrations ?? 0) > 0
-          ? 'action'
-          : (snapshot?.customersCount ?? 0) > 0
-            ? 'ready'
-            : 'optional',
-      statusLabel: snapshot?.customersError
-        ? t('Unavailable', '暂不可用')
-        : (snapshot?.pendingRegistrations ?? 0) > 0
-          ? format('{0} pending', [snapshot?.pendingRegistrations ?? 0])
-          : (snapshot?.customersCount ?? 0) > 0
-            ? t('Active', '已开通')
-            : t('Ready', '可开户'),
-      actionLabel: (snapshot?.pendingRegistrations ?? 0) > 0 ? t('Review registrations', '审批注册') : t('Manage customers', '管理客户'),
-      to: (snapshot?.pendingRegistrations ?? 0) > 0 ? '/admin/customers?tab=registrations' : '/admin/customers',
-    });
+  function refreshAll() {
+    reloadCurrency();
+    triggerOverviewLoad();
+    refreshIncidentsRef.current?.();
   }
 
-  const firstActionStepId = steps.find(item => item.status === 'action')?.id;
+  const decisions: DecisionItem[] = [];
+  if (hasConnectedProviders) {
+    if (currencyReady !== false && !currency && !currencyFailed) {
+      decisions.push({
+        id: 'decision-currency',
+        title: t('Set platform currency', '设置平台结算币种'),
+        detail: t(
+          'Required before publishing customer prices or verifying payment gateways.',
+          '发布客户售价或验证收款方式前需先确定一次性的平台币种。',
+        ),
+        actionLabel: t('Set currency', '设置币种'),
+        to: '/admin/settings',
+      });
+    }
+    for (const item of overview?.missing_agreement_credentials ?? []) {
+      const credLabel = formatCredentialName(item, t('API key', 'API 密钥'));
+      const modelPreview = item.models.slice(0, 2).join(', ');
+      decisions.push({
+        id: `decision-agreement-${item.vendor_id}`,
+        title: format('{0} ({1}) needs procurement terms', [item.provider_name, credLabel]),
+        detail: modelPreview
+          ? format('{0} discovered models awaiting purchase agreement ({1})', [item.model_count, modelPreview])
+          : format('{0} discovered models awaiting purchase agreement.', [item.model_count]),
+        actionLabel: t('Set procurement terms', '设置采购约定'),
+        to: `/admin/providers/${encodeURIComponent(item.provider_slug || item.provider_id)}/models?vendor=${encodeURIComponent(item.vendor_id)}&action=edit-agreement`,
+      });
+    }
+    if (pendingRegistrations > 0) {
+      decisions.push({
+        id: 'decision-registrations',
+        title: format('{0} registration requests awaiting approval', [pendingRegistrations]),
+        detail: t('Review applicant details and decide whether to approve access.', '核对申请人信息并决定是否批准开通。'),
+        actionLabel: t('Review requests', '前往审批'),
+        to: '/admin/customers?tab=registrations',
+      });
+    }
+    for (const job of overview?.active_onboarding_jobs ?? []) {
+      if (job.status === 'waiting_confirmation') {
+        const providerSlug = job.provider_slug || job.provider_id || '';
+        decisions.push({
+          id: `decision-rotate-${job.job_id}`,
+          title: format('{0} key replacement awaits confirmation', [job.provider_name || formatCredentialName(job, t('API key', 'API 密钥'))]),
+          detail: t(
+            'The replacement key has different model coverage or account scope. Confirm before switching.',
+            '待切换的新密钥在模型覆盖或账户范围上存在变化，需要您确认后才会生效。',
+          ),
+          actionLabel: t('Review change', '确认切换'),
+          to: providerSlug ? `/admin/providers/${encodeURIComponent(providerSlug)}` : '/admin/providers',
+        });
+      }
+    }
+  }
+
+  const today = overview?.today_requests;
+  const totalToday = today?.total_requests ?? 0;
+  const directToday = today?.direct_completed ?? 0;
+  const failoverToday = today?.auto_failover ?? 0;
+  const otherToday = (today?.not_executed ?? 0) + (today?.pending_verification ?? 0);
+  const directPct = totalToday > 0 ? Math.round((directToday / totalToday) * 100) : 0;
+  const failoverPct = totalToday > 0 ? Math.round((failoverToday / totalToday) * 100) : 0;
+  const otherPct = totalToday > 0 ? Math.max(0, 100 - directPct - failoverPct) : 0;
+
+  const uniqueIncidentModels = new Set(incidentMonitor.items.map(item => item.model)).size;
+  const lastIncidentCheckedLabel = incidentMonitor.checkedAtMs
+    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(
+        new Date(incidentMonitor.checkedAtMs),
+      )
+    : null;
+
+  const automaticJobs = (overview?.active_onboarding_jobs ?? []).filter(
+    j => j.status === 'queued' || j.status === 'running',
+  );
+  const awaitingOfficial = overview?.awaiting_official_pricing_credentials ?? [];
+  const pendingReconciliation = overview?.pending_reconciliation_count ?? 0;
+
+  const outcomeLabel = (outcome: OverviewRecentRequest['outcome']) => {
+    switch (outcome) {
+      case 'direct_completed':
+        return { label: t('Direct completed', '直接完成'), variant: 'secondary' as const };
+      case 'auto_failover':
+        return { label: t('Auto failover', '自动接手'), variant: 'outline' as const };
+      case 'not_executed':
+        return { label: t('Not executed', '未执行'), variant: 'outline' as const };
+      default:
+        return { label: t('Pending verification', '待核实'), variant: 'outline' as const };
+    }
+  };
 
   return (
-    <div className="w-full min-w-0 space-y-6">
+    <section className="w-full min-w-0 space-y-8" aria-label={t('Overview', '总览')}>
+      {connectOpen && (
+        <ProviderConnectDialog
+          preset={googlePreset}
+          onClose={() => setConnectOpen(false)}
+          onSaved={() => {
+            invalidateForMutation(token, '/api/v1/admin/providers', 'POST');
+            window.dispatchEvent(new Event('niu:provider-profile-updated'));
+            triggerOverviewLoad();
+            refreshIncidentsRef.current?.();
+          }}
+        />
+      )}
+
       <PageHeader
-        title={t('Admin overview', '管理总览')}
+        title={t('Overview', '总览')}
         action={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={loading}
-            aria-label={t('Refresh', '刷新')}
-            title={t('Refresh', '刷新')}
-            onClick={() => {
-              reloadCurrency();
-              setRevision(value => value + 1);
-            }}
-          >
-            <IconRefresh size={16} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
-          </Button>
+          hasConnectedProviders ? (
+            <Button type="button" variant="ghost" size="sm" onClick={refreshAll} disabled={loading}>
+              <IconRefresh className="size-4" aria-hidden="true" />
+              <span>{t('Refresh', '刷新')}</span>
+            </Button>
+          ) : undefined
         }
       />
 
-      {!isInternal && (snapshot?.pendingRegistrations ?? 0) > 0 && (
-        <Alert>
-          <IconUserCheck className="size-4" aria-hidden="true" />
+      {loading && providers === null ? (
+        <TableSkeleton columns={3} rows={4} label={t('Loading overview…', '正在加载总览…')} />
+      ) : providersError ? (
+        <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-            <span>
-              {format('{0} registration requests awaiting approval.', [snapshot?.pendingRegistrations ?? 0])}
-            </span>
-            <Button asChild variant="outline" size="sm">
-              <Link to="/admin/customers?tab=registrations">{t('Review requests', '前往审批')}</Link>
+            <span>{t('Could not load Provider connections.', '暂时无法读取供应商连接状态。')}</span>
+            <Button type="button" variant="outline" size="sm" onClick={refreshAll}>
+              {t('Retry', '重试')}
             </Button>
           </AlertDescription>
         </Alert>
-      )}
+      ) : !hasConnectedProviders ? (
+        /* First-use entry: ONE focused action to connect Google AI Studio, zero checklist noise. */
+        <div className="space-y-6 py-2">
+          <div className="space-y-2">
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
+              {t('Connect your first provider', '接入第一家供应商')}
+            </h2>
+            <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
+              {t(
+                'Paste an API key to discover models, check official pricing, and start serving traffic.',
+                '粘贴 API 密钥即可自动发现模型、核对官方报价并准备好对外服务。',
+              )}
+            </p>
+          </div>
 
-      <section aria-labelledby="admin-setup-checklist-heading" className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="admin-setup-checklist-heading" className="text-[15px] font-semibold">
-            {t('Platform status', '平台状态')}
-          </h2>
-          <p className="text-xs text-muted-foreground">
-            {t('Based on saved settings. No inference requests are sent.', '仅显示配置状态，未发起推理请求。')}
+          <div className="flex flex-wrap items-center justify-between gap-4 border-y border-border/75 py-5">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <ProviderMark preset={googlePreset} />
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[15px] font-semibold text-foreground">{googlePreset.name}</div>
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    'Official Gemini API · Automatic official pricing and bounded verification',
+                    '官方 Gemini 接口 · 自动核对官方公开报价与受限实测',
+                  )}
+                </p>
+              </div>
+            </div>
+            <Button type="button" onClick={() => setConnectOpen(true)}>
+              <IconSparkles className="size-4" aria-hidden="true" />
+              <span>{t('Connect Google AI Studio', '接入 Google AI Studio')}</span>
+            </Button>
+          </div>
+
+          <p className="text-sm text-muted-foreground">
+            <Link to="/admin/providers" className="underline underline-offset-4 hover:text-foreground">
+              {t('Or choose another provider or custom endpoint', '或选择其他供应商及自定义接口')}
+            </Link>
           </p>
         </div>
+      ) : (
+        /* Active platform overview: Today's requests -> Needs your decision -> Platform handling -> Recent requests */
+        <div className="space-y-9">
+          {/* 1. Today's requests (deduplicated by logical operation_id) */}
+          <section className="space-y-4" aria-labelledby="overview-today-heading">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="space-y-1">
+                <h2 id="overview-today-heading" className="text-sm font-medium text-muted-foreground">
+                  {t("Today's requests", '今日请求')}
+                </h2>
+                <div className="flex flex-wrap items-baseline gap-3">
+                  <span className="text-3xl font-semibold tracking-tight tabular-nums text-foreground">
+                    {overviewError ? '—' : totalToday.toLocaleString(locale)}
+                  </span>
+                  {today && today.raw_attempts > totalToday && (
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {format('{0} upstream attempts deduplicated', [today.raw_attempts])}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <Link
+                to="/admin/requests"
+                className="text-sm text-muted-foreground hover:text-foreground"
+              >
+                {t('View request logs', '查看请求明细')}
+              </Link>
+            </div>
 
-        {(loading && !snapshot) || (!isInternal && currencyReady === false) ? (
-          <TableSkeleton columns={3} rows={isInternal ? 3 : 6} label={t('Loading setup status…', '正在加载配置进度…')} />
-        ) : (
-          <div className="rounded-[var(--radius-panel)] bg-card">
-            <Table className="block sm:table" aria-label={t('Platform status', '平台状态')}>
-              <TableHeader className="hidden sm:table-header-group">
-                <TableRow>
-                  <TableHead className="w-[52%]">{t('Area', '项目')}</TableHead>
-                  <TableHead>{t('Status', '当前状态')}</TableHead>
-                  <TableHead className="text-right">{t('Actions', '操作')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody className="block divide-y divide-border/50 sm:table-row-group sm:divide-y-0">
-                {steps.map(item => (
-                  <TableRow key={item.id} className="flex flex-col gap-2.5 p-4 sm:table-row sm:p-0">
-                    <TableCell className="block p-0 align-top whitespace-normal sm:table-cell sm:px-5 sm:py-4">
-                      <p className="font-medium text-foreground">{item.step}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">{item.summary}</p>
-                    </TableCell>
-                    <TableCell className="block p-0 align-top whitespace-nowrap sm:table-cell sm:px-5 sm:py-4">
-                      <Badge
-                        variant={item.status === 'ready' ? 'secondary' : 'outline'}
-                        className="gap-1.5 font-normal"
-                      >
-                        {item.status === 'ready' ? (
-                          <IconCheck className="size-3.5 text-[var(--success)]" aria-hidden="true" />
-                        ) : (
-                          <IconCircleDashed className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                        )}
-                        <span>{item.statusLabel}</span>
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="block p-0 align-top whitespace-nowrap sm:table-cell sm:px-5 sm:py-4 sm:text-right">
-                      <Button asChild variant={item.id === firstActionStepId ? 'default' : 'outline'} size="sm">
-                        <Link to={item.to}>{item.actionLabel}</Link>
-                      </Button>
-                    </TableCell>
-                  </TableRow>
+            {overviewError ? (
+              <p className="text-sm text-muted-foreground">
+                {t('Could not load today’s request summary right now.', '暂时无法读取今日请求汇总。')}
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                <div
+                  className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted"
+                  role="img"
+                  aria-label={format('Direct completed {0}, auto failover {1}, not executed or pending {2}', [
+                    directToday,
+                    failoverToday,
+                    otherToday,
+                  ])}
+                >
+                  {totalToday > 0 && directPct > 0 && (
+                    <div className="h-full bg-primary transition-all" style={{ width: `${directPct}%` }} />
+                  )}
+                  {totalToday > 0 && failoverPct > 0 && (
+                    <div className="h-full bg-amber-500 transition-all" style={{ width: `${failoverPct}%` }} />
+                  )}
+                  {totalToday > 0 && otherPct > 0 && (
+                    <div className="h-full bg-muted-foreground/45 transition-all" style={{ width: `${otherPct}%` }} />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+                  <span className="inline-flex items-center gap-2">
+                    <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+                    <span className="text-muted-foreground">{t('Direct completed', '直接完成')}</span>
+                    <strong className="font-medium tabular-nums text-foreground">{directToday.toLocaleString(locale)}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="size-2 rounded-full bg-amber-500" aria-hidden="true" />
+                    <span className="text-muted-foreground">{t('Auto failover', '自动接手')}</span>
+                    <strong className="font-medium tabular-nums text-foreground">{failoverToday.toLocaleString(locale)}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="size-2 rounded-full bg-muted-foreground/45" aria-hidden="true" />
+                    <span className="text-muted-foreground">{t('Not executed / pending', '未执行 / 待核')}</span>
+                    <strong className="font-medium tabular-nums text-foreground">{otherToday.toLocaleString(locale)}</strong>
+                  </span>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 2. Needs your decision (human decisions only) */}
+          <section className="space-y-3 border-t border-border/70 pt-6" aria-labelledby="overview-decisions-heading">
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="overview-decisions-heading" className="text-base font-semibold tracking-tight">
+                {t('Needs your decision', '需要你决定')}
+              </h2>
+              {decisions.length > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {decisions.length}
+                </Badge>
+              )}
+            </div>
+
+            {decisions.length === 0 ? (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <IconCheck className="size-4 text-primary" aria-hidden="true" />
+                <span>{t('Nothing requires your manual decision right now.', '目前没有需要你亲自决定的事项。')}</span>
+              </p>
+            ) : (
+              <ul className="divide-y divide-border/70 border-y border-border/70">
+                {decisions.map(item => (
+                  <li key={item.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-foreground">{item.title}</p>
+                      <p className="text-xs text-muted-foreground">{item.detail}</p>
+                    </div>
+                    <Button asChild variant="outline" size="sm">
+                      <Link to={item.to}>{item.actionLabel}</Link>
+                    </Button>
+                  </li>
                 ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </section>
-    </div>
+              </ul>
+            )}
+          </section>
+
+          {/* 3. Platform handling automatically */}
+          <section className="space-y-3 border-t border-border/70 pt-6" aria-labelledby="overview-auto-heading">
+            <h2 id="overview-auto-heading" className="text-base font-semibold tracking-tight">
+              {t('Platform handling automatically', '平台正在处理')}
+            </h2>
+
+            <div className="divide-y divide-border/70 border-y border-border/70">
+              {/* Single unified runtime incident status line */}
+              <div className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  {incidentMonitor.error ? (
+                    <IconAlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                  ) : incidentMonitor.items.length > 0 ? (
+                    <IconAlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                  ) : (
+                    <IconCheck className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    {incidentMonitor.error ? (
+                      <>
+                        <p className="font-medium text-foreground">
+                          {incidentMonitor.items.length > 0
+                            ? format('Traffic rerouted on {0} models; retrying live check in background', [uniqueIncidentModels])
+                            : t('Temporarily reconnecting to live connection status; retrying automatically', '暂时无法读取连接状态，后台正在自动重试')}
+                        </p>
+                        {lastIncidentCheckedLabel && (
+                          <p className="text-xs text-muted-foreground">
+                            {format('Last verified at {0}', [lastIncidentCheckedLabel])}
+                          </p>
+                        )}
+                      </>
+                    ) : incidentMonitor.items.length > 0 ? (
+                      <>
+                        <p className="font-medium text-foreground">
+                          {format('Handling upstream errors on {0} models with automatic failover and re-check', [uniqueIncidentModels])}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {t('Healthy keys continue serving traffic automatically.', '其他正常密钥持续接单，故障密钥恢复后将自动复查。')}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        {(overview?.missing_agreement_credentials?.length ?? 0) > 0
+                          ? t(
+                              'No upstream incidents on running keys; resolve the pending procurement terms above to bring remaining connections online.',
+                              '当前运行中的密钥无上游异常；上方仍有待补充采购约定的连接，补齐后才会投入接单。',
+                            )
+                          : awaitingOfficial.length > 0 || automaticJobs.length > 0
+                            ? t(
+                                'Monitoring active connections; background verification and pricing checks are listed below.',
+                                '正在持续监测已启用连接，后台核价与验证任务见下方。',
+                              )
+                            : t(
+                                'Active provider connections are operating normally.',
+                                '当前已启用的供应商连接运行正常。',
+                              )}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {incidentMonitor.items.length > 0 && (
+                  <Button asChild variant="ghost" size="sm">
+                    <Link to="/admin/providers">{t('View providers', '查看供应商')}</Link>
+                  </Button>
+                )}
+              </div>
+
+              {awaitingOfficial.map(item => (
+                <div key={`awaiting-${item.vendor_id}`} className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <IconClock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-foreground">
+                        {format('{0} ({1}) awaiting official reference pricing for {2} models', [
+                          item.provider_name,
+                          formatCredentialName(item, t('API key', 'API 密钥')),
+                          item.model_count,
+                        ])}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {item.next_check_at
+                          ? format('Next automatic check at {0}', [formatLocalTime(item.next_check_at, locale)])
+                          : t('Retrying automatically in background; no manual action required.', '后台自动核查中，无需手动重填。')}
+                      </p>
+                    </div>
+                  </div>
+                  <Button asChild variant="ghost" size="sm">
+                    <Link to={`/admin/providers/${encodeURIComponent(item.provider_slug || item.provider_id)}`}>
+                      {t('Details', '详情')}
+                    </Link>
+                  </Button>
+                </div>
+              ))}
+
+              {automaticJobs.map(job => (
+                <div key={job.job_id} className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <IconClock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-foreground">
+                        {format('{0} ({1}) verifying in background', [
+                          job.provider_name || t('Provider', '供应商'),
+                          formatCredentialName(job, t('API key', 'API 密钥')),
+                        ])}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {format('Discovered {0} models · {1} ready', [job.discovered_count, job.ready_count])}
+                      </p>
+                    </div>
+                  </div>
+                  {job.provider_slug && (
+                    <Button asChild variant="ghost" size="sm">
+                      <Link to={`/admin/providers/${encodeURIComponent(job.provider_slug)}`}>{t('Inspect', '查看')}</Link>
+                    </Button>
+                  )}
+                </div>
+              ))}
+
+              {pendingReconciliation > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <IconClock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-foreground">
+                        {format('{0} provider cost items pending bill reconciliation', [pendingReconciliation])}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t('Flagged separately from verified payables until provider statement confirmation.', '与已核应付分开列示，待对账单确认后核销。')}
+                      </p>
+                    </div>
+                  </div>
+                  <Button asChild variant="ghost" size="sm">
+                    <Link to="/admin/reports">{t('Open finance', '查看财务')}</Link>
+                  </Button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 4. Recent requests with evidence drill-down */}
+          <section className="space-y-3 border-t border-border/70 pt-6" aria-labelledby="overview-recent-heading">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="overview-recent-heading" className="text-base font-semibold tracking-tight">
+                {t('Recent requests', '最近请求')}
+              </h2>
+              <Link to="/admin/requests" className="text-sm text-muted-foreground hover:text-foreground">
+                {t('All requests', '全部请求')}
+              </Link>
+            </div>
+
+            {!overview?.recent_requests?.length ? (
+              <p className="text-sm text-muted-foreground">
+                {t('No customer requests have been recorded yet.', '暂无客户请求记录。')}
+              </p>
+            ) : (
+              <ul className="divide-y divide-border/70 border-y border-border/70">
+                {overview.recent_requests.map(req => {
+                  const statusInfo = outcomeLabel(req.outcome);
+                  const chargeText = req.customer_charge_currency
+                    ? formatMoney(req.customer_charge_nanos, req.customer_charge_currency)
+                    : '—';
+                  const costText = req.provider_cost_currency
+                    ? formatMoney(req.provider_cost_nanos, req.provider_cost_currency)
+                    : '—';
+                  const reqRef = req.reference || req.attempt_id || '';
+                  const evidenceHref = reqRef
+                    ? `/admin/requests?ref=${encodeURIComponent(reqRef)}${req.workspace_slug ? `&workspace=${encodeURIComponent(req.workspace_slug)}` : ''}`
+                    : '/admin/requests';
+                  return (
+                    <li key={reqRef || req.created_at} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3.5 text-sm">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{req.model_alias}</span>
+                          <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                          {req.attempt_count > 1 && (
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {format('{0} attempts', [req.attempt_count])}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {[
+                            req.customer_name || req.customer_slug,
+                            req.workspace_name || req.workspace_slug,
+                            req.provider_name,
+                            formatLocalTime(req.created_at, locale),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-4 text-right tabular-nums">
+                        <div className="space-y-0.5">
+                          <div className="text-sm font-medium text-foreground">{chargeText}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {format('Cost {0}', [costText])}
+                          </div>
+                        </div>
+                        <Button asChild variant="ghost" size="sm">
+                          <Link to={evidenceHref}>{t('Evidence', '凭证')}</Link>
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
+    </section>
   );
 }

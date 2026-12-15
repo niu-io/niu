@@ -98,11 +98,22 @@ impl Store {
         if definition <= 0 || maximum < 0 {
             return Err(StoreError::InvalidCustomerUnit);
         }
-        let mode: String = sqlx::query_scalar(
-            "SELECT billing_mode FROM customer_unit_configuration WHERE singleton FOR SHARE",
+        let (mode, org_deactivated, proj_deactivated): (String, bool, bool) = sqlx::query_as(
+            "SELECT c.billing_mode, (o.deactivated_at IS NOT NULL), (p.deactivated_at IS NOT NULL) \
+             FROM customer_unit_configuration c \
+             JOIN organizations o ON o.id = $1 \
+             JOIN projects p ON p.organization_id = $1 AND p.id = $2 \
+             WHERE c.singleton \
+             FOR SHARE OF c, o, p",
         )
-        .fetch_one(&mut **tx)
-        .await?;
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(StoreError::Conflict)?;
+        if org_deactivated || proj_deactivated {
+            return Err(StoreError::Unauthorized);
+        }
         Self::lock_customer_unit_attempt(tx, scope, attempt).await?;
         let prior: Option<(i64, i64)> = sqlx::query_as("SELECT definition_revision,maximum_atoms FROM customer_unit_reservations WHERE organization_id=$1 AND project_id=$2 AND attempt_id=$3")
             .bind(scope.organization_id).bind(scope.project_id).bind(attempt)

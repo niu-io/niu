@@ -38,7 +38,9 @@ WITH raw_bounds AS MATERIALIZED (
 ), raw_traffic AS MATERIALIZED (
     SELECT a.id, a.project_id, a.public_reference, b.provider_id, a.resource_id AS model_alias,
            a.execution, a.usage_confidence, c.amount_nanos AS charge,
-           e.amount_nanos AS earning, cost.cash_nanos AS cost,
+           e.effective_amount_nanos AS earning, cost.cash_nanos AS cost,
+           e.reconciliation_status AS earning_reconciliation_status,
+           bd.reconciliation_status AS breakdown_reconciliation_status,
            debit.id AS debit_id, debit.account_id AS debit_account_id,
            allocation.source_coverage AS allocation_source_coverage,
            allocation.nongift_nanos AS allocation_nongift_nanos,
@@ -56,7 +58,7 @@ WITH raw_bounds AS MATERIALIZED (
            refunds.nongift AS refunds_nongift,
            refunds.gift AS refunds_gift,
            late_gifts.amount AS late_gifts_amount,
-           settled.attempt_id IS NOT NULL AS supplier_settled
+           COALESCE(e.is_settled, false) AS supplier_settled
     FROM provider_attempt_offers b
     JOIN attempts a ON a.id=b.attempt_id
     JOIN provider_offers o ON o.id=b.offer_id
@@ -97,9 +99,9 @@ WITH raw_bounds AS MATERIALIZED (
         FROM customer_grant_credit_applications application
         WHERE application.charge_entry_id=debit.id
     ) late_gifts ON true
-    LEFT JOIN provider_earnings e ON e.attempt_id=a.id AND e.currency=$1
+    LEFT JOIN provider_effective_payables e ON e.attempt_id=a.id AND e.currency=$1
+    LEFT JOIN provider_earning_breakdowns bd ON bd.attempt_id=a.id AND bd.currency=$1
     LEFT JOIN cost_entries cost ON cost.attempt_id=a.id AND cost.currency=$1
-    LEFT JOIN provider_settlement_entries settled ON settled.attempt_id=e.attempt_id
     WHERE (COALESCE(rate.currency,media.snapshot->'tariff'->>'currency')=$1
         OR c.attempt_id IS NOT NULL OR e.attempt_id IS NOT NULL OR cost.attempt_id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM personal_attempt_routes personal WHERE personal.attempt_id=a.id)
@@ -116,6 +118,7 @@ WITH raw_bounds AS MATERIALIZED (
     SELECT r.id, r.project_id, r.public_reference, r.provider_id, r.model_alias,
            r.execution, r.usage_confidence, r.charge,
            r.earning, r.cost,
+           r.earning_reconciliation_status, r.breakdown_reconciliation_status,
            (r.charge=0 OR (r.allocation_source_coverage='known'
                AND COALESCE(account_cov.real_funding_only, false)))
                AND r.refunds_covered AS revenue_covered,
@@ -145,6 +148,7 @@ WITH raw_bounds AS MATERIALIZED (
     SELECT traffic.*,
            charge IS NOT NULL AND revenue_covered IS NOT TRUE AS revenue_source_missing,
            (charge IS NOT NULL AND revenue_covered IS NOT TRUE)
+           OR (COALESCE(earning_reconciliation_status, breakdown_reconciliation_status) IN ('pending_reconciliation', 'disputed'))
            OR (execution<>'confirmed_not_executed'
                AND (execution<>'confirmed_completed' OR usage_confidence<>'provider_reported'
                     OR charge IS NULL OR earning IS NULL)) AS needs_reconciliation

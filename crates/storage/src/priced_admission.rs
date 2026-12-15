@@ -113,9 +113,10 @@ impl Store {
         }
         let mut tx = self.begin_bounded_recording().await?;
         // Acquire shared locks in canonical order (customer_unit_configuration ->
-        // organizations -> projects) in a single round-trip and reuse `billing_mode`.
-        let billing_mode: String = sqlx::query_scalar(
-            "SELECT c.billing_mode \
+        // organizations -> projects) in a single round-trip, verify both org and
+        // workspace are active, and reuse `billing_mode`.
+        let (billing_mode, org_deactivated, proj_deactivated): (String, bool, bool) = sqlx::query_as(
+            "SELECT c.billing_mode, (o.deactivated_at IS NOT NULL), (p.deactivated_at IS NOT NULL) \
              FROM customer_unit_configuration c \
              JOIN organizations o ON o.id = $1 \
              JOIN projects p ON p.organization_id = $1 AND p.id = $2 \
@@ -127,6 +128,12 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::Conflict)?;
+        if org_deactivated || proj_deactivated {
+            self.hot_cache.invalidate_auth_key(principal.key_id());
+            self.hot_cache
+                .invalidate_guardrail_key(scope, principal.key_id());
+            return Err(StoreError::Unauthorized);
+        }
         Self::insert_gateway_retry_attempt(&mut tx, &admission, retry, true).await?;
         // Batch route generation, managed route, key token bound, and inspected
         // guardrail bindings into one writable-CTE round-trip.

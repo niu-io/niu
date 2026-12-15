@@ -1,10 +1,10 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import ProviderConnectDialog from '../../../app/features/providers/components/ProviderConnectDialog';
 import { providerPreset } from '../../../app/features/providers/provider-presets';
-import { request, ProviderRequestError } from '../../../app/features/providers/api';
+import { request } from '../../../app/features/providers/api';
 
 const refreshWorkspace = vi.fn(async () => {});
 vi.mock('../../../app/shell/dashboard-context', () => ({
@@ -25,141 +25,11 @@ beforeEach(() => {
   refreshWorkspace.mockClear();
 });
 
-function show(onSaved = vi.fn(), onClose = vi.fn()) {
-  render(
-    <MemoryRouter>
-      <ProviderConnectDialog
-        preset={providerPreset({
-          id: 'deepseek',
-          name: 'DeepSeek',
-          protocol: 'openai',
-          api_base: 'https://api.deepseek.com',
-          website: 'https://platform.deepseek.com/api_keys',
-          price_source: 'https://api-docs.deepseek.com/quick_start/pricing/',
-          price_support: 'official_catalog_unqualified',
-        })}
-        onSaved={onSaved}
-        onClose={onClose}
-      />
-    </MemoryRouter>,
-  );
-  return { user: userEvent.setup(), onSaved, onClose };
-}
-
-it('prefills official settings and cancelling never creates a connection', async () => {
-  const { user, onClose } = show();
-  await user.click(screen.getByText('Connection settings'));
-  expect((screen.getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com');
-  await user.type(screen.getByLabelText('Provider API key'), 'draft-secret');
-  await user.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(onClose).toHaveBeenCalledOnce();
-  expect(request).not.toHaveBeenCalled();
-});
-
-it('blocks blind replay after uncertain key creation and clears the secret', async () => {
-  vi.mocked(request).mockRejectedValue(new TypeError('Network failure'));
-  const { user } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  await screen.findByRole('alert');
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(
-    (within(screen.getByRole('dialog')).getByRole('button', { name: 'Connect and import models' }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  expect(request).toHaveBeenCalledOnce();
-});
-
-it('discovers models under the unified workflow and links directly to Provider configuration with autosync', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) =>
-    path.endsWith('/supplier')
-      ? { data: { id: 'resale-provider', slug: 'deepseek' } }
-      : path.endsWith('/integration')
-        ? { data: { effective_type: 'deepseek', revision: 0 } }
-        : path.endsWith('/import')
-          ? { data: { imported: 2, discovered: 2 } }
-          : { data: { id: 'resale-key', revision: 1 } },
-  );
-  const { user } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Sync models' });
-  expect(nextLink.getAttribute('href')).toBe('/admin/providers/deepseek?autosync=1');
-  expect(screen.getByText('Discovered 2 models · added 2')).toBeTruthy();
-  expect(screen.getByRole('status').textContent).toContain('Sync applies access rules');
-  expect(vi.mocked(request).mock.calls.filter(([, path]) => path.endsWith('/import'))).toHaveLength(1);
-  expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('personal_organization_id');
-  expect(vi.mocked(request).mock.calls[0][3]).not.toHaveProperty('access_scope');
-});
-
-it('keeps a saved connection recoverable when discovery has no catalog without saving the secret twice', async () => {
-  let imports = 0;
-  vi.mocked(request).mockImplementation(async (_token, path) => {
-    if (path === '/api/v1/admin/providers/connections') return { data: { id: 'saved-resale-key', revision: 1 } };
-    if (path.endsWith('/supplier')) return { data: { id: 'resale-provider' } };
-    if (path.endsWith('/integration')) return { data: { effective_type: 'deepseek', revision: 0 } };
-    if (path.endsWith('/import')) {
-      imports += 1;
-      throw new ProviderRequestError('Catalog unavailable.', 502);
-    }
-    throw new Error('Unexpected request');
-  });
-  const { user, onSaved } = show();
-  await user.type(screen.getByLabelText('Provider API key'), 'resale-private-key');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Catalog unavailable.');
-  expect(screen.queryByLabelText('Provider API key')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Retry model import' })).toBeTruthy();
-  expect(onSaved).toHaveBeenCalledOnce();
-  await user.click(screen.getByRole('button', { name: 'Retry model import' }));
-  await waitFor(() => expect(imports).toBe(2));
-  const creates = vi
-    .mocked(request)
-    .mock.calls.filter(([, path, method]) => path === '/api/v1/admin/providers/connections' && method === 'POST');
-  expect(creates).toHaveLength(1);
-  expect(creates[0][3]).toMatchObject({ api_key: 'resale-private-key' });
-  expect(creates[0][3]).not.toHaveProperty('personal_organization_id');
-  expect(creates[0][3]).not.toHaveProperty('access_scope');
-});
-
-it('guides official manual-pricing providers to review and publish prices instead of claiming auto-enable', async () => {
-  vi.mocked(request).mockImplementation(async (_token, path) =>
-    path.endsWith('/supplier')
-      ? { data: { id: 'anthropic-provider', slug: 'anthropic' } }
-      : path.endsWith('/integration')
-        ? { data: { effective_type: 'anthropic', revision: 0 } }
-        : path.endsWith('/import')
-          ? { data: { imported: 5, discovered: 5 } }
-          : { data: { id: 'anthropic-key', revision: 1 } },
-  );
-  render(
-    <MemoryRouter>
-      <ProviderConnectDialog
-        preset={providerPreset({
-          id: 'anthropic',
-          name: 'Anthropic',
-          protocol: 'anthropic',
-          api_base: 'https://api.anthropic.com/v1',
-          website: 'https://console.anthropic.com/settings/keys',
-          price_source: 'https://docs.anthropic.com/en/docs/about-claude/pricing',
-          price_support: 'official_catalog_unqualified',
-        })}
-        onSaved={vi.fn()}
-        onClose={vi.fn()}
-      />
-    </MemoryRouter>,
-  );
-  const user = userEvent.setup();
-  expect(screen.getByText('Connection settings')).toBeTruthy();
-  await user.type(screen.getByLabelText('Provider API key'), 'sk-ant-synthetic');
-  await user.click(screen.getByRole('button', { name: 'Connect and import models' }));
-  const nextLink = await screen.findByRole('link', { name: 'Review prices' });
-  expect(nextLink.getAttribute('href')).toBe('/admin/providers/anthropic?openPricing=1');
-  expect(screen.getByText('Discovered 5 models · added 5')).toBeTruthy();
-  expect(screen.getByRole('status').textContent).toContain('Review purchase costs and customer prices before publishing');
-});
-
-it('keeps Connection settings consistently available inside a collapsed details disclosure for Google AI Studio too', async () => {
+function show(
+  presetOverrides: Partial<Parameters<typeof providerPreset>[0]> = {},
+  onSaved = vi.fn(),
+  onClose = vi.fn(),
+) {
   render(
     <MemoryRouter>
       <ProviderConnectDialog
@@ -169,18 +39,336 @@ it('keeps Connection settings consistently available inside a collapsed details 
           protocol: 'gemini',
           api_base: 'https://generativelanguage.googleapis.com/v1beta',
           website: 'https://aistudio.google.com/apikey',
-          price_source: 'https://ai.google.dev/gemini-api/docs/pricing',
-          price_support: 'official_catalog_unqualified',
+          price_source: 'https://aistudio.google.com/docs/pricing.md',
+          price_support: 'official_markdown',
+          adapter_version: '1',
+          capabilities: [],
+          price_currency: 'USD',
+          ...presetOverrides,
         })}
-        onSaved={vi.fn()}
-        onClose={vi.fn()}
+        onSaved={onSaved}
+        onClose={onClose}
       />
     </MemoryRouter>,
   );
+  return { user: userEvent.setup(), onSaved, onClose };
+}
+
+it('shows concise 2-line disclosure without 0.008 or bounded-probe jargon and collapses detailed conditions & connection settings', async () => {
+  const { user, onClose } = show();
   const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByLabelText('Provider API key')).toBeTruthy();
+  expect(within(dialog).getByText('Platform pays verification cost, up to $0.002 this run.')).toBeTruthy();
+  expect(
+    within(dialog).getByText(
+      'Publishes verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.',
+    ),
+  ).toBeTruthy();
+  expect(dialog.textContent).not.toMatch(/0\.008|bounded live/i);
+  expect(within(dialog).getByRole('button', { name: 'Connect & publish prices' })).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: 'Verify only' })).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: 'Discover & check prices only (free)' })).toBeTruthy();
+
   const details = dialog.querySelector('details');
   expect(details).toBeTruthy();
   expect(details?.open).toBe(false);
-  await userEvent.setup().click(within(dialog).getByText('Connection settings'));
-  expect((within(dialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe('https://generativelanguage.googleapis.com/v1beta');
+  await user.click(within(dialog).getByText('Details & connection settings'));
+  expect((within(dialog).getByLabelText('API base URL') as HTMLInputElement).value).toBe(
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
+  await user.type(within(dialog).getByLabelText('Provider API key'), 'draft-secret');
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('blocks blind replay after uncertain onboarding submission and clears the secret', async () => {
+  vi.mocked(request).mockRejectedValue(new TypeError('Network failure'));
+  const { user } = show();
+  await user.type(screen.getByLabelText('Provider API key'), 'private-key');
+  await user.click(screen.getByRole('button', { name: 'Connect & publish prices' }));
+  await screen.findByRole('alert');
+  expect(screen.queryByLabelText('Provider API key')).toBeNull();
+  expect(
+    (within(screen.getByRole('dialog')).getByRole('button', { name: 'Connect & publish prices' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it('primary Connect & publish prices explicitly authorizes verification ($0.002 cap) and retail publication at cost', async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    data: {
+      deduplicated: false,
+      vendor: { id: 'vendor-google-1', name: 'Google AI Studio K-01', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: true, revision: 1, has_credential: true },
+      identity: { vendor_id: 'vendor-google-1', provider_id: 'prov-google', short_label: 'K-01', key_alias: null, key_last4: '9876', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: null, retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: null, last_verification_summary: null, active_vendor_revision: 1 },
+      provider_id: 'prov-google',
+      provider_slug: 'google-ai-studio',
+      provider_name: 'Google AI Studio',
+      job: {
+        id: 'job-1',
+        vendor_id: 'vendor-google-1',
+        provider_id: 'prov-google',
+        job_kind: 'connect',
+        expected_vendor_revision: 1,
+        candidate_revision: null,
+        candidate_last4: null,
+        candidate_account_scope_key: null,
+        status: 'succeeded',
+        phase: 'done',
+        claim_generation: 1,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 2_000_000,
+        probe_spent_nanos: 10_500,
+        probe_payer: 'platform',
+        auto_publish_standard_price: true,
+        retail_publication_consent: true,
+        auto_publish_retail_margin_bps: 0,
+        retail_publication_policy: { mode: 'pass_through_at_cost', consent_recorded: true },
+        discovered_count: 5,
+        priced_count: 3,
+        verified_count: 2,
+        ready_count: 2,
+        missing_pricing_count: 2,
+        error_code: null,
+        error_category: null,
+        error_message: null,
+        coverage_diff: {},
+        attempt_count: 1,
+        next_retry_at: null,
+        created_at: '2026-12-15T10:00:00Z',
+        updated_at: '2026-12-15T10:00:05Z',
+        completed_at: '2026-12-15T10:00:05Z',
+      },
+    },
+  });
+  const { user, onSaved } = show();
+  await user.type(screen.getByLabelText('Provider API key'), 'AIzaSyTestKey9876');
+  await user.click(screen.getByRole('button', { name: 'Connect & publish prices' }));
+
+  const nextLink = await screen.findByRole('link', { name: 'Open Provider' });
+  expect(nextLink.getAttribute('href')).toBe('/admin/providers/google-ai-studio');
+  expect(screen.getByText('K-01')).toBeTruthy();
+  expect(screen.getByText('••••9876')).toBeTruthy();
+  expect(screen.getByText('Discovered 5 · priced 3 · live-verified 2 · ready 2')).toBeTruthy();
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/onboard',
+    'POST',
+    expect.objectContaining({
+      preset_id: 'google',
+      api_key: 'AIzaSyTestKey9876',
+      probe_budget_authorized: true,
+      probe_budget_cap_nanos: 2_000_000,
+      auto_publish_standard_price: true,
+      retail_publication_consent: true,
+    }),
+  );
+});
+
+it('supports independent Verify only mode and lower custom verification caps', async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    data: {
+      deduplicated: false,
+      vendor: { id: 'vendor-google-2', name: 'Google AI Studio K-02', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: true, revision: 1, has_credential: true },
+      identity: { vendor_id: 'vendor-google-2', provider_id: 'prov-google', short_label: 'K-02', key_alias: null, key_last4: '5555', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: null, retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: null, last_verification_summary: null, active_vendor_revision: 1 },
+      provider_id: 'prov-google',
+      provider_slug: 'google-ai-studio',
+      provider_name: 'Google AI Studio',
+      job: {
+        id: 'job-2',
+        vendor_id: 'vendor-google-2',
+        provider_id: 'prov-google',
+        job_kind: 'connect',
+        expected_vendor_revision: 1,
+        candidate_revision: null,
+        candidate_last4: null,
+        candidate_account_scope_key: null,
+        status: 'succeeded',
+        phase: 'done',
+        claim_generation: 1,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 1_000_000,
+        probe_spent_nanos: 5_000,
+        probe_payer: 'platform',
+        auto_publish_standard_price: false,
+        retail_publication_consent: false,
+        auto_publish_retail_margin_bps: 0,
+        retail_publication_policy: { mode: 'manual_pending', consent_recorded: false },
+        discovered_count: 3,
+        priced_count: 2,
+        verified_count: 2,
+        ready_count: 0,
+        missing_pricing_count: 1,
+        error_code: null,
+        error_category: null,
+        error_message: null,
+        coverage_diff: {},
+        attempt_count: 1,
+        next_retry_at: null,
+        created_at: '2026-12-15T10:00:00Z',
+        updated_at: '2026-12-15T10:00:05Z',
+        completed_at: '2026-12-15T10:00:05Z',
+      },
+    },
+  });
+  const { user } = show();
+  await user.click(screen.getByText('Details & connection settings'));
+  const capInput = screen.getByLabelText('Verification cost cap (USD, max 0.002)');
+  await user.clear(capInput);
+  await user.type(capInput, '0.001');
+  await user.type(screen.getByLabelText('Provider API key'), 'AIzaSyVerifyOnly5555');
+  await user.click(screen.getByRole('button', { name: 'Verify only' }));
+
+  await screen.findByText('K-02');
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/onboard',
+    'POST',
+    expect.objectContaining({
+      probe_budget_authorized: true,
+      probe_budget_cap_nanos: 1_000_000,
+      auto_publish_standard_price: false,
+      retail_publication_consent: false,
+    }),
+  );
+});
+
+it('offers direct continuation from free discovery into verification & price publication without re-entering the API key', async () => {
+  vi.mocked(request)
+    .mockResolvedValueOnce({
+      data: {
+        deduplicated: false,
+        vendor: { id: 'vendor-google-disc', name: 'Google AI Studio K-03', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: true, revision: 1, has_credential: true },
+        identity: { vendor_id: 'vendor-google-disc', provider_id: 'prov-google', short_label: 'K-03', key_alias: null, key_last4: '1111', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: null, retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: 'discovered_unverified', last_verification_summary: null, active_vendor_revision: 1 },
+        provider_id: 'prov-google',
+        provider_slug: 'google-ai-studio',
+        provider_name: 'Google AI Studio',
+        job: {
+          id: 'job-disc-1',
+          vendor_id: 'vendor-google-disc',
+          provider_id: 'prov-google',
+          job_kind: 'connect',
+          expected_vendor_revision: 1,
+          candidate_revision: null,
+          candidate_last4: null,
+          candidate_account_scope_key: null,
+          status: 'waiting_verification',
+          phase: 'done',
+          claim_generation: 1,
+          probe_budget_authorized: false,
+          probe_budget_cap_nanos: 0,
+          probe_spent_nanos: 0,
+          probe_payer: 'platform',
+          auto_publish_standard_price: false,
+          retail_publication_consent: false,
+          auto_publish_retail_margin_bps: 0,
+          retail_publication_policy: { mode: 'manual_pending', consent_recorded: false },
+          discovered_count: 4,
+          priced_count: 3,
+          verified_count: 0,
+          ready_count: 0,
+          missing_pricing_count: 1,
+          error_code: null,
+          error_category: null,
+          error_message: null,
+          coverage_diff: {},
+          attempt_count: 1,
+          next_retry_at: null,
+          created_at: '2026-12-15T10:00:00Z',
+          updated_at: '2026-12-15T10:00:02Z',
+          completed_at: null,
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        id: 'job-verify-2',
+        vendor_id: 'vendor-google-disc',
+        provider_id: 'prov-google',
+        job_kind: 'reverify',
+        expected_vendor_revision: 1,
+        candidate_revision: null,
+        candidate_last4: null,
+        candidate_account_scope_key: null,
+        status: 'succeeded',
+        phase: 'done',
+        claim_generation: 1,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: 2_000_000,
+        probe_spent_nanos: 4_000,
+        probe_payer: 'platform',
+        auto_publish_standard_price: true,
+        retail_publication_consent: true,
+        auto_publish_retail_margin_bps: 0,
+        retail_publication_policy: { mode: 'pass_through_at_cost', consent_recorded: true },
+        discovered_count: 4,
+        priced_count: 3,
+        verified_count: 3,
+        ready_count: 3,
+        missing_pricing_count: 1,
+        error_code: null,
+        error_category: null,
+        error_message: null,
+        coverage_diff: {},
+        attempt_count: 1,
+        next_retry_at: null,
+        created_at: '2026-12-15T10:01:00Z',
+        updated_at: '2026-12-15T10:01:05Z',
+        completed_at: '2026-12-15T10:01:05Z',
+      },
+    });
+  const { user } = show();
+  await user.type(screen.getByLabelText('Provider API key'), 'AIzaSyDisc1111');
+  await user.click(screen.getByRole('button', { name: 'Discover & check prices only (free)' }));
+
+  const continueBtn = await screen.findByRole('button', { name: 'Verify & publish prices' });
+  expect(screen.getByRole('button', { name: 'Verify only' })).toBeTruthy();
+  await user.click(continueBtn);
+
+  await screen.findByText('Discovered 4 · priced 3 · live-verified 3 · ready 3');
+  expect(vi.mocked(request)).toHaveBeenLastCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/vendor-google-disc/verify',
+    'POST',
+    expect.objectContaining({
+      expected_revision: 1,
+      probe_budget_authorized: true,
+      probe_budget_cap_nanos: 2_000_000,
+      auto_publish_standard_price: true,
+      retail_publication_consent: true,
+    }),
+  );
+});
+
+it('supports discovery-only mode without spend authorization and handles deduplicated paused keys honestly', async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    data: {
+      deduplicated: true,
+      vendor: { id: 'vendor-paused', name: 'Google AI Studio K-01', adapter: 'gemini', api_base: 'https://generativelanguage.googleapis.com/v1beta', enabled: false, revision: 2, has_credential: true },
+      identity: { vendor_id: 'vendor-paused', provider_id: 'prov-google', short_label: 'K-01', key_alias: null, key_last4: '4321', same_last4_disambiguator: 1, account_scope_key: null, added_at: '2026-12-15T10:00:00Z', last_rotated_at: null, paused_at: '2026-12-15T10:05:00Z', retired_at: null, last_verified_at: null, last_verified_revision: null, last_verification_status: null, last_verification_summary: null, active_vendor_revision: 2 },
+      provider_id: 'prov-google',
+      provider_slug: 'google-ai-studio',
+      provider_name: 'Google AI Studio',
+      job: null,
+    },
+  });
+  const { user } = show();
+  await user.type(screen.getByLabelText('Provider API key'), 'AIzaSyPaused4321');
+  await user.click(screen.getByRole('button', { name: 'Discover & check prices only (free)' }));
+
+  await screen.findByText('Paused');
+  expect(screen.getByText(/currently paused and was not automatically re-enabled/)).toBeTruthy();
+  expect(vi.mocked(request)).toHaveBeenCalledWith(
+    'fixture',
+    '/api/v1/admin/providers/connections/onboard',
+    'POST',
+    expect.objectContaining({
+      probe_budget_authorized: false,
+      probe_budget_cap_nanos: 0,
+      auto_publish_standard_price: false,
+      retail_publication_consent: false,
+    }),
+  );
 });

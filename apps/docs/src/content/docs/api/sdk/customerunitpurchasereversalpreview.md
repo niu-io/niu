@@ -16,6 +16,10 @@ export type CustomerUnitPurchaseReversalPreview = {
     display_precision: number;
     atoms_per_unit: '1000000000';
     provenance: 'purchased' | 'simulated';
+    cash_backed?: boolean;
+    external_transfer_supported?: boolean;
+    payment_notification_verified?: boolean;
+    payment_notification_proof_count?: number;
     payment_currency: string;
     processor_minor_unit_nanos: '10000000';
     payment_nanos: string;

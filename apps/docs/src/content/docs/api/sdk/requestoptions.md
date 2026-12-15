@@ -26,5 +26,9 @@ export type RequestOptions = {
     logPayloads?: boolean;
     /** Optional safe capability beta flag(s) forwarded via anthropic-beta on /v1/messages. */
     anthropicBeta?: string | string[];
+    /** Optional native TypeSafe opt-in forwarded via TypeSafe-Danger-Zone-Images on /v1/systemone. */
+    dangerZoneImages?: boolean | string;
+    /** Optional native TypeSafe opt-in forwarded via TypeSafe-Danger-Zone-Long-Context on /v1/systemone. */
+    dangerZoneLongContext?: boolean | string;
 };
 ```

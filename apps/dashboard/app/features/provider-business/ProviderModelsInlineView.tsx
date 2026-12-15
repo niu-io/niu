@@ -40,6 +40,7 @@ export function ProviderModelsInlineView({
   onChangeConnection,
   onCloseEditor,
   onSaveManualModel,
+  onProtocolsQualified,
 }: {
   token: string;
   providerId: string;
@@ -69,6 +70,7 @@ export function ProviderModelsInlineView({
   onChangeConnection: (connectionId: string) => void;
   onCloseEditor: () => void;
   onSaveManualModel: (input: ModelWrite) => Promise<void>;
+  onProtocolsQualified?: () => void;
 }) {
   const { t: uiT } = useUILocale();
   return (
@@ -83,7 +85,7 @@ export function ProviderModelsInlineView({
           inline
           key={`${discountDialog.alias}:${discountTarget.offer?.revision ?? 'new'}`}
           open
-          alias={discountDialog.alias}
+          alias={discountTarget.publicId}
           upstreamModel={discountTarget.primary?.model.upstream_model}
           currency={currency}
           upstreamHint={discountTarget.upstream}
@@ -94,7 +96,7 @@ export function ProviderModelsInlineView({
           initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
           initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
-          sharedPrice={Boolean(discountTarget.primary?.model.public_model_id)}
+          sharedPrice={discountTarget.isSharedIdentity}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           existingRetail={discountTarget.retail}
           enabling={discountDialog.enabling}
@@ -144,6 +146,7 @@ export function ProviderModelsInlineView({
           onChangeConnection={onChangeConnection}
           onClose={onCloseEditor}
           onSave={onSaveManualModel}
+          onProtocolsQualified={onProtocolsQualified}
         />
       )}
     </div>

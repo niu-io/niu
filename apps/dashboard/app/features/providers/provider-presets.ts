@@ -13,15 +13,55 @@ import minimax from '@/assets/providers/minimax-color.svg';
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import type { ProviderAdapter, ProviderIntegrationType } from './api';
 
-/** Only brand presentation is bundled; connection instructions come from the backend registry. */
-const brands: Record<string, {logo: string; monochrome?: boolean}> = {
-  openrouter: {logo: openrouter, monochrome: true}, fastrouter: {logo: fastrouter},
-  babelark: {logo: babelark}, qiniu: {logo: qiniu}, deepseek: {logo: deepseek}, google: {logo: gemini}, openai: {logo: openai, monochrome: true}, anthropic: {logo: anthropic, monochrome: true},
-  qwen: {logo: qwen}, glm: {logo: zai, monochrome: true}, volcengine: {logo: volcengine},
-  minimax: {logo: minimax}, 'minimax-cn': {logo: minimax},
+/** Only brand presentation and bilingual lookup aliases are bundled; connection instructions come from the backend registry. */
+const brands: Record<string, {logo?: string; monochrome?: boolean; searchAliases?: string[]}> = {
+  openrouter: {logo: openrouter, monochrome: true, searchAliases: ['openrouter', '聚合', '路由']},
+  fastrouter: {logo: fastrouter, searchAliases: ['fastrouter']},
+  babelark: {logo: babelark, searchAliases: ['babelark', '巴别']},
+  qiniu: {logo: qiniu, searchAliases: ['qiniu', '七牛', '七牛云']},
+  deepseek: {logo: deepseek, searchAliases: ['deepseek', '深度求索']},
+  google: {logo: gemini, searchAliases: ['google', '谷歌', 'google ai studio', 'gemini', '双子座']},
+  typesafe: {searchAliases: ['typesafe', 'jev', 'system one', 'systemone', '系统一', '判断']},
+  openai: {logo: openai, monochrome: true, searchAliases: ['openai', 'gpt', 'chatgpt']},
+  anthropic: {logo: anthropic, monochrome: true, searchAliases: ['anthropic', 'claude', '克劳德']},
+  qwen: {logo: qwen, searchAliases: ['qwen', '通义', '通义千问', '百炼', '阿里云', 'dashscope']},
+  glm: {logo: zai, monochrome: true, searchAliases: ['glm', '智谱', 'zhipu', 'bigmodel', 'z.ai']},
+  volcengine: {logo: volcengine, searchAliases: ['volcengine', '火山', '火山引擎', '豆包', '方舟', 'ark', 'doubao']},
+  minimax: {logo: minimax, searchAliases: ['minimax', '海螺']},
+  'minimax-cn': {logo: minimax, searchAliases: ['minimax', '海螺', '国内']},
 };
-export type ProviderPreset = { id: string; name: string; adapter: ProviderAdapter; apiBase: string; website: string; logo?: string; monochrome?: boolean; integration: ProviderIntegrationType };
+export type ProviderPreset = {
+  id: string;
+  name: string;
+  adapter: ProviderAdapter;
+  apiBase: string;
+  website: string;
+  logo?: string;
+  monochrome?: boolean;
+  integration: ProviderIntegrationType;
+  searchAliases: string[];
+};
 export function providerPreset(descriptor: ProviderServiceDescriptor): ProviderPreset {
-  return {id:descriptor.id, name:descriptor.name, adapter:descriptor.protocol, apiBase:descriptor.api_base,
-    website:descriptor.website, integration:descriptor.id, ...brands[descriptor.id]};
+  const brand = brands[descriptor.id];
+  return {
+    id: descriptor.id,
+    name: descriptor.name,
+    adapter: descriptor.protocol,
+    apiBase: descriptor.api_base,
+    website: descriptor.website,
+    integration: descriptor.id,
+    logo: brand?.logo,
+    monochrome: brand?.monochrome,
+    searchAliases: brand?.searchAliases ?? [],
+  };
+}
+
+/** Bilingual search across brand name, preset ID, protocol, and localized aliases (e.g. "谷歌" -> Google AI Studio). */
+export function matchesProviderPresetQuery(preset: ProviderPreset, query: string): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  if (preset.name.toLowerCase().includes(normalized)) return true;
+  if (preset.id.toLowerCase().includes(normalized)) return true;
+  if (preset.adapter.toLowerCase().includes(normalized)) return true;
+  return preset.searchAliases.some(alias => alias.toLowerCase().includes(normalized));
 }

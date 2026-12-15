@@ -27,7 +27,7 @@ it('keeps the page actions stable while changing incident views and links to the
   await screen.findByText('Production connection');
   expect(screen.getByText('Incomplete · 1 not notified')).toBeTruthy();
   expect(screen.getByText('Detection uses requests actually sent to Providers. No proactive upstream probe is configured, so an idle connection can be unhealthy without an incident here.')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe('/admin/providers/example-provider/keys');
+  expect(screen.getByRole('link', { name: 'Manage connection' }).getAttribute('href')).toBe('/admin/providers/example-provider/keys?incident=incident-1');
   const refresh = screen.getByRole('button', { name: 'Refresh' });
   await userEvent.setup().click(screen.getByRole('tab', { name: 'History' }));
   await screen.findByText('No recovered incidents recorded');

@@ -1311,7 +1311,12 @@ pub(super) async fn execute_messages_attempt(
     let forward_betas = extra.messages_betas.as_deref();
     let mut validated = validate(&body, interleaved_thinking)?;
     let model = &resolved.model;
-    if !model.supports_messages || !matches!(model.provider.as_str(), "openrouter" | "anthropic") {
+    if !model.supports_messages
+        || !matches!(
+            model.provider.as_str(),
+            "openrouter" | "anthropic" | "openai"
+        )
+    {
         return Err(ApiError::unsupported_message(
             "This route does not declare native Messages support",
         ));

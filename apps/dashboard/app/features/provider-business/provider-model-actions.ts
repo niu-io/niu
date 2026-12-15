@@ -290,6 +290,7 @@ export function shouldAutoSyncCustomerPrice(
   pricing: Omit<SingleModelPricingSubmit, 'updateCustomerPrice'>,
   currency: string,
 ): boolean {
+  if (info.isSharedIdentity && info.retail) return false;
   if (!info.retail) return true;
   const { purchase } = buildStandardAndPurchaseSchedules(info, pricing);
   return isRetailBelowPurchaseSchedule(info.retail, purchase, currency);
@@ -317,9 +318,13 @@ export function buildResolvedModelRow({
   const routes = entriesByAlias.get(alias) ?? [];
   const primary = routes[0];
   const offer = offerByAlias.get(alias) ?? null;
-  const publicId = primary?.model.public_model_id ?? alias;
+  const resolvedPublicModelId = primary?.model.public_model_id ?? offer?.public_model_id ?? null;
+  const publicId = resolvedPublicModelId ?? alias;
+  const isSharedIdentity = Boolean(resolvedPublicModelId);
   const retail = retailPrices.get(publicId) ?? null;
-  const upstream = lookupUpstreamPrice(upstreamPrices, alias, primary?.model.upstream_model);
+  const upstream =
+    lookupUpstreamPrice(upstreamPrices, publicId, primary?.model.upstream_model) ??
+    (publicId !== alias ? lookupUpstreamPrice(upstreamPrices, alias, primary?.model.upstream_model) : null);
 
   let stdInputNanos: string | null = null;
   let stdOutputNanos: string | null = null;
@@ -333,7 +338,7 @@ export function buildResolvedModelRow({
     stdCachedNanos = upstream.cachedInputPer1MNanos;
     stdCacheWriteNanos = upstream.cacheWriteInputPer1MNanos ?? null;
     stdReasoningOutputNanos = upstream.reasoningOutputPer1MNanos ?? null;
-  } else if (!primary?.model.public_model_id && retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
+  } else if (!isSharedIdentity && retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
     stdInputNanos = retail.schedule.prompt_rate;
     stdOutputNanos = retail.schedule.completion_rate;
     stdCachedNanos = retail.schedule.cached_prompt_rate ?? null;
@@ -380,6 +385,8 @@ export function buildResolvedModelRow({
 
   return {
     alias,
+    publicId,
+    isSharedIdentity,
     routes,
     primary,
     offer,
@@ -456,12 +463,14 @@ export async function activateProviderModel({
   }
   if (!platformCurrency) throw new Error('Configure the platform currency in Settings first.');
 
-  const publicId = targetRoute.model.public_model_id ?? info.alias;
+  const resolvedPublicModelId = targetRoute.model.public_model_id ?? info.offer?.public_model_id ?? null;
+  const publicId = resolvedPublicModelId ?? info.alias;
+  const isShared = Boolean(resolvedPublicModelId);
   const currentOffer = info.offer;
   const { standard, purchase } = buildStandardAndPurchaseSchedules(info, pricing);
 
   // A new supply route must not silently reprice a model sold through other Providers.
-  if (targetRoute.model.public_model_id && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
+  if (isShared && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
     throw new Error('Purchase cost exceeds the shared selling price. Review Standard pricing first.');
   }
   await enableRoute();
@@ -479,7 +488,7 @@ export async function activateProviderModel({
   });
 
   const existingRetail = info.retail;
-  if (!existingRetail || (!targetRoute.model.public_model_id && pricing.updateCustomerPrice)) {
+  if (!existingRetail || (!isShared && pricing.updateCustomerPrice)) {
     await request(token, '/api/v1/admin/pricing/standard-prices', 'POST', {
       model_alias: publicId,
       currency: platformCurrency,
@@ -504,7 +513,7 @@ export async function activateProviderModel({
     });
   }
 
-  if (unitTariff && (!existingRetail || !targetRoute.model.public_model_id)) {
+  if (unitTariff && (!existingRetail || !isShared)) {
     const published = await request<{ data?: { revision?: string } }>(
       token,
       '/api/v1/admin/units/tariffs',
@@ -643,7 +652,7 @@ export async function syncProviderPolicyModels({
             await disableProviderModel({ token, providerId, info: row });
             disabled += 1;
           } catch (reason) {
-            failures.push(`${row.alias}: ${reason instanceof Error ? reason.message : 'disable failed'}`);
+            failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'disable failed'}`);
           }
         });
       }
@@ -661,7 +670,7 @@ export async function syncProviderPolicyModels({
             await enableInternalProviderModel(token, targetRoute);
             activated += 1;
           } catch (reason) {
-            failures.push(`${row.alias}: ${reason instanceof Error ? reason.message : 'enable failed'}`);
+            failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'enable failed'}`);
           }
         });
       }
@@ -721,7 +730,7 @@ export async function syncProviderPolicyModels({
         });
         activated += 1;
       } catch (reason) {
-        failures.push(`${row.alias}: ${reason instanceof Error ? reason.message : 'activate failed'}`);
+        failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'activate failed'}`);
       }
     });
   }

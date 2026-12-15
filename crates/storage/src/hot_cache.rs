@@ -115,6 +115,12 @@ impl HotPathCaches {
         }
     }
 
+    pub(crate) fn invalidate_auth_organization(&self, organization_id: Uuid) {
+        if let Ok(mut guard) = self.auth.write() {
+            guard.retain(|_, entry| entry.principal.scope().organization_id != organization_id);
+        }
+    }
+
     pub(crate) fn invalidate_auth_scope(&self, scope: TenantScope) {
         if let Ok(mut guard) = self.auth.write() {
             guard.retain(|_, entry| {
@@ -174,6 +180,12 @@ impl HotPathCaches {
             guard.retain(|&(org, proj, _), _| {
                 !(org == scope.organization_id && proj == scope.project_id)
             });
+        }
+    }
+
+    pub(crate) fn invalidate_guardrail_organization(&self, organization_id: Uuid) {
+        if let Ok(mut guard) = self.guardrails.write() {
+            guard.retain(|&(org, _, _), _| org != organization_id);
         }
     }
 

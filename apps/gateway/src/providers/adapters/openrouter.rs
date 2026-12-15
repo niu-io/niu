@@ -307,6 +307,127 @@ impl ProviderAdapter for OpenRouter {
     }
 }
 
+impl OpenRouter {
+    /// Parse OpenRouter per-endpoint pricing (`GET /api/v1/models/:author/:slug/endpoints`).
+    /// Preserves every actual serving endpoint, its provider name/tag, context length,
+    /// per-endpoint rates, explicit `"0"` verification (independent of `:free` suffix!),
+    /// conditional overrides (volume tiers / UTC weekday & time windows), and rejects
+    /// negative dynamic-router sentinels (`-1`) instead of producing negative prices.
+    pub(crate) fn parse_endpoints(&self, model_id: &str, document: &Value) -> Value {
+        let Some(data) = document.get("data").and_then(Value::as_object) else {
+            return serde_json::json!({
+                "status": "unavailable",
+                "reason": "invalid_endpoints_document",
+                "model_id": model_id,
+                "basis": "channel_advertised",
+                "endpoints": [],
+            });
+        };
+        let Some(raw_endpoints) = data.get("endpoints").and_then(Value::as_array) else {
+            return serde_json::json!({
+                "status": "unavailable",
+                "reason": "missing_endpoints_array",
+                "model_id": model_id,
+                "basis": "channel_advertised",
+                "endpoints": [],
+            });
+        };
+
+        let mut endpoints = Vec::new();
+        let mut any_conditional = false;
+        let mut any_dynamic_router = false;
+
+        for ep in raw_endpoints {
+            let provider_name = ep
+                .get("provider_name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let tag = ep.get("tag").and_then(Value::as_str);
+            let pricing_obj = ep.get("pricing").and_then(Value::as_object);
+
+            let mut rates = Vec::new();
+            let mut explicit_zero_meters = Vec::new();
+            let mut unsupported = Vec::new();
+            let mut dynamic_router_sentinel = false;
+
+            if let Some(fields) = pricing_obj {
+                for (key, meter, unit, condition) in KNOWN {
+                    if let Some(val) = fields.get(*key) {
+                        let raw_str = match val {
+                            Value::String(s) => Some(s.trim().to_owned()),
+                            Value::Number(n) => Some(n.to_string()),
+                            _ => None,
+                        };
+                        if raw_str.as_deref().is_some_and(|s| s.starts_with('-')) {
+                            dynamic_router_sentinel = true;
+                            any_dynamic_router = true;
+                            unsupported.push(format!("{key}_dynamic_router_sentinel"));
+                            continue;
+                        }
+                        if let Some(amount) = decimal(val) {
+                            if amount.bytes().all(|b| b == b'0' || b == b'.') {
+                                explicit_zero_meters.push((*meter).to_owned());
+                            }
+                            rates.push(serde_json::json!({
+                                "meter": meter,
+                                "unit": unit,
+                                "condition": condition,
+                                "amount": amount,
+                                "currency": "USD",
+                                "per_units": 1,
+                            }));
+                        } else {
+                            unsupported.push((*key).to_owned());
+                        }
+                    }
+                }
+                for key in UNIT_AMBIGUOUS {
+                    if fields.contains_key(*key) {
+                        unsupported.push((*key).to_owned());
+                    }
+                }
+            }
+
+            let overrides = pricing_obj
+                .and_then(|f| f.get("overrides"))
+                .and_then(Value::as_array)
+                .filter(|arr| arr.len() <= 64 && valid_override(arr))
+                .cloned()
+                .unwrap_or_default();
+            if !overrides.is_empty() {
+                any_conditional = true;
+            }
+
+            endpoints.push(serde_json::json!({
+                "provider_name": provider_name,
+                "tag": tag,
+                "name": ep.get("name").and_then(Value::as_str),
+                "context_length": ep.get("context_length").and_then(Value::as_u64),
+                "max_completion_tokens": ep.get("max_completion_tokens").and_then(Value::as_u64),
+                "supports_implicit_caching": ep.get("supports_implicit_caching").and_then(Value::as_bool),
+                "status": ep.get("status"),
+                "dynamic_router_rate_unavailable": dynamic_router_sentinel,
+                "explicit_zero_meters": explicit_zero_meters,
+                "rates": rates,
+                "overrides": overrides,
+                "unsupported_dimensions": unsupported,
+            }));
+        }
+
+        serde_json::json!({
+            "status": if endpoints.is_empty() { "unavailable" } else if any_conditional || any_dynamic_router { "partial" } else { "available" },
+            "model_id": data.get("id").and_then(Value::as_str).unwrap_or(model_id),
+            "basis": "channel_advertised",
+            "never_replaces_direct_contract": true,
+            "usage_cost_reconciliation_required": true,
+            "endpoint_count": endpoints.len(),
+            "has_conditional_overrides": any_conditional,
+            "has_dynamic_router_sentinels": any_dynamic_router,
+            "endpoints": endpoints,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +571,59 @@ mod tests {
             bad.unsupported_dimensions
                 .contains(&"future_meter".to_owned())
         );
+    }
+
+    #[test]
+    fn per_endpoint_parser_preserves_overrides_explicit_zero_and_blocks_negative_sentinels() {
+        let jev_endpoints = json!({
+            "data": {
+                "id": "typesafe/jev-1.14",
+                "endpoints": [
+                    {
+                        "provider_name": "TypeSafe",
+                        "tag": "typesafe/default",
+                        "context_length": 131072,
+                        "pricing": {
+                            "prompt": "0.000000042",
+                            "completion": "0"
+                        }
+                    },
+                    {
+                        "provider_name": "DynamicRouter",
+                        "tag": "jev-router",
+                        "pricing": {
+                            "prompt": "-1",
+                            "completion": "-1"
+                        }
+                    },
+                    {
+                        "provider_name": "Pareto Inference",
+                        "tag": "pareto/fp8",
+                        "pricing": {
+                            "prompt": "0.0000001",
+                            "completion": "0.0000004",
+                            "overrides": [
+                                {"utc_start": 0, "utc_end": 800, "prompt": "0.00000005"}
+                            ]
+                        }
+                    }
+                ]
+            }
+        });
+        let parsed = ADAPTER.parse_endpoints("typesafe/jev-1.14", &jev_endpoints);
+        assert_eq!(parsed["status"], "partial");
+        assert_eq!(parsed["basis"], "channel_advertised");
+        assert_eq!(parsed["endpoint_count"], 3);
+        assert_eq!(parsed["has_conditional_overrides"], true);
+        assert_eq!(parsed["has_dynamic_router_sentinels"], true);
+        let eps = parsed["endpoints"].as_array().unwrap();
+        // TypeSafe endpoint explicitly verifies 0 completion WITHOUT `:free` suffix!
+        assert_eq!(eps[0]["explicit_zero_meters"], json!(["output_tokens"]));
+        assert_eq!(eps[0]["dynamic_router_rate_unavailable"], false);
+        // Dynamic router `-1` sentinel is blocked, never producing a negative rate!
+        assert_eq!(eps[1]["dynamic_router_rate_unavailable"], true);
+        assert_eq!(eps[1]["rates"], json!([]));
+        // Pareto conditional override is preserved verbatim!
+        assert_eq!(eps[2]["overrides"][0]["utc_end"], 800);
     }
 }

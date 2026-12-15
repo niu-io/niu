@@ -59,6 +59,18 @@ Location: **query**. Optional.
 }
 ```
 
+### limit
+
+Location: **query**. Optional.
+
+```json
+{
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 50
+}
+```
+
 ## Request body
 
 No request body is declared.

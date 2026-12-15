@@ -1123,6 +1123,7 @@ async fn native_anthropic_and_bedrock_extended_chat_completions(pool: PgPool) {
                 supports_messages_streaming_tools: false,
                 supports_generate_content: false,
                 supports_generate_content_streaming: false,
+                supports_decisions: false,
                 api_base: Some(format!("http://{address}")),
                 pricing: Some(crate::config::RoutePricing {
                     currency: "USD".into(),

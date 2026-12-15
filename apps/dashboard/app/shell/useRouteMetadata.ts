@@ -45,12 +45,20 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
     location.pathname.startsWith('/suppliers/');
   const supplierManagement =
     supplierArea && location.pathname !== '/providers' && location.pathname !== '/suppliers';
-  const adminSupplierId =
+  const rawAdminSupplierSegment =
     adminArea &&
     canManagePlatform(session) &&
     (location.pathname.startsWith('/admin/providers/') || location.pathname.startsWith('/admin/suppliers/'))
-      ? location.pathname.split('/')[3]
+      ? location.pathname.split('/')[3] ?? ''
       : '';
+  const adminSupplierId = (() => {
+    if (!rawAdminSupplierSegment) return '';
+    try {
+      return decodeURIComponent(rawAdminSupplierSegment);
+    } catch {
+      return rawAdminSupplierSegment;
+    }
+  })();
 
   const workspaceDirectoryArea = location.pathname === '/workspaces' || location.pathname === '/workspaces/';
   const usesSelectedWorkspace =
@@ -137,24 +145,25 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
                   : normalizedPath === '/admin/settings/registration'
                     ? t('Registration policy', '注册策略')
                     : ({
-                        customers: t('Customers', '客户管理'),
-                        registrations: t('Registrations', '注册审批'),
-                        reports: t('Reports', '财务与用量'),
+                        customers: t('Customers', '客户'),
+                        registrations: t('Registrations', '注册申请'),
+                        reports: t('Finance', '财务'),
+                        requests: t('Requests', '请求'),
                         oauth: t('OAuth providers', 'OAuth 服务商'),
-                        payments: t('Payments', '收款配置'),
-                        pricing: t('Standard pricing', '标准售价'),
-                        branding: t('Branding', '品牌定制'),
-                        audit: t('Audit logs', '审计日志'),
-                        incidents: t('Incidents', '连接事故'),
-                        pools: t('Custom models', '自定义模型'),
-                        routing: t('Custom models', '自定义模型'),
-                        overview: t('Overview', '概览'),
-                        keys: adminSupplierId ? t('API keys', 'API 密钥') : t('Connections', '上游连接'),
+                        payments: t('Payments', '收款方式'),
+                        pricing: t('Pricing', '价格'),
+                        branding: t('Branding', '品牌'),
+                        audit: t('Audit', '审计'),
+                        incidents: t('Incidents', '故障'),
+                        pools: t('Models', '模型'),
+                        routing: t('Models', '模型'),
+                        overview: t('Overview', '总览'),
+                        keys: adminSupplierId ? t('Keys', '密钥') : t('Connections', '上游连接'),
                         connections: t('Connections', '上游连接'),
-                        models: t('Models', '模型'),
-                        usage: adminSupplierId ? t('Analytics', '统计') : t('Usage', '调用量'),
-                        settlements: adminSupplierId ? t('Analytics', '统计') : t('Settlements', '结算账单'),
-                        settings: adminSupplierId ? t('Configuration', '配置') : t('Settings', '平台设置'),
+                        models: adminSupplierId ? t('Terms', '采购约定') : t('Models', '模型'),
+                        usage: adminSupplierId ? t('Usage & settlements', '用量与结算') : t('Usage', '调用量'),
+                        settlements: adminSupplierId ? t('Usage & settlements', '用量与结算') : t('Settlements', '结算账单'),
+                        settings: adminSupplierId ? t('Keys', '密钥') : t('Settings', '设置'),
                       }[normalizedPath.split('/').pop() ?? ''] ??
                       (normalizedPath.startsWith('/admin/customers/')
                         ? t('Customer', '客户详情')

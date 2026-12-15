@@ -250,7 +250,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
           {activeConnection && apiKey.trim().length > 0 && (
             <p className="text-xs text-muted-foreground">
               {uiT(
-                "Rotating the API key on the same endpoint keeps active commercial offers online atomically and clears stale per-model health flags.",
+                "Rotating the API key on the same endpoint keeps active commercial offers online without interruption and clears stale per-model health flags.",
                 "在接口地址不变的情况下轮换 API 密钥，会自动保持生效中的商业报价持续在线，并清空旧的单模型健康拦截标记。",
               )}
             </p>
