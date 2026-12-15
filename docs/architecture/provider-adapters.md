@@ -12,11 +12,11 @@ The dashboard's branded connection entry points, REST/SDK, MCP and coding-agent 
 
 ## Metadata and price evidence
 
-A metadata read normalizes declared model names, context/output limits, modalities and supported parameters. Missing declarations stay unknown. Catalog visibility does not prove successful inference or account entitlement. Explicit model import persists private internal-use mappings idempotently; it does not create a selling tariff or commercial inventory.
+A metadata read normalizes declared model names, context and output limits, modalities and parameters. Missing declarations stay unknown. Confirmation of a preset key starts discovery and idempotent association in the background. Check account entitlement and live readiness separately. Never make the administrator run a manual import.
 
 A price result retains its normalization version, a digest of the fetched source, applicable conditions and native group/rule evidence. It has an observation timestamp only when a source was actually read, a source URL, evidence basis, availability state, monetary rates with explicit units/currency, unsupported dimensions, and separately typed native ratios. Preserve decimal values exactly; do not round through binary floating point or convert an unknown unit to money. An explicit zero quote differs from absent price evidence.
 
-OpenRouter advertises USD per-token/request dimensions in its documented model response. New API-style ratio sources require Provider-specific monetary basis and effective-group qualification. Qiniu's rounded aggregate standard-price bills do not establish exact unit prices or final discounted expenses. DeepSeek's official pricing distinguishes cache and time windows. These cases belong to their Provider implementations, not a universal OpenAI parser. See [the source audit](../reference/provider-price-discovery.md).
+Use OpenRouter's full catalog for discovery and its endpoint and service-specific schedules for pricing. DeepSeek direct uses its own account currency, cache meters and calendar. Ratio-based sources need a monetary basis and group scope. A rounded aggregate bill cannot establish a unit price. Follow the [pricing contract](../product/supplier-pricing-continuation.md) and [source audit](../reference/provider-price-discovery.md).
 
 Native ratios and an unqualified or changed official-page schema must never be labeled a ready monetary estimate. Return partial/unavailable evidence with a reason. A source schema change, empty inventory, unknown currency, unsupported dimension or rate plan is recoverable missing information, not a free model.
 
@@ -34,9 +34,9 @@ Refresh should be explicit or bounded and scheduled, revision checked against th
 
 ## Deployment policy
 
-`NIU_OPERATING_MODE` is immutable for a running process. Missing/empty/`internal` selects internal use; only `resale` selects commercial operation. There is no dashboard switch. Hosted Cloud explicitly deploys `resale`; workspace administration is not platform administration. Existing shared/static routes must not become free when deployment configuration changes. Live/test payment configuration is an independent setting, and end-user BYOK is a separate future capability.
+Follow the [unified credit policy](../product/product-focus.md). The account's credit grant controls payment terms. It never grants platform authority, changes historical ownership or converts an existing route into free supply. Payment environment selection remains independent.
 
-## Current management contract
+## Management interfaces and implementation limits
 
 All endpoints below require platform administration. They expose procurement evidence only to that scope; workspace administrators and Provider membership alone do not authorize access.
 
@@ -48,6 +48,8 @@ All endpoints below require platform administration. They expose procurement evi
 - `GET /api/v1/providers/{provider}/pricing/{revision}` reads the original captured evidence without refetching.
 - `POST /api/v1/providers/{provider}/estimate` accepts a captured revision, upstream model ID and disjoint billable meter quantities. It returns exact decimal totals by currency, unknown meters and coverage; it performs no inference or ledger mutation.
 
-The first implementation normalizes OpenRouter's supported monetary dimensions. BabelArk preserves native ratios without converting an unqualified currency/group basis into money. FastRouter's anonymous empty inventory remains unavailable. DeepSeek validates its official Markdown table, preserving cache and explicit peak/off-peak conditions. Qiniu validates the official model square's SSR JSON, normalizing qualified CNY token rates and retaining complex native pricing rules without selecting them. These states do not block saving a connection or importing model metadata. They do block claiming a complete monetary estimate. No scheduled refresh, authenticated console scraping, automatic customer tariff publication or Provider invoice reconciliation is implied.
+### Earlier adapter behavior and gaps
 
-Conditional estimates require a matching condition from the captured quote. An omitted or ambiguous condition yields unknown coverage, and the estimator never selects the first matching rate arbitrarily. DeepSeek holiday/time qualification is explicit; Niu does not infer Chinese public holidays from a clock. Search/Fetch charges are separate unsupported dimensions. Qiniu tiers, time windows and media variants remain in `source_rules`; only a validated generic single-rule token schedule is normalized. Group qualification and actual upstream invoice reconciliation remain distinct contracts.
+The original normalizers covered only selected dimensions. BabelArk retained ratios, FastRouter could return an empty anonymous inventory, and Qiniu retained complex native rules. An incomplete quote permits connection and discovery but cannot establish a complete estimate.
+
+The earlier estimator expected explicit conditions. The product requires the adapter to determine them from recorded evidence. Use each service's versioned calendar, unit, account and price rules. Missing evidence must produce a scoped pending amount with automatic recovery. Do not add a condition selector to setup. Provider-specific tool and media charges require independent meter coverage. These requirements do not establish that a deployed adapter already meets them.

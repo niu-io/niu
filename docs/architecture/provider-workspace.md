@@ -52,12 +52,13 @@ Credential presence is not sellable supply: current authorizations, offers,
 rates, enabled routes and credential readiness must be checked independently.
 Customer selling tariffs and authorization remain workspace-specific.
 
-The administration directory aggregates configuration and offer counts without
-claiming upstream verification. Personal owner-funded routes remain distinct
-from commercially authorized supply. Procurement positions compare pinned
-customer charges, Provider payables, settlement links and known upstream costs;
-missing evidence remains unknown, and charges are not merchant cash receipts.
-See [billing](billing.md) and [Provider integrations](provider-integrations.md).
+Show recognizable masked keys and actual availability. Keep a single public
+model identity across equivalent authorized sources. Bind each attempt to
+the actual Provider, account and credential revision. Preserve earlier
+funding attribution without exposing a deployment-mode choice. Separate
+the customer's charge, accrued purchase cost, statement and payment.
+See [billing](billing.md), [Provider integrations](provider-integrations.md)
+and [reconciliation](../product/supplier-pricing-continuation.md).
 
 ## Explicit configuration ownership
 
