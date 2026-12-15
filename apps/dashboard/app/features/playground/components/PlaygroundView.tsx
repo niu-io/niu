@@ -597,6 +597,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const composerRef = useRef<HTMLFormElement>(null);
   const followLatestRef = useRef(true);
   const lastProgrammaticScrollTopRef = useRef<number | null>(null);
+  const lastObservedScrollTopRef = useRef(0);
+  const lastObservedMaxScrollRef = useRef(0);
+  const lastUserScrollGestureAtRef = useRef(0);
   const pendingScrollToLatestRef = useRef<'none' | 'auto' | 'smooth'>('none');
   const savedReceiptScrollTopRef = useRef<number | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -1480,6 +1483,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     activeComparisonIdRef.current = null;
     canonicalConversationPathRef.current = null;
     followLatestRef.current = true;
+    lastProgrammaticScrollTopRef.current = null;
+    lastObservedScrollTopRef.current = 0;
+    lastObservedMaxScrollRef.current = 0;
     pendingScrollToLatestRef.current = 'none';
     setShowJumpToLatest(false);
     if (attachmentInput.current) attachmentInput.current.value = '';
@@ -2060,6 +2066,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         scroller.scrollTop = target;
         lastProgrammaticScrollTopRef.current = scroller.scrollTop;
       }
+      lastObservedScrollTopRef.current = scroller.scrollTop;
+      lastObservedMaxScrollRef.current = maxScroll;
       setShowJumpToLatest(false);
       requestAnimationFrame(() => {
         if (lastProgrammaticScrollTopRef.current === target || lastProgrammaticScrollTopRef.current === scroller.scrollTop) {
@@ -2070,21 +2078,62 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     [activeTurns.length],
   );
 
+  const noteUserScrollGesture = useCallback(() => {
+    lastUserScrollGestureAtRef.current = Date.now();
+  }, []);
+
   const handleTranscriptScroll = useCallback(() => {
     const scroller = transcriptRef.current;
     if (!scroller || isFirstRunEmpty || activeTurns.length === 0) return;
+    const nextTop = scroller.scrollTop;
+    const nextMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const prevTop = lastObservedScrollTopRef.current;
+    const prevMax = lastObservedMaxScrollRef.current;
+    lastObservedScrollTopRef.current = nextTop;
+    lastObservedMaxScrollRef.current = nextMax;
+
     if (
       lastProgrammaticScrollTopRef.current !== null &&
-      Math.abs(scroller.scrollTop - lastProgrammaticScrollTopRef.current) <= 2
+      Math.abs(nextTop - lastProgrammaticScrollTopRef.current) <= 2
     ) {
       lastProgrammaticScrollTopRef.current = null;
       return;
     }
     lastProgrammaticScrollTopRef.current = null;
     const atEnd = isLatestReplyInView(scroller);
-    followLatestRef.current = atEnd;
-    setShowJumpToLatest(!atEnd);
-  }, [activeTurns.length, isFirstRunEmpty, isLatestReplyInView]);
+    if (atEnd) {
+      followLatestRef.current = true;
+      setShowJumpToLatest(false);
+      return;
+    }
+
+    // BK1 (.149): Do NOT mistake layout/content/composer growth or browser scroll restoration
+    // during loading for a user scrolling up. Only flip `followLatestRef` to false when the
+    // reader genuinely scrolled upward (or performed an explicit scroll gesture during loading).
+    const recentUserGesture = Date.now() - lastUserScrollGestureAtRef.current < 500;
+    const isHydrating = historyLoading || !draft.ready || modelsLoading;
+    const movedUpward = nextTop < prevTop - 2;
+    const layoutGrewWithoutUpwardScroll = nextMax > prevMax && !movedUpward;
+
+    if (
+      followLatestRef.current &&
+      (layoutGrewWithoutUpwardScroll || (isHydrating && !recentUserGesture) || (!movedUpward && !recentUserGesture))
+    ) {
+      alignTranscriptToLatest('auto', false);
+      return;
+    }
+
+    followLatestRef.current = false;
+    setShowJumpToLatest(true);
+  }, [
+    activeTurns.length,
+    isFirstRunEmpty,
+    isLatestReplyInView,
+    historyLoading,
+    draft.ready,
+    modelsLoading,
+    alignTranscriptToLatest,
+  ]);
 
   const jumpToLatestReply = useCallback(() => {
     followLatestRef.current = true;
@@ -2138,6 +2187,10 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
     activeTurns.length,
     lastTurnSignature,
     isFirstRunEmpty,
+    historyLoading,
+    draft.ready,
+    draft.draftCount,
+    modelsLoading,
     location.hash,
     alignTranscriptToLatest,
     isLatestReplyInView,
@@ -2552,7 +2605,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   return <div className="playground-view">
     <div className="playground-chat-layout">
-      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : explicitModelParam ? uiT("New chat", "新对话") : uiT("New generation")} hideToolbarTitle={Boolean(isFirstRunEmpty && explicitModelParam)} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
+      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : (restoringPersistedConversation || Boolean(requestedSession)) ? uiT("Conversation", "会话") : explicitModelParam ? uiT("New chat", "新对话") : uiT("New generation")} hideToolbarTitle={Boolean(isFirstRunEmpty && explicitModelParam)} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
             <GenerationKeyPicker
               triggerRef={apiKeyTriggerRef}
               open={apiSettingsOpen}
@@ -2586,7 +2639,20 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               </DropdownMenu>);})}} onArchive={trigger => { historyDialogOpener.current = trigger; archiveFromMobileHistory.current = isMobile; setArchiveOpen(true); }} />
 
       <section className={`playground-chat-main${isFirstRunEmpty ? ' is-first-run' : ''}`} aria-label={uiT("Model comparison chat")}>
-        <div ref={transcriptRef} onScroll={handleTranscriptScroll} className="playground-transcript" aria-live="polite">
+        <div
+          ref={transcriptRef}
+          onScroll={handleTranscriptScroll}
+          onWheel={noteUserScrollGesture}
+          onTouchMove={noteUserScrollGesture}
+          onPointerDown={noteUserScrollGesture}
+          onKeyDown={event => {
+            if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+              noteUserScrollGesture();
+            }
+          }}
+          className="playground-transcript"
+          aria-live="polite"
+        >
           <div ref={transcriptContentRef} className={isFirstRunEmpty ? 'flex min-w-0 flex-1 flex-col justify-center gap-4' : 'flex min-w-0 flex-col gap-4'}>
           {error && !results && <p role="alert" className="playground-chat-error">{uiT(error)}</p>}
           {quickKey.error && !quickKeyDialogOpen && <p role="alert" className="playground-chat-error">{uiT(quickKey.error)}</p>}

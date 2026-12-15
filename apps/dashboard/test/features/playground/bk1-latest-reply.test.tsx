@@ -213,6 +213,38 @@ describe('BK1 .149: latest reply visibility, reader scroll preservation, and rec
 
     // 421: Reader scrolls up to Turn 1 (top = 0) -> 查看最新回答 appears
     await new Promise(resolve => requestAnimationFrame(resolve));
+    // Simulate settled layout at bottom first (900 = 1400 - 500)
+    scroller.scrollTop = 900;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: '查看最新回答' })).toBeNull();
+
+    // Simulate reload / composer growth (scrollHeight grows 1400 -> 1523 while scrollTop stays at 900)
+    // Must NOT misclassify as user scroll-up; must auto-pin to 1023 with zero false button!
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1523, configurable: true });
+    fireEvent.scroll(scroller);
+    expect(scroller.scrollTop).toBe(1023);
+    expect(screen.queryByRole('button', { name: '查看最新回答' })).toBeNull();
+
+    // Simulate composer footer appearing during reload (clientHeight shrinks 725 -> 602 while scrollTop stays at 665)
+    // Must NOT misclassify as user scroll-up; must auto-pin to 788 with zero false button!
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1390, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 725, configurable: true });
+    scroller.scrollTop = 665;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: '查看最新回答' })).toBeNull();
+
+    Object.defineProperty(scroller, 'clientHeight', { value: 602, configurable: true });
+    fireEvent.scroll(scroller);
+    expect(scroller.scrollTop).toBe(788);
+    expect(screen.queryByRole('button', { name: '查看最新回答' })).toBeNull();
+
+    // Restore 1400 / 500 for explicit user scroll-up test
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1400, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true });
+    scroller.scrollTop = 900;
+    fireEvent.scroll(scroller);
+
+    // Genuine user upward scroll to Turn 1 (900 -> 0) -> 查看最新回答 appears
     scroller.scrollTop = 0;
     fireEvent.scroll(scroller);
 
