@@ -1,9 +1,12 @@
 import type {
   ProviderProcurementTermsListResponse,
-  ProviderProcurementTermsRecord,
 } from '@/features/providers/api';
-import { formatLocalizedMessage, translateUI, type Locale } from '@/shell/ui-locale';
+import { formatLocalizedMessage, type Locale } from '@/shell/ui-locale';
 import { formatAgreementShortTerm, recordToCurrentActiveAgreement } from './agreement-conflict';
+import {
+  buildAgreementScopeSummary,
+  resolveScopedDiscoveredModels,
+} from './agreement-scope';
 
 export type KeyAgreementReadinessFact =
   | 'awaiting_official_reference'
@@ -19,8 +22,14 @@ export type KeyAgreementReadback = {
   hasAgreement: boolean;
   /** Short term name, e.g. "官方价八折" / "80% of official list". */
   agreementShortTerm: string | null;
-  /** Applicable scope label, e.g. "Qwen2.5 0.5B Instruct" or "All text models". */
+  /** Applicable scope label, e.g. "Qwen2.5 0.5B Instruct" or "2 个模型". */
   scopeLabel: string | null;
+  /** Visible readable model names under the scope label when multiple models apply. */
+  scopeVisibleNames: string[];
+  /** Additional readable model names revealed in place for long model lists (5+). */
+  scopeHiddenNames: string[];
+  /** Current coverage distinction for broader contractual scopes (never shows unknown as 0). */
+  scopeCoverageNote: string | null;
   /** Combined display line for Key Details, e.g. "官方价八折 · Qwen2.5 0.5B Instruct". */
   agreementLine: string | null;
   /** Optional schedule / future-effective / period note derived from server timestamps. */
@@ -44,44 +53,6 @@ function formatDateShort(iso: string | null | undefined, locale: Locale): string
   }).format(dt);
 }
 
-function formatScopeLabel(
-  term: ProviderProcurementTermsRecord,
-  scopedModels: ReadonlyArray<{ canonical_model_id: string; display_name?: string | null }>,
-  locale: Locale,
-): string | null {
-  const scope = term.model_scope as
-    | { kind?: string; models?: unknown; families?: unknown }
-    | null
-    | undefined;
-  const kind = scope?.kind ?? '';
-  if (kind === 'models' && Array.isArray(scope?.models)) {
-    const ids = scope.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0);
-    if (ids.length === 1) {
-      const matched = scopedModels.find(
-        m => m.canonical_model_id.toLowerCase() === ids[0].toLowerCase(),
-      );
-      return matched?.display_name || ids[0];
-    }
-    if (ids.length > 1) {
-      return formatLocalizedMessage('{0} models', [ids.length], locale);
-    }
-  }
-  if (kind === 'family' && Array.isArray(scope?.families)) {
-    const fams = scope.families.filter((f): f is string => typeof f === 'string' && f.trim().length > 0);
-    if (fams.length > 0) return fams.join(', ');
-  }
-  if (scopedModels.length === 1) {
-    return scopedModels[0].display_name || scopedModels[0].canonical_model_id;
-  }
-  if (kind === 'standard_text') {
-    return translateUI('Standard text models', locale);
-  }
-  if (kind === 'all_discovered_account') {
-    return translateUI('All account models', locale);
-  }
-  return null;
-}
-
 /**
  * BV1 (.163, 448–449): Resolve authoritative purchase agreement, scope, schedule,
  * and readiness facts strictly from server data for one exact `(vendorId, credentialVersion)`
@@ -103,6 +74,9 @@ export function resolveKeyAgreementReadback(params: {
     hasAgreement: false,
     agreementShortTerm: null,
     scopeLabel: null,
+    scopeVisibleNames: [],
+    scopeHiddenNames: [],
+    scopeCoverageNote: null,
     agreementLine: null,
     scheduleNote: null,
     exceptionNote: null,
@@ -216,7 +190,19 @@ export function resolveKeyAgreementReadback(params: {
 
   const normalized = recordToCurrentActiveAgreement(primaryTerm);
   const agreementShortTerm = formatAgreementShortTerm(normalized, locale, 'full');
-  const scopeLabel = formatScopeLabel(primaryTerm, scopedModels, locale);
+  const dedupedScopedModels = resolveScopedDiscoveredModels({
+    discoveredModels: scopedModels,
+    vendorId,
+    credentialVersion: matchedKey.credential_version,
+    keys: allKeys,
+  });
+  const scopeSummary = buildAgreementScopeSummary({
+    modelScope: primaryTerm.model_scope ?? null,
+    scopedModels: dedupedScopedModels,
+    locale,
+    includeAppliesPrefix: false,
+  });
+  const scopeLabel = scopeSummary.headline;
   const agreementLine = scopeLabel ? `${agreementShortTerm} · ${scopeLabel}` : agreementShortTerm;
 
   let scheduleNote: string | null = null;
@@ -243,21 +229,16 @@ export function resolveKeyAgreementReadback(params: {
     }
   }
 
-  const excluded = Array.isArray((primaryTerm.model_scope as { exclude_models?: unknown })?.exclude_models)
-    ? ((primaryTerm.model_scope as { exclude_models?: unknown[] }).exclude_models ?? []).filter(
-        (v): v is string => typeof v === 'string' && v.trim().length > 0,
-      )
-    : [];
-  const exceptionNote =
-    excluded.length > 0
-      ? formatLocalizedMessage('Excludes {0}', [excluded.join(', ')], locale)
-      : null;
+  const exceptionNote = scopeSummary.exclusionsLine;
 
   return {
     matchedAccountScopeKey: accountScopeKey,
     hasAgreement: true,
     agreementShortTerm,
     scopeLabel,
+    scopeVisibleNames: scopeSummary.visibleNames,
+    scopeHiddenNames: scopeSummary.hiddenNames,
+    scopeCoverageNote: scopeSummary.coverageLine,
     agreementLine,
     scheduleNote,
     exceptionNote,

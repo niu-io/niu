@@ -208,6 +208,7 @@ export function resolveProviderDiscoveryPresentation({
   const readyCount = discovery?.ready_models ?? readyModelsFallback ?? 0;
   const preparingCount = discovery?.preparing_models ?? 0;
   const awaitingPricingCount = discovery?.awaiting_pricing_models ?? 0;
+  const awaitingOfficialRefCount = discovery?.awaiting_official_reference_models ?? 0;
   const pricingRequiredCount = discovery?.pricing_required_models ?? 0;
   const checkingPricingCount = discovery?.checking_pricing_models ?? 0;
   const verifyingCount = discovery?.verifying_models ?? 0;
@@ -319,6 +320,14 @@ export function resolveProviderDiscoveryPresentation({
       subtitle: t('Models discovered · Purchase price needed', '已查到模型 · 缺少采购价'),
       actionKind: 'add_terms',
       actionLabel: t('Add purchase price', '补充采购价'),
+      modelsHref,
+    };
+  }
+  if (awaitingOfficialRefCount > 0) {
+    return {
+      subtitle: t('Agreement saved · Awaiting official list price', '已保存约定 · 等待官方报价'),
+      actionKind: 'result',
+      actionLabel: t('View result', '查看结果'),
       modelsHref,
     };
   }
@@ -764,7 +773,7 @@ export default function ProviderDiscoveryDialog({
                     <dt className="text-muted-foreground">{uiT('Returned models', '返回模型')}</dt>
                     <dd className="text-right font-medium tabular-nums text-foreground">
                       {locale === 'zh-CN'
-                        ? uiF('{0} models count', [discovery?.discovered_models ?? 0])
+                        ? uiF('{0} models', [discovery?.discovered_models ?? 0])
                         : String(discovery?.discovered_models ?? 0)}
                     </dd>
                   </div>
@@ -780,7 +789,7 @@ export default function ProviderDiscoveryDialog({
                         {discoveredDetail.length === 1
                           ? discoveredDetail[0].canonical_model_id
                           : discoveredDetail.length > 1
-                            ? uiF('{0} models count', [discoveredDetail.length])
+                            ? uiF('{0} models', [discoveredDetail.length])
                             : String(awaitingPricingCount + pricingRequiredCount)}
                       </dd>
                     </div>

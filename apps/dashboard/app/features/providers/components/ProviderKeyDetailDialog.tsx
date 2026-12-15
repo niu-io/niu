@@ -16,6 +16,7 @@ import {
   type ProviderProcurementTermsListResponse,
 } from '../api';
 import { resolveKeyAgreementReadback } from '@/features/provider-business/key-agreement-readback';
+import { joinReadableNames } from '@/features/provider-business/agreement-scope';
 import { sanitizeAuthorizedDestination } from './ProviderConnectionDetailsDialog';
 import {
   formatKeyIdentity,
@@ -258,7 +259,7 @@ export default function ProviderKeyDetailDialog({
           </div>
 
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-            {/* BV1 (449): Authoritative server purchase agreement readback first when present */}
+            {/* BV1 (449) + BY1 (454–455): Authoritative server purchase agreement readback with exact scope */}
             {readback?.hasAgreement && readback.agreementLine && (
               <div className="px-4 py-3 space-y-0.5" data-testid="key-detail-agreement">
                 <p className="font-medium text-foreground">
@@ -267,6 +268,26 @@ export default function ProviderKeyDetailDialog({
                 <p className="text-xs text-muted-foreground break-words">
                   {readback.agreementLine}
                 </p>
+                {readback.scopeCoverageNote && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {readback.scopeCoverageNote}
+                  </p>
+                )}
+                {readback.scopeVisibleNames.length > 0 && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {joinReadableNames(readback.scopeVisibleNames, locale)}
+                  </p>
+                )}
+                {readback.scopeHiddenNames.length > 0 && (
+                  <details className="pt-0.5 text-xs">
+                    <summary className="cursor-pointer font-medium text-foreground">
+                      {uiF('Show {0} more models', [readback.scopeHiddenNames.length])}
+                    </summary>
+                    <p className="mt-1 text-muted-foreground break-words">
+                      {joinReadableNames(readback.scopeHiddenNames, locale)}
+                    </p>
+                  </details>
+                )}
                 {readback.scheduleNote && (
                   <p className="text-xs text-muted-foreground break-words">
                     {readback.scheduleNote}

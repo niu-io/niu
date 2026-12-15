@@ -223,7 +223,7 @@ describe('BW1 (.164 P0, 450–451): Protect procurement agreements saved concurr
     await waitFor(() => expect(previewCalls).toBe(1));
 
     // Initial submit triggers 409 because another window committed 80%
-    await user.click(screen.getByRole('button', { name: '保存采购价' }));
+    await user.click(screen.getByRole('button', { name: '保存约定' }));
 
     // Conflict MUST persist after automatic re-preview (never swallowed!)
     const notice = await screen.findByTestId('agreement-conflict-notice');
@@ -238,7 +238,7 @@ describe('BW1 (.164 P0, 450–451): Protect procurement agreements saved concurr
 
     // Original draft preserved in textarea; original Save button is GONE!
     expect(textarea.value).toBe('官方价下浮30%');
-    expect(screen.queryByRole('button', { name: '保存采购价' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '保存约定' })).toBeNull();
     const keepBtn = screen.getByRole('button', { name: '保留八折' });
     const changeBtn = screen.getByRole('button', { name: '改为七折' });
     expect(keepBtn).toBeTruthy();
@@ -315,7 +315,7 @@ describe('BW1 (.164 P0, 450–451): Protect procurement agreements saved concurr
     const textarea = await screen.findByLabelText('采购约定');
     await user.type(textarea, '八折');
     await waitFor(() => expect(previewCalls).toBe(1));
-    await user.click(screen.getByRole('button', { name: '保存采购价' }));
+    await user.click(screen.getByRole('button', { name: '保存约定' }));
 
     const fulfilled = await screen.findByTestId('agreement-already-fulfilled');
     expect(fulfilled.textContent).toContain('当前约定已是官方价八折。');
@@ -376,7 +376,7 @@ describe('BW1 (.164 P0, 450–451): Protect procurement agreements saved concurr
 
     await user.type(await screen.findByLabelText('采购约定'), '官方价下浮30%');
     await waitFor(() => expect(previewCalls).toBe(1));
-    await user.click(screen.getByRole('button', { name: '保存采购价' }));
+    await user.click(screen.getByRole('button', { name: '保存约定' }));
 
     const alert = await screen.findByTestId('agreement-conflict-incompatible');
     expect(alert.textContent).toContain('编辑期间该密钥已被替换');

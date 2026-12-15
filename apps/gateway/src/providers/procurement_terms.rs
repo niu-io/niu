@@ -4152,28 +4152,6 @@ async fn resolve_terms_draft(
         .provider_discovered_models_for_terms(provider_id)
         .await
         .map_err(ApiError::from_store)?;
-    let discovered: Vec<_> = if let Some(requested_vid) = input.vendor_id {
-        let scoped: Vec<_> = discovered_all
-            .iter()
-            .filter(|m| m.vendor_id == requested_vid)
-            .cloned()
-            .collect();
-        if scoped.is_empty() {
-            let mut seen = BTreeSet::new();
-            discovered_all
-                .into_iter()
-                .filter(|m| seen.insert(m.canonical_model_id.clone()))
-                .collect()
-        } else {
-            scoped
-        }
-    } else {
-        let mut seen = BTreeSet::new();
-        discovered_all
-            .into_iter()
-            .filter(|m| seen.insert(m.canonical_model_id.clone()))
-            .collect()
-    };
 
     let mut missing_facts: Vec<Value> = Vec::new();
     for issue in &parsed.clause_issues {
@@ -4469,6 +4447,24 @@ async fn resolve_terms_draft(
             }));
             (None, format!("provider:{provider_id}:unassigned"), false)
         };
+
+    // BY1 (.166, 454–455): Resolve exact account, credential, and effective version FIRST,
+    // then filter strictly to that target credential's current revision and deduplicate by
+    // canonical model ID (case-insensitive). NEVER borrow sibling keys' discovered models or
+    // silently broaden scope when the target key's coverage is unknown!
+    let discovered: Vec<_> = if let Some(ref key) = target_key {
+        let mut seen = BTreeSet::new();
+        discovered_all
+            .into_iter()
+            .filter(|m| {
+                m.vendor_id == key.vendor_id
+                    && m.credential_version == key.credential_version
+                    && seen.insert(m.canonical_model_id.to_ascii_lowercase())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // Build explicit contract scope WITHOUT conflating "标准文本" with all discovered models!
     let resolved_scope_kind = input

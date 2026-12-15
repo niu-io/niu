@@ -355,7 +355,7 @@ export default function SellingPolicyProposalBanner({
               models.length === 1
                 ? models[0]
                 : models.length > 1
-                  ? uiF('{0} models count', [models.length])
+                  ? uiF('{0} models', [models.length])
                   : policy.statement_summary;
             const wsName = policy.project_name || uiT('Workspace', '工作空间');
             const isReady = policy.effective_state === 'ready';

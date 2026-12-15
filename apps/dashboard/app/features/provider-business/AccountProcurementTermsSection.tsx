@@ -30,6 +30,12 @@ import {
   ProcurementTermsDialog,
   StandaloneSellingAuthorizationDialog,
 } from './ProcurementTermsDialog';
+import {
+  hasCollidingKeySuffix,
+  isAwaitingOfficialReferenceModel,
+  isMissingProcurementAgreementModel,
+} from './agreement-scope';
+import { resolveKeyAgreementReadback } from './key-agreement-readback';
 
 function formatMinimumAmount(
   nanos: number,
@@ -303,7 +309,7 @@ function formatScopeLabel(
   if (kind === 'models' && Array.isArray(scope.models)) {
     const models = scope.models.filter((m): m is string => typeof m === 'string');
     if (models.length === 1) return models[0];
-    if (models.length > 1) return format('{0} models count', [models.length]);
+    if (models.length > 1) return format('{0} models', [models.length]);
   }
   if (kind === 'family' && Array.isArray(scope.families)) {
     const fams = scope.families.filter((f): f is string => typeof f === 'string');
@@ -440,33 +446,6 @@ export default function AccountProcurementTermsSection({
     () => (Array.isArray(termsPayload?.discovered_models) ? termsPayload.discovered_models : []),
     [termsPayload?.discovered_models],
   );
-  const awaitingPricingModels = useMemo(
-    () => discovered.filter(m => m.stage === 'awaiting_pricing'),
-    [discovered],
-  );
-  const pricingRequiredModels = useMemo(
-    () => discovered.filter(m => m.stage === 'pricing_required'),
-    [discovered],
-  );
-  const preparingModels = useMemo(
-    () =>
-      discovered.filter(
-        m => m.stage === 'discovered' || m.stage === 'checking_pricing' || m.stage === 'verifying',
-      ),
-    [discovered],
-  );
-  const readyModels = useMemo(() => discovered.filter(m => m.stage === 'ready'), [discovered]);
-
-  // Q1 168–171 / O1: keep status updated in place while newly authorized models reconcile.
-  useScheduledDueRefresh({
-    dueTimestamps: [],
-    hasActiveWork: preparingModels.length > 0,
-    enabled: Boolean(token && providerId),
-    onRefresh: useCallback(() => {
-      void loadData();
-    }, [loadData]),
-  });
-
   const savedTerms = useMemo(
     () => (Array.isArray(termsPayload?.data) ? termsPayload.data : []),
     [termsPayload?.data],
@@ -480,9 +459,80 @@ export default function AccountProcurementTermsSection({
           : [],
     [termsPayload?.enabled_keys, termsPayload?.keys],
   );
-  const awaitingNames = awaitingPricingModels.map(m => m.canonical_model_id);
-  const pricingReqNames = pricingRequiredModels.map(m => m.canonical_model_id);
-  const preparingNames = preparingModels.map(m => m.canonical_model_id);
+  const nowMs = Date.now();
+  const activeAgreementVendorIds = useMemo(() => {
+    const covered = new Set<string>();
+    const activeCurrent = savedTerms.filter(t => {
+      if (t.status !== 'active') return false;
+      const fromMs = Date.parse(t.effective_from);
+      const untilMs = t.effective_until ? Date.parse(t.effective_until) : null;
+      return (
+        (!Number.isFinite(fromMs) || fromMs <= nowMs) &&
+        (untilMs == null || !Number.isFinite(untilMs) || untilMs > nowMs)
+      );
+    });
+    for (const key of allKeys) {
+      if (activeCurrent.some(t => matchesKeyAccount(t, key))) {
+        covered.add(key.vendor_id);
+      }
+    }
+    return covered;
+  }, [allKeys, nowMs, savedTerms]);
+  const awaitingOfficialRefModels = useMemo(
+    () => discovered.filter(m => isAwaitingOfficialReferenceModel(m)),
+    [discovered],
+  );
+  // BV1 (.163) + .85: Missing official quote is NEVER a missing purchase agreement!
+  // Only prompt when a key genuinely lacks an active purchase agreement.
+  const awaitingPricingModels = useMemo(
+    () =>
+      discovered.filter(
+        m =>
+          isMissingProcurementAgreementModel(m) &&
+          !activeAgreementVendorIds.has(m.vendor_id),
+      ),
+    [activeAgreementVendorIds, discovered],
+  );
+  const pricingRequiredModels = useMemo(
+    () => discovered.filter(m => m.stage === 'pricing_required'),
+    [discovered],
+  );
+  const preparingModels = useMemo(
+    () =>
+      discovered.filter(
+        m => m.stage === 'discovered' || m.stage === 'checking_pricing' || m.stage === 'verifying',
+      ),
+    [discovered],
+  );
+  const readyModels = useMemo(() => discovered.filter(m => m.stage === 'ready'), [discovered]);
+  const pricingDueTimestamps = useMemo(
+    () =>
+      discovered
+        .map(m => m.pricing_next_check_at)
+        .filter((ts): ts is string => typeof ts === 'string' && ts.length > 0),
+    [discovered],
+  );
+
+  // Q1 168–171 / O1 / BV1 (.163): keep status updated in place while newly authorized models
+  // or scheduled official-price checks reconcile in the background.
+  useScheduledDueRefresh({
+    dueTimestamps: pricingDueTimestamps,
+    hasActiveWork: preparingModels.length > 0 || awaitingOfficialRefModels.length > 0,
+    enabled: Boolean(token && providerId),
+    onRefresh: useCallback(() => {
+      void loadData();
+    }, [loadData]),
+  });
+
+  const awaitingNames = Array.from(
+    new Set(awaitingPricingModels.map(m => m.display_name || m.canonical_model_id)),
+  );
+  const pricingReqNames = Array.from(
+    new Set(pricingRequiredModels.map(m => m.display_name || m.canonical_model_id)),
+  );
+  const preparingNames = Array.from(
+    new Set(preparingModels.map(m => m.display_name || m.canonical_model_id)),
+  );
   const pendingReconciliationTotal = costReconciliations.reduce(
     (sum, item) => sum + (item.affected_requests || 0),
     0,
@@ -490,7 +540,6 @@ export default function AccountProcurementTermsSection({
 
   // Separate currently active terms vs scheduled future terms (AF1 254 / AH1 265),
   // ALWAYS ordered chronologically ascending (e.g. Jan–Mar before Apr resumption!).
-  const nowMs = Date.now();
   const scheduledFutureTerms = useMemo(
     () =>
       savedTerms
@@ -793,6 +842,28 @@ export default function AccountProcurementTermsSection({
                   ? r.account_scope_key === groupKey
                   : r.account_scope_key.startsWith(`vendor:${key.vendor_id}:`),
               );
+              const keyReadback = resolveKeyAgreementReadback({
+                termsResponse: termsPayload,
+                vendorId: key.vendor_id,
+                credentialVersion: key.credential_version,
+                locale,
+                nowMs,
+              });
+              const showAddedForCollision = hasCollidingKeySuffix(key.credential_hint, allKeys);
+              const liveAgreementProgressSuffix =
+                !isPaused && currentTerm
+                  ? keyReadback.readinessFact === 'awaiting_official_reference' ||
+                    (refStatus === 'official_reference_pending_background' &&
+                      keyReadback.readinessFact !== 'ready' &&
+                      keyReadback.readinessFact !== 'checking_pricing' &&
+                      keyReadback.readinessFact !== 'verifying')
+                    ? uiT('Awaiting official list price', '等待官方报价')
+                    : keyReadback.readinessFact === 'checking_pricing'
+                      ? uiT('Checking pricing', '正在核对报价')
+                      : keyReadback.readinessFact === 'verifying'
+                        ? uiT('Verifying models', '正在验证模型')
+                        : null
+                  : null;
               return (
                 <li
                   key={groupKey}
@@ -811,13 +882,13 @@ export default function AccountProcurementTermsSection({
                           <Badge variant="outline">{uiT('Paused', '已暂停')}</Badge>
                         )}
                       </div>
-                      {memberKeys.length === 1 && addedLine && (
+                      {memberKeys.length === 1 && showAddedForCollision && addedLine && (
                         <p className="text-xs text-muted-foreground break-words">{addedLine}</p>
                       )}
                       <p className="text-xs text-muted-foreground break-words">
                         {basisLabel
-                          ? refStatus === 'official_reference_pending_background'
-                            ? `${basisLabel} · ${uiT('Looking up official price automatically', '正在查询官方价，查到后自动核算。')}`
+                          ? liveAgreementProgressSuffix
+                            ? `${basisLabel} · ${liveAgreementProgressSuffix}`
                             : basisLabel
                           : uiT('No purchase agreement yet', '暂未设置采购约定')}
                         {currentEndLabel

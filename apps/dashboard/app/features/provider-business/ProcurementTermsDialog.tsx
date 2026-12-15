@@ -44,6 +44,13 @@ import {
   doesLiveAgreementFulfillDraft,
   recordToCurrentActiveAgreement,
 } from './agreement-conflict';
+import {
+  buildAgreementScopeSummary,
+  hasCollidingKeySuffix,
+  isMissingProcurementAgreementModel,
+  joinReadableNames,
+  resolveScopedDiscoveredModels,
+} from './agreement-scope';
 import { blockRepeatedButtonActivation } from '@/features/retail-pricing/price-impact';
 
 const CONFLICT_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000] as const;
@@ -98,12 +105,12 @@ function formatAddonBreakdownExample(
   const feeAmt = breakdown.fee_example_amount;
   const unit = currency === 'USD' ? '$' : `${currency} `;
   return breakdown.fee_base === 'discounted'
-    ? format('List {0}100, discounted {0}{1}, plus {0}{2} fee on discounted price.', [
+    ? format('For example, at {0}100 official list, discounted {0}{1}, plus {0}{2} fee on discounted price.', [
         unit,
         basePct,
         feeAmt,
       ])
-    : format('List {0}100, discounted {0}{1}, plus {0}{2} fee on list price.', [
+    : format('For example, at {0}100 official list, discounted {0}{1}, plus {0}{2} fee on list price.', [
         unit,
         basePct,
         feeAmt,
@@ -116,7 +123,10 @@ function formatRatioExample(
   format: (en: string, values: ReadonlyArray<string | number>) => string,
 ): string {
   const unit = currency === 'USD' ? '$' : `${currency} `;
-  return format('At {0}100 official list, purchase cost is {0}{1}.', [unit, examplePayable]);
+  return format('For example, at {0}100 official list, purchase cost is {0}{1}.', [
+    unit,
+    examplePayable,
+  ]);
 }
 
 function formatCurrencyAmount(amountDisplay: string, currency: string, locale: string): string {
@@ -399,8 +409,7 @@ export function ProcurementTermsDialog({
               (Array.isArray(tRes?.discovered_models) ? tRes.discovered_models : [])
                 .filter(
                   m =>
-                    (m.stage === 'awaiting_pricing' ||
-                      m.pricing_status === 'procurement_terms_required') &&
+                    isMissingProcurementAgreementModel(m) &&
                     enabledKeys.some(k => k.vendor_id === m.vendor_id),
                 )
                 .map(m => m.vendor_id),
@@ -583,7 +592,33 @@ export function ProcurementTermsDialog({
         )
       : null;
   const keyIdentityText = persistedKeyInfo?.title ?? null;
-  const keyAddedLine = persistedKeyInfo?.addedLine ?? null;
+  // BY1 (.166, 454): Show added date when masked suffixes collide across keys under this provider.
+  const showAddedForCollision = hasCollidingKeySuffix(resolvedKeyHint, allKeys);
+  const keyAddedLine = showAddedForCollision ? (persistedKeyInfo?.addedLine ?? null) : null;
+
+  // BY1 (.166, 454–455): Resolve exact (vendorId, credentialVersion) models and deduplicate
+  // by canonical model ID BEFORE computing scope — NEVER inflate 3 keys sharing 1 model to "3".
+  const scopedDiscoveredModels = useMemo(
+    () =>
+      resolveScopedDiscoveredModels({
+        discoveredModels,
+        vendorId: effectiveVendorId || primaryKey?.vendor_id || null,
+        credentialVersion: resolvedCredentialVersion,
+        keys: allKeys,
+      }),
+    [discoveredModels, effectiveVendorId, primaryKey?.vendor_id, resolvedCredentialVersion, allKeys],
+  );
+  const scopeSummary = useMemo(
+    () =>
+      buildAgreementScopeSummary({
+        preview,
+        modelScope: preview?.model_scope ?? null,
+        scopedModels: scopedDiscoveredModels,
+        locale,
+        includeAppliesPrefix: true,
+      }),
+    [preview, scopedDiscoveredModels, locale],
+  );
 
   const proposal = preview?.selling_authorization_proposal ?? null;
   const exactUncoveredModels = useMemo(
@@ -1068,16 +1103,24 @@ export function ProcurementTermsDialog({
         ? proposal?.recommended_rule_kind === 'workspace_waiver'
           ? uiT('Save and authorize waiver', '保存并授权免扣款')
           : uiT('Save and authorize', '保存并授权使用')
-        : existingAgreementLabel
-          ? uiT('Save agreement', '保存约定')
-          : uiT('Save purchase price', '保存采购价');
+        : uiT('Save agreement', '保存约定');
 
-  const modelHeadline =
-    discoveredModels.length === 1
-      ? discoveredModels[0].display_name || discoveredModels[0].canonical_model_id
-      : discoveredModels.length > 1
-        ? uiF('{0} models count', [discoveredModels.length])
-        : null;
+  const isSimpleOfficialRatioPreview = Boolean(
+    preview &&
+      !preview.unknown_cost_acknowledged &&
+      preview.readback?.payable_bps != null &&
+      preview.readback.payable_percent != null &&
+      preview.readback.example_payable != null &&
+      !preview.readback.non_binding_kind &&
+      !preview.readback.limited_tier_label &&
+      !preview.readback.monthly_minimum &&
+      !preview.readback.addon_fee_breakdown &&
+      !preview.readback.rebate_hint &&
+      !preview.readback.period_label_zh &&
+      !preview.readback.period_label_en &&
+      !preview.readback.relative_duration &&
+      !(preview.readback.dimension_rates && preview.readback.dimension_rates.length > 0),
+  );
 
   const isWaiverProposal = proposal?.recommended_rule_kind === 'workspace_waiver';
   const chargeSummary = isWaiverProposal
@@ -1119,42 +1162,88 @@ export function ProcurementTermsDialog({
         onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader className="shrink-0">
-          <DialogTitle>
-            {conflictState
-              ? uiT('Purchase agreement', '采购约定')
-              : existingAgreementLabel
-                ? uiT('Update purchase agreement', '更新采购约定')
-                : uiT('Add purchase price', '补充采购价')}
-          </DialogTitle>
+          <DialogTitle className="break-words">{providerName}</DialogTitle>
           <DialogDescription className="sr-only">
             {uiF('Enter the purchase agreement for {0}.', [providerName])}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-          <div className="space-y-1 text-sm">
-            <p className="font-semibold text-foreground break-words">
-              {conflictState
-                ? providerName
-                : keyIdentityText
-                  ? `${providerName} · ${keyIdentityText}`
-                  : providerName}
-            </p>
-            {conflictState && keyIdentityText && (
-              <p className="text-xs text-muted-foreground break-words">{keyIdentityText}</p>
-            )}
-            {keyAddedLine && (
-              <p className="text-xs text-muted-foreground break-words">{keyAddedLine}</p>
-            )}
-            {!conflictState && existingAgreementLabel && (
-              <p className="text-xs text-muted-foreground break-words">
-                {uiF('Current agreement: {0}', [existingAgreementLabel])}
-              </p>
-            )}
-            {modelHeadline && (
-              <p className="text-xs text-muted-foreground break-all">{modelHeadline}</p>
-            )}
-          </div>
+          {(keyIdentityText ||
+            keyAddedLine ||
+            (!conflictState && existingAgreementLabel) ||
+            scopeSummary.headline ||
+            scopeSummary.exclusionsLine) && (
+            <div className="space-y-2.5 text-sm">
+              {(keyIdentityText || keyAddedLine) && (
+                <div className="space-y-0.5">
+                  {keyIdentityText && (
+                    <p
+                      data-testid="agreement-target-key"
+                      className="font-semibold text-foreground break-words"
+                    >
+                      {keyIdentityText}
+                    </p>
+                  )}
+                  {keyAddedLine && (
+                    <p
+                      data-testid="agreement-target-key-added"
+                      className="text-xs text-muted-foreground tabular-nums break-words"
+                    >
+                      {keyAddedLine}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {!conflictState && existingAgreementLabel && (
+                <p className="text-xs text-muted-foreground break-words">
+                  {uiF('Current agreement: {0}', [existingAgreementLabel])}
+                </p>
+              )}
+
+              {(scopeSummary.headline || scopeSummary.exclusionsLine) && (
+                <div data-testid="agreement-scope-summary" className="space-y-1">
+                  {scopeSummary.headline && (
+                    <p
+                      className={
+                        scopeSummary.visibleNames.length > 0 || scopeSummary.coverageLine
+                          ? 'font-medium text-foreground break-words'
+                          : 'text-foreground break-words'
+                      }
+                    >
+                      {scopeSummary.headline}
+                    </p>
+                  )}
+                  {scopeSummary.coverageLine && (
+                    <p className="text-xs text-muted-foreground break-words">
+                      {scopeSummary.coverageLine}
+                    </p>
+                  )}
+                  {scopeSummary.visibleNames.length > 0 && (
+                    <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                      {joinReadableNames(scopeSummary.visibleNames, locale)}
+                    </p>
+                  )}
+                  {scopeSummary.hiddenNames.length > 0 && (
+                    <details className="pt-0.5 text-xs">
+                      <summary className="cursor-pointer font-medium text-foreground">
+                        {uiF('Show {0} more models', [scopeSummary.hiddenNames.length])}
+                      </summary>
+                      <p className="mt-1 leading-relaxed text-muted-foreground break-words">
+                        {joinReadableNames(scopeSummary.hiddenNames, locale)}
+                      </p>
+                    </details>
+                  )}
+                  {scopeSummary.exclusionsLine && (
+                    <p className="text-xs text-muted-foreground break-words">
+                      {scopeSummary.exclusionsLine}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* BW1 (450–451): Explicit persistent conflict & already-fulfilled states */}
           {conflictState?.kind === 'reconciling' && (
@@ -1472,6 +1561,13 @@ export function ProcurementTermsDialog({
                           ? preview.readback.zhe_label_zh
                           : formatPreviewCost(preview, locale, uiT, uiF)}
                       </span>
+                    </div>
+                  ) : isSimpleOfficialRatioPreview && preview.readback?.payable_percent ? (
+                    /* BY1 (454–455): Plain-language ratio headline + explicitly labeled example */
+                    <div className="space-y-1" data-testid="agreement-ratio-preview">
+                      <p className="font-semibold tabular-nums text-foreground">
+                        {uiF('Purchase at {0}% of official list', [preview.readback.payable_percent])}
+                      </p>
                     </div>
                   ) : (
                     <div className="flex items-baseline justify-between gap-4">
@@ -1855,7 +1951,8 @@ export function ProcurementTermsDialog({
                   confirmBusy ||
                   previewBusy ||
                   !clauseText.trim() ||
-                  (Boolean(existingAgreementLabel && initialClauseText) &&
+                  (!canSaveAsDraftOnly &&
+                    Boolean(existingAgreementLabel && initialClauseText) &&
                     clauseText.trim() === (initialClauseText ?? '').trim()) ||
                   (preview !== null && !preview.ready_to_authorize && !preview.can_save_draft) ||
                   (includeSellingAuth &&
@@ -2041,7 +2138,7 @@ export function StandaloneSellingAuthorizationDialog({
                 <dd className="min-w-0 break-all text-right font-medium text-foreground">
                   {models.length === 1
                     ? models[0]
-                    : uiF('{0} models count', [models.length])}
+                    : uiF('{0} models', [models.length])}
                 </dd>
               </div>
               <div className="flex items-baseline justify-between gap-4 py-2.5">

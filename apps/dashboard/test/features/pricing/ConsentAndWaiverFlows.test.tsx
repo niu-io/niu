@@ -144,10 +144,10 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
     expect(screen.getByRole('button', { name: 'Save and authorize waiver' })).toBeTruthy();
     await user.type(textarea, '.');
     expect(consentBox.getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByRole('button', { name: 'Save purchase price' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save agreement' })).toBeTruthy();
 
     // Purchase-only submit MUST NOT include `selling_authorization`!
-    await user.click(screen.getByRole('button', { name: 'Save purchase price' }));
+    await user.click(screen.getByRole('button', { name: 'Save agreement' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0].body.selling_authorization).toBeUndefined();
   });
@@ -402,15 +402,16 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
     );
 
     // Persisted Key 2 MUST be shown (NEVER positional "Key 1" even though Key 1 is paused!)
-    const heading = await screen.findByText(/Local Qwen · Key 2 · •••• 7K2P/);
-    expect(heading).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Local Qwen' })).toBeTruthy();
+    const keyLine = await screen.findByText('Key 2 · •••• 7K2P');
+    expect(keyLine).toBeTruthy();
     expect(screen.queryByText(/Key 1/)).toBeNull();
 
     const textarea = screen.getByLabelText('Purchase agreement');
     await user.type(textarea, '20% off official list through the end of next month');
 
     expect(await screen.findByText(/Applies through .*2027 \(inclusive\)/)).toBeTruthy();
-    expect(screen.getByText(/At \$100 official list, purchase cost is \$80\./)).toBeTruthy();
+    expect(screen.getByText(/For example, at \$100 official list, purchase cost is \$80\./)).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Save agreement' }));
     await waitFor(() => expect(committed).toHaveLength(1));
@@ -703,8 +704,8 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
         </ul>
       </MemoryRouter>,
     );
-    expect(screen.getByText('Models discovered · Purchase price needed')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Add purchase price' })).toBeTruthy();
+    expect(screen.getByText('Purchase agreement needed for this key.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add agreement' })).toBeTruthy();
 
     // Instant post-save frame: awaitingPricing clears and verifying copy replaces it with NO reload!
     rerender(
@@ -723,8 +724,8 @@ describe('W1 / V1 / R1 commercial consent & waiver flows (.77/.78/.75)', () => {
         </ul>
       </MemoryRouter>,
     );
-    expect(screen.queryByText(/Purchase price needed/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Add purchase price' })).toBeNull();
+    expect(screen.queryByText(/Purchase agreement needed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add agreement' })).toBeNull();
     expect(screen.getByText('Purchase price saved, waiting for model verification.')).toBeTruthy();
   });
 });

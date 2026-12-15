@@ -334,7 +334,7 @@ describe('BV1 (.163, 448–449): In-place agreement save result and server-backe
 
     const textarea = await screen.findByLabelText('采购约定');
     await user.type(textarea, '官方价下浮20%');
-    const saveBtn = await screen.findByRole('button', { name: '保存采购价' });
+    const saveBtn = await screen.findByRole('button', { name: '保存约定' });
     await waitFor(() => expect((saveBtn as HTMLButtonElement).disabled).toBe(false));
     await user.click(saveBtn);
 

@@ -40,6 +40,10 @@ import {
   ProcurementTermsDialog,
   StandaloneSellingAuthorizationDialog,
 } from '@/features/provider-business/ProcurementTermsDialog';
+import {
+  isAwaitingOfficialReferenceModel,
+  isMissingProcurementAgreementModel,
+} from '@/features/provider-business/agreement-scope';
 import type { RouteHandle } from '@/shell/router-context';
 
 export const handle: RouteHandle = {
@@ -236,7 +240,12 @@ function modelRowAvailability(
     return { primary, secondary, serving: true };
   }
 
-  const base = stageDisplayLabel(entry.stage, t);
+  const base =
+    entry.stage === 'awaiting_pricing' &&
+    entry.sources.some(s => isAwaitingOfficialReferenceModel(s)) &&
+    !entry.sources.some(s => isMissingProcurementAgreementModel(s))
+      ? t('Awaiting official list price', '等待官方报价')
+      : stageDisplayLabel(entry.stage, t);
   if (entry.served_elsewhere) {
     const elsewhereLabel = t('Available via another provider', '其他供应商当前可用');
     return { primary: `${base} · ${elsewhereLabel}`, serving };
@@ -250,6 +259,8 @@ function localizeSourceError(
 ): string | null {
   if (!code) return null;
   switch (code) {
+    case 'awaiting_official_reference_price':
+      return t('Agreement saved; waiting for official list price', '已保存采购约定，等待官方报价');
     case 'missing_procurement_basis':
     case 'procurement_terms_required':
       return t('Purchase price needed', '缺少采购价');
@@ -721,16 +732,20 @@ export default function AdminModelsPage() {
                         </Button>
                       )}
                     </>
-                  ) : entry.stage === 'awaiting_pricing' && entry.sources[0] ? (
+                  ) : entry.stage === 'awaiting_pricing' &&
+                    entry.sources.some(s => isMissingProcurementAgreementModel(s)) ? (
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={event => {
+                        const missingSrc =
+                          entry.sources.find(s => isMissingProcurementAgreementModel(s)) ??
+                          entry.sources[0];
                         termsTriggerRef.current = event.currentTarget;
                         setTermsTarget({
-                          id: entry.sources[0].provider_id,
-                          name: entry.sources[0].provider_name,
+                          id: missingSrc.provider_id,
+                          name: missingSrc.provider_name,
                         });
                       }}
                     >
@@ -1075,7 +1090,9 @@ export default function AdminModelsPage() {
                                     : src.stage === 'verifying'
                                       ? uiT('Verifying', '验证中')
                                       : src.stage === 'awaiting_pricing'
-                                        ? uiT('Purchase price needed', '缺少采购价')
+                                        ? isAwaitingOfficialReferenceModel(src)
+                                          ? uiT('Awaiting official list price', '等待官方报价')
+                                          : uiT('Purchase price needed', '缺少采购价')
                                         : src.stage === 'pricing_required'
                                           ? uiT('Authorization needed', '待授权使用')
                                           : src.stage === 'mismatch_suspended'
@@ -1146,14 +1163,19 @@ export default function AdminModelsPage() {
 
           <DialogFooter className="gap-2 sm:justify-end">
             {progressTarget &&
-              (progressTarget.stage === 'awaiting_pricing' ||
+              ((progressTarget.stage === 'awaiting_pricing' &&
+                progressTarget.sources.some(s => isMissingProcurementAgreementModel(s))) ||
                 progressTarget.stage === 'pricing_required') &&
               progressTarget.sources[0] && (
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => {
-                    const src = progressTarget.sources[0];
+                    const src =
+                      progressTarget.stage === 'awaiting_pricing'
+                        ? (progressTarget.sources.find(s => isMissingProcurementAgreementModel(s)) ??
+                          progressTarget.sources[0])
+                        : progressTarget.sources[0];
                     setProgressModelId(null);
                     if (progressTarget.stage === 'awaiting_pricing') {
                       setTermsTarget({ id: src.provider_id, name: src.provider_name });
