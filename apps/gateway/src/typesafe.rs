@@ -84,4 +84,41 @@ mod tests {
             r#"{"duplicate":{"noul":0.95}}"#
         );
     }
+
+    #[test]
+    fn shared_state_multi_question_bills_input_once_and_preserves_explicit_zero_or_missing_usage() {
+        let multi = json!({
+            "state": { "invoice_id": "inv-42", "lines": ["a", "b", "c"] },
+            "questions": {
+                "duplicate": { "type": "noul", "instructions": "Charged twice?" },
+                "refund": { "type": "noul", "instructions": "Needs refund?" },
+                "priority": { "type": "noul", "instructions": "Urgent?" }
+            }
+        });
+        let body = json!({"messages":[{"role":"user","content":multi.to_string()}]});
+        let upstream_payload = request(&body, false).unwrap();
+        assert_eq!(upstream_payload["questions"].as_object().unwrap().len(), 3);
+        assert_eq!(upstream_payload["state"]["invoice_id"], "inv-42");
+
+        // Shared state is billed ONCE per request, NEVER multiplied by questions.len() (3).
+        let billed_once = completion(json!({
+            "model": "jev-1.15",
+            "answers": {
+                "duplicate": {"noul": 0.91},
+                "refund": {"noul": 0.12},
+                "priority": {"noul": 0.05}
+            },
+            "usage": { "input_tokens": 1000, "output_tokens": 0 }
+        }));
+        assert_eq!(billed_once["usage"]["prompt_tokens"], 1000);
+        assert_eq!(billed_once["usage"]["completion_tokens"], 0);
+        assert_eq!(billed_once["usage"]["total_tokens"], 1000);
+
+        // Missing usage MUST remain null (never silently coerced to 0).
+        let missing_usage = completion(json!({
+            "model": "jev-1.15",
+            "answers": { "duplicate": {"noul": 0.5} }
+        }));
+        assert!(missing_usage["usage"].is_null());
+    }
 }

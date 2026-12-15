@@ -895,6 +895,40 @@ fn current_utc_iso_date_from_ms(now_ms: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
+/// Howard Hinnant's exact days-from-civil algorithm (days since 1970-01-01 UTC).
+fn days_from_civil(year: i32, month: u8, day: u8) -> Option<i64> {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1970..=2200).contains(&year) {
+        return None;
+    }
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + (doe as i64) - 719_468)
+}
+
+/// Compute seconds until `00:00:00Z` on the UTC calendar day immediately AFTER
+/// `effective_until_inclusive` (`YYYY-MM-DD`) so expiring official price windows
+/// automatically recheck right at the rollover boundary.
+fn seconds_until_utc_day_after(iso_date: &str, now_ms: u64) -> Option<i64> {
+    let mut parts = iso_date.trim().split('-');
+    let year: i32 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let day: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let until_days = days_from_civil(year, month, day)?;
+    let rollover_epoch_secs = until_days.checked_add(1)?.checked_mul(86_400)?;
+    let now_secs = (now_ms / 1_000) as i64;
+    let delta = rollover_epoch_secs.saturating_sub(now_secs);
+    // Bound minimum to 60s so immediate post-expiry retries never tight-loop.
+    Some(delta.max(60))
+}
+
 /// Resolve the authoritative official publisher adapter for a model/connection so
 /// `discount_off_official` / `official_list` contracts ONLY reference verified
 /// first-party official publisher list prices — NEVER channel/reseller net prices.
@@ -1573,6 +1607,8 @@ async fn reconcile_single_model_readiness(
     let is_std_text = is_standard_text_metadata(&item.catalog_metadata);
     let keep_existing_public = snapshot.existing_route_alias.is_some()
         && matches!(item.stage, ModelReadinessStage::Ready);
+    let is_scheduled_pricing_refresh =
+        matches!(item.stage, ModelReadinessStage::Ready) && item.pricing_next_check_due;
 
     let ready_for_live_probe = if is_owner_funded {
         if materialize_route_for_model(
@@ -1613,7 +1649,8 @@ async fn reconcile_single_model_readiness(
         } else {
             false
         }
-    } else if snapshot.has_active_offer
+    } else if !is_scheduled_pricing_refresh
+        && snapshot.has_active_offer
         && let (Some(off_cur), Some(off_p), Some(off_c)) = (
             snapshot.active_offer_currency.as_deref(),
             snapshot.active_offer_prompt_rate,
@@ -1814,6 +1851,12 @@ async fn reconcile_single_model_readiness(
                             .await
                             {
                                 SellingAuthStatus::Authorized => {
+                                    let (next_stage, next_work, keep_lease, run_probe) =
+                                        if is_scheduled_pricing_refresh && keep_existing_public {
+                                            (ModelReadinessStage::Ready, None, false, false)
+                                        } else {
+                                            (ModelReadinessStage::Verifying, Some(0), true, true)
+                                        };
                                     let _ = state
                                         .store
                                         .record_model_pricing_outcome(
@@ -1823,18 +1866,18 @@ async fn reconcile_single_model_readiness(
                                             item.lease_generation,
                                             &item.upstream_model,
                                             Some(&route_alias),
-                                            ModelReadinessStage::Verifying,
+                                            next_stage,
                                             "contract_applied",
                                             Some("account_terms"),
                                             Some(term.version),
                                             true,
                                             None,
                                             None,
-                                            Some(0),
-                                            true,
+                                            next_work,
+                                            keep_lease,
                                         )
                                         .await;
-                                    true
+                                    run_probe
                                 }
                                 auth_fail => {
                                     let err_code =
@@ -1986,6 +2029,10 @@ async fn reconcile_single_model_readiness(
                 }
 
                 if let Some(base_rates) = resolved_quote {
+                    let expiry_recheck_secs = base_rates
+                        .effective_until_inclusive
+                        .as_deref()
+                        .and_then(|d| seconds_until_utc_day_after(d, now_ms));
                     let scaled = base_rates.scale_bps(bps);
                     let p_rate = scaled.prompt;
                     let c_rate = scaled.completion;
@@ -1993,6 +2040,21 @@ async fn reconcile_single_model_readiness(
                     let cw_rate = scaled.cache_write;
                     let reas_rate = scaled.reasoning;
                     let offer_tiers = scaled.to_storage_context_tiers();
+                    tracing::info!(
+                        vendor_id = %item.vendor_id,
+                        provider_id = %item.provider_id,
+                        canonical_model_id = %item.canonical_model_id,
+                        upstream_model = %item.upstream_model,
+                        term_version = term.version,
+                        discount_bps = bps,
+                        prompt_rate = p_rate,
+                        completion_rate = c_rate,
+                        context_tier_count = offer_tiers.len(),
+                        effective_until_inclusive = ?base_rates.effective_until_inclusive,
+                        next_pricing_recheck_secs = ?expiry_recheck_secs,
+                        scheduled_refresh = is_scheduled_pricing_refresh,
+                        "Resolved verified official list pricing for account procurement term"
+                    );
                     if materialize_route_for_model(
                         state,
                         item.vendor_id,
@@ -2069,6 +2131,12 @@ async fn reconcile_single_model_readiness(
                             .await
                             {
                                 SellingAuthStatus::Authorized => {
+                                    let (next_stage, next_work, keep_lease, run_probe) =
+                                        if is_scheduled_pricing_refresh && keep_existing_public {
+                                            (ModelReadinessStage::Ready, None, false, false)
+                                        } else {
+                                            (ModelReadinessStage::Verifying, Some(0), true, true)
+                                        };
                                     let _ = state
                                         .store
                                         .record_model_pricing_outcome(
@@ -2078,18 +2146,18 @@ async fn reconcile_single_model_readiness(
                                             item.lease_generation,
                                             &item.upstream_model,
                                             Some(&route_alias),
-                                            ModelReadinessStage::Verifying,
+                                            next_stage,
                                             "contract_applied",
                                             Some("account_terms"),
                                             Some(term.version),
                                             true,
                                             None,
-                                            None,
-                                            Some(0),
-                                            true,
+                                            expiry_recheck_secs,
+                                            next_work,
+                                            keep_lease,
                                         )
                                         .await;
-                                    true
+                                    run_probe
                                 }
                                 auth_fail => {
                                     let err_code =
@@ -2113,7 +2181,7 @@ async fn reconcile_single_model_readiness(
                                             Some(term.version),
                                             true,
                                             Some(err_code),
-                                            None,
+                                            expiry_recheck_secs,
                                             None,
                                             false,
                                         )
@@ -2302,6 +2370,25 @@ async fn reconcile_single_model_readiness(
                             let cw = rates.cache_write;
                             let reas = rates.reasoning;
                             let offer_tiers = rates.to_storage_context_tiers();
+                            let expiry_recheck_secs = rates
+                                .effective_until_inclusive
+                                .as_deref()
+                                .and_then(|d| seconds_until_utc_day_after(d, now_ms));
+                            tracing::info!(
+                                vendor_id = %item.vendor_id,
+                                provider_id = %item.provider_id,
+                                adapter_id = %adapter_id,
+                                canonical_model_id = %item.canonical_model_id,
+                                upstream_model = %item.upstream_model,
+                                pricing_source = pricing_source_label,
+                                prompt_rate = p_rate,
+                                completion_rate = c_rate,
+                                context_tier_count = offer_tiers.len(),
+                                effective_until_inclusive = ?rates.effective_until_inclusive,
+                                next_pricing_recheck_secs = ?expiry_recheck_secs,
+                                scheduled_refresh = is_scheduled_pricing_refresh,
+                                "Resolved official/catalog quote pricing for discovered model"
+                            );
                             let cached_s = cached.map(|v| v.to_string());
                             let cw_s = cw.map(|v| v.to_string());
                             let reas_s = reas.map(|v| v.to_string());
@@ -2364,6 +2451,12 @@ async fn reconcile_single_model_readiness(
                                 .await
                                 {
                                     SellingAuthStatus::Authorized => {
+                                        let (next_stage, next_work, keep_lease, run_probe) =
+                                            if is_scheduled_pricing_refresh && keep_existing_public {
+                                                (ModelReadinessStage::Ready, None, false, false)
+                                            } else {
+                                                (ModelReadinessStage::Verifying, Some(0), true, true)
+                                            };
                                         let _ = state
                                             .store
                                             .record_model_pricing_outcome(
@@ -2373,18 +2466,18 @@ async fn reconcile_single_model_readiness(
                                                 item.lease_generation,
                                                 &item.upstream_model,
                                                 Some(&route_alias),
-                                                ModelReadinessStage::Verifying,
+                                                next_stage,
                                                 "quoted",
                                                 Some(pricing_source_label),
                                                 saved_rev,
                                                 true,
                                                 None,
-                                                None,
-                                                Some(0),
-                                                true,
+                                                expiry_recheck_secs,
+                                                next_work,
+                                                keep_lease,
                                             )
                                             .await;
-                                        true
+                                        run_probe
                                     }
                                     auth_fail => {
                                         let err_code =
@@ -2408,7 +2501,7 @@ async fn reconcile_single_model_readiness(
                                                 saved_rev,
                                                 true,
                                                 Some(err_code),
-                                                None,
+                                                expiry_recheck_secs,
                                                 None,
                                                 false,
                                             )
@@ -2470,8 +2563,30 @@ async fn reconcile_single_model_readiness(
                             false
                         }
                     }
-                    Err(_) => {
+                    Err(err) => {
                         let retry_secs = backoff_seconds_for_attempt(item.pricing_attempt_count + 1);
+                        tracing::warn!(
+                            vendor_id = %item.vendor_id,
+                            provider_id = %item.provider_id,
+                            adapter_id = %adapter_id,
+                            canonical_model_id = %item.canonical_model_id,
+                            scheduled_refresh = is_scheduled_pricing_refresh,
+                            retry_secs = retry_secs,
+                            error = ?err,
+                            "Official/catalog quote fetch failed; scheduling bounded retry"
+                        );
+                        let (next_stage, next_status, next_work) =
+                            if is_scheduled_pricing_refresh && keep_existing_public {
+                                // Do not disrupt live service on a transient upstream fetch error;
+                                // keep Ready and retry via `pricing_next_check_at`.
+                                (ModelReadinessStage::Ready, "quoted", None)
+                            } else {
+                                (
+                                    ModelReadinessStage::CheckingPricing,
+                                    "quote_unavailable",
+                                    Some(retry_secs),
+                                )
+                            };
                         let _ = state
                             .store
                             .record_model_pricing_outcome(
@@ -2481,14 +2596,14 @@ async fn reconcile_single_model_readiness(
                                 item.lease_generation,
                                 &item.upstream_model,
                                 None,
-                                ModelReadinessStage::CheckingPricing,
-                                "quote_unavailable",
+                                next_stage,
+                                next_status,
                                 Some("provider_quote"),
                                 None,
                                 true,
                                 Some("quote_fetch_failed"),
                                 Some(retry_secs),
-                                Some(retry_secs),
+                                next_work,
                                 false,
                             )
                             .await;
@@ -3261,29 +3376,53 @@ fn classify_non_success_status(
 /// in SQL without concatenating channel slugs or merging distinct versions.
 pub(crate) fn canonical_model_id_for_endpoint(api_base: &str, upstream_model: &str) -> String {
     let trimmed_base = api_base.trim().trim_end_matches('/');
-    let stripped_upstream = upstream_model
-        .trim()
+    let trimmed_upstream = upstream_model.trim();
+    let stripped_upstream = trimmed_upstream
         .strip_prefix("models/")
-        .unwrap_or(upstream_model.trim());
+        .unwrap_or(trimmed_upstream);
     let candidate = match trimmed_base {
         "https://generativelanguage.googleapis.com/v1beta" => {
-            format!("google/{stripped_upstream}")
+            let clean = stripped_upstream
+                .strip_prefix("google/")
+                .unwrap_or(stripped_upstream);
+            format!("google/{clean}")
         }
-        "https://api.typesafe.ai/v1" => format!("typesafe/{}", upstream_model.trim()),
-        "https://api.openai.com/v1" => format!("openai/{}", upstream_model.trim()),
-        "https://api.anthropic.com/v1" => format!("anthropic/{}", upstream_model.trim()),
+        "https://api.typesafe.ai/v1" => {
+            let clean = trimmed_upstream
+                .strip_prefix("typesafe/")
+                .unwrap_or(trimmed_upstream);
+            format!("typesafe/{clean}")
+        }
+        "https://api.openai.com/v1" => {
+            let clean = trimmed_upstream
+                .strip_prefix("openai/")
+                .unwrap_or(trimmed_upstream);
+            format!("openai/{clean}")
+        }
+        "https://api.anthropic.com/v1" => {
+            let clean = trimmed_upstream
+                .strip_prefix("anthropic/")
+                .unwrap_or(trimmed_upstream);
+            format!("anthropic/{clean}")
+        }
         "https://api.deepseek.com" | "https://api.deepseek.com/v1" => {
-            format!("deepseek/{}", upstream_model.trim())
+            let clean = trimmed_upstream
+                .strip_prefix("deepseek/")
+                .unwrap_or(trimmed_upstream);
+            format!("deepseek/{clean}")
         }
         "https://dashscope.aliyuncs.com/compatible-mode/v1" => {
-            format!("qwen/{}", upstream_model.trim())
+            let clean = trimmed_upstream
+                .strip_prefix("qwen/")
+                .unwrap_or(trimmed_upstream);
+            format!("qwen/{clean}")
         }
-        _ => upstream_model.trim().to_owned(),
+        _ => trimmed_upstream.to_owned(),
     };
     if candidate.len() <= 200 {
         candidate
     } else {
-        upstream_model.trim().chars().take(200).collect()
+        trimmed_upstream.chars().take(200).collect()
     }
 }
 
@@ -4063,5 +4202,94 @@ mod tests {
         .expect("should parse TypeSafe Jev rates");
         assert_eq!(jev_parsed.prompt, 42_000_000);
         assert_eq!(jev_parsed.completion, 0);
+
+        // Distinct TypeSafe versions & documented aliases map to Jev pricing without collapsing revisions!
+        for (up, can) in [
+            ("jev-1.15", "typesafe/jev-1.15"),
+            ("jev-latest", "typesafe/jev-latest"),
+            ("systemone", "typesafe/systemone"),
+            ("system-one", "typesafe/system-one"),
+        ] {
+            let r = parse_quote_evidence_rates_nanos(&typesafe_ev, up, can, "USD", dec15_ms)
+                .unwrap_or_else(|| panic!("expected match for {up}/{can}"));
+            assert_eq!(r.prompt, 42_000_000);
+            assert_eq!(r.completion, 0);
+        }
+        // Unrelated model name MUST NOT match TypeSafe Jev family!
+        assert!(
+            parse_quote_evidence_rates_nanos(
+                &typesafe_ev,
+                "jeopardy-1",
+                "typesafe/jeopardy-1",
+                "USD",
+                dec15_ms,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn canonical_aliases_prevent_double_prefix_and_keep_revisions_distinct() {
+        assert_eq!(
+            canonical_model_id_for_endpoint(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "models/gemini-2.5-flash-lite",
+            ),
+            "google/gemini-2.5-flash-lite"
+        );
+        assert_eq!(
+            canonical_model_id_for_endpoint(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "google/gemini-2.5-flash-lite",
+            ),
+            "google/gemini-2.5-flash-lite"
+        );
+        assert_ne!(
+            canonical_model_id_for_endpoint(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "models/gemini-2.5-flash",
+            ),
+            canonical_model_id_for_endpoint(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "models/gemini-2.5-flash-lite",
+            )
+        );
+        assert_eq!(
+            canonical_model_id_for_endpoint("https://api.typesafe.ai/v1", "jev-1.15"),
+            "typesafe/jev-1.15"
+        );
+        assert_eq!(
+            canonical_model_id_for_endpoint("https://api.typesafe.ai/v1", "typesafe/jev-1.15"),
+            "typesafe/jev-1.15"
+        );
+        assert_ne!(
+            canonical_model_id_for_endpoint("https://api.typesafe.ai/v1", "jev-1.15"),
+            canonical_model_id_for_endpoint("https://api.typesafe.ai/v1", "jev-latest")
+        );
+    }
+
+    #[test]
+    fn validity_window_expiry_recheck_targets_utc_day_rollover() {
+        // 2026-12-31T23:55:00Z -> 300s until 2027-01-01T00:00:00Z
+        let rollover_2027_ms =
+            (days_from_civil(2027, 1, 1).unwrap() * 86_400) as u64 * 1_000;
+        let five_min_before = rollover_2027_ms - 300_000;
+        assert_eq!(
+            seconds_until_utc_day_after("2026-12-31", five_min_before),
+            Some(300)
+        );
+        // 16 days before rollover -> exact 16 * 86400 seconds
+        let dec16_midnight = rollover_2027_ms - (16 * 86_400 * 1_000);
+        assert_eq!(
+            seconds_until_utc_day_after("2026-12-31", dec16_midnight),
+            Some(16 * 86_400)
+        );
+        // Already past expiry -> bounded minimum 60s retry (never 0 / tight loop)
+        assert_eq!(
+            seconds_until_utc_day_after("2026-12-31", rollover_2027_ms + 3_600_000),
+            Some(60)
+        );
+        // Invalid date -> None
+        assert_eq!(seconds_until_utc_day_after("not-a-date", five_min_before), None);
     }
 }

@@ -175,6 +175,7 @@ pub struct ModelReadinessWorkItem {
     pub observed_model_version: Option<String>,
     pub catalog_metadata: Value,
     pub is_personal: bool,
+    pub pricing_next_check_due: bool,
 }
 
 /// Single model returned by an authenticated, complete upstream catalog response.
@@ -2796,16 +2797,24 @@ impl Store {
                   AND r.credential_version = v.credential_effective_revision
                   AND ($3::uuid IS NULL OR r.provider_id = $3::uuid)
                   AND (
-                      r.stage IN ('discovered', 'checking_pricing', 'verifying')
+                      (
+                          r.stage IN ('discovered', 'checking_pricing', 'verifying')
+                          AND (r.next_check_at IS NULL OR r.next_check_at <= statement_timestamp())
+                      )
                       OR (
                           r.stage = 'awaiting_pricing'
                           AND r.pricing_status = 'awaiting_official_reference'
                           AND r.next_check_at IS NOT NULL
+                          AND r.next_check_at <= statement_timestamp()
+                      )
+                      OR (
+                          r.stage = 'ready'
+                          AND r.pricing_next_check_at IS NOT NULL
+                          AND r.pricing_next_check_at <= statement_timestamp()
                       )
                   )
-                  AND (r.next_check_at IS NULL OR r.next_check_at <= statement_timestamp())
                   AND (r.lease_expires_at IS NULL OR r.lease_expires_at <= statement_timestamp())
-                ORDER BY r.next_check_at ASC NULLS FIRST, r.updated_at ASC, r.vendor_id, r.upstream_model
+                ORDER BY COALESCE(r.next_check_at, r.pricing_next_check_at) ASC NULLS FIRST, r.updated_at ASC, r.vendor_id, r.upstream_model
                 LIMIT $4
                 FOR UPDATE OF r SKIP LOCKED
             )
@@ -2833,7 +2842,8 @@ impl Store {
                 r.probe_attempt_count,
                 r.observed_model_version,
                 COALESCE(r.catalog_metadata, '{}'::jsonb) AS catalog_metadata,
-                EXISTS(SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = r.vendor_id) AS is_personal
+                EXISTS(SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id = r.vendor_id) AS is_personal,
+                (r.pricing_next_check_at IS NOT NULL AND r.pricing_next_check_at <= statement_timestamp()) AS pricing_next_check_due
             "#,
         )
         .bind(lease_owner)
@@ -2861,6 +2871,7 @@ impl Store {
                 observed_model_version: row.get("observed_model_version"),
                 catalog_metadata: row.get("catalog_metadata"),
                 is_personal: row.get("is_personal"),
+                pricing_next_check_due: row.get("pricing_next_check_due"),
             })
             .collect())
     }
