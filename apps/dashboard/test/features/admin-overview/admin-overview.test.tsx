@@ -293,4 +293,49 @@ describe('AdminOverviewPage (B1 图14 · .1/.2)', () => {
     expect(screen.getByRole('link', { name: '接入供应商' }).getAttribute('href')).toBe('/admin/providers');
     expect(screen.getByRole('link', { name: '设置币种' }).getAttribute('href')).toBe('/admin/settings');
   });
+
+  it('calls /api/v1/admin/incidents?status=active without invalid limit param and never claims normal service when incident read fails', async () => {
+    const requestedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        requestedUrls.push(path);
+        if (path === '/api/v1/admin/providers') {
+          return Response.json({
+            data: [{ id: 'p1', slug: 'starcloud', name: '星河云', enabled_api_keys: 1, keys: [{ id: 'k1', enabled: true, has_credential: true, revision: 1 }] }],
+          });
+        }
+        if (path === '/api/v1/admin/models') {
+          return Response.json({
+            data: [
+              { canonical_model_id: 'm1', display_name: 'M1', stage: 'ready', combined_stage: 'ready', ready_on_scope: true, served_elsewhere: false, ready_providers_globally: 1, provider_count: 1, ready_provider_count: 1, billing_summary: '', sources: [{ provider_id: 'p1', provider_slug: 'starcloud', provider_name: '星河云', vendor_id: 'k1', upstream_model: 'm1', stage: 'ready' }] },
+            ],
+          });
+        }
+        if (path === '/api/v1/admin/incidents?status=active') {
+          return Response.json({ error: { message: 'Temporary failure' } }, { status: 503 });
+        }
+        if (path.startsWith('/api/v1/admin/finance/position')) {
+          return Response.json({ currency: 'USD', days: 1, from: '', until: '', data: [] });
+        }
+        if (path.startsWith('/api/v1/admin/registrations')) {
+          return Response.json({ data: [], counts: { pending: 0, approved: 0, rejected: 0 }, next_cursor: null });
+        }
+        return Response.json({ data: [] });
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <AdminOverviewPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('1 个模型可用')).toBeTruthy();
+    expect(requestedUrls).toContain('/api/v1/admin/incidents?status=active');
+    expect(requestedUrls.some(u => u.includes('/api/v1/admin/incidents') && u.includes('limit='))).toBe(false);
+    expect(screen.queryByText('所有已启用模型运行正常。')).toBeNull();
+    expect(screen.getByText('暂时无法读取运行异常状态')).toBeTruthy();
+  });
 });

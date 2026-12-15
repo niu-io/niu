@@ -1,6 +1,6 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconChevronDown } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,6 +12,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features/providers/api';
 import { compactMediaAmount, mediaAmountUnits, mediaQuantity, mediaQuantityInput, mediaPriceExample } from '@/lib/media-price';
 import { registeredRetailModelChoices, type RetailModelChoice } from './api';
+import {
+  blockRepeatedButtonActivation,
+  preventImplicitPriceFormSubmit,
+} from './price-impact';
 import { money } from '@/lib/money';
 import { Link } from 'react-router';
 import type { RetailPriceRecord, RetailPublicationResult, RetailSchedule, RetailStandardPublication } from '@niu-io/sdk/admin';
@@ -35,6 +39,7 @@ export function MediaStandardEditor({ token, previous, initialModel = '', open =
   const places = Math.min(9, Math.max(original?.decimal_places ?? 9, fraction.length));
   const [reason, setReason] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [conflict, setConflict] = useState(false);
   const [attempt, setAttempt] = useState<RetailStandardPublication | null>(null); const key = useRef(crypto.randomUUID());
+  const publishingRef = useRef(false);
   useEffect(() => {
     if (previous) return;
     const controller = new AbortController();
@@ -61,8 +66,30 @@ export function MediaStandardEditor({ token, previous, initialModel = '', open =
   let example = '';
   try { if (meter && price) example = mediaPriceExample(price, places, per, minimum, exampleQuantity, rounding); } catch { /* Invalid draft fields have no price example. */ }
   const locked = busy || !!attempt || conflict, identityLocked = locked || !!previous;
-  async function publish(event: FormEvent) {
-    event.preventDefault(); if (busy || conflict || confirmDiscard) return;
+  const mediaHasChanges = (() => {
+    if (!original) return true;
+    try {
+      const nextUnits = mediaAmountUnits(price, places);
+      const nextPer = mediaQuantity(per, false);
+      const nextMin = mediaQuantity(minimum, true);
+      const origScale = 10n ** BigInt(Math.max(0, places - original.decimal_places));
+      const draftScale = 10n ** BigInt(Math.max(0, original.decimal_places - places));
+      const sameAmount = BigInt(original.amount_units) * origScale === BigInt(nextUnits) * draftScale;
+      const samePer =
+        BigInt(original.per_quantity.numerator) * BigInt(nextPer.denominator) ===
+        BigInt(nextPer.numerator) * BigInt(original.per_quantity.denominator);
+      const sameMin =
+        BigInt(original.minimum_quantity.numerator) * BigInt(nextMin.denominator) ===
+        BigInt(nextMin.numerator) * BigInt(original.minimum_quantity.denominator);
+      return !(sameAmount && samePer && sameMin);
+    } catch {
+      return false;
+    }
+  })();
+  async function publish() {
+    if (busy || conflict || confirmDiscard) return;
+    if (publishingRef.current) return;
+    if (original && !mediaHasChanges && !attempt) return;
     let input = attempt;
     if (!input) {
       try {
@@ -73,6 +100,7 @@ export function MediaStandardEditor({ token, previous, initialModel = '', open =
         input = { model_alias: model, currency, schedule, expected_version: previous?.version ?? '0', idempotency_key: key.current, reason: note };
       } catch (failure) { setError(failure instanceof Error ? failure.message : 'Invalid media selling terms.'); return; }
     }
+    publishingRef.current = true;
     setAttempt(input); setBusy(true); setError('');
     try {
       const result = await request<{ data: RetailPublicationResult }>(token, '/api/v1/admin/pricing/standard-prices', 'POST', input);
@@ -85,7 +113,7 @@ export function MediaStandardEditor({ token, previous, initialModel = '', open =
         else { setAttempt(null); key.current = crypto.randomUUID(); }
       }
       setError((failure instanceof Error ? failure.message : 'Publication outcome unavailable.') + (uncertain ? ' Retry this submission to confirm the original outcome before starting another publication.' : failure instanceof ProviderRequestError && failure.status === 409 ? ' Close and refresh current prices before editing again.' : ' Correct the fields and submit again. Your draft has been preserved.'));
-    } finally { setBusy(false); }
+    } finally { publishingRef.current = false; setBusy(false); }
   }
   const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -94,7 +122,7 @@ export function MediaStandardEditor({ token, previous, initialModel = '', open =
     if (dirty && !attempt && !conflict) setConfirmDiscard(true);
     else onClose(!!attempt && !conflict, conflict);
   }
-  return <Dialog open={open} onOpenChange={value => { if (!value) requestClose(); }}><DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} className="w-[calc(100vw-2rem)] sm:max-w-3xl"><DialogHeader><DialogTitle>{previous ? uiT("Revise media standard price") : uiT("Publish media standard price")}</DialogTitle></DialogHeader><form onChange={() => setDirty(true)} className="space-y-4" onSubmit={event => void publish(event)}>
+  return <Dialog open={open} onOpenChange={value => { if (!value) requestClose(); }}><DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} className="w-[calc(100vw-2rem)] sm:max-w-3xl"><DialogHeader><DialogTitle>{previous ? uiT("Revise media standard price") : uiT("Publish media standard price")}</DialogTitle></DialogHeader><form onChange={() => setDirty(true)} className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
     {(previous || !modelsLoaded || models.length > 0) && <div className="space-y-2"><Label>{uiT("Model")}</Label>{previous ? <p className="break-words">{model}</p> : <DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="outline" disabled={locked || !modelsLoaded || !!modelsError} aria-label={uiT("Media standard model")}>{model || (modelsLoaded ? uiT("Choose media model") : uiT("Loading media models…"))}<IconChevronDown size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="max-h-80 max-w-[calc(100vw-2rem)] overflow-y-auto"><Input aria-label={uiT("Filter registered media models")} placeholder={uiT("Filter models")} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete') event.stopPropagation(); }} /><DropdownMenuRadioGroup value={model} onValueChange={value => { const choice=models.find(item=>item.model_alias===value)?.media; setModel(value);setChannel(choice?.channel ?? '');setMeter(choice?.meter ?? '');setResolution(choice?.resolutions.length===1?choice.resolutions[0]:'');setReference(false);setError(''); }}>{models.filter(item => item.model_alias.toLowerCase().includes(query.trim().toLowerCase())).map(item => <DropdownMenuRadioItem key={item.model_alias} value={item.model_alias}>{item.model_alias}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup>{!models.length && <p className="p-2 text-sm">{uiT("No configured media models available.")}</p>}</DropdownMenuContent></DropdownMenu>}</div>}
     {modelsError && <Alert variant="destructive"><AlertDescription>{uiT(modelsError)}</AlertDescription></Alert>}
     {!previous && modelsLoaded && !models.length && !modelsError && <Alert><AlertDescription>{uiT("No configured media models available.")}{" "}<Link className="underline" to="/admin/providers" aria-label={uiT("Configure a Provider model (opens in a new tab)")} target="_blank" rel="noopener noreferrer">{uiT("Configure model", "配置模型")}</Link></AlertDescription></Alert>}
@@ -112,6 +140,6 @@ export function MediaStandardEditor({ token, previous, initialModel = '', open =
     {confirmDiscard ? <DialogFooter key="discard">
       <Button type="button" variant="outline" onClick={() => onClose(false)}>{uiT("Discard changes", "放弃修改")}</Button>
       <Button type="button" autoFocus onClick={() => setConfirmDiscard(false)}>{uiT("Keep editing", "继续编辑")}</Button>
-    </DialogFooter> : <DialogFooter key="publish"><Button type="button" variant="outline" onClick={requestClose}>{uiT("Close")}</Button>{showFields && <Button type="submit" disabled={busy || conflict || !model || (!previous && (!selected || !resolution))}>{busy ? uiT("Publishing…") : attempt ? uiT("Retry exact publication") : uiT("Publish media standard")}</Button>}</DialogFooter>}
+    </DialogFooter> : <DialogFooter key="publish"><Button type="button" variant="outline" onClick={requestClose}>{uiT("Close")}</Button>{showFields && <Button type="button" disabled={busy || conflict || !model || (!previous && (!selected || !resolution)) || (Boolean(original) && !attempt && !mediaHasChanges)} onKeyDown={blockRepeatedButtonActivation} onClick={() => void publish()}>{busy ? uiT("Publishing…") : attempt ? uiT("Retry exact publication") : uiT("Publish media standard")}</Button>}</DialogFooter>}
   </form></DialogContent></Dialog>;
 }

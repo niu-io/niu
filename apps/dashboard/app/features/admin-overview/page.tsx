@@ -212,7 +212,7 @@ export default function AdminOverviewPage() {
     ] = await Promise.allSettled([
       request<{ data: ProviderSummary[] }>(token, '/api/v1/admin/providers', 'GET', undefined, signal),
       request<{ data: AdminModelEntry[] }>(token, '/api/v1/admin/models', 'GET', undefined, signal),
-      request<{ data: ActiveIncidentSummary[] }>(token, '/api/v1/admin/incidents?status=active&limit=20', 'GET', undefined, signal),
+      request<{ data: ActiveIncidentSummary[] }>(token, '/api/v1/admin/incidents?status=active', 'GET', undefined, signal),
       todayFinanceQuery
         ? request<CommercialPosition>(token, todayFinanceQuery, 'GET', undefined, signal)
         : Promise.resolve(null),
@@ -881,6 +881,12 @@ export default function AdminOverviewPage() {
         keyCoverage.missingKeyCount,
       ]);
     }
+    if (snapshot?.incidentsError && callableModels.length > 0) {
+      return t(
+        'Could not check live upstream incidents right now; open Incidents to verify connection status.',
+        '暂时无法核对当前上游异常状态，请前往运行记录确认最新连接情况。',
+      );
+    }
     if (callableModels.length > 0) {
       return t('All active models are serving requests normally.', '所有已启用模型运行正常。');
     }
@@ -890,6 +896,7 @@ export default function AdminOverviewPage() {
     );
   }, [
     snapshot?.modelsError,
+    snapshot?.incidentsError,
     autoSwitchedModels.length,
     outageModels.length,
     callableModels.length,
@@ -1024,24 +1031,31 @@ export default function AdminOverviewPage() {
                 </Button>
               </div>
 
-              {(hasAutoTakeover || hasServiceDegraded) && (
+              {(hasAutoTakeover || hasServiceDegraded || snapshot?.incidentsError) && (
                 <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-sm font-semibold text-foreground">
-                      {hasAutoTakeover
-                        ? t('Taken over automatically', '已自动接管')
-                        : t('Upstream connection issue', '上游连接异常')}
+                      {snapshot?.incidentsError
+                        ? t('Incident status temporarily unavailable', '暂时无法读取运行异常状态')
+                        : hasAutoTakeover
+                          ? t('Taken over automatically', '已自动接管')
+                          : t('Upstream connection issue', '上游连接异常')}
                     </p>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      {hasAutoTakeover
+                      {snapshot?.incidentsError
                         ? t(
-                            'Monitoring primary source recovery automatically.',
-                            '正在监测主来源的恢复情况',
+                            'Open Incidents to confirm whether any upstream key needs attention.',
+                            '请前往运行记录确认当前是否存在需要处理的上游异常。',
                           )
-                        : t(
-                            'Some primary sources are currently unavailable; check incident details.',
-                            '部分主来源当前不可用，请查看运行记录。',
-                          )}
+                        : hasAutoTakeover
+                          ? t(
+                              'Monitoring primary source recovery automatically.',
+                              '正在监测主来源的恢复情况',
+                            )
+                          : t(
+                              'Some primary sources are currently unavailable; check incident details.',
+                              '部分主来源当前不可用，请查看运行记录。',
+                            )}
                     </p>
                   </div>
                   <Button asChild variant="outline" size="sm" className="shrink-0">

@@ -1,6 +1,6 @@
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconChevronDown } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,6 +12,10 @@ import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features
 import { amountFromNanos, amountToNanos, money } from '@/lib/money';
 import { compactMediaAmount, mediaQuantityInput, mediaAmountUnits, mediaRoundingLabels } from '@/lib/media-price';
 import { retailCustomers, type RetailCustomer } from './api';
+import {
+  blockRepeatedButtonActivation,
+  preventImplicitPriceFormSubmit,
+} from './price-impact';
 import { categories, checkedRates, ratesFrom, type Rates } from './text-terms';
 import type { RetailPriceRecord, RetailPromotionPublication, RetailPublicationResult, RetailSchedule } from '@niu-io/sdk/admin';
 
@@ -40,6 +44,7 @@ export function PromotionEditor({ token, baseline, onClose, onSaved }: { token: 
   const [from, setFrom] = useState(''), [until, setUntil] = useState(''), [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false), [conflict, setConflict] = useState(false), [error, setError] = useState('');
   const [attempt, setAttempt] = useState<RetailPromotionPublication | null>(null); const key = useRef(crypto.randomUUID());
+  const publishingRef = useRef(false);
   useEffect(() => {
     const controller = new AbortController(); void retailCustomers(token, controller.signal).then(rows => { if (!controller.signal.aborted) setCustomers(rows); }).catch(failure => { if (!controller.signal.aborted) setCustomersError(failure instanceof Error ? failure.message : 'Customers unavailable.'); });
     return () => controller.abort();
@@ -47,8 +52,8 @@ export function PromotionEditor({ token, baseline, onClose, onSaved }: { token: 
   const selected = customers.find(row => row.organization_id === scope), locked = busy || conflict || !!attempt;
   const duplicateName = (row: RetailCustomer) => customers.some(other => other.organization_id !== row.organization_id && other.organization_name.trim() === row.organization_name.trim());
   const ambiguous = (row: RetailCustomer) => customers.some(other => other.organization_id !== row.organization_id && other.organization_name === row.organization_name && other.created_at === row.created_at);
-  async function publish(event: FormEvent) {
-    event.preventDefault(); if (busy || conflict) return;
+  async function publish() {
+    if (publishingRef.current || busy || conflict) return;
     let input = attempt;
     if (!input) {
       try {
@@ -69,6 +74,7 @@ export function PromotionEditor({ token, baseline, onClose, onSaved }: { token: 
         input = { baseline_revision: baseline.revision, customer_organization_id: scope === 'global' ? null : scope, schedule, effective_from, effective_until, expected_version: baseline.version, idempotency_key: key.current, reason: note };
       } catch (failure) { setError(failure instanceof Error ? failure.message : 'Invalid promotion.'); return; }
     }
+    publishingRef.current = true;
     setAttempt(input); setBusy(true); setError('');
     try {
       const result = await request<{ data: RetailPublicationResult }>(token, '/api/v1/admin/pricing/standard-prices/' + encodeURIComponent(baseline.price_id) + '/promotions', 'POST', input);
@@ -81,15 +87,15 @@ export function PromotionEditor({ token, baseline, onClose, onSaved }: { token: 
         else { setAttempt(null); key.current = crypto.randomUUID(); }
       }
       setError((failure instanceof Error ? failure.message : 'Publication outcome unavailable.') + (uncertain ? ' Keep this form open and retry its exact original submission.' : failure instanceof ProviderRequestError && failure.status === 409 ? ' Close and refresh prices/history before another edit.' : ' Correct the fields and submit again. Your draft has been preserved.'));
-    } finally { setBusy(false); }
+    } finally { publishingRef.current = false; setBusy(false); }
   }
-  return <Dialog open onOpenChange={open => { if (!open && !busy && (!attempt || conflict)) onClose(); }}><DialogContent className="sm:max-w-3xl"><DialogHeader><DialogTitle>{uiT("Publish promotion")}</DialogTitle><DialogDescription>{baseline.model_alias} · {baseline.currency}{uiT(". Original standard published")}{" "}{new Date(baseline.published_at).toLocaleString(readUILocale())}</DialogDescription></DialogHeader><form className="space-y-4" onSubmit={event => void publish(event)}>
+  return <Dialog open onOpenChange={open => { if (!open && !busy && (!attempt || conflict)) onClose(); }}><DialogContent className="sm:max-w-3xl"><DialogHeader><DialogTitle>{uiT("Publish promotion")}</DialogTitle><DialogDescription>{baseline.model_alias} · {baseline.currency}{uiT(". Original standard published")}{" "}{new Date(baseline.published_at).toLocaleString(readUILocale())}</DialogDescription></DialogHeader><form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
     <div className="space-y-2"><Label>{uiT("Applies to")}</Label><DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="outline" disabled={locked} aria-label={uiT("Promotion customer scope")}>{scope === 'global' ? uiT("All customers") : selected?.organization_name || uiT("Customer unavailable")}<IconChevronDown size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" collisionPadding={8} className="max-h-80 max-w-[calc(100vw-2rem)] overflow-y-auto"><Input aria-label={uiT("Filter promotion customers")} placeholder={uiT("Filter customers")} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete') event.stopPropagation(); }} /><DropdownMenuRadioGroup value={scope} onValueChange={value => { setScope(value); setError(''); }}><DropdownMenuRadioItem value="global">{uiT("All customers")}</DropdownMenuRadioItem>{customers.filter(row => row.organization_name.toLowerCase().includes(query.trim().toLowerCase())).map(row => <DropdownMenuRadioItem key={row.organization_id} value={row.organization_id} disabled={ambiguous(row)}><span>{row.organization_name}{duplicateName(row) && <span className="block text-xs text-muted-foreground">{uiT("Created")}{" "}{new Date(row.created_at).toLocaleDateString(readUILocale())}{ambiguous(row) ? uiT("· Rename to distinguish") : ''}</span>}</span></DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu></div>
     {customersError && <Alert variant="destructive"><AlertDescription>{customersError}{" "}{uiT("Customer-specific publication requires a confirmed target.")}</AlertDescription></Alert>}
     <div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="promotion-from">{uiT("Starts")}</Label><Input id="promotion-from" type="datetime-local" step={1} value={from} disabled={locked} onChange={event => { setFrom(event.target.value); setError(''); }} /></div><div className="space-y-2"><Label htmlFor="promotion-until">{uiT("Ends")}</Label><Input id="promotion-until" type="datetime-local" step={1} value={until} disabled={locked} onChange={event => { setUntil(event.target.value); setError(''); }} /></div></div><p className="text-sm text-muted-foreground">{Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
     {text && <><div className="grid gap-4 sm:grid-cols-2">{categories.filter(([field]) => text[field] != null).map(([field, label]) => <div key={field} className="space-y-2"><Label htmlFor={'promotion-' + field}>{uiT(label)}</Label><Input id={'promotion-' + field} inputMode="decimal" value={rates[field]} disabled={locked || text[field] === null} onChange={event => { setRates(current => ({ ...current, [field]: event.target.value })); setError(''); }} /><p className="text-xs text-muted-foreground">{uiT("Original:")}{" "}{text[field] === null ? uiT("Ordinary pricing, unchanged") : money(text[field], baseline.currency)}</p></div>)}</div><div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="promotion-fee">{uiT("Result request fee")}</Label><Input id="promotion-fee" value={fee} disabled={locked} inputMode="decimal" onChange={event => { setFee(event.target.value); setError(''); }} /><p className="text-xs text-muted-foreground">{uiT("Original:")}{" "}{money(text.request_fee_nanos, baseline.currency)}</p></div><div className="space-y-2"><Label htmlFor="promotion-minimum">{uiT("Result minimum charge")}</Label><Input id="promotion-minimum" value={minimum} disabled={locked} inputMode="decimal" onChange={event => { setMinimum(event.target.value); setError(''); }} /><p className="text-xs text-muted-foreground">{uiT("Original:")}{" "}{money(text.minimum_charge_nanos, baseline.currency)}</p></div></div>{text.context_tiers.map((tier, index) => <section key={index} className="space-y-3 border-b pb-4"><p className="font-medium">{uiT("From")}{" "}{tier.minimum_input_tokens}{" "}{uiT("input tokens")}</p><div className="grid gap-4 sm:grid-cols-2">{categories.filter(([field]) => tier[field] != null).map(([field, label]) => <div key={field} className="space-y-2"><Label htmlFor={`promotion-tier-${index}-${field}`}>{uiT(label)}</Label><Input id={`promotion-tier-${index}-${field}`} value={tiers[index][field]} inputMode="decimal" disabled={locked || tier[field] == null} onChange={event => { setTiers(current => current.map((value, i) => i === index ? { ...value, [field]: event.target.value } : value)); setError(''); }} /><p className="text-xs text-muted-foreground">{uiT("Original:")}{" "}{tier[field] == null ? uiT("Ordinary pricing, unchanged") : money(tier[field], baseline.currency)}</p></div>)}</div></section>)}</>}
     {media && <><div className="space-y-2"><Label htmlFor="promotion-media-price">{uiT("Result media price in")}{" "}{baseline.currency}</Label><Input id="promotion-media-price" value={amount} disabled={locked} inputMode="decimal" onChange={event => { setAmount(event.target.value); setError(''); }} /><p className="text-sm text-muted-foreground">{uiT("Original:")}{" "}{baseline.currency} {compactMediaAmount(media.amount_units, media.decimal_places)}{" "}{uiT("per")}{" "}{mediaQuantityInput(media.per_quantity)} {uiT(media.meter)}.</p></div><p className="text-sm text-muted-foreground">{media.dimensions.channel} · {media.dimensions.resolution} · {media.dimensions.reference_video ? uiT("Reference video") : uiT("No reference video")}{" "}{media.minimum_quantity.numerator !== "0" && <>{uiT("· Minimum")}{" "}{mediaQuantityInput(media.minimum_quantity)} {uiT(media.meter)}{" "}</>}{uiT("· Rounding")}{" "}{uiT(mediaRoundingLabels[media.rounding])}</p></>}
     <div className="space-y-2"><Label htmlFor="promotion-reason">{uiT("Reason")}</Label><Input id="promotion-reason" maxLength={500} value={reason} disabled={locked} onChange={event => { setReason(event.target.value); setError(''); }} /></div>
-    {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" disabled={busy || (!!attempt && !conflict)} onClick={onClose}>{uiT("Close")}</Button><Button type="submit" disabled={busy || conflict}>{busy ? uiT("Publishing…") : attempt ? uiT("Retry exact promotion") : uiT("Publish promotion")}</Button></div>
+    {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" disabled={busy || (!!attempt && !conflict)} onClick={onClose}>{uiT("Close")}</Button><Button type="button" disabled={busy || conflict} onKeyDown={blockRepeatedButtonActivation} onClick={() => void publish()}>{busy ? uiT("Publishing…") : attempt ? uiT("Retry exact promotion") : uiT("Publish promotion")}</Button></div>
   </form></DialogContent></Dialog>;
 }

@@ -1,5 +1,5 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Link } from 'react-router';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
@@ -26,6 +26,10 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ProviderRequestError, request } from '@/features/providers/api';
 import { registeredRetailModelChoices, registeredTextModelChoices, type RetailModelChoice } from './api';
+import {
+  blockRepeatedButtonActivation,
+  preventImplicitPriceFormSubmit,
+} from './price-impact';
 
 import type { ContextPriceTier } from '@niu-io/sdk/admin';
 import { checkedRates, checkedTiers, ratesFrom, tokenBand, type Tier } from './text-terms';
@@ -458,8 +462,7 @@ function UnitTextTariffDialog({
     return () => controller.abort();
   }, [token, initial, modelsRevision]);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function submit() {
     if (saving || conflict || !config.definition) return;
     const model = modelAlias.trim();
     if (!model) { setError(uiT("Choose a registered model.")); return; }
@@ -510,7 +513,7 @@ function UnitTextTariffDialog({
         {confirmDiscard ? <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>{uiT("Discard changes", "放弃修改")}</Button>
           <Button type="button" autoFocus onClick={keepEditing}>{uiT("Keep editing", "继续编辑")}</Button>
-        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models are available for pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onSubmit={event => void submit(event)}>
+        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models are available for pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
           <div className="space-y-1.5">
             <Label htmlFor="unit-tariff-model">{uiT("Model")}</Label>
             {initial ? <p className="break-words">{modelAlias}</p> : <DialogModelPicker id="unit-tariff-model" modelAlias={modelAlias} onSelect={choice => { setModelAlias(choice.model_alias); setError(''); }} choices={models} loading={modelsLoading} ariaLabel={uiT("Credits text tariff model")} />}
@@ -532,7 +535,7 @@ function UnitTextTariffDialog({
           {error && <Alert variant="destructive" className={conflict ? "sticky bottom-0 z-10 bg-[var(--background)]!" : undefined} tabIndex={-1} ref={conflict ? focusConflictAlert : undefined}><AlertDescription>{uiT(error)}</AlertDescription></Alert>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{uiT("Cancel")}</Button>
-            <Button type="submit" disabled={saving || conflict || !modelAlias.trim() || !rates.prompt_rate.trim() || !rates.completion_rate.trim()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
+            <Button type="button" disabled={saving || conflict || !modelAlias.trim() || !rates.prompt_rate.trim() || !rates.completion_rate.trim()} onKeyDown={blockRepeatedButtonActivation} onClick={() => void submit()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
           </div>
         </form>}
       </DialogContent>
@@ -593,8 +596,7 @@ function UnitMediaTariffDialog({
   const resolutions = initial ? [resolution] : chosenMedia?.resolutions ?? [];
   const showReference = initial ? initial.reference_video : chosenMedia?.reference_video === true;
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function submit() {
     if (saving || conflict || !config.definition) return;
     const model = modelAlias.trim();
     if (!model) { setError(uiT("Choose a registered model.")); return; }
@@ -661,7 +663,7 @@ function UnitMediaTariffDialog({
         {confirmDiscard ? <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>{uiT("Discard changes", "放弃修改")}</Button>
           <Button type="button" autoFocus onClick={keepEditing}>{uiT("Keep editing", "继续编辑")}</Button>
-        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models use video-token media pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onSubmit={event => void submit(event)}>
+        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models use video-token media pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="unit-media-model">{uiT("Model")}</Label>
@@ -721,7 +723,7 @@ function UnitMediaTariffDialog({
           )}
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{uiT("Cancel")}</Button>
-            <Button type="submit" disabled={saving || conflict || !modelAlias.trim() || !resolution.trim() || !amount.trim()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
+            <Button type="button" disabled={saving || conflict || !modelAlias.trim() || !resolution.trim() || !amount.trim()} onKeyDown={blockRepeatedButtonActivation} onClick={() => void submit()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
           </div>
         </form>}
       </DialogContent>
