@@ -1,5 +1,7 @@
 # Story-led product design
 
+> For the administration redesign, follow the [30-step design plan](admin-design-plan.md). This earlier proposal is research material. It does not authorize implementation.
+
 Design proposal, 2026-11-04. This document specifies intended behavior, not shipped capability or release verification. It derives the product from user outcomes. Existing screens and APIs require subsequent mapping against it. Execution state belongs to Beads `niu-z05j`.
 
 ## Product purpose
