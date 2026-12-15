@@ -53,4 +53,15 @@ impl Store {
         Ok(sqlx::query_scalar("SELECT jsonb_build_object('revision',revision::text,'adapter',adapter,'status',evidence->>'status','source',evidence->>'source','captured_at_ms',(extract(epoch FROM captured_at)*1000)::bigint) FROM provider_price_evidence WHERE provider_id=$1 AND ($2::bigint IS NULL OR revision<$2) ORDER BY revision DESC LIMIT $3")
             .bind(provider).bind(after).bind(limit).fetch_all(&self.pool).await?)
     }
+    pub async fn latest_provider_price_evidence(
+        &self,
+        provider: Uuid,
+    ) -> Result<Option<(i64, Value)>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT revision, evidence FROM provider_price_evidence WHERE provider_id=$1 ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(provider)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
 }

@@ -98,11 +98,14 @@ pub struct NewProviderProcurementTerms {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderDiscoveredModelForTerms {
     pub vendor_id: Uuid,
+    pub credential_version: i64,
     pub upstream_model: String,
     pub canonical_model_id: String,
     pub display_name: Option<String>,
     pub stage: String,
     pub pricing_status: String,
+    pub error_code: Option<String>,
+    pub pricing_next_check_at: Option<String>,
     pub existing_retail_currency: Option<String>,
     pub existing_retail_prompt_rate: Option<i64>,
     pub existing_retail_completion_rate: Option<i64>,
@@ -1533,13 +1536,16 @@ impl Store {
     ) -> Result<Vec<ProviderDiscoveredModelForTerms>, StoreError> {
         let rows = sqlx::query(
             r#"
-            SELECT DISTINCT ON (r.canonical_model_id, r.upstream_model)
+            SELECT DISTINCT ON (r.vendor_id, r.canonical_model_id, r.upstream_model)
                 r.vendor_id,
+                r.credential_version,
                 r.upstream_model,
                 r.canonical_model_id,
                 r.display_name,
                 r.stage,
                 r.pricing_status,
+                r.error_code,
+                to_char(r.pricing_next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS pricing_next_check_at,
                 ret.currency AS existing_retail_currency,
                 (ret.schedule->>'prompt_rate')::bigint AS existing_retail_prompt_rate,
                 (ret.schedule->>'completion_rate')::bigint AS existing_retail_completion_rate,
@@ -1571,7 +1577,7 @@ impl Store {
               AND v.enabled
               AND octet_length(v.credential_ciphertext) > 0
               AND r.credential_version = v.credential_effective_revision
-            ORDER BY r.canonical_model_id, r.upstream_model, r.updated_at DESC
+            ORDER BY r.vendor_id, r.canonical_model_id, r.upstream_model, r.updated_at DESC
             "#,
         )
         .bind(provider_id)
@@ -1582,11 +1588,14 @@ impl Store {
             .into_iter()
             .map(|row| ProviderDiscoveredModelForTerms {
                 vendor_id: row.get("vendor_id"),
+                credential_version: row.get("credential_version"),
                 upstream_model: row.get("upstream_model"),
                 canonical_model_id: row.get("canonical_model_id"),
                 display_name: row.get("display_name"),
                 stage: row.get("stage"),
                 pricing_status: row.get("pricing_status"),
+                error_code: row.get("error_code"),
+                pricing_next_check_at: row.get("pricing_next_check_at"),
                 existing_retail_currency: row.get("existing_retail_currency"),
                 existing_retail_prompt_rate: row.get("existing_retail_prompt_rate"),
                 existing_retail_completion_rate: row.get("existing_retail_completion_rate"),
@@ -1722,8 +1731,12 @@ impl Store {
             SELECT
                 r.provider_id,
                 COUNT(DISTINCT r.canonical_model_id) FILTER (
-                    WHERE r.stage IN ('awaiting_pricing', 'pricing_required')
-                       OR r.pricing_status IN ('terms_required', 'no_quote_endpoint')
+                    WHERE (
+                        r.stage IN ('awaiting_pricing', 'pricing_required')
+                        OR r.pricing_status IN ('terms_required', 'no_quote_endpoint')
+                    )
+                      AND r.pricing_status <> 'awaiting_official_reference'
+                      AND COALESCE(r.error_code, '') <> 'awaiting_official_reference_price'
                 )::bigint AS awaiting_pricing_models
             FROM vendor_model_readiness r
             JOIN vendors v ON v.id = r.vendor_id

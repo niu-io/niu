@@ -569,6 +569,8 @@ export type ProviderKeyAccount = {
   credential_hint?: string | null;
   enabled?: boolean;
   created_at?: string | null;
+  account_scope_key?: string;
+  account_verified?: boolean;
 };
 
 export type ProviderProcurementReadback = {
@@ -756,6 +758,8 @@ export type ProviderProcurementTermsListResponse = {
     display_name: string;
     stage: string;
     pricing_status: string;
+    error_code?: string | null;
+    pricing_next_check_at?: string | null;
     existing_retail_currency?: string | null;
     existing_retail_prompt_rate?: number | null;
     existing_retail_completion_rate?: number | null;

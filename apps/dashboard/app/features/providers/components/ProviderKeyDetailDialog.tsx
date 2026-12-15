@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -8,7 +9,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import type { ProviderConnection } from '../api';
+import {
+  listProviderProcurementTerms,
+  ProviderRequestError,
+  type ProviderConnection,
+  type ProviderProcurementTermsListResponse,
+} from '../api';
+import { resolveKeyAgreementReadback } from '@/features/provider-business/key-agreement-readback';
 import { sanitizeAuthorizedDestination } from './ProviderConnectionDetailsDialog';
 import {
   formatKeyIdentity,
@@ -21,17 +28,20 @@ import {
 import type { ProviderDiscoveryReceipt } from './ProviderDiscoveryDialog';
 
 /**
- * BP1 (.155, 431) + BR1 (.158, 439): Single-level per-credential detail dialog.
- * - Displays strictly verified, already-loaded history scoped to THIS key with zero
- *   network probes, zero mutations, and zero cost on open.
+ * BP1 (.155, 431) + BR1 (.158, 439) + BV1 (.163, 449): Single-level per-credential detail dialog.
+ * - Shared identically by Overview result cards, Provider Directory, and Provider Detail page.
+ * - Reads back authoritative purchase agreement, scope, schedule, and readiness status
+ *   strictly from the server (`GET /api/v1/admin/providers/:id/terms`) for THIS exact
+ *   account, key, and credential revision; reconciles across reload, focus, and auth changes.
+ * - Zero upstream probes, zero mutations, and zero cost on open; hides commercial terms
+ *   immediately if administrator authorization is revoked (401/403).
  * - Shows `Last replacement` ONLY for a real replacement operation (`active_job.operation
- *   === 'replace'` OR `credential_effective_revision > 1` with `credential_rotated_at`);
- *   NEVER infers a replacement from an initial connect (version 1), retry, or re-check.
- * - Shows added time ONCE (no duplicate header timestamp).
- * - Shows purchase-agreement status when a verified key is not yet serving due to missing terms.
+ *   === 'replace'` OR `credential_effective_revision > 1` with `credential_rotated_at`).
  */
 export default function ProviderKeyDetailDialog({
   open,
+  token,
+  providerId,
   connection,
   siblings,
   providerName,
@@ -43,6 +53,8 @@ export default function ProviderKeyDetailDialog({
   onCloseAutoFocus,
 }: {
   open: boolean;
+  token?: string;
+  providerId?: string;
   connection: ProviderConnection;
   siblings: ReadonlyArray<ProviderConnection>;
   providerName?: string | null;
@@ -54,6 +66,61 @@ export default function ProviderKeyDetailDialog({
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
+  const [termsResponse, setTermsResponse] = useState<ProviderProcurementTermsListResponse | null>(null);
+  const [termsUnauthorized, setTermsUnauthorized] = useState(false);
+
+  // BV1 (449): Fetch authoritative server agreement + per-key readiness on open,
+  // focus, and connection-update broadcasts; never rely on typed drafts or sibling keys.
+  useEffect(() => {
+    if (!open || !token || !providerId) return;
+    let activeController: AbortController | null = null;
+    const load = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void listProviderProcurementTerms(token, providerId, controller.signal)
+        .then(res => {
+          if (controller.signal.aborted) return;
+          setTermsUnauthorized(false);
+          setTermsResponse(res);
+        })
+        .catch(err => {
+          if (controller.signal.aborted) return;
+          if (err instanceof ProviderRequestError && (err.status === 401 || err.status === 403)) {
+            setTermsUnauthorized(true);
+            setTermsResponse(null);
+          }
+        });
+    };
+    load();
+    const onFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      load();
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('niu:provider-connections-updated', load);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      activeController?.abort();
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('niu:provider-connections-updated', load);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [open, token, providerId, connection.id, connection.credential_effective_revision]);
+
+  const readback = useMemo(
+    () =>
+      termsUnauthorized
+        ? null
+        : resolveKeyAgreementReadback({
+            termsResponse,
+            vendorId: connection.id,
+            credentialVersion: connection.credential_effective_revision ?? null,
+            locale,
+          }),
+    [termsResponse, termsUnauthorized, connection.id, connection.credential_effective_revision, locale],
+  );
+
   const identity = formatKeyIdentity(connection, locale, fallbackOrdinal);
   const alias = optionalOperationalNote(connection, providerName);
 
@@ -130,12 +197,27 @@ export default function ProviderKeyDetailDialog({
     ? formatLastUsedStamp(connection.created_at, locale)
     : null;
 
-  // 5. Known non-serving reason when verified key awaits purchase agreement (BR1 439)
-  const agreementState: 'saving' | 'missing' | null = pricingSavedVerifying
-    ? 'saving'
-    : awaitingPricing && connection.enabled
-      ? 'missing'
-      : null;
+  // 5. Authoritative purchase agreement & progress rows (BV1 449 / BR1 439)
+  const showMissingAgreementFallback =
+    !readback?.hasAgreement &&
+    !termsUnauthorized &&
+    (readback?.readinessFact === 'missing_agreement' ||
+      (awaitingPricing && connection.enabled && !pricingSavedVerifying));
+  const showSavedCheckingFallback =
+    !readback?.hasAgreement && !termsUnauthorized && pricingSavedVerifying;
+
+  const showAwaitingOfficialRefRow =
+    !termsUnauthorized &&
+    (readback?.readinessFact === 'awaiting_official_reference' ||
+      ((discoveryReceipt?.awaiting_official_reference_models ?? 0) > 0 &&
+        readback?.readinessFact !== 'ready' &&
+        readback?.readinessFact !== 'checking_pricing' &&
+        readback?.readinessFact !== 'verifying'));
+
+  const showCheckingPricingRow =
+    !termsUnauthorized && readback?.readinessFact === 'checking_pricing';
+  const showVerifyingModelsRow =
+    !termsUnauthorized && readback?.readinessFact === 'verifying';
 
   // Optional active diagnostic note (localized structured code only; never raw secrets/IDs)
   const currentErrorCode =
@@ -176,6 +258,75 @@ export default function ProviderKeyDetailDialog({
           </div>
 
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {/* BV1 (449): Authoritative server purchase agreement readback first when present */}
+            {readback?.hasAgreement && readback.agreementLine && (
+              <div className="px-4 py-3 space-y-0.5" data-testid="key-detail-agreement">
+                <p className="font-medium text-foreground">
+                  {uiT('Purchase agreement', '采购约定')}
+                </p>
+                <p className="text-xs text-muted-foreground break-words">
+                  {readback.agreementLine}
+                </p>
+                {readback.scheduleNote && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {readback.scheduleNote}
+                  </p>
+                )}
+                {readback.exceptionNote && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {readback.exceptionNote}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {showAwaitingOfficialRefRow && (
+              <div className="px-4 py-3 space-y-0.5" data-testid="key-detail-awaiting-official-ref">
+                <p className="font-medium text-foreground">
+                  {uiT('Awaiting official list price', '等待官方报价')}
+                </p>
+                <p className="text-xs text-muted-foreground break-words">
+                  {readback?.hasScheduledRetry
+                    ? uiT(
+                        'Will activate automatically once official pricing is confirmed. No need to enter it again.',
+                        '报价确认后自动接入，无需重复填写。',
+                      )
+                    : uiT(
+                        'Waiting for official list price confirmation. No need to enter it again.',
+                        '等待官方报价确认，无需重复填写。',
+                      )}
+                </p>
+              </div>
+            )}
+
+            {showCheckingPricingRow && (
+              <div className="px-4 py-3 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {uiT('Checking pricing', '正在核对报价')}
+                </p>
+                <p className="text-xs text-muted-foreground break-words">
+                  {uiT(
+                    'Will verify and activate automatically once pricing is confirmed.',
+                    '核对完成后将自动验证并接入。',
+                  )}
+                </p>
+              </div>
+            )}
+
+            {showVerifyingModelsRow && (
+              <div className="px-4 py-3 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {uiT('Verifying models', '正在验证模型')}
+                </p>
+                <p className="text-xs text-muted-foreground break-words">
+                  {uiT(
+                    'Will serve new requests once live verification succeeds.',
+                    '实时验证通过后将自动开始提供服务。',
+                  )}
+                </p>
+              </div>
+            )}
+
             <div className="px-4 py-3 space-y-0.5">
               <p className="font-medium text-foreground">{uiT('Last used', '最近使用')}</p>
               <p className="text-xs text-muted-foreground tabular-nums break-words">
@@ -214,13 +365,13 @@ export default function ProviderKeyDetailDialog({
               </div>
             )}
 
-            {agreementState && (
+            {(showMissingAgreementFallback || showSavedCheckingFallback) && (
               <div className="px-4 py-3 space-y-0.5">
                 <p className="font-medium text-foreground">
                   {uiT('Purchase agreement', '采购约定')}
                 </p>
                 <p className="text-xs text-muted-foreground break-words">
-                  {agreementState === 'saving'
+                  {showSavedCheckingFallback
                     ? uiT('Saved, checking models', '已保存，正在核对模型')
                     : uiT('Not confirmed yet', '尚未确认')}
                 </p>

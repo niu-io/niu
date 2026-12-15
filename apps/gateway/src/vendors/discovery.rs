@@ -876,6 +876,66 @@ fn parse_adapter_quote_rates_nanos(
     })
 }
 
+fn parse_price_evidence_rates_nanos(
+    evidence: &Value,
+    model_name: &str,
+    target_currency: &str,
+) -> Option<ParsedQuoteRates> {
+    let prices = evidence.get("prices")?.as_array()?;
+    let entry = prices.iter().find(|p| {
+        p.get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.eq_ignore_ascii_case(model_name))
+    })?;
+    let rates = entry.get("rates")?.as_array()?;
+    let mut prompt: Option<i64> = None;
+    let mut completion: Option<i64> = None;
+    let mut cached: Option<i64> = None;
+    let mut cache_write: Option<i64> = None;
+    let mut reasoning: Option<i64> = None;
+    for rate in rates {
+        if rate.get("condition").is_some_and(|c| !c.is_null()) {
+            continue;
+        }
+        let currency = rate.get("currency").and_then(Value::as_str).unwrap_or("");
+        let unit = rate.get("unit").and_then(Value::as_str).unwrap_or("");
+        let per_units = rate.get("per_units").and_then(Value::as_u64).unwrap_or(0);
+        if !currency.eq_ignore_ascii_case(target_currency) || unit != "tokens" || per_units == 0 {
+            continue;
+        }
+        let Some(amount) = rate.get("amount").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(base_nanos) =
+            crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(amount)
+        else {
+            continue;
+        };
+        let scaled = if per_units == 1_000_000 {
+            base_nanos
+        } else {
+            let num = i128::from(base_nanos).checked_mul(1_000_000)?;
+            let denom = i128::from(per_units);
+            i64::try_from((num + denom - 1) / denom).ok()?
+        };
+        match rate.get("meter").and_then(Value::as_str).unwrap_or("") {
+            "input" | "prompt" | "uncached_input" => prompt = Some(scaled),
+            "output" | "completion" => completion = Some(scaled),
+            "cached_input" | "cache_read" => cached = Some(scaled),
+            "cache_write" => cache_write = Some(scaled),
+            "reasoning_output" => reasoning = Some(scaled),
+            _ => {}
+        }
+    }
+    Some(ParsedQuoteRates {
+        prompt: prompt?,
+        completion: completion?,
+        cached,
+        cache_write,
+        reasoning,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn materialize_route_for_model(
     state: &AppState,
@@ -1566,6 +1626,301 @@ async fn reconcile_single_model_readiness(
                         }
                     }
                 }
+            } else if matches!(
+                term.basis_kind.as_str(),
+                "discount_off_official" | "official_list"
+            ) {
+                // BV1 (.163): A stored discount/official-list agreement MUST NOT prompt for
+                // the same agreement when no official reference quote exists yet. Attempt to
+                // resolve official reference rates from the provider quote feed or persisted
+                // price evidence; if present, apply exact basis-point discount and activate
+                // automatically without touching any sibling key's offers or customer prices;
+                // otherwise record `awaiting_official_reference` with a durable scheduled retry.
+                let bps = if term.basis_kind == "official_list" {
+                    10_000i64
+                } else {
+                    i64::from(term.discount_bps.unwrap_or(10_000).clamp(1, 10_000))
+                };
+                let scale_bps = |rate: i64| -> i64 {
+                    ((i128::from(rate) * i128::from(bps) + 9_999) / 10_000) as i64
+                };
+
+                let integration = state
+                    .store
+                    .vendor_integration(item.vendor_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let adapter_id = integration
+                    .as_ref()
+                    .map(|i| i.effective_type.as_str())
+                    .unwrap_or("custom");
+                let has_machine_quote = crate::providers::adapters::find(adapter_id).is_some_and(|a| {
+                    matches!(
+                        a.descriptor().price_support,
+                        crate::providers::adapters::PriceSupport::ModelCatalog
+                    )
+                });
+
+                let mut resolved_quote: Option<ParsedQuoteRates> = None;
+                if has_machine_quote
+                    && let Ok(quote) = crate::providers::adapters::pricing(state, adapter_id).await
+                {
+                    if let Some(ref integ) = integration
+                        && let Ok(val) = serde_json::to_value(&quote)
+                    {
+                        let _ = state
+                            .store
+                            .save_provider_price_evidence(
+                                item.provider_id,
+                                &integ.effective_type,
+                                integ.revision,
+                                val,
+                            )
+                            .await;
+                    }
+                    resolved_quote = parse_adapter_quote_rates_nanos(
+                        &quote,
+                        &item.upstream_model,
+                        &term.currency,
+                    )
+                    .or_else(|| {
+                        parse_adapter_quote_rates_nanos(
+                            &quote,
+                            &item.canonical_model_id,
+                            &term.currency,
+                        )
+                    });
+                }
+                if resolved_quote.is_none()
+                    && let Ok(Some((_, evidence_val))) = state
+                        .store
+                        .latest_provider_price_evidence(item.provider_id)
+                        .await
+                {
+                    resolved_quote = parse_price_evidence_rates_nanos(
+                        &evidence_val,
+                        &item.upstream_model,
+                        &term.currency,
+                    )
+                    .or_else(|| {
+                        parse_price_evidence_rates_nanos(
+                            &evidence_val,
+                            &item.canonical_model_id,
+                            &term.currency,
+                        )
+                    });
+                }
+
+                if let Some(ParsedQuoteRates {
+                    prompt: base_p,
+                    completion: base_c,
+                    cached: base_cached,
+                    cache_write: base_cw,
+                    reasoning: base_reas,
+                }) = resolved_quote
+                {
+                    let p_rate = scale_bps(base_p);
+                    let c_rate = scale_bps(base_c);
+                    let cached_rate = base_cached.map(scale_bps);
+                    let cw_rate = base_cw.map(scale_bps);
+                    let reas_rate = base_reas.map(scale_bps);
+                    if materialize_route_for_model(
+                        state,
+                        item.vendor_id,
+                        &vendor.adapter,
+                        &route_alias,
+                        &item.canonical_model_id,
+                        &item.upstream_model,
+                        keep_existing_public,
+                        &item.catalog_metadata,
+                        snapshot.existing_route_revision,
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        let cached_str = cached_rate.map(|v| v.to_string());
+                        let cw_str = cw_rate.map(|v| v.to_string());
+                        let reas_str = reas_rate.map(|v| v.to_string());
+                        let updating_existing_offer = snapshot.existing_offer_revision.is_some();
+                        let offer_res = state
+                            .store
+                            .publish_and_activate_provider_offer_schedule(
+                                item.provider_id,
+                                &ProviderOfferInput {
+                                    model_alias: route_alias.clone(),
+                                    currency: term.currency.clone(),
+                                    prompt_rate: p_rate.to_string(),
+                                    completion_rate: c_rate.to_string(),
+                                    expected_revision: snapshot.existing_offer_revision,
+                                },
+                                ProviderOfferSchedule {
+                                    cached_prompt_rate: if updating_existing_offer {
+                                        Some(cached_str.as_deref())
+                                    } else {
+                                        cached_str.as_deref().map(Some)
+                                    },
+                                    reasoning_completion_rate: if updating_existing_offer {
+                                        Some(reas_str.as_deref())
+                                    } else {
+                                        reas_str.as_deref().map(Some)
+                                    },
+                                    cache_write_prompt_rate: if updating_existing_offer {
+                                        Some(cw_str.as_deref())
+                                    } else {
+                                        cw_str.as_deref().map(Some)
+                                    },
+                                    context_tiers: if updating_existing_offer {
+                                        Some(&[])
+                                    } else {
+                                        None
+                                    },
+                                },
+                                actor,
+                            )
+                            .await;
+                        if offer_res.is_ok() {
+                            crate::vendors::publication::invalidate_local_snapshot();
+                            match ensure_selling_authorization_for_model(
+                                state,
+                                &item,
+                                &snapshot,
+                                &acct_scope,
+                                is_std_text,
+                                &term.currency,
+                                p_rate,
+                                c_rate,
+                                cached_rate,
+                                reas_rate,
+                                cw_rate,
+                                actor,
+                            )
+                            .await
+                            {
+                                SellingAuthStatus::Authorized => {
+                                    let _ = state
+                                        .store
+                                        .record_model_pricing_outcome(
+                                            item.vendor_id,
+                                            item.provider_id,
+                                            item.credential_version,
+                                            item.lease_generation,
+                                            &item.upstream_model,
+                                            Some(&route_alias),
+                                            ModelReadinessStage::Verifying,
+                                            "contract_applied",
+                                            Some("account_terms"),
+                                            Some(term.version),
+                                            true,
+                                            None,
+                                            None,
+                                            Some(0),
+                                            true,
+                                        )
+                                        .await;
+                                    true
+                                }
+                                auth_fail => {
+                                    let err_code =
+                                        if matches!(auth_fail, SellingAuthStatus::BelowCost) {
+                                            "retail_below_cost"
+                                        } else {
+                                            "missing_retail_price"
+                                        };
+                                    let _ = state
+                                        .store
+                                        .record_model_pricing_outcome(
+                                            item.vendor_id,
+                                            item.provider_id,
+                                            item.credential_version,
+                                            item.lease_generation,
+                                            &item.upstream_model,
+                                            Some(&route_alias),
+                                            ModelReadinessStage::PricingRequired,
+                                            "contract_applied",
+                                            Some("account_terms"),
+                                            Some(term.version),
+                                            true,
+                                            Some(err_code),
+                                            None,
+                                            None,
+                                            false,
+                                        )
+                                        .await;
+                                    false
+                                }
+                            }
+                        } else {
+                            let _ = state
+                                .store
+                                .record_model_pricing_outcome(
+                                    item.vendor_id,
+                                    item.provider_id,
+                                    item.credential_version,
+                                    item.lease_generation,
+                                    &item.upstream_model,
+                                    Some(&route_alias),
+                                    ModelReadinessStage::CheckingPricing,
+                                    "checking",
+                                    Some("account_terms"),
+                                    Some(term.version),
+                                    true,
+                                    Some("offer_activation_retry"),
+                                    Some(30),
+                                    Some(30),
+                                    false,
+                                )
+                                .await;
+                            false
+                        }
+                    } else {
+                        let _ = state
+                            .store
+                            .record_model_pricing_outcome(
+                                item.vendor_id,
+                                item.provider_id,
+                                item.credential_version,
+                                item.lease_generation,
+                                &item.upstream_model,
+                                Some(&route_alias),
+                                ModelReadinessStage::CheckingPricing,
+                                "checking",
+                                Some("account_terms"),
+                                Some(term.version),
+                                true,
+                                Some("route_materialization_retry"),
+                                Some(30),
+                                Some(30),
+                                false,
+                            )
+                            .await;
+                        false
+                    }
+                } else {
+                    let retry_secs =
+                        backoff_seconds_for_attempt(item.pricing_attempt_count + 1).clamp(300, 1800);
+                    let _ = state
+                        .store
+                        .record_model_pricing_outcome(
+                            item.vendor_id,
+                            item.provider_id,
+                            item.credential_version,
+                            item.lease_generation,
+                            &item.upstream_model,
+                            Some(&route_alias),
+                            ModelReadinessStage::AwaitingPricing,
+                            "awaiting_official_reference",
+                            Some("account_terms"),
+                            Some(term.version),
+                            true,
+                            Some("awaiting_official_reference_price"),
+                            Some(retry_secs),
+                            Some(retry_secs),
+                            false,
+                        )
+                        .await;
+                    false
+                }
             } else {
                 let _ = state
                     .store
@@ -1577,13 +1932,13 @@ async fn reconcile_single_model_readiness(
                         &item.upstream_model,
                         Some(&route_alias),
                         ModelReadinessStage::AwaitingPricing,
-                        "terms_required",
+                        "awaiting_official_reference",
                         Some("account_terms"),
                         Some(term.version),
                         true,
                         Some("awaiting_official_reference_price"),
-                        None,
-                        None,
+                        Some(1800),
+                        Some(1800),
                         false,
                     )
                     .await;

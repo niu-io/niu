@@ -59,6 +59,7 @@ export type AdminModelSource = {
   route_alias?: string | null;
   observed_model_version?: string | null;
   stage: string;
+  pricing_status?: string | null;
   error_code?: string | null;
   last_checked_at?: string | null;
   last_verified_at?: string | null;

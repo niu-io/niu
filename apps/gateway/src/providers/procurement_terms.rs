@@ -4147,11 +4147,33 @@ async fn resolve_terms_draft(
         .filter(|k| k.enabled)
         .cloned()
         .collect();
-    let discovered = state
+    let discovered_all = state
         .store
         .provider_discovered_models_for_terms(provider_id)
         .await
         .map_err(ApiError::from_store)?;
+    let discovered: Vec<_> = if let Some(requested_vid) = input.vendor_id {
+        let scoped: Vec<_> = discovered_all
+            .iter()
+            .filter(|m| m.vendor_id == requested_vid)
+            .cloned()
+            .collect();
+        if scoped.is_empty() {
+            let mut seen = BTreeSet::new();
+            discovered_all
+                .into_iter()
+                .filter(|m| seen.insert(m.canonical_model_id.clone()))
+                .collect()
+        } else {
+            scoped
+        }
+    } else {
+        let mut seen = BTreeSet::new();
+        discovered_all
+            .into_iter()
+            .filter(|m| seen.insert(m.canonical_model_id.clone()))
+            .collect()
+    };
 
     let mut missing_facts: Vec<Value> = Vec::new();
     for issue in &parsed.clause_issues {
@@ -4899,6 +4921,8 @@ async fn resolve_terms_draft(
 }
 
 fn serialize_key_row(k: &ProviderKeyAccountRow) -> Value {
+    let (account_scope_key, account_verified) =
+        vendor_account_scope_key(k.vendor_id, k.credential_version, None);
     json!({
         "vendor_id": k.vendor_id,
         "key_ordinal": k.key_ordinal,
@@ -4906,6 +4930,8 @@ fn serialize_key_row(k: &ProviderKeyAccountRow) -> Value {
         "credential_hint": k.credential_hint,
         "enabled": k.enabled,
         "created_at": k.created_at,
+        "account_scope_key": account_scope_key,
+        "account_verified": account_verified,
     })
 }
 

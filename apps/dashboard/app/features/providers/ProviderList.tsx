@@ -1484,9 +1484,18 @@ export default function ProviderList() {
                   const renderKeyRow = (conn: ProviderConnection, forceShowAdded = false) => {
                     const originalIndex = providerKeys.findIndex(k => k.id === conn.id);
                     const fallbackOrd = originalIndex >= 0 ? originalIndex + 1 : 1;
+                    const keyReceipt =
+                      provider.discovery?.receipts?.find(r => r.vendor_id === conn.id) ?? null;
+                    const waitingOfficialRef = Boolean(
+                      conn.enabled &&
+                        (keyReceipt?.awaiting_official_reference_models ?? 0) > 0 &&
+                        (keyReceipt?.awaiting_pricing_models ?? 0) === 0,
+                    );
                     return (
                       <ProviderKeyRow
                         key={conn.id}
+                        token={token}
+                        providerId={provider.id}
                         connection={conn}
                         siblings={providerKeys}
                         providerName={provider.name}
@@ -1495,9 +1504,7 @@ export default function ProviderList() {
                         highlighted={highlightedConnectionId === conn.id}
                         showAddedTimestamp={forceShowAdded}
                         busy={resumingId === conn.id}
-                        discoveryReceipt={
-                          provider.discovery?.receipts?.find(r => r.vendor_id === conn.id) ?? null
-                        }
+                        discoveryReceipt={keyReceipt}
                         nowMs={nowMs}
                         onOpenDiscoveryResult={trigger => {
                           dialogTrigger.current = trigger;
@@ -1505,8 +1512,9 @@ export default function ProviderList() {
                           refreshIfStale();
                         }}
                         pricingSavedVerifying={isKeyPricingSaved(conn)}
-                        awaitingPricing={isKeyAwaitingPricing(conn)}
-                        checkingPricing={isKeyCheckingPricing(conn)}
+                        awaitingPricing={!waitingOfficialRef && isKeyAwaitingPricing(conn)}
+                        awaitingOfficialReference={waitingOfficialRef}
+                        checkingPricing={!waitingOfficialRef && isKeyCheckingPricing(conn)}
                         onAddPurchasePrice={(target, trigger) => {
                           dialogTrigger.current = trigger;
                           setTermsTarget({

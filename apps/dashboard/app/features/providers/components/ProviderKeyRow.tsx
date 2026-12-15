@@ -24,6 +24,8 @@ import {
 } from './ProviderDiscoveryDialog';
 
 export type ProviderKeyRowProps = {
+  token?: string;
+  providerId?: string;
   connection: ProviderConnection;
   siblings: ReadonlyArray<ProviderConnection>;
   providerName?: string | null;
@@ -33,6 +35,7 @@ export type ProviderKeyRowProps = {
   showAddedTimestamp?: boolean;
   busy?: boolean;
   awaitingPricing?: boolean;
+  awaitingOfficialReference?: boolean;
   checkingPricing?: boolean;
   pricingSavedVerifying?: boolean;
   discoveryReceipt?: ProviderDiscoveryReceipt | null;
@@ -49,6 +52,8 @@ export type ProviderKeyRowProps = {
 };
 
 export default function ProviderKeyRow({
+  token,
+  providerId,
   connection,
   siblings,
   providerName,
@@ -58,6 +63,7 @@ export default function ProviderKeyRow({
   showAddedTimestamp = false,
   busy = false,
   awaitingPricing = false,
+  awaitingOfficialReference = false,
   checkingPricing = false,
   pricingSavedVerifying = false,
   discoveryReceipt = null,
@@ -110,11 +116,18 @@ export default function ProviderKeyRow({
       Boolean(other.last_used_at || other.verification_status === 'verified'),
   );
 
-  // BR1 (.157/.158, 436–437): Distinguish automatic pricing check in progress vs
-  // genuinely confirmed missing purchase agreement.
+  // BR1 (.157/.158, 436–437) + BV1 (.163): Distinguish stored discount awaiting official
+  // reference vs automatic pricing check in progress vs genuinely missing purchase agreement.
+  const isWaitingOfficialRef =
+    (awaitingOfficialReference || (discoveryReceipt?.awaiting_official_reference_models ?? 0) > 0) &&
+    !awaitingPricing &&
+    connection.enabled &&
+    !verifying &&
+    status.tone === 'default';
   const isCheckingAgreement =
     checkingPricing &&
     !awaitingPricing &&
+    !isWaitingOfficialRef &&
     !pricingSavedVerifying &&
     connection.enabled &&
     !verifying &&
@@ -122,6 +135,7 @@ export default function ProviderKeyRow({
     status.tone === 'default';
   const needsAgreementAction =
     awaitingPricing &&
+    !isWaitingOfficialRef &&
     !pricingSavedVerifying &&
     !isPaused &&
     connection.enabled &&
@@ -208,6 +222,18 @@ export default function ProviderKeyRow({
             replacesPrimary: true,
           };
         }
+        if (isWaitingOfficialRef) {
+          return {
+            text: hasHealthyServingSibling
+              ? t(
+                  'Awaiting official list price; existing keys remain available.',
+                  '等待官方报价，原有密钥可用。',
+                )
+              : t('Awaiting official list price.', '等待官方报价。'),
+            clickable: false,
+            replacesPrimary: true,
+          };
+        }
         if (needsAgreementAction && !connection.last_used_at) {
           return {
             text: t(
@@ -234,19 +260,25 @@ export default function ProviderKeyRow({
     }
   })();
 
+  const showWaitingOfficialRefFallback =
+    !discoveryStatus &&
+    isWaitingOfficialRef;
   const showPricingSavedFallback =
     !discoveryStatus &&
+    !isWaitingOfficialRef &&
     pricingSavedVerifying &&
     connection.enabled &&
     !verifying &&
     status.tone === 'default';
   const showAwaitingPricingFallback =
     !discoveryStatus &&
+    !isWaitingOfficialRef &&
     !pricingSavedVerifying &&
     needsAgreementAction &&
     !connection.last_used_at;
   const showCheckingPricingFallback =
     !discoveryStatus &&
+    !isWaitingOfficialRef &&
     !pricingSavedVerifying &&
     !needsAgreementAction &&
     isCheckingAgreement;
@@ -327,6 +359,15 @@ export default function ProviderKeyRow({
                 {discoveryStatus.text}
               </p>
             )
+          ) : showWaitingOfficialRefFallback ? (
+            <p className="text-xs leading-relaxed text-muted-foreground break-words">
+              {hasHealthyServingSibling
+                ? t(
+                    'Awaiting official list price; existing keys remain available.',
+                    '等待官方报价，原有密钥可用。',
+                  )
+                : t('Awaiting official list price.', '等待官方报价。')}
+            </p>
           ) : showPricingSavedFallback ? (
             <p className="text-xs leading-relaxed text-muted-foreground break-words">
               {t('Purchase price saved, waiting for model verification.', '采购价已保存，等待模型验证。')}
@@ -462,6 +503,8 @@ export default function ProviderKeyRow({
       </li>
       <ProviderKeyDetailDialog
         open={detailOpen}
+        token={token}
+        providerId={providerId}
         connection={connection}
         siblings={siblings}
         providerName={providerName}

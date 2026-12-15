@@ -1195,6 +1195,10 @@ impl Store {
         let mut by_provider_models: BTreeMap<Uuid, BTreeMap<String, Value>> = BTreeMap::new();
         let mut ready_by_vendor: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
         let mut awaiting_pricing_by_vendor: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+        let mut awaiting_official_ref_by_vendor: BTreeMap<Uuid, BTreeSet<String>> =
+            BTreeMap::new();
+        let mut awaiting_official_ref_by_provider: BTreeMap<Uuid, BTreeSet<String>> =
+            BTreeMap::new();
         for src in &model_rows {
             let entry = by_provider_canonical
                 .entry(src.provider_id)
@@ -1228,10 +1232,23 @@ impl Store {
                     .or_default()
                     .insert(src.canonical_model_id.clone());
             } else if src.effective_stage == ModelReadinessStage::AwaitingPricing {
-                awaiting_pricing_by_vendor
-                    .entry(src.vendor_id)
-                    .or_default()
-                    .insert(src.canonical_model_id.clone());
+                let waiting_official_ref = src.pricing_status == "awaiting_official_reference"
+                    || src.error_code.as_deref() == Some("awaiting_official_reference_price");
+                if waiting_official_ref {
+                    awaiting_official_ref_by_vendor
+                        .entry(src.vendor_id)
+                        .or_default()
+                        .insert(src.canonical_model_id.clone());
+                    awaiting_official_ref_by_provider
+                        .entry(src.provider_id)
+                        .or_default()
+                        .insert(src.canonical_model_id.clone());
+                } else {
+                    awaiting_pricing_by_vendor
+                        .entry(src.vendor_id)
+                        .or_default()
+                        .insert(src.canonical_model_id.clone());
+                }
             }
         }
 
@@ -1498,6 +1515,9 @@ impl Store {
                     let key_awaiting_pricing_models = awaiting_pricing_by_vendor
                         .get(&k.vendor_id)
                         .map_or(0usize, BTreeSet::len);
+                    let key_awaiting_official_reference_models = awaiting_official_ref_by_vendor
+                        .get(&k.vendor_id)
+                        .map_or(0usize, BTreeSet::len);
                     json!({
                         "vendor_id": k.vendor_id,
                         "key_ordinal": k.key_ordinal,
@@ -1508,6 +1528,7 @@ impl Store {
                         "last_verified_at": k.key_last_verified_at,
                         "ready_models": key_ready_models,
                         "awaiting_pricing_models": key_awaiting_pricing_models,
+                        "awaiting_official_reference_models": key_awaiting_official_reference_models,
                         "status": k.receipt_status.as_str(),
                         "discovered_count": k.discovered_count,
                         "error_code": k.error_code,
@@ -1524,13 +1545,20 @@ impl Store {
                 .map(|m| m.values().cloned().collect())
                 .unwrap_or_default();
 
+            let awaiting_official_reference_models = awaiting_official_ref_by_provider
+                .get(&provider_id)
+                .map_or(0usize, BTreeSet::len);
+            let promptable_awaiting_pricing_models =
+                awaiting_pricing_models.saturating_sub(awaiting_official_reference_models);
+
             summaries.insert(
                 provider_id,
                 json!({
                     "status": status,
                     "ready_models": ready_models,
                     "preparing_models": preparing_models,
-                    "awaiting_pricing_models": awaiting_pricing_models,
+                    "awaiting_pricing_models": promptable_awaiting_pricing_models,
+                    "awaiting_official_reference_models": awaiting_official_reference_models,
                     "pricing_required_models": pricing_required_models,
                     "checking_pricing_models": checking_pricing_models,
                     "verifying_models": verifying_models,
@@ -2764,7 +2792,14 @@ impl Store {
                   AND octet_length(v.credential_ciphertext) > 0
                   AND r.credential_version = v.credential_effective_revision
                   AND ($3::uuid IS NULL OR r.provider_id = $3::uuid)
-                  AND r.stage IN ('discovered', 'checking_pricing', 'verifying')
+                  AND (
+                      r.stage IN ('discovered', 'checking_pricing', 'verifying')
+                      OR (
+                          r.stage = 'awaiting_pricing'
+                          AND r.pricing_status = 'awaiting_official_reference'
+                          AND r.next_check_at IS NOT NULL
+                      )
+                  )
                   AND (r.next_check_at IS NULL OR r.next_check_at <= statement_timestamp())
                   AND (r.lease_expires_at IS NULL OR r.lease_expires_at <= statement_timestamp())
                 ORDER BY r.next_check_at ASC NULLS FIRST, r.updated_at ASC, r.vendor_id, r.upstream_model

@@ -828,8 +828,14 @@ export default function ProvidersView({
               );
               const receipt =
                 discoveryReceipts?.find(r => r.vendor_id === connection.id) ?? null;
+              const isWaitingOfficialRef = Boolean(
+                connection.enabled &&
+                  (receipt?.awaiting_official_reference_models ?? 0) > 0 &&
+                  (receipt?.awaiting_pricing_models ?? 0) === 0,
+              );
               const isAwaiting = Boolean(
                 connection.enabled &&
+                  !isWaitingOfficialRef &&
                   !pricingSavedVendorIds.has(connection.id) &&
                   (receipt?.awaiting_pricing_models ?? 0) > 0,
               );
@@ -839,6 +845,7 @@ export default function ProvidersView({
                   !connection.cooling_down &&
                   !pricingSavedVendorIds.has(connection.id) &&
                   !isAwaiting &&
+                  !isWaitingOfficialRef &&
                   (receipt?.ready_models ?? 0) === 0 &&
                   (!receipt || receipt.status === 'succeeded_nonempty' || receipt.status === 'unknown') &&
                   connection.active_job?.operation === 'connect' &&
@@ -848,6 +855,8 @@ export default function ProvidersView({
               return (
                 <ProviderKeyRow
                   key={connection.id}
+                  token={token}
+                  providerId={providerId ?? undefined}
                   connection={connection}
                   siblings={connections}
                   providerName={effectiveProviderName}
@@ -857,6 +866,7 @@ export default function ProvidersView({
                   busy={busy || resumingId === connection.id}
                   pricingSavedVerifying={pricingSavedVendorIds.has(connection.id)}
                   awaitingPricing={isAwaiting}
+                  awaitingOfficialReference={isWaitingOfficialRef}
                   checkingPricing={isChecking}
                   discoveryReceipt={receipt}
                   nowMs={nowMs}

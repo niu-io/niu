@@ -18,8 +18,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import type { AdminModelEntry } from '@/features/admin-models/page';
 import { useActiveIncidents } from '@/features/incidents/useActiveIncidents';
 import { ProcurementTermsDialog } from '@/features/provider-business/ProcurementTermsDialog';
-import { request, type ProviderConnection } from '@/features/providers/api';
+import {
+  resolveKeyAgreementReadback,
+  type KeyAgreementReadinessFact,
+} from '@/features/provider-business/key-agreement-readback';
+import { formatAgreementShortTerm, recordToCurrentActiveAgreement } from '@/features/provider-business/agreement-conflict';
+import {
+  listProviderProcurementTerms,
+  request,
+  type ProviderConnection,
+} from '@/features/providers/api';
 import { formatKeyIdentity, formatShortClock } from '@/features/providers/components/key-display';
+import ProviderKeyDetailDialog from '@/features/providers/components/ProviderKeyDetailDialog';
 import type { ProviderDiscoverySummary } from '@/features/providers/components/ProviderDiscoveryDialog';
 import type { ProviderSetup } from '@/features/providers/provider-setup';
 import type { PricingHealth } from '@/features/retail-pricing/pricing-health';
@@ -103,11 +113,28 @@ type MissingAgreementTarget = {
   providerHref: string;
   vendorId: string;
   key: ProviderConnection | null;
+  siblings: ProviderConnection[];
   keyOrdinal: number | null;
   keyHint: string | null;
   keyCreatedAt: string | null;
   credentialVersion: number | null;
   hasVerifiedSiblingService: boolean;
+};
+
+type SavedAgreementResultItem = {
+  id: string;
+  providerId: string;
+  providerName: string;
+  vendorId: string;
+  key: ProviderConnection | null;
+  siblings: ProviderConnection[];
+  keyOrdinal: number | null;
+  keyHint: string | null;
+  credentialVersion: number | null;
+  hasVerifiedSiblingService: boolean;
+  agreementShortTerm: string | null;
+  readinessFact: KeyAgreementReadinessFact;
+  hasScheduledRetry: boolean;
 };
 
 type ActionException = {
@@ -135,6 +162,7 @@ type SetupStep = {
 const TRANSIENT_PRICE_FEED_CODES = new Set([
   'official_pricing_unavailable',
   'pricing_feed_unavailable',
+  'awaiting_official_reference_price',
   'upstream_timeout',
   'upstream_unreachable',
   'rate_limited',
@@ -207,6 +235,11 @@ export default function AdminOverviewPage() {
   const [revision, setRevision] = useState(0);
   const [termsTarget, setTermsTarget] = useState<MissingAgreementTarget | null>(null);
   const termsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [savedAgreementResults, setSavedAgreementResults] = useState<SavedAgreementResultItem[]>([]);
+  const [detailTarget, setDetailTarget] = useState<SavedAgreementResultItem | null>(null);
+  const resultButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusResultIdRef = useRef<string | null>(null);
 
   const loadOverview = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -391,6 +424,7 @@ export default function AdminOverviewPage() {
           readyVendorIds.add(source.vendor_id);
         } else if (
           source.stage === 'awaiting_pricing' &&
+          source.pricing_status !== 'awaiting_official_reference' &&
           !TRANSIENT_PRICE_FEED_CODES.has(source.error_code ?? '')
         ) {
           const providerId = owner?.provider.id ?? source.provider_id;
@@ -399,6 +433,7 @@ export default function AdminOverviewPage() {
             owner ? providerPathSegment(owner.provider) : source.provider_slug || source.provider_id,
           )}`;
           const key = owner?.key ?? null;
+          const siblings = owner?.provider.keys ?? [];
           const otherReadyForModel = (model.sources ?? []).some(
             other => other.vendor_id !== source.vendor_id && other.stage === 'ready',
           );
@@ -409,6 +444,7 @@ export default function AdminOverviewPage() {
             providerHref,
             vendorId: source.vendor_id,
             key,
+            siblings,
             keyOrdinal: key?.key_ordinal ?? source.key_ordinal ?? null,
             keyHint: key?.credential_hint ?? source.credential_hint ?? null,
             keyCreatedAt: key?.created_at ?? null,
@@ -935,7 +971,31 @@ export default function AdminOverviewPage() {
     format,
   ]);
 
+  // Focus the in-place result action button once its original task trigger was removed (BV1 448).
+  useEffect(() => {
+    const targetId = pendingFocusResultIdRef.current;
+    if (!targetId) return;
+    const btn = resultButtonRefs.current.get(targetId);
+    if (btn?.isConnected) {
+      pendingFocusResultIdRef.current = null;
+      window.requestAnimationFrame(() => {
+        if (btn.isConnected) btn.focus({ preventScroll: true });
+      });
+    }
+  }, [savedAgreementResults]);
+
   const initialLoading = (loading && !snapshot) || currencyReady === false;
+  const savedResultVendorIds = useMemo(
+    () => new Set(savedAgreementResults.map(r => r.vendorId)),
+    [savedAgreementResults],
+  );
+  const visibleExceptions = useMemo(
+    () =>
+      exceptions.filter(
+        item => !item.agreementTarget || !savedResultVendorIds.has(item.agreementTarget.vendorId),
+      ),
+    [exceptions, savedResultVendorIds],
+  );
 
   return (
     <div className="w-full min-w-0 space-y-6">
@@ -1002,8 +1062,94 @@ export default function AdminOverviewPage() {
             </Button>
           </section>
 
+          {/* BV1 (448): In-place save result cards for this visit, replacing saved tasks without vanishing */}
+          {savedAgreementResults.length > 0 && (
+            <section aria-label={t('Saved agreement results', '采购约定保存结果')} className="space-y-2.5">
+              <div
+                role="status"
+                aria-live="polite"
+                className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border/70 bg-card"
+              >
+                {savedAgreementResults.map(res => {
+                  const keyPart =
+                    res.keyOrdinal != null
+                      ? format('Key {0}', [res.keyOrdinal])
+                      : res.keyHint || t('API key', 'API 密钥');
+                  const subtitle = `${res.providerName} · ${keyPart}`;
+                  const freshProvider = providers.find(p => p.id === res.providerId);
+                  const freshKey =
+                    freshProvider?.keys?.find(k => k.id === res.vendorId) ?? res.key;
+                  const freshSiblings = freshProvider?.keys ?? res.siblings;
+                  return (
+                    <div
+                      key={res.id}
+                      data-testid="overview-agreement-saved-result"
+                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-sm font-semibold text-foreground break-words">
+                          {res.agreementShortTerm
+                            ? format('Purchase agreement saved · {0}', [res.agreementShortTerm])
+                            : t('Purchase agreement saved', '已保存采购约定')}
+                        </p>
+                        <p className="text-xs text-muted-foreground tabular-nums break-words">
+                          {subtitle}
+                        </p>
+                        <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                          {res.readinessFact === 'awaiting_official_reference'
+                            ? res.hasVerifiedSiblingService
+                              ? t(
+                                  'Awaiting official list price; other keys are still serving.',
+                                  '等待官方报价，其他密钥仍在服务。',
+                                )
+                              : t('Awaiting official list price.', '等待官方报价。')
+                            : res.readinessFact === 'checking_pricing' ||
+                                res.readinessFact === 'verifying'
+                              ? res.hasVerifiedSiblingService
+                                ? t(
+                                    'Checking pricing; other keys are still serving.',
+                                    '正在核对报价，其他密钥仍在服务。',
+                                  )
+                                : t('Checking pricing.', '正在核对报价。')
+                              : res.readinessFact === 'ready'
+                                ? t('Ready for new requests.', '已就绪，可用于新请求。')
+                                : res.hasVerifiedSiblingService
+                                  ? t('Other keys are still serving.', '其他密钥仍在服务。')
+                                  : t(
+                                      'Saved; checking model readiness.',
+                                      '已保存，正在核对模型状态。',
+                                    )}
+                        </p>
+                      </div>
+                      <Button
+                        ref={node => {
+                          if (node) resultButtonRefs.current.set(res.id, node);
+                          else resultButtonRefs.current.delete(res.id);
+                        }}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={event => {
+                          detailTriggerRef.current = event.currentTarget;
+                          setDetailTarget({
+                            ...res,
+                            key: freshKey,
+                            siblings: freshSiblings,
+                          });
+                        }}
+                      >
+                        {t('View details', '查看详情')}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {/* BT1 442–445: Needs attention (omitted cleanly when empty; opens agreement dialog in place!) */}
-          {exceptions.length > 0 && (
+          {visibleExceptions.length > 0 && (
             <section aria-labelledby="admin-overview-exceptions-heading" className="space-y-2.5">
               <h3
                 id="admin-overview-exceptions-heading"
@@ -1012,7 +1158,7 @@ export default function AdminOverviewPage() {
                 {t('Needs attention', '需要处理')}
               </h3>
               <div className="divide-y divide-border/70 overflow-hidden rounded-2xl border border-border/70 bg-card">
-                {exceptions.map((item, idx) => (
+                {visibleExceptions.map((item, idx) => (
                   <div
                     key={item.id}
                     className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
@@ -1162,7 +1308,7 @@ export default function AdminOverviewPage() {
         </>
       )}
 
-      {/* BT1 (443–444): Direct in-place procurement agreement dialog bound strictly by exact key ID & revision */}
+      {/* BT1 (443–444) + BV1 (448): Direct in-place procurement agreement dialog bound strictly by exact key ID & revision */}
       {termsTarget && (
         <ProcurementTermsDialog
           open
@@ -1175,15 +1321,117 @@ export default function AdminOverviewPage() {
           targetKeyCreatedAt={termsTarget.keyCreatedAt}
           targetCredentialVersion={termsTarget.credentialVersion}
           onClose={() => setTermsTarget(null)}
+          onConflictRefresh={() => {
+            incidents.refreshNow();
+            setRevision(value => value + 1);
+          }}
           onCloseAutoFocus={event => {
+            if (pendingFocusResultIdRef.current) {
+              event.preventDefault();
+              return;
+            }
             if (!termsTriggerRef.current?.isConnected) return;
             event.preventDefault();
             termsTriggerRef.current.focus();
           }}
-          onSaved={() => {
+          onSaved={outcome => {
+            const savedTarget = termsTarget;
             setTermsTarget(null);
             incidents.refreshNow();
             setRevision(value => value + 1);
+            if (outcome.savedAsDraft) return;
+
+            const resultId = `saved:${savedTarget.vendorId}:${Date.now()}`;
+            const initialShortTerm = outcome.savedTerm
+              ? formatAgreementShortTerm(
+                  recordToCurrentActiveAgreement(outcome.savedTerm),
+                  locale,
+                  'full',
+                )
+              : null;
+            const initialFact: KeyAgreementReadinessFact =
+              outcome.referenceStatus === 'official_reference_pending_background'
+                ? 'awaiting_official_reference'
+                : 'checking_pricing';
+
+            pendingFocusResultIdRef.current = resultId;
+            setSavedAgreementResults(prev => [
+              {
+                id: resultId,
+                providerId: savedTarget.providerId,
+                providerName: savedTarget.providerName,
+                vendorId: savedTarget.vendorId,
+                key: savedTarget.key,
+                siblings: savedTarget.siblings,
+                keyOrdinal: savedTarget.keyOrdinal,
+                keyHint: savedTarget.keyHint,
+                credentialVersion: savedTarget.credentialVersion,
+                hasVerifiedSiblingService: savedTarget.hasVerifiedSiblingService,
+                agreementShortTerm: initialShortTerm,
+                readinessFact: initialFact,
+                hasScheduledRetry: outcome.referenceStatus === 'official_reference_pending_background',
+              },
+              ...prev.filter(item => item.vendorId !== savedTarget.vendorId),
+            ]);
+
+            // Authoritatively reconcile agreement & readiness from server (BV1 448–449).
+            void listProviderProcurementTerms(token, savedTarget.providerId)
+              .then(termsRes => {
+                const rb = resolveKeyAgreementReadback({
+                  termsResponse: termsRes,
+                  vendorId: savedTarget.vendorId,
+                  credentialVersion: savedTarget.credentialVersion,
+                  locale,
+                });
+                setSavedAgreementResults(prev =>
+                  prev.map(item =>
+                    item.id === resultId
+                      ? {
+                          ...item,
+                          agreementShortTerm: rb.agreementShortTerm ?? item.agreementShortTerm,
+                          readinessFact:
+                            rb.readinessFact !== 'none' ? rb.readinessFact : item.readinessFact,
+                          hasScheduledRetry: rb.hasScheduledRetry,
+                        }
+                      : item,
+                  ),
+                );
+              })
+              .catch(() => {
+                /* Keep server-returned savedTerm summary while overview reloads. */
+              });
+          }}
+        />
+      )}
+
+      {/* BV1 (449): Identical server-backed Key Details dialog opened directly from Overview result card */}
+      {detailTarget && (
+        <ProviderKeyDetailDialog
+          open
+          token={token}
+          providerId={detailTarget.providerId}
+          connection={
+            detailTarget.key ?? {
+              id: detailTarget.vendorId,
+              name: detailTarget.providerName,
+              adapter: 'openai',
+              api_base: '',
+              enabled: true,
+              has_credential: true,
+              revision: 0,
+              key_ordinal: detailTarget.keyOrdinal ?? 1,
+              credential_hint: detailTarget.keyHint ?? undefined,
+              credential_effective_revision: detailTarget.credentialVersion ?? 1,
+            }
+          }
+          siblings={detailTarget.siblings}
+          providerName={detailTarget.providerName}
+          fallbackOrdinal={detailTarget.keyOrdinal ?? 1}
+          onClose={() => setDetailTarget(null)}
+          onCloseAutoFocus={event => {
+            if (!detailTriggerRef.current?.isConnected) return;
+            event.preventDefault();
+            detailTriggerRef.current.focus();
           }}
         />
       )}
