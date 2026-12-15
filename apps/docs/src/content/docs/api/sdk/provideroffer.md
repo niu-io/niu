@@ -13,6 +13,7 @@ export type ProviderOffer = {
     context_tiers?: ContextPriceTier[];
     id: string;
     model_alias: string;
+    public_model_id?: string | null;
     revision: string;
     active: boolean;
     qualified: boolean;

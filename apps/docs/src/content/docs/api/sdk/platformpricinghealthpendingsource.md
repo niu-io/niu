@@ -9,6 +9,8 @@ description: "Generated TypeScript declaration for PlatformPricingHealthPendingS
 
 ```typescript
 export type PlatformPricingHealthPendingSource = {
+    route?: string | null;
+    vendor_id?: string | null;
     provider?: string | null;
     provider_id?: string | null;
     key_short_label?: string | null;
