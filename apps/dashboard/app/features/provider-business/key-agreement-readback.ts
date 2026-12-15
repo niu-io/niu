@@ -40,6 +40,10 @@ export type KeyAgreementReadback = {
   readinessFact: KeyAgreementReadinessFact;
   /** True ONLY when the server has a durable scheduled retry timestamp (`pricing_next_check_at`). */
   hasScheduledRetry: boolean;
+  /** Latest durable server timestamp of an automatic pricing check on this key/revision (BZ1 457). */
+  pricingCheckedAt: string | null;
+  /** Earliest durable server timestamp of the next scheduled pricing check on this key/revision (BZ1 457). */
+  pricingNextCheckAt: string | null;
 };
 
 function formatDateShort(iso: string | null | undefined, locale: Locale): string | null {
@@ -50,6 +54,43 @@ function formatDateShort(iso: string | null | undefined, locale: Locale): string
     year: 'numeric',
     month: 'short',
     day: 'numeric',
+  }).format(dt);
+}
+
+/**
+ * BZ1 (.163, 457): Format a durable server check timestamp concisely:
+ * - Same calendar day -> `HH:MM` (e.g. `09:53`)
+ * - Different calendar day -> localized date + `HH:MM` (e.g. `12 月 14 日 23:55` / `Dec 14, 23:55`)
+ */
+export function formatDurableCheckTime(
+  iso: string | null | undefined,
+  locale: Locale,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (!Number.isFinite(dt.getTime())) return null;
+  const now = new Date(nowMs);
+  const sameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  if (sameDay) {
+    return `${hh}:${mm}`;
+  }
+  if (locale === 'zh-CN') {
+    const yearPrefix = dt.getFullYear() !== now.getFullYear() ? `${dt.getFullYear()} 年 ` : '';
+    return `${yearPrefix}${dt.getMonth() + 1} 月 ${dt.getDate()} 日 ${hh}:${mm}`;
+  }
+  return new Intl.DateTimeFormat(locale, {
+    ...(dt.getFullYear() !== now.getFullYear() ? { year: 'numeric' as const } : {}),
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
   }).format(dt);
 }
 
@@ -82,6 +123,8 @@ export function resolveKeyAgreementReadback(params: {
     exceptionNote: null,
     readinessFact: 'none',
     hasScheduledRetry: false,
+    pricingCheckedAt: null,
+    pricingNextCheckAt: null,
   };
   if (!termsResponse || !vendorId) return empty;
 
@@ -138,7 +181,17 @@ export function resolveKeyAgreementReadback(params: {
 
   const primaryTerm = liveActive[0] ?? futureScheduled[0] ?? null;
 
-  const hasScheduledRetry = scopedModels.some(m => Boolean(m.pricing_next_check_at));
+  const pricingCheckedAt =
+    scopedModels
+      .map(m => m.pricing_checked_at)
+      .filter((ts): ts is string => typeof ts === 'string' && ts.length > 0 && Number.isFinite(Date.parse(ts)))
+      .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
+  const pricingNextCheckAt =
+    scopedModels
+      .map(m => m.pricing_next_check_at)
+      .filter((ts): ts is string => typeof ts === 'string' && ts.length > 0 && Number.isFinite(Date.parse(ts)))
+      .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+  const hasScheduledRetry = Boolean(pricingNextCheckAt);
   const readinessFact: KeyAgreementReadinessFact = (() => {
     if (
       scopedModels.some(
@@ -185,6 +238,8 @@ export function resolveKeyAgreementReadback(params: {
       matchedAccountScopeKey: accountScopeKey,
       readinessFact,
       hasScheduledRetry,
+      pricingCheckedAt,
+      pricingNextCheckAt,
     };
   }
 
@@ -244,5 +299,7 @@ export function resolveKeyAgreementReadback(params: {
     exceptionNote,
     readinessFact,
     hasScheduledRetry,
+    pricingCheckedAt,
+    pricingNextCheckAt,
   };
 }

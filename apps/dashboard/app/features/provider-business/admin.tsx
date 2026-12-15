@@ -148,6 +148,8 @@ function Administration({ token }: { token: string }) {
   const routeProviderId = providerId ?? supplierId;
   const [consumptionDetail, setConsumptionDetail] = useState<ConsumptionRow | null>(null);
   const [canonicalUsageDetail, setCanonicalUsageDetail] = useState<CanonicalModelUsageRow | null>(null);
+  const [paymentHistoryOpen, setPaymentHistoryOpen] = useState(false);
+  const paymentHistoryTrigger = useRef<HTMLButtonElement | null>(null);
   const consumptionDetailTrigger = useRef<HTMLButtonElement | null>(null);
   const initialBusinesses = token ? peekCachedGet<{ data: Business[] }>(token, "/api/v1/admin/providers")?.data ?? null : null;
   const [loading, setLoading] = useState(() => Boolean(token && !initialBusinesses));
@@ -640,17 +642,7 @@ function Administration({ token }: { token: string }) {
         />
       )}
       {section === "usage" && selectedBusiness && (
-        <div className="mb-4 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 space-y-0.5">
-              <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
-                {selectedBusiness.name}
-              </h1>
-              {sectionDescription && !emptyAnalytics && !emptySettlements && (
-                <p className="text-xs text-muted-foreground">{uiT(sectionDescription)}</p>
-              )}
-            </div>
-          </div>
+        <div className="mb-4">
           <AccountProcurementTermsSection
             token={token}
             providerId={selectedBusiness.id}
@@ -756,7 +748,7 @@ function Administration({ token }: { token: string }) {
             {Array.isArray(data?.canonical_model_usage) && data.canonical_model_usage.length > 0 ? (
               <div className="space-y-2 mb-6">
                 <div className="provider-admin-section-heading">
-                  <h2>{uiT("Consumption by model")}</h2>
+                  <h2>{uiT("Usage & settlement", "用量与结算")}</h2>
                   <span>{uiT("Last 90 days")}</span>
                 </div>
                 <ul className="overflow-hidden rounded-xl border border-border bg-card divide-y divide-border">
@@ -914,6 +906,17 @@ function Administration({ token }: { token: string }) {
               (sum, item) => sum + (item.affected_requests || 0),
               0,
             );
+            // BZ1 (456): Omit the empty payments/payables summary on Usage when nothing is due
+            // (all accrued/unpaid/paid balances are zero and no costs are pending review).
+            const hasNonZeroBalance = (data?.balances ?? []).some(
+              b =>
+                BigInt(b.earned_nanos || "0") > 0n ||
+                BigInt(b.unpaid_nanos || "0") > 0n ||
+                BigInt(b.paid_nanos || "0") > 0n,
+            );
+            if (section === "usage" && pendingRecCount === 0 && !hasNonZeroBalance) {
+              return null;
+            }
             return (
               <div className="provider-admin-block">
                 <div className="provider-admin-section-heading">
@@ -981,7 +984,23 @@ function Administration({ token }: { token: string }) {
               />
             </div>
           )}
-          {!internal && (section === "usage" || section === "settlements") && <>
+          {!internal && (section === "usage" || section === "settlements") && (
+            section === "usage" && !(data?.settlements?.length) ? (
+              <div className="mt-6 flex justify-center">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={event => {
+                    paymentHistoryTrigger.current = event.currentTarget;
+                    setPaymentHistoryOpen(true);
+                  }}
+                >
+                  {uiT("View payment history", "查看付款记录")}
+                </Button>
+              </div>
+            ) : (
+            <>
             <div className="provider-admin-section-heading"><h2>{uiT("Payment history")}</h2></div>
             {data?.settlements?.length ? (
               <>
@@ -1022,11 +1041,44 @@ function Administration({ token }: { token: string }) {
                 </ul>
               </>
             ) : <Empty className="supplier-ledger-empty"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyTitle>{uiT("No payments recorded")}</EmptyTitle></EmptyHeader></Empty>}
-          </>}
+            </>
+            )
+          )}
           </>}
         </section>
       )}
       {mediaRateModel !== null && <MediaRatePublisher key={`${selected}:${mediaRateModel}`} token={token} supplier={selected} initialModel={mediaRateModel} onClose={() => setMediaRateModel(null)} onSaved={() => { setMediaRateModel(null); setRevision(value => value + 1); setMediaRateVersion(value => value + 1); setNotice(uiT("Media rate saved.")); }} />}
+      <Dialog
+        open={paymentHistoryOpen}
+        onOpenChange={setPaymentHistoryOpen}
+      >
+        <DialogContent
+          className="sm:max-w-md"
+          onCloseAutoFocus={event => {
+            if (!paymentHistoryTrigger.current?.isConnected) return;
+            event.preventDefault();
+            paymentHistoryTrigger.current.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{uiT("Payment history")}</DialogTitle>
+            <DialogDescription className="sr-only">
+              {selectedBusiness?.name ?? uiT("Payment history")}
+            </DialogDescription>
+          </DialogHeader>
+          <Empty className="py-4">
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia>
+              <EmptyTitle>{uiT("No payments recorded")}</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPaymentHistoryOpen(false)}>
+              {uiT("Close")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={Boolean(consumptionDetail)}
         onOpenChange={open => {

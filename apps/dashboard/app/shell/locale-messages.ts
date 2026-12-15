@@ -5977,4 +5977,13 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "For example, at {0}100 official list, discounted {0}{1}, plus {0}{2} fee on list price.": "例如，官方价为 {0}100 时，折后为 {0}{1}，再按原价加收 {0}{2} 手续费。",
   "Agreement saved; waiting for official list price": "已保存采购约定，等待官方报价",
   "Agreement saved · Awaiting official list price": "已保存约定 · 等待官方报价",
+  "Edit agreement": "修改约定",
+  "View payment history": "查看付款记录",
+  "Last checked {0}": "上次核对 {0}",
+  "Next automatic check {0}": "下次自动核对 {0}",
+  "Waiting for next automatic check": "等待下一次自动核对",
+  "Calculated automatically once official pricing is confirmed.": "报价确认后自动核算。",
+  "Calculated automatically once official pricing is confirmed; other keys are still serving.": "报价确认后自动核算，其他密钥仍在服务。",
+  "{0} starting {1}, with monthly minimum": "{1} 起{0}，另有最低消费",
+  "Monthly minimum {0}": "最低消费 {0}",
 };

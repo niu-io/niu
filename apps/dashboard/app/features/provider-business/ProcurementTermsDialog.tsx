@@ -20,7 +20,15 @@ import {
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useLocale as useUILocale, type Locale } from '@/shell/ui-locale';
-import { formatCreatedStamp, formatKeyIdentity } from '@/features/providers/components/key-display';
+import {
+  formatCreatedStamp,
+  formatKeyIdentity,
+  formatLastUsedStamp,
+} from '@/features/providers/components/key-display';
+import {
+  isScheduledTimeDue,
+  useScheduledDueRefresh,
+} from '@/features/providers/useScheduledDueRefresh';
 import {
   authorizeProviderProcurementTerms,
   createCommercialSellingPolicy,
@@ -51,6 +59,10 @@ import {
   joinReadableNames,
   resolveScopedDiscoveredModels,
 } from './agreement-scope';
+import {
+  formatDurableCheckTime,
+  resolveKeyAgreementReadback,
+} from './key-agreement-readback';
 import { blockRepeatedButtonActivation } from '@/features/retail-pricing/price-impact';
 
 const CONFLICT_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000] as const;
@@ -233,7 +245,7 @@ function formatPersistedKeyLabel(
       : key.credential_hint
         ? key.credential_hint
         : t('API key', 'API 密钥');
-  const added = formatCreatedStamp(key.created_at ?? null, locale);
+  const added = formatLastUsedStamp(key.created_at ?? null, locale) || formatCreatedStamp(key.created_at ?? null, locale);
   return {
     title,
     addedLine: added ? format('Added {0}', [added]) : null,
@@ -269,6 +281,8 @@ export function ProcurementTermsDialog({
   targetCredentialVersion = null,
   existingAgreementLabel = null,
   initialClauseText = null,
+  initialMode = 'edit',
+  readOnly = false,
   onClose,
   onCloseAutoFocus,
   onSaved,
@@ -285,6 +299,8 @@ export function ProcurementTermsDialog({
   targetCredentialVersion?: number | null;
   existingAgreementLabel?: string | null;
   initialClauseText?: string | null;
+  initialMode?: 'view' | 'edit';
+  readOnly?: boolean;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
   onSaved?: (outcome: {
@@ -298,6 +314,7 @@ export function ProcurementTermsDialog({
   onConflictRefresh?: () => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
+  const [dialogMode, setDialogMode] = useState<'view' | 'edit'>(initialMode);
   const [termsInfo, setTermsInfo] = useState<ProviderProcurementTermsListResponse | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSellingTarget[]>([]);
   const [selectedVendorId, setSelectedVendorId] = useState(targetVendorId ?? '');
@@ -369,6 +386,7 @@ export function ProcurementTermsDialog({
     setDialogError('');
     setConflictState(null);
     setUncertainDelivery(false);
+    setDialogMode(initialMode);
     setClauseText(initialClauseText ?? '');
     setPreview(null);
     setIncludeSellingAuth(false);
@@ -448,12 +466,43 @@ export function ProcurementTermsDialog({
         setDialogError(uiT('Could not load provider terms context.', '暂时无法加载当前供应商的条款信息。'));
       });
 
-    const raf = requestAnimationFrame(() => textareaRef.current?.focus());
+    const raf =
+      initialMode === 'edit' ? requestAnimationFrame(() => textareaRef.current?.focus()) : null;
     return () => {
       controller.abort();
-      cancelAnimationFrame(raf);
+      if (raf !== null) cancelAnimationFrame(raf);
     };
-  }, [open, token, providerId, targetVendorId, targetCredentialVersion, initialClauseText, uiT]);
+  }, [open, token, providerId, targetVendorId, targetCredentialVersion, initialClauseText, initialMode, uiT]);
+
+  // BZ1 (.163, 457): While viewing a saved agreement, reconcile automatically across open
+  // tabs, on focus/return, and when the durable next-check time becomes due.
+  const refreshTermsSnapshot = useCallback(() => {
+    if (!open || !token || !providerId) return;
+    void listProviderProcurementTerms(token, providerId)
+      .then(tRes => {
+        if (!mountedRef.current) return;
+        setTermsInfo(tRes);
+      })
+      .catch(() => {
+        /* keep last authoritative snapshot */
+      });
+  }, [open, providerId, token]);
+
+  useEffect(() => {
+    if (!open || dialogMode !== 'view') return;
+    const onFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshTermsSnapshot();
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('niu:provider-connections-updated', refreshTermsSnapshot);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('niu:provider-connections-updated', refreshTermsSnapshot);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [dialogMode, open, refreshTermsSnapshot]);
 
   // Debounced live local-server preview (W1 208–209).
   // BW1 (.164 P0): Automatic preview NEVER clears an active conflictState!
@@ -533,7 +582,7 @@ export function ProcurementTermsDialog({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || dialogMode !== 'edit') return;
     if (
       conflictState?.kind === 'reconciling' ||
       conflictState?.kind === 'incompatible' ||
@@ -550,7 +599,7 @@ export function ProcurementTermsDialog({
       void runPreview(trimmed, selectedVendorId);
     }, 260);
     return () => window.clearTimeout(timer);
-  }, [open, clauseText, selectedVendorId, runPreview, conflictState?.kind, uncertainDelivery]);
+  }, [open, dialogMode, clauseText, selectedVendorId, runPreview, conflictState?.kind, uncertainDelivery]);
 
   const allKeys: ProviderKeyAccount[] = Array.isArray(termsInfo?.keys)
     ? termsInfo.keys
@@ -619,6 +668,40 @@ export function ProcurementTermsDialog({
       }),
     [preview, scopedDiscoveredModels, locale],
   );
+  const viewReadback = useMemo(
+    () =>
+      resolveKeyAgreementReadback({
+        termsResponse: termsInfo,
+        vendorId: effectiveVendorId || primaryKey?.vendor_id || '',
+        credentialVersion: resolvedCredentialVersion,
+        locale,
+      }),
+    [termsInfo, effectiveVendorId, primaryKey?.vendor_id, resolvedCredentialVersion, locale],
+  );
+  const otherKeysServing = useMemo(
+    () =>
+      discoveredModels.some(
+        m =>
+          m.vendor_id !== (effectiveVendorId || primaryKey?.vendor_id || '') &&
+          m.stage === 'ready',
+      ),
+    [discoveredModels, effectiveVendorId, primaryKey?.vendor_id],
+  );
+  const viewDueTimestamps = useMemo(
+    () => (viewReadback.pricingNextCheckAt ? [viewReadback.pricingNextCheckAt] : []),
+    [viewReadback.pricingNextCheckAt],
+  );
+  useScheduledDueRefresh({
+    dueTimestamps: viewDueTimestamps,
+    hasActiveWork:
+      open &&
+      dialogMode === 'view' &&
+      (viewReadback.readinessFact === 'awaiting_official_reference' ||
+        viewReadback.readinessFact === 'checking_pricing' ||
+        viewReadback.readinessFact === 'verifying'),
+    enabled: open && dialogMode === 'view',
+    onRefresh: refreshTermsSnapshot,
+  });
 
   const proposal = preview?.selling_authorization_proposal ?? null;
   const exactUncoveredModels = useMemo(
@@ -1161,6 +1244,193 @@ export function ProcurementTermsDialog({
         className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-lg"
         onCloseAutoFocus={onCloseAutoFocus}
       >
+        {dialogMode === 'view' ? (() => {
+          const viewNowMs = Date.now();
+          const checkedLabel = formatDurableCheckTime(viewReadback.pricingCheckedAt, locale, viewNowMs);
+          const nextDue = isScheduledTimeDue(viewReadback.pricingNextCheckAt, viewNowMs);
+          const nextLabel = nextDue
+            ? null
+            : formatDurableCheckTime(viewReadback.pricingNextCheckAt, locale, viewNowMs);
+          const viewSubtitle = keyAddedLine ? `${providerName} · ${keyAddedLine}` : providerName;
+          const agreementHeading =
+            viewReadback.agreementShortTerm || existingAgreementLabel || uiT('Purchase agreement', '采购约定');
+          const showWaitingOfficialRef = viewReadback.readinessFact === 'awaiting_official_reference';
+          const showCheckingPricing = viewReadback.readinessFact === 'checking_pricing';
+          const showVerifying = viewReadback.readinessFact === 'verifying';
+          const showDurableCheckCard = Boolean(checkedLabel || nextLabel || (nextDue && viewReadback.pricingNextCheckAt));
+          return (
+            <>
+              <DialogHeader className="shrink-0">
+                <DialogTitle>{uiT('Purchase agreement', '采购约定')}</DialogTitle>
+                <DialogDescription className="sr-only">
+                  {keyIdentityText ? `${keyIdentityText} · ${providerName}` : providerName}
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 text-sm">
+                <div className="space-y-0.5">
+                  {keyIdentityText && (
+                    <p
+                      data-testid="agreement-view-key"
+                      className="font-semibold text-foreground break-words"
+                    >
+                      {keyIdentityText}
+                    </p>
+                  )}
+                  <p className="text-xs text-muted-foreground tabular-nums break-words">
+                    {viewSubtitle}
+                  </p>
+                </div>
+
+                <div
+                  data-testid="agreement-view-card"
+                  className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card"
+                >
+                  <div className="space-y-1 px-4 py-3.5">
+                    <p className="font-semibold text-foreground break-words">
+                      {agreementHeading}
+                    </p>
+                    {viewReadback.scopeLabel && (
+                      <p className="text-xs text-muted-foreground break-words">
+                        {viewReadback.scopeLabel}
+                      </p>
+                    )}
+                    {viewReadback.scopeCoverageNote && (
+                      <p className="text-xs text-muted-foreground break-words">
+                        {viewReadback.scopeCoverageNote}
+                      </p>
+                    )}
+                    {viewReadback.scopeVisibleNames.length > 0 && (
+                      <p className="text-xs text-muted-foreground break-words">
+                        {joinReadableNames(viewReadback.scopeVisibleNames, locale)}
+                      </p>
+                    )}
+                    {viewReadback.scopeHiddenNames.length > 0 && (
+                      <details className="pt-0.5 text-xs">
+                        <summary className="cursor-pointer font-medium text-foreground">
+                          {uiF('Show {0} more models', [viewReadback.scopeHiddenNames.length])}
+                        </summary>
+                        <p className="mt-1 text-muted-foreground break-words">
+                          {joinReadableNames(viewReadback.scopeHiddenNames, locale)}
+                        </p>
+                      </details>
+                    )}
+                    {viewReadback.scheduleNote && (
+                      <p className="text-xs text-muted-foreground break-words">
+                        {viewReadback.scheduleNote}
+                      </p>
+                    )}
+                    {viewReadback.exceptionNote && (
+                      <p className="text-xs text-muted-foreground break-words">
+                        {viewReadback.exceptionNote}
+                      </p>
+                    )}
+                  </div>
+
+                  {showWaitingOfficialRef && (
+                    <div
+                      data-testid="agreement-view-waiting-official"
+                      className="space-y-1 px-4 py-3.5"
+                    >
+                      <p className="font-semibold text-foreground">
+                        {uiT('Awaiting official list price', '等待官方报价')}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                        {otherKeysServing
+                          ? uiT(
+                              'Calculated automatically once official pricing is confirmed; other keys are still serving.',
+                              '报价确认后自动核算，其他密钥仍在服务。',
+                            )
+                          : uiT(
+                              'Calculated automatically once official pricing is confirmed.',
+                              '报价确认后自动核算。',
+                            )}
+                      </p>
+                    </div>
+                  )}
+
+                  {showCheckingPricing && (
+                    <div className="space-y-1 px-4 py-3.5">
+                      <p className="font-semibold text-foreground">
+                        {uiT('Checking pricing', '正在核对报价')}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                        {uiT(
+                          'Will verify and activate automatically once pricing is confirmed.',
+                          '核对完成后将自动验证并接入。',
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {showVerifying && (
+                    <div className="space-y-1 px-4 py-3.5">
+                      <p className="font-semibold text-foreground">
+                        {uiT('Verifying models', '正在验证模型')}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+                        {uiT(
+                          'Will serve new requests once live verification succeeds.',
+                          '实时验证通过后将自动开始提供服务。',
+                        )}
+                      </p>
+                    </div>
+                  )}
+
+                  {showDurableCheckCard && (
+                    <div
+                      data-testid="agreement-view-check-times"
+                      className="space-y-1 px-4 py-3.5 tabular-nums"
+                    >
+                      {checkedLabel && (
+                        <p className="font-semibold text-foreground">
+                          {uiF('Last checked {0}', [checkedLabel])}
+                        </p>
+                      )}
+                      {nextLabel ? (
+                        <p className="text-xs text-muted-foreground">
+                          {uiF('Next automatic check {0}', [nextLabel])}
+                        </p>
+                      ) : nextDue && viewReadback.pricingNextCheckAt ? (
+                        <p className="text-xs text-muted-foreground">
+                          {uiT('Waiting for next automatic check', '等待下一次自动核对')}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <DialogFooter className="shrink-0 gap-2 pt-2">
+                <div className="flex w-full flex-col gap-2 sm:flex-row-reverse sm:justify-start">
+                  <Button
+                    type="button"
+                    className="w-full sm:w-auto"
+                    onClick={onClose}
+                  >
+                    {uiT('Done', '完成')}
+                  </Button>
+                  {!readOnly && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full sm:w-auto"
+                      onClick={() => {
+                        setDialogMode('edit');
+                        window.requestAnimationFrame(() => {
+                          textareaRef.current?.focus();
+                        });
+                      }}
+                    >
+                      {uiT('Edit agreement', '修改约定')}
+                    </Button>
+                  )}
+                </div>
+              </DialogFooter>
+            </>
+          );
+        })() : (
+        <>
         <DialogHeader className="shrink-0">
           <DialogTitle className="break-words">{providerName}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -1970,6 +2240,8 @@ export function ProcurementTermsDialog({
             </>
           )}
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );

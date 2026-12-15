@@ -15,8 +15,12 @@ import {
   type ProviderConnection,
   type ProviderProcurementTermsListResponse,
 } from '../api';
-import { resolveKeyAgreementReadback } from '@/features/provider-business/key-agreement-readback';
+import {
+  formatDurableCheckTime,
+  resolveKeyAgreementReadback,
+} from '@/features/provider-business/key-agreement-readback';
 import { joinReadableNames } from '@/features/provider-business/agreement-scope';
+import { isScheduledTimeDue } from '../useScheduledDueRefresh';
 import { sanitizeAuthorizedDestination } from './ProviderConnectionDetailsDialog';
 import {
   formatKeyIdentity,
@@ -319,6 +323,34 @@ export default function ProviderKeyDetailDialog({
                 </p>
               </div>
             )}
+
+            {!termsUnauthorized && (readback?.pricingCheckedAt || readback?.pricingNextCheckAt) && (() => {
+              const checkNowMs = Date.now();
+              const checkedLabel = formatDurableCheckTime(readback.pricingCheckedAt, locale, checkNowMs);
+              const nextDue = isScheduledTimeDue(readback.pricingNextCheckAt, checkNowMs);
+              const nextLabel = nextDue
+                ? null
+                : formatDurableCheckTime(readback.pricingNextCheckAt, locale, checkNowMs);
+              if (!checkedLabel && !nextLabel && !(nextDue && readback.pricingNextCheckAt)) return null;
+              return (
+                <div className="px-4 py-3 space-y-0.5 tabular-nums" data-testid="key-detail-pricing-check-times">
+                  {checkedLabel && (
+                    <p className="font-medium text-foreground">
+                      {uiF('Last checked {0}', [checkedLabel])}
+                    </p>
+                  )}
+                  {nextLabel ? (
+                    <p className="text-xs text-muted-foreground">
+                      {uiF('Next automatic check {0}', [nextLabel])}
+                    </p>
+                  ) : nextDue && readback.pricingNextCheckAt ? (
+                    <p className="text-xs text-muted-foreground">
+                      {uiT('Waiting for next automatic check', '等待下一次自动核对')}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })()}
 
             {showCheckingPricingRow && (
               <div className="px-4 py-3 space-y-0.5">

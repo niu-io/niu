@@ -759,7 +759,9 @@ export type ProviderProcurementTermsListResponse = {
     stage: string;
     pricing_status: string;
     error_code?: string | null;
+    pricing_checked_at?: string | null;
     pricing_next_check_at?: string | null;
+    pricing_attempt_count?: number;
     existing_retail_currency?: string | null;
     existing_retail_prompt_rate?: number | null;
     existing_retail_completion_rate?: number | null;

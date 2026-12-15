@@ -430,7 +430,9 @@ describe('BY1 (.166, 454–455): exact per-key deduplicated agreement scope and 
               stage: 'awaiting_pricing',
               pricing_status: 'awaiting_official_reference',
               error_code: 'awaiting_official_reference_price',
+              pricing_checked_at: '2026-12-15T01:53:00Z',
               pricing_next_check_at: '2026-12-15T01:58:00Z',
+              pricing_attempt_count: 2,
             },
           ],
           platform_currency: 'USD',
@@ -438,6 +440,7 @@ describe('BY1 (.166, 454–455): exact per-key deduplicated agreement scope and 
       }),
     );
 
+    const user = userEvent.setup();
     render(
       <MemoryRouter>
         <div>
@@ -460,9 +463,24 @@ describe('BY1 (.166, 454–455): exact per-key deduplicated agreement scope and 
     );
 
     await waitFor(() => {
-      expect(document.body.textContent).toContain('官方价八折 · 等待官方报价');
+      expect(document.body.textContent).toContain('官方价八折');
+      expect(document.body.textContent).toContain('等待官方报价');
     });
     expect(document.body.textContent).not.toContain('新增模型待补充采购价');
     expect(document.body.textContent).not.toContain('缺少采购价');
+
+    // BZ1 (457): Click "查看约定" -> opens single-level view dialog with durable check times
+    // and in-place "修改约定" transition (never nested dialogs).
+    await user.click(screen.getByRole('button', { name: '查看约定' }));
+    const viewCard = await screen.findByTestId('agreement-view-card');
+    expect(viewCard.textContent).toContain('官方价八折');
+    expect(viewCard.textContent).toContain('Qwen2.5 0.5B Instruct');
+    expect(viewCard.textContent).toContain('等待官方报价');
+    expect(viewCard.textContent).toContain('报价确认后自动核算，其他密钥仍在服务。');
+    expect(screen.getByTestId('agreement-view-check-times').textContent).toContain('上次核对');
+
+    // Clicking "修改约定" switches this SAME dialog in place to edit mode
+    await user.click(screen.getByRole('button', { name: '修改约定' }));
+    expect(await screen.findByLabelText('采购约定')).toBeTruthy();
   });
 });
