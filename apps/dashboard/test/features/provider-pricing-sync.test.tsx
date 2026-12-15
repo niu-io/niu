@@ -195,4 +195,120 @@ describe('Provider standard pricing alignment & below_cost prevention', () => {
     expect(screen.queryByText(/Below purchase cost|低于采购成本/)).toBeNull();
     expect(screen.getByText(/No active purchase quote|暂无生效采购报价/)).toBeTruthy();
   });
+
+  it('.50 (P0): refuses to classify channel advertised quotes, conditional-only rates, retail prices, or existing net offers as verified official list basis', () => {
+    // 1. OpenRouter `basis: 'advertised'` is a channel quote, NEVER an official publisher list!
+    const openrouterMap = extractUpstreamStandardPrices({
+      data: {
+        normalization_version: 2,
+        status: 'available',
+        basis: 'advertised',
+        source: 'https://openrouter.ai/api/v1/models',
+        prices: [
+          {
+            model: 'google/gemini-2.5-flash-lite',
+            rates: [
+              { meter: 'input_tokens', amount: '0.10', currency: 'USD', per_units: 1_000_000, unit: 'token' },
+              { meter: 'output_tokens', amount: '0.40', currency: 'USD', per_units: 1_000_000, unit: 'token' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(openrouterMap.get('google/gemini-2.5-flash-lite')?.source).toBe('channel_quote');
+
+    const channelRow = buildResolvedModelRow({
+      alias: 'google/gemini-2.5-flash-lite',
+      entriesByAlias: new Map(),
+      offerByAlias: new Map(),
+      retailPrices: new Map(),
+      upstreamPrices: openrouterMap,
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      connections: [],
+    });
+    expect(channelRow.hasVerifiedOfficialBasis).toBe(false);
+
+    // 2. Conditional-only rates (e.g. peak/off-peak without unconditional rates) MUST NOT become flat prices!
+    const conditionalOnly = extractUpstreamStandardPrices({
+      data: {
+        normalization_version: 2,
+        status: 'partial',
+        basis: 'official_list',
+        prices: [
+          {
+            model: 'deepseek-chat',
+            rates: [
+              { condition: 'peak', meter: 'input_tokens', amount: '0.27', currency: 'USD', per_units: 1_000_000, unit: 'token' },
+              { condition: 'peak', meter: 'output_tokens', amount: '1.10', currency: 'USD', per_units: 1_000_000, unit: 'token' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(conditionalOnly.get('deepseek-chat')).toBeUndefined();
+
+    // 3. Verified first-party `basis: 'official_list'` IS recognized as `official_list`!
+    const googleMap = extractUpstreamStandardPrices({
+      data: {
+        normalization_version: 2,
+        status: 'partial',
+        basis: 'official_list',
+        source: 'https://aistudio.google.com/docs/pricing.md',
+        prices: [
+          {
+            model: 'gemini-2.5-flash-lite',
+            rates: [
+              { condition: null, meter: 'input_tokens', amount: '0.10', currency: 'USD', per_units: 1_000_000, unit: 'token' },
+              { condition: null, meter: 'output_tokens', amount: '0.40', currency: 'USD', per_units: 1_000_000, unit: 'token' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(googleMap.get('gemini-2.5-flash-lite')?.source).toBe('official_list');
+
+    const officialRow = buildResolvedModelRow({
+      alias: 'gemini-2.5-flash-lite',
+      entriesByAlias: new Map(),
+      offerByAlias: new Map(),
+      retailPrices: new Map(),
+      upstreamPrices: googleMap,
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      connections: [],
+    });
+    expect(officialRow.hasVerifiedOfficialBasis).toBe(true);
+    expect(officialRow.stdInputNanos).toBe('100000000');
+
+    // 4. Existing retail price or net offer alone MUST NOT become stdInputNanos or verified official basis!
+    const existingOffer: ProviderOffer = {
+      id: '00000000-0000-0000-0000-000000000010',
+      model_alias: 'custom-model',
+      revision: '00000000-0000-0000-0000-000000000011',
+      active: true,
+      qualified: true,
+      route_ready: true,
+      currency: 'USD',
+      prompt_rate: '800000000',
+      completion_rate: '1600000000',
+      cached_prompt_rate: null,
+      cache_write_prompt_rate: null,
+      reasoning_completion_rate: null,
+      context_tiers: [],
+    };
+    const fallbackRow = buildResolvedModelRow({
+      alias: 'custom-model',
+      entriesByAlias: new Map(),
+      offerByAlias: new Map([['custom-model', existingOffer]]),
+      retailPrices: new Map(),
+      upstreamPrices: new Map(),
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      connections: [],
+    });
+    expect(fallbackRow.hasVerifiedOfficialBasis).toBe(false);
+    expect(fallbackRow.stdInputNanos).toBeNull();
+    expect(fallbackRow.discountPercent).toBeNull();
+  });
 });

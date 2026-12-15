@@ -3,10 +3,12 @@ mod babelark;
 mod deepseek;
 mod estimate;
 mod fastrouter;
+mod google;
 mod official;
 mod openrouter;
 mod qiniu;
 mod types;
+mod typesafe;
 use crate::catalog_metadata::CatalogMetadata;
 pub(crate) use estimate::{Quantity, estimate};
 pub(crate) use qiniu::model_square_metadata as qiniu_model_square_metadata;
@@ -85,7 +87,7 @@ pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 14] {
         &babelark::ADAPTER,
         &qiniu::ADAPTER,
         &deepseek::ADAPTER,
-        &official::GOOGLE,
+        &google::ADAPTER,
         &official::OPENAI,
         &official::ANTHROPIC,
         &official::QWEN,
@@ -93,7 +95,7 @@ pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 14] {
         &official::VOLCENGINE,
         &official::MINIMAX,
         &official::MINIMAX_CN,
-        &official::TYPESAFE,
+        &typesafe::ADAPTER,
     ]
 }
 pub(crate) fn find(id: &str) -> Option<&'static dyn ProviderAdapter> {
@@ -332,7 +334,7 @@ mod tests {
             assert!(!descriptor.capabilities.is_empty(), "{}", descriptor.id);
             assert!(descriptor.capabilities.len() <= 8, "{}", descriptor.id);
             match descriptor.id {
-                "openrouter" | "deepseek" => {
+                "openrouter" | "deepseek" | "google" | "typesafe" => {
                     assert_eq!(descriptor.price_currency, Some("USD"), "{}", descriptor.id)
                 }
                 "qiniu" => assert_eq!(descriptor.price_currency, Some("CNY"), "{}", descriptor.id),

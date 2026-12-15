@@ -55,7 +55,7 @@ pub struct Descriptor {
     /// Currency explicitly established by the source contract, or null when unknown.
     pub price_currency: Option<&'static str>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Rate {
     pub condition: Option<&'static str>,
     pub meter: &'static str,

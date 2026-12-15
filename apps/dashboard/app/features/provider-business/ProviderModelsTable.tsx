@@ -28,6 +28,8 @@ export type ResolvedModelRow = {
   stdCacheWriteNanos?: string | null;
   stdReasoningOutputNanos?: string | null;
   stdContextTiers?: NonNullable<ProviderOffer['context_tiers']>;
+  /** True ONLY when `stdInputNanos`/`stdOutputNanos` came from a verified official publisher list (.50). */
+  hasVerifiedOfficialBasis?: boolean;
   discountPercent: number | null;
   isActive: boolean;
   offerActiveButMissingRetail: boolean;

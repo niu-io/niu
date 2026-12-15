@@ -815,7 +815,9 @@ fn build_route_capabilities(metadata: &Value, adapter: &str) -> Value {
     Value::Object(obj)
 }
 
-struct ParsedQuoteRates {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedContextTier {
+    minimum_input_tokens: String,
     prompt: i64,
     completion: i64,
     cached: Option<i64>,
@@ -823,70 +825,257 @@ struct ParsedQuoteRates {
     reasoning: Option<i64>,
 }
 
-fn parse_adapter_quote_rates_nanos(
-    quote: &crate::providers::adapters::Pricing,
-    upstream_model: &str,
-    target_currency: &str,
-) -> Option<ParsedQuoteRates> {
-    let entry = quote
-        .prices
-        .iter()
-        .find(|p| p.model.eq_ignore_ascii_case(upstream_model))?;
-    let mut prompt: Option<i64> = None;
-    let mut completion: Option<i64> = None;
-    let mut cached: Option<i64> = None;
-    let mut cache_write: Option<i64> = None;
-    let mut reasoning: Option<i64> = None;
-    for rate in &entry.rates {
-        if rate.condition.is_some()
-            || !rate.currency.eq_ignore_ascii_case(target_currency)
-            || rate.unit != "tokens"
-            || rate.per_units == 0
-        {
-            continue;
-        }
-        let Some(base_nanos) =
-            crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(&rate.amount)
-        else {
-            continue;
-        };
-        // Scale `per_units` cleanly to per-1,000,000 tokens with exact integer rounding up.
-        let scaled = if rate.per_units == 1_000_000 {
-            base_nanos
-        } else {
-            let num = i128::from(base_nanos).checked_mul(1_000_000)?;
-            let denom = i128::from(rate.per_units);
-            i64::try_from((num + denom - 1) / denom).ok()?
-        };
-        match rate.meter {
-            "input" | "prompt" | "uncached_input" => prompt = Some(scaled),
-            "output" | "completion" => completion = Some(scaled),
-            "cached_input" | "cache_read" => cached = Some(scaled),
-            "cache_write" => cache_write = Some(scaled),
-            "reasoning_output" => reasoning = Some(scaled),
-            _ => {}
-        }
-    }
-    Some(ParsedQuoteRates {
-        prompt: prompt?,
-        completion: completion?,
-        cached,
-        cache_write,
-        reasoning,
-    })
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedQuoteRates {
+    prompt: i64,
+    completion: i64,
+    cached: Option<i64>,
+    cache_write: Option<i64>,
+    reasoning: Option<i64>,
+    context_tiers: Vec<ParsedContextTier>,
+    effective_until_inclusive: Option<String>,
 }
 
-fn parse_price_evidence_rates_nanos(
+impl ParsedQuoteRates {
+    fn scale_bps(&self, bps: i64) -> Self {
+        let scale = |rate: i64| -> i64 {
+            ((i128::from(rate) * i128::from(bps) + 9_999) / 10_000) as i64
+        };
+        Self {
+            prompt: scale(self.prompt),
+            completion: scale(self.completion),
+            cached: self.cached.map(scale),
+            cache_write: self.cache_write.map(scale),
+            reasoning: self.reasoning.map(scale),
+            context_tiers: self
+                .context_tiers
+                .iter()
+                .map(|tier| ParsedContextTier {
+                    minimum_input_tokens: tier.minimum_input_tokens.clone(),
+                    prompt: scale(tier.prompt),
+                    completion: scale(tier.completion),
+                    cached: tier.cached.map(scale),
+                    cache_write: tier.cache_write.map(scale),
+                    reasoning: tier.reasoning.map(scale),
+                })
+                .collect(),
+            effective_until_inclusive: self.effective_until_inclusive.clone(),
+        }
+    }
+
+    fn to_storage_context_tiers(&self) -> Vec<niu_storage::ContextPriceTier> {
+        self.context_tiers
+            .iter()
+            .map(|tier| niu_storage::ContextPriceTier {
+                minimum_input_tokens: tier.minimum_input_tokens.clone(),
+                prompt_rate: tier.prompt.to_string(),
+                completion_rate: tier.completion.to_string(),
+                cached_prompt_rate: tier.cached.map(|v| v.to_string()),
+                cache_write_prompt_rate: tier.cache_write.map(|v| v.to_string()),
+                reasoning_completion_rate: tier.reasoning.map(|v| v.to_string()),
+            })
+            .collect()
+    }
+}
+
+const OFFICIAL_EVIDENCE_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
+
+fn current_utc_iso_date_from_ms(now_ms: u64) -> String {
+    let days = (now_ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (y + i64::from(m <= 2)) as i32;
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Resolve the authoritative official publisher adapter for a model/connection so
+/// `discount_off_official` / `official_list` contracts ONLY reference verified
+/// first-party official publisher list prices — NEVER channel/reseller net prices.
+fn official_publisher_adapter_for(
+    integration_adapter: &str,
+    canonical_model_id: &str,
+    upstream_model: &str,
+    api_base: &str,
+) -> Option<&'static str> {
+    let canonical_lower = canonical_model_id.trim().to_ascii_lowercase();
+    let upstream_lower = upstream_model
+        .trim()
+        .strip_prefix("models/")
+        .unwrap_or(upstream_model.trim())
+        .to_ascii_lowercase();
+    if integration_adapter == "google"
+        || canonical_lower.starts_with("google/")
+        || upstream_lower.starts_with("gemini-")
+    {
+        return Some("google");
+    }
+    if integration_adapter == "typesafe"
+        || canonical_lower.starts_with("typesafe/")
+        || crate::typesafe::matches(api_base)
+    {
+        return Some("typesafe");
+    }
+    if integration_adapter == "deepseek"
+        || canonical_lower.starts_with("deepseek/")
+        || upstream_lower.starts_with("deepseek-")
+    {
+        return Some("deepseek");
+    }
+    None
+}
+
+/// Strict provenance, currency/schema version, freshness, and net-rate guard (.45 / .50):
+/// ONLY evidence carrying `basis == "official_list"`, exact authoritative publisher `source`,
+/// `normalization_version >= 2`, non-empty `source_digest`, and fresh `observed_at_ms` (<= 24h)
+/// is eligible as an official list reference for `discount_off_official` / `official_list`!
+/// Reseller/aggregator `basis == "advertised"`, net rates, or stale snapshots are REJECTED.
+fn verify_official_list_evidence(
     evidence: &Value,
-    model_name: &str,
+    expected_publisher_source: &str,
+    now_ms: u64,
+) -> bool {
+    let norm_ver = evidence
+        .get("normalization_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if norm_ver < 2 {
+        return false;
+    }
+    let status = evidence.get("status").and_then(Value::as_str).unwrap_or("");
+    if status != "available" && status != "partial" {
+        return false;
+    }
+    let basis = evidence.get("basis").and_then(Value::as_str).unwrap_or("");
+    if basis != "official_list" {
+        return false;
+    }
+    let source = evidence.get("source").and_then(Value::as_str).unwrap_or("");
+    if source != expected_publisher_source {
+        return false;
+    }
+    let digest_ok = evidence
+        .get("source_digest")
+        .and_then(Value::as_str)
+        .is_some_and(|d| !d.trim().is_empty());
+    if !digest_ok {
+        return false;
+    }
+    let Some(observed_at_ms) = evidence.get("observed_at_ms").and_then(Value::as_u64) else {
+        return false;
+    };
+    if now_ms.saturating_sub(observed_at_ms) > OFFICIAL_EVIDENCE_MAX_AGE_MS {
+        return false;
+    }
+    true
+}
+
+fn strip_model_prefixes_lower(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let no_models = trimmed.strip_prefix("models/").unwrap_or(&trimmed);
+    for prefix in ["google/", "typesafe/", "deepseek/", "openai/", "anthropic/"] {
+        if let Some(rest) = no_models.strip_prefix(prefix) {
+            return rest.to_owned();
+        }
+    }
+    no_models.to_owned()
+}
+
+fn evidence_entry_matches_model(
+    entry: &Value,
+    upstream_model: &str,
+    canonical_model_id: &str,
+    allow_documented_family_match: bool,
+) -> bool {
+    let Some(entry_model) = entry.get("model").and_then(Value::as_str) else {
+        return false;
+    };
+    let entry_norm = strip_model_prefixes_lower(entry_model);
+    let up_norm = strip_model_prefixes_lower(upstream_model);
+    let can_norm = strip_model_prefixes_lower(canonical_model_id);
+    if entry_model.eq_ignore_ascii_case(upstream_model)
+        || entry_model.eq_ignore_ascii_case(canonical_model_id)
+        || entry_norm == up_norm
+        || entry_norm == can_norm
+    {
+        return true;
+    }
+    if allow_documented_family_match
+        && let Some(families) = entry
+            .get("source_rules")
+            .and_then(|r| r.get("applies_to_families"))
+            .and_then(Value::as_array)
+    {
+        let fam_strs: Vec<&str> = families.iter().filter_map(Value::as_str).collect();
+        if !fam_strs.is_empty()
+            && (crate::providers::adapters::model_name_matches_families(&up_norm, &fam_strs)
+                || crate::providers::adapters::model_name_matches_families(&can_norm, &fam_strs))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Unified parser for BOTH live adapter quotes (serialized to `Value`) and persisted
+/// `provider_price_evidence` JSON (.10 / .42 / .45 / .50):
+/// - Accepts canonical adapter unit `"token"` as well as `"tokens"`.
+/// - Accepts all canonical adapter meters (`input_tokens`, `output_tokens`, `cached_input_tokens`,
+///   `cache_write_tokens`, `reasoning_tokens`) and legacy aliases.
+/// - Preserves explicit zero rates (e.g. TypeSafe Jev's `Output tokens are free`).
+/// - Rejects conditional rates (`condition != null`), audio-only models, unqualified tiered models,
+///   or expired `effective_until_inclusive` date windows (fail closed!).
+/// - Extracts structured `context_tiers` verbatim — NEVER flattens tiered models to a flat rate!
+fn parse_quote_evidence_rates_nanos(
+    evidence: &Value,
+    upstream_model: &str,
+    canonical_model_id: &str,
     target_currency: &str,
+    now_ms: u64,
 ) -> Option<ParsedQuoteRates> {
+    let basis = evidence.get("basis").and_then(Value::as_str).unwrap_or("");
+    let allow_family_match = basis == "official_list";
     let prices = evidence.get("prices")?.as_array()?;
     let entry = prices.iter().find(|p| {
-        p.get("model")
-            .and_then(Value::as_str)
-            .is_some_and(|m| m.eq_ignore_ascii_case(model_name))
+        evidence_entry_matches_model(p, upstream_model, canonical_model_id, allow_family_match)
     })?;
+
+    // Reject models whose unsupported_dimensions explicitly flag unqualified tiers or audio-only!
+    if let Some(unsupported) = entry.get("unsupported_dimensions").and_then(Value::as_array) {
+        let has_blocking = unsupported.iter().filter_map(Value::as_str).any(|u| {
+            matches!(
+                u,
+                "tiered_input_range_requires_qualification"
+                    | "audio_only_modality"
+                    | "missing_pricing_rules"
+                    | "no_public_pricing_rule"
+            )
+        });
+        if has_blocking {
+            return None;
+        }
+    }
+
+    // Verify date validity window (`effective_until_inclusive`) against current UTC date!
+    let effective_until_inclusive = entry
+        .get("source_rules")
+        .and_then(|r| r.get("effective_until_inclusive"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(ref until_iso) = effective_until_inclusive {
+        let today_iso = current_utc_iso_date_from_ms(now_ms);
+        if today_iso.as_str() > until_iso.as_str() {
+            // Stale/expired pricing window — refuse to reuse; caller must re-fetch fresh official doc!
+            return None;
+        }
+    }
+
     let rates = entry.get("rates")?.as_array()?;
     let mut prompt: Option<i64> = None;
     let mut completion: Option<i64> = None;
@@ -900,7 +1089,10 @@ fn parse_price_evidence_rates_nanos(
         let currency = rate.get("currency").and_then(Value::as_str).unwrap_or("");
         let unit = rate.get("unit").and_then(Value::as_str).unwrap_or("");
         let per_units = rate.get("per_units").and_then(Value::as_u64).unwrap_or(0);
-        if !currency.eq_ignore_ascii_case(target_currency) || unit != "tokens" || per_units == 0 {
+        if !currency.eq_ignore_ascii_case(target_currency)
+            || !matches!(unit, "token" | "tokens")
+            || per_units == 0
+        {
             continue;
         }
         let Some(amount) = rate.get("amount").and_then(Value::as_str) else {
@@ -919,20 +1111,88 @@ fn parse_price_evidence_rates_nanos(
             i64::try_from((num + denom - 1) / denom).ok()?
         };
         match rate.get("meter").and_then(Value::as_str).unwrap_or("") {
-            "input" | "prompt" | "uncached_input" => prompt = Some(scaled),
-            "output" | "completion" => completion = Some(scaled),
-            "cached_input" | "cache_read" => cached = Some(scaled),
-            "cache_write" => cache_write = Some(scaled),
-            "reasoning_output" => reasoning = Some(scaled),
+            "input_tokens" | "input" | "prompt" | "uncached_input" => prompt = Some(scaled),
+            "output_tokens" | "output" | "completion" => completion = Some(scaled),
+            "cached_input_tokens" | "cached_input" | "cache_read" => cached = Some(scaled),
+            "cache_write_tokens" | "cache_write" => cache_write = Some(scaled),
+            "reasoning_tokens" | "reasoning_output" => reasoning = Some(scaled),
             _ => {}
         }
     }
+
+    // Parse structured `context_tiers` fail-closed (NEVER flatten a tiered schedule into a flat rate!).
+    let mut context_tiers = Vec::new();
+    if let Some(raw_tiers) = entry
+        .get("source_rules")
+        .and_then(|r| r.get("context_tiers"))
+        .and_then(Value::as_array)
+    {
+        if !target_currency.eq_ignore_ascii_case("USD") && !raw_tiers.is_empty() {
+            return None;
+        }
+        for tier in raw_tiers {
+            let min_tokens = tier
+                .get("minimum_input_tokens")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?;
+            let p_str = tier.get("prompt_per_1m_usd").and_then(Value::as_str)?;
+            let c_str = tier.get("completion_per_1m_usd").and_then(Value::as_str)?;
+            let tp = crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(p_str)?;
+            let tc = crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(c_str)?;
+            let tcached = match tier.get("cached_prompt_per_1m_usd").and_then(Value::as_str) {
+                Some(s) => Some(
+                    crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(s)?,
+                ),
+                None => None,
+            };
+            let tcw = match tier
+                .get("cache_write_prompt_per_1m_usd")
+                .and_then(Value::as_str)
+            {
+                Some(s) => Some(
+                    crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(s)?,
+                ),
+                None => None,
+            };
+            let treas = match tier
+                .get("reasoning_completion_per_1m_usd")
+                .and_then(Value::as_str)
+            {
+                Some(s) => Some(
+                    crate::providers::procurement_terms::parse_decimal_to_nanos_per_million(s)?,
+                ),
+                None => None,
+            };
+            context_tiers.push(ParsedContextTier {
+                minimum_input_tokens: min_tokens.to_owned(),
+                prompt: tp,
+                completion: tc,
+                cached: tcached,
+                cache_write: tcw,
+                reasoning: treas,
+            });
+        }
+    }
+
     Some(ParsedQuoteRates {
         prompt: prompt?,
         completion: completion?,
         cached,
         cache_write,
         reasoning,
+        context_tiers,
+        effective_until_inclusive,
+    })
+}
+
+fn adapter_supports_official_pricing_fetch(adapter_id: &str) -> bool {
+    crate::providers::adapters::find(adapter_id).is_some_and(|a| {
+        matches!(
+            a.descriptor().price_support,
+            crate::providers::adapters::PriceSupport::ModelCatalog
+                | crate::providers::adapters::PriceSupport::OfficialMarkdown
+                | crate::providers::adapters::PriceSupport::OfficialPageJson
+        )
     })
 }
 
@@ -995,6 +1255,7 @@ async fn ensure_selling_authorization_for_model(
     offer_cached_prompt_rate: Option<i64>,
     offer_reasoning_completion_rate: Option<i64>,
     offer_cache_write_prompt_rate: Option<i64>,
+    offer_context_tiers: &[niu_storage::ContextPriceTier],
     actor: OperatorAuditActor,
 ) -> SellingAuthStatus {
     // Priority 1: Existing published platform standard retail price on canonical model ID.
@@ -1115,7 +1376,13 @@ async fn ensure_selling_authorization_for_model(
                             },
                             None,
                             None,
-                            None,
+                            if !offer_context_tiers.is_empty()
+                                && policy.rule_kind == "pass_through_verified_upstream"
+                            {
+                                Some(offer_context_tiers)
+                            } else {
+                                None
+                            },
                         )
                         .await;
                     let _ = state
@@ -1151,6 +1418,11 @@ async fn ensure_selling_authorization_for_model(
                     _ => None,
                 };
                 if let Some((sp, sc)) = rates {
+                    // Never flatten a context-tiered schedule under a fixed-rate selling policy
+                    if policy.rule_kind == "fixed_rate" && !offer_context_tiers.is_empty() {
+                        continue;
+                    }
+                    let pass_through = policy.rule_kind == "pass_through_verified_upstream";
                     let _ = state
                         .store
                         .publish_retail_standard(
@@ -1161,10 +1433,26 @@ async fn ensure_selling_authorization_for_model(
                                     niu_storage::TextRetailSchedule {
                                         prompt_rate: sp.to_string(),
                                         completion_rate: sc.to_string(),
-                                        cached_prompt_rate: None,
-                                        reasoning_completion_rate: None,
-                                        cache_write_prompt_rate: None,
-                                        context_tiers: Vec::new(),
+                                        cached_prompt_rate: if pass_through {
+                                            offer_cached_prompt_rate.map(|v| v.to_string())
+                                        } else {
+                                            None
+                                        },
+                                        reasoning_completion_rate: if pass_through {
+                                            offer_reasoning_completion_rate.map(|v| v.to_string())
+                                        } else {
+                                            None
+                                        },
+                                        cache_write_prompt_rate: if pass_through {
+                                            offer_cache_write_prompt_rate.map(|v| v.to_string())
+                                        } else {
+                                            None
+                                        },
+                                        context_tiers: if pass_through {
+                                            offer_context_tiers.to_vec()
+                                        } else {
+                                            Vec::new()
+                                        },
                                         minimum_charge_nanos: "0".to_owned(),
                                         request_fee_nanos: "0".to_owned(),
                                     },
@@ -1344,6 +1632,7 @@ async fn reconcile_single_model_readiness(
             None,
             None,
             None,
+            &[],
             actor,
         )
         .await
@@ -1371,25 +1660,8 @@ async fn reconcile_single_model_readiness(
                     .await;
                 true
             }
-            SellingAuthStatus::BelowCost | SellingAuthStatus::Missing => {
-                let err_code = if matches!(
-                    ensure_selling_authorization_for_model(
-                        state,
-                        &item,
-                        &snapshot,
-                        &acct_scope,
-                        is_std_text,
-                        off_cur,
-                        off_p,
-                        off_c,
-                        None,
-                        None,
-                        None,
-                        actor,
-                    )
-                    .await,
-                    SellingAuthStatus::BelowCost
-                ) {
+            auth_fail => {
+                let err_code = if matches!(auth_fail, SellingAuthStatus::BelowCost) {
                     "retail_below_cost"
                 } else {
                     "missing_retail_price"
@@ -1536,6 +1808,7 @@ async fn reconcile_single_model_readiness(
                                 term.fixed_cached_prompt_rate,
                                 term.fixed_reasoning_completion_rate,
                                 term.fixed_cache_write_prompt_rate,
+                                &[],
                                 actor,
                             )
                             .await
@@ -1630,19 +1903,15 @@ async fn reconcile_single_model_readiness(
                 term.basis_kind.as_str(),
                 "discount_off_official" | "official_list"
             ) {
-                // BV1 (.163): A stored discount/official-list agreement MUST NOT prompt for
-                // the same agreement when no official reference quote exists yet. Attempt to
-                // resolve official reference rates from the provider quote feed or persisted
-                // price evidence; if present, apply exact basis-point discount and activate
-                // automatically without touching any sibling key's offers or customer prices;
-                // otherwise record `awaiting_official_reference` with a durable scheduled retry.
+                // BV1 (.163) + .45 / .50: A stored discount/official-list agreement MUST ONLY
+                // discount verified, current first-party `basis == "official_list"` publisher
+                // pricing (never reseller/channel `advertised` net quotes, stale snapshots, or
+                // unverified provider evidence). Unifies live fetch + persisted evidence through
+                // ONE verified parser, preserving context tiers and date validity windows.
                 let bps = if term.basis_kind == "official_list" {
                     10_000i64
                 } else {
                     i64::from(term.discount_bps.unwrap_or(10_000).clamp(1, 10_000))
-                };
-                let scale_bps = |rate: i64| -> i64 {
-                    ((i128::from(rate) * i128::from(bps) + 9_999) / 10_000) as i64
                 };
 
                 let integration = state
@@ -1655,76 +1924,75 @@ async fn reconcile_single_model_readiness(
                     .as_ref()
                     .map(|i| i.effective_type.as_str())
                     .unwrap_or("custom");
-                let has_machine_quote = crate::providers::adapters::find(adapter_id).is_some_and(|a| {
-                    matches!(
-                        a.descriptor().price_support,
-                        crate::providers::adapters::PriceSupport::ModelCatalog
-                    )
-                });
+                let publisher_adapter_id = official_publisher_adapter_for(
+                    adapter_id,
+                    &item.canonical_model_id,
+                    &item.upstream_model,
+                    &vendor.api_base,
+                );
+                let expected_publisher_source = publisher_adapter_id
+                    .and_then(crate::providers::adapters::find)
+                    .map(|a| a.descriptor().price_source);
+                let now_ms = crate::providers::adapters::now_ms().unwrap_or(0);
 
                 let mut resolved_quote: Option<ParsedQuoteRates> = None;
-                if has_machine_quote
-                    && let Ok(quote) = crate::providers::adapters::pricing(state, adapter_id).await
+                if let (Some(pub_id), Some(pub_source)) =
+                    (publisher_adapter_id, expected_publisher_source)
                 {
-                    if let Some(ref integ) = integration
+                    if adapter_supports_official_pricing_fetch(pub_id)
+                        && let Ok(quote) = crate::providers::adapters::pricing(state, pub_id).await
                         && let Ok(val) = serde_json::to_value(&quote)
                     {
-                        let _ = state
-                            .store
-                            .save_provider_price_evidence(
-                                item.provider_id,
-                                &integ.effective_type,
-                                integ.revision,
-                                val,
-                            )
-                            .await;
+                        if let Some(ref integ) = integration
+                            && integ.effective_type == pub_id
+                        {
+                            let _ = state
+                                .store
+                                .save_provider_price_evidence(
+                                    item.provider_id,
+                                    &integ.effective_type,
+                                    integ.revision,
+                                    val.clone(),
+                                )
+                                .await;
+                        }
+                        if verify_official_list_evidence(&val, pub_source, now_ms) {
+                            resolved_quote = parse_quote_evidence_rates_nanos(
+                                &val,
+                                &item.upstream_model,
+                                &item.canonical_model_id,
+                                &term.currency,
+                                now_ms,
+                            );
+                        }
                     }
-                    resolved_quote = parse_adapter_quote_rates_nanos(
-                        &quote,
-                        &item.upstream_model,
-                        &term.currency,
-                    )
-                    .or_else(|| {
-                        parse_adapter_quote_rates_nanos(
-                            &quote,
-                            &item.canonical_model_id,
-                            &term.currency,
-                        )
-                    });
-                }
-                if resolved_quote.is_none()
-                    && let Ok(Some((_, evidence_val))) = state
-                        .store
-                        .latest_provider_price_evidence(item.provider_id)
-                        .await
-                {
-                    resolved_quote = parse_price_evidence_rates_nanos(
-                        &evidence_val,
-                        &item.upstream_model,
-                        &term.currency,
-                    )
-                    .or_else(|| {
-                        parse_price_evidence_rates_nanos(
+                    // Fall back ONLY to persisted evidence proven to be current official_list from
+                    // the authoritative publisher URL (never reseller net rates or stale docs!).
+                    if resolved_quote.is_none()
+                        && let Ok(Some((_, evidence_val))) = state
+                            .store
+                            .latest_provider_price_evidence(item.provider_id)
+                            .await
+                        && verify_official_list_evidence(&evidence_val, pub_source, now_ms)
+                    {
+                        resolved_quote = parse_quote_evidence_rates_nanos(
                             &evidence_val,
+                            &item.upstream_model,
                             &item.canonical_model_id,
                             &term.currency,
-                        )
-                    });
+                            now_ms,
+                        );
+                    }
                 }
 
-                if let Some(ParsedQuoteRates {
-                    prompt: base_p,
-                    completion: base_c,
-                    cached: base_cached,
-                    cache_write: base_cw,
-                    reasoning: base_reas,
-                }) = resolved_quote
-                {
-                    let p_rate = scale_bps(base_p);
-                    let c_rate = scale_bps(base_c);
-                    let cached_rate = base_cached.map(scale_bps);
-                    let cw_rate = base_cw.map(scale_bps);
-                    let reas_rate = base_reas.map(scale_bps);
+                if let Some(base_rates) = resolved_quote {
+                    let scaled = base_rates.scale_bps(bps);
+                    let p_rate = scaled.prompt;
+                    let c_rate = scaled.completion;
+                    let cached_rate = scaled.cached;
+                    let cw_rate = scaled.cache_write;
+                    let reas_rate = scaled.reasoning;
+                    let offer_tiers = scaled.to_storage_context_tiers();
                     if materialize_route_for_model(
                         state,
                         item.vendor_id,
@@ -1770,7 +2038,9 @@ async fn reconcile_single_model_readiness(
                                     } else {
                                         cw_str.as_deref().map(Some)
                                     },
-                                    context_tiers: if updating_existing_offer {
+                                    context_tiers: if !offer_tiers.is_empty() {
+                                        Some(offer_tiers.as_slice())
+                                    } else if updating_existing_offer {
                                         Some(&[])
                                     } else {
                                         None
@@ -1793,6 +2063,7 @@ async fn reconcile_single_model_readiness(
                                 cached_rate,
                                 reas_rate,
                                 cw_rate,
+                                &offer_tiers,
                                 actor,
                             )
                             .await
@@ -1961,7 +2232,9 @@ async fn reconcile_single_model_readiness(
                 false
             }
         } else {
-            // 2) Check whether this provider integration exposes a real machine-readable quote feed.
+            // 2) Check whether this provider integration exposes a verified official or machine-readable
+            //    pricing document (`ModelCatalog`, `OfficialMarkdown`, or `OfficialPageJson`), unifying
+            //    live fetch and persisted evidence through the exact same parser (.10 / .42 / .45).
             let integration = state
                 .store
                 .vendor_integration(item.vendor_id)
@@ -1972,44 +2245,43 @@ async fn reconcile_single_model_readiness(
                 .as_ref()
                 .map(|i| i.effective_type.as_str())
                 .unwrap_or("custom");
-            let has_machine_quote = crate::providers::adapters::find(adapter_id).is_some_and(|a| {
-                matches!(
-                    a.descriptor().price_support,
-                    crate::providers::adapters::PriceSupport::ModelCatalog
-                )
-            });
+            let has_official_or_catalog_quote = adapter_supports_official_pricing_fetch(adapter_id);
+            let now_ms = crate::providers::adapters::now_ms().unwrap_or(0);
 
-            if has_machine_quote {
+            if has_official_or_catalog_quote {
                 match crate::providers::adapters::pricing(state, adapter_id).await {
                     Ok(quote) => {
-                        let ev_rev = if let Some(ref integ) = integration {
-                            serde_json::to_value(&quote)
-                                .ok()
-                                .map(|val| (integ.effective_type.clone(), integ.revision, val))
+                        let quote_val = serde_json::to_value(&quote).ok();
+                        let pricing_source_label = if quote.basis == "official_list" {
+                            "official_list_public"
                         } else {
-                            None
+                            "provider_quote"
                         };
-                        let saved_rev = if let Some((eff, rev, val)) = ev_rev {
+                        let saved_rev = if let (Some(integ), Some(val)) = (&integration, &quote_val) {
                             state
                                 .store
-                                .save_provider_price_evidence(item.provider_id, &eff, rev, val)
+                                .save_provider_price_evidence(
+                                    item.provider_id,
+                                    &integ.effective_type,
+                                    integ.revision,
+                                    val.clone(),
+                                )
                                 .await
                                 .ok()
                                 .and_then(|v| v["revision"].as_str()?.parse::<i64>().ok())
                         } else {
                             None
                         };
-                        if let Some(ParsedQuoteRates {
-                            prompt: p_rate,
-                            completion: c_rate,
-                            cached,
-                            cache_write: cw,
-                            reasoning: reas,
-                        }) = parse_adapter_quote_rates_nanos(
-                                &quote,
+                        let parsed_rates = quote_val.as_ref().and_then(|val| {
+                            parse_quote_evidence_rates_nanos(
+                                val,
                                 &item.upstream_model,
+                                &item.canonical_model_id,
                                 &platform_currency,
+                                now_ms,
                             )
+                        });
+                        if let Some(rates) = parsed_rates
                             && materialize_route_for_model(
                                 state,
                                 item.vendor_id,
@@ -2024,6 +2296,12 @@ async fn reconcile_single_model_readiness(
                             .await
                             .is_ok()
                         {
+                            let p_rate = rates.prompt;
+                            let c_rate = rates.completion;
+                            let cached = rates.cached;
+                            let cw = rates.cache_write;
+                            let reas = rates.reasoning;
+                            let offer_tiers = rates.to_storage_context_tiers();
                             let cached_s = cached.map(|v| v.to_string());
                             let cw_s = cw.map(|v| v.to_string());
                             let reas_s = reas.map(|v| v.to_string());
@@ -2055,7 +2333,9 @@ async fn reconcile_single_model_readiness(
                                         } else {
                                             cw_s.as_deref().map(Some)
                                         },
-                                        context_tiers: if updating_existing_offer {
+                                        context_tiers: if !offer_tiers.is_empty() {
+                                            Some(offer_tiers.as_slice())
+                                        } else if updating_existing_offer {
                                             Some(&[])
                                         } else {
                                             None
@@ -2078,6 +2358,7 @@ async fn reconcile_single_model_readiness(
                                     cached,
                                     reas,
                                     cw,
+                                    &offer_tiers,
                                     actor,
                                 )
                                 .await
@@ -2094,7 +2375,7 @@ async fn reconcile_single_model_readiness(
                                                 Some(&route_alias),
                                                 ModelReadinessStage::Verifying,
                                                 "quoted",
-                                                Some("provider_quote"),
+                                                Some(pricing_source_label),
                                                 saved_rev,
                                                 true,
                                                 None,
@@ -2123,7 +2404,7 @@ async fn reconcile_single_model_readiness(
                                                 Some(&route_alias),
                                                 ModelReadinessStage::PricingRequired,
                                                 "quoted",
-                                                Some("provider_quote"),
+                                                Some(pricing_source_label),
                                                 saved_rev,
                                                 true,
                                                 Some(err_code),
@@ -2154,7 +2435,7 @@ async fn reconcile_single_model_readiness(
                                         Some(&route_alias),
                                         ModelReadinessStage::CheckingPricing,
                                         "checking",
-                                        Some("provider_quote"),
+                                        Some(pricing_source_label),
                                         saved_rev,
                                         true,
                                         Some("offer_activation_retry"),
@@ -3611,5 +3892,176 @@ mod tests {
             }
             _ => panic!("expected Unsupported outcome for 404"),
         }
+    }
+
+    #[test]
+    fn official_evidence_guard_blocks_net_rates_and_stale_docs_and_preserves_tiers_and_free_output() {
+        let dec15_ms: u64 = 1_797_300_000_000; // ~2026-12-15 UTC
+        let google_source = crate::providers::adapters::find("google")
+            .unwrap()
+            .descriptor()
+            .price_source;
+        let typesafe_source = crate::providers::adapters::find("typesafe")
+            .unwrap()
+            .descriptor()
+            .price_source;
+
+        assert!(adapter_supports_official_pricing_fetch("google"));
+        assert!(adapter_supports_official_pricing_fetch("typesafe"));
+        assert!(adapter_supports_official_pricing_fetch("openrouter"));
+
+        // 1. Reseller `advertised` evidence MUST BE REJECTED for official-list discounting!
+        let reseller_evidence = json!({
+            "normalization_version": 2,
+            "status": "available",
+            "basis": "advertised",
+            "source": google_source,
+            "source_digest": "abc123",
+            "observed_at_ms": dec15_ms,
+            "prices": []
+        });
+        assert!(!verify_official_list_evidence(
+            &reseller_evidence,
+            google_source,
+            dec15_ms
+        ));
+
+        // 2. Stale (>24h) official_list evidence MUST BE REJECTED!
+        let stale_official = json!({
+            "normalization_version": 2,
+            "status": "partial",
+            "basis": "official_list",
+            "source": google_source,
+            "source_digest": "abc123",
+            "observed_at_ms": dec15_ms - (25 * 3_600 * 1_000),
+            "prices": []
+        });
+        assert!(!verify_official_list_evidence(
+            &stale_official,
+            google_source,
+            dec15_ms
+        ));
+
+        // 3. Verified Google official_list with context tiers (<=200k + >200k) preserves and scales tiers!
+        let google_tiered = json!({
+            "normalization_version": 2,
+            "status": "partial",
+            "basis": "official_list",
+            "source": google_source,
+            "source_digest": "sha256-valid",
+            "observed_at_ms": dec15_ms - 60_000,
+            "prices": [{
+                "model": "gemini-3.1-pro-preview",
+                "source_rules": {
+                    "paid_tier_only": true,
+                    "context_tiers": [{
+                        "minimum_input_tokens": "200001",
+                        "prompt_per_1m_usd": "4.00",
+                        "completion_per_1m_usd": "18.00",
+                        "cached_prompt_per_1m_usd": "0.40"
+                    }]
+                },
+                "rates": [
+                    { "condition": null, "meter": "input_tokens", "amount": "2.00", "currency": "USD", "per_units": 1000000, "unit": "token" },
+                    { "condition": null, "meter": "output_tokens", "amount": "12.00", "currency": "USD", "per_units": 1000000, "unit": "token" },
+                    { "condition": null, "meter": "cached_input_tokens", "amount": "0.20", "currency": "USD", "per_units": 1000000, "unit": "token" },
+                    { "condition": "batch", "meter": "input_tokens", "amount": "1.00", "currency": "USD", "per_units": 1000000, "unit": "token" }
+                ],
+                "unsupported_dimensions": ["context_cache_storage_per_hour"]
+            }]
+        });
+        assert!(verify_official_list_evidence(
+            &google_tiered,
+            google_source,
+            dec15_ms
+        ));
+        let parsed = parse_quote_evidence_rates_nanos(
+            &google_tiered,
+            "models/gemini-3.1-pro-preview",
+            "google/gemini-3.1-pro-preview",
+            "USD",
+            dec15_ms,
+        )
+        .expect("should parse tiered Google rates");
+        assert_eq!(parsed.prompt, 2_000_000_000);
+        assert_eq!(parsed.completion, 12_000_000_000);
+        assert_eq!(parsed.cached, Some(200_000_000));
+        assert_eq!(parsed.context_tiers.len(), 1);
+        assert_eq!(parsed.context_tiers[0].minimum_input_tokens, "200001");
+        assert_eq!(parsed.context_tiers[0].prompt, 4_000_000_000);
+        assert_eq!(parsed.context_tiers[0].completion, 18_000_000_000);
+
+        // 80% discount scales BOTH base rates AND >200k tier cleanly!
+        let discounted = parsed.scale_bps(8000);
+        assert_eq!(discounted.prompt, 1_600_000_000);
+        assert_eq!(discounted.completion, 9_600_000_000);
+        assert_eq!(discounted.context_tiers[0].prompt, 3_200_000_000);
+        assert_eq!(discounted.context_tiers[0].completion, 14_400_000_000);
+
+        // 4. Expired date-window snapshot (`effective_until_inclusive < today`) MUST BE REJECTED!
+        let expired_window = json!({
+            "normalization_version": 2,
+            "status": "partial",
+            "basis": "official_list",
+            "source": google_source,
+            "source_digest": "sha256-old",
+            "observed_at_ms": dec15_ms,
+            "prices": [{
+                "model": "gemini-3.8-flash",
+                "source_rules": { "effective_until_inclusive": "2026-12-01" },
+                "rates": [
+                    { "condition": null, "meter": "input_tokens", "amount": "0.75", "currency": "USD", "per_units": 1000000, "unit": "token" },
+                    { "condition": null, "meter": "output_tokens", "amount": "3.75", "currency": "USD", "per_units": 1000000, "unit": "token" }
+                ],
+                "unsupported_dimensions": []
+            }]
+        });
+        assert!(
+            parse_quote_evidence_rates_nanos(
+                &expired_window,
+                "models/gemini-3.8-flash",
+                "google/gemini-3.8-flash",
+                "USD",
+                dec15_ms,
+            )
+            .is_none()
+        );
+
+        // 5. TypeSafe Jev explicit free output ($0.042 input + $0 output) parses cleanly via documented family!
+        let typesafe_ev = json!({
+            "normalization_version": 2,
+            "status": "available",
+            "basis": "official_list",
+            "source": typesafe_source,
+            "source_digest": "sha256-jev",
+            "observed_at_ms": dec15_ms,
+            "prices": [{
+                "model": "jev",
+                "source_rules": {
+                    "applies_to_families": ["jev", "systemone", "system-one"],
+                    "explicit_free_output": true
+                },
+                "rates": [
+                    { "condition": null, "meter": "input_tokens", "amount": "0.042", "currency": "USD", "per_units": 1000000, "unit": "token" },
+                    { "condition": null, "meter": "output_tokens", "amount": "0", "currency": "USD", "per_units": 1000000, "unit": "token" }
+                ],
+                "unsupported_dimensions": []
+            }]
+        });
+        assert!(verify_official_list_evidence(
+            &typesafe_ev,
+            typesafe_source,
+            dec15_ms
+        ));
+        let jev_parsed = parse_quote_evidence_rates_nanos(
+            &typesafe_ev,
+            "jev-1",
+            "typesafe/jev-1",
+            "USD",
+            dec15_ms,
+        )
+        .expect("should parse TypeSafe Jev rates");
+        assert_eq!(jev_parsed.prompt, 42_000_000);
+        assert_eq!(jev_parsed.completion, 0);
     }
 }

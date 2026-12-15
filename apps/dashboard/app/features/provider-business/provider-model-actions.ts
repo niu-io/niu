@@ -326,29 +326,35 @@ export function buildResolvedModelRow({
   let stdCachedNanos: string | null = null;
   let stdCacheWriteNanos: string | null = null;
   let stdReasoningOutputNanos: string | null = null;
+  // .50 (P0): ONLY backend-verified first-party official publisher list prices
+  // (`source === 'official_list'`, derived from backend `basis === 'official_list'`)
+  // constitute an official standard basis eligible for discounting.
+  // Channel/reseller advertised quotes (`source === 'channel_quote'`), native ratios,
+  // customer retail prices, and existing net offers MUST NEVER be treated as official
+  // list prices to multiply by `default_discount_bps` (which would stack discounts or misquote).
+  const hasVerifiedOfficialBasis = Boolean(
+    upstream &&
+      upstream.source === 'official_list' &&
+      platformCurrency &&
+      upstream.currency === platformCurrency,
+  );
+  const hasDirectChannelQuote = Boolean(
+    upstream &&
+      upstream.source === 'channel_quote' &&
+      platformCurrency &&
+      upstream.currency === platformCurrency,
+  );
 
-  if (upstream && platformCurrency && upstream.currency === platformCurrency) {
+  if ((hasVerifiedOfficialBasis || hasDirectChannelQuote) && upstream) {
     stdInputNanos = upstream.inputPer1MNanos;
     stdOutputNanos = upstream.outputPer1MNanos;
     stdCachedNanos = upstream.cachedInputPer1MNanos;
     stdCacheWriteNanos = upstream.cacheWriteInputPer1MNanos ?? null;
     stdReasoningOutputNanos = upstream.reasoningOutputPer1MNanos ?? null;
-  } else if (!primary?.model.public_model_id && retail && retail.schedule.kind === 'text' && (!platformCurrency || retail.currency === platformCurrency)) {
-    stdInputNanos = retail.schedule.prompt_rate;
-    stdOutputNanos = retail.schedule.completion_rate;
-    stdCachedNanos = retail.schedule.cached_prompt_rate ?? null;
-    stdCacheWriteNanos = retail.schedule.cache_write_prompt_rate ?? null;
-    stdReasoningOutputNanos = retail.schedule.reasoning_completion_rate ?? null;
-  } else if (offer && offer.rate_kind !== 'media' && (!platformCurrency || offer.currency === platformCurrency)) {
-    stdInputNanos = offer.prompt_rate;
-    stdOutputNanos = offer.completion_rate;
-    stdCachedNanos = offer.cached_prompt_rate ?? null;
-    stdCacheWriteNanos = offer.cache_write_prompt_rate ?? null;
-    stdReasoningOutputNanos = offer.reasoning_completion_rate ?? null;
   }
 
   const discountPercent =
-    offer && offer.rate_kind !== 'media' && stdInputNanos
+    hasVerifiedOfficialBasis && offer && offer.rate_kind !== 'media' && stdInputNanos
       ? inferDiscountPercent(offer.prompt_rate, stdInputNanos)
       : null;
 
@@ -391,6 +397,7 @@ export function buildResolvedModelRow({
     stdCacheWriteNanos,
     stdReasoningOutputNanos,
     stdContextTiers,
+    hasVerifiedOfficialBasis,
     discountPercent,
     isActive,
     offerActiveButMissingRetail,
@@ -673,7 +680,15 @@ export async function syncProviderPolicyModels({
 
     const stdIn = row.stdInputNanos;
     const stdOut = row.stdOutputNanos;
+    // .50 (P0): Never apply a discount multiplier (!= 100%) without a backend-verified
+    // `basis === 'official_list'` publisher price! For channel quotes (`basis === 'advertised'`),
+    // only 1:1 un-discounted passthrough (100%) is permitted — never stack discounts on net quotes.
+    const isDiscounting = Math.abs(discountPercent - 100) >= 0.05;
+    const hasEligibleBasis = isDiscounting
+      ? Boolean(row.hasVerifiedOfficialBasis)
+      : Boolean(row.hasVerifiedOfficialBasis || row.upstream?.source === 'channel_quote');
     const hasPositiveStd =
+      hasEligibleBasis &&
       stdIn !== null &&
       stdOut !== null &&
       (BigInt(stdIn) > 0n || BigInt(stdOut) > 0n);

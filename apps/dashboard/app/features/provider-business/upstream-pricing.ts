@@ -9,7 +9,12 @@ export type UpstreamStandardPrice = {
   cachedInputPer1MNanos: string | null;
   cacheWriteInputPer1MNanos?: string | null;
   reasoningOutputPer1MNanos?: string | null;
-  source: 'official' | 'native_ratio';
+  /**
+   * .50 (P0): Strictly distinguish verified first-party publisher list prices
+   * (`basis === 'official_list'`) from channel/reseller advertised quotes (`basis === 'advertised'`)
+   * and unverified native ratios. ONLY `'official_list'` may serve as a discountable official basis.
+   */
+  source: 'official_list' | 'channel_quote' | 'native_ratio';
 };
 
 type AdapterRate = {
@@ -24,6 +29,8 @@ type AdapterRate = {
 type AdapterModelPrice = {
   model?: string;
   rates?: AdapterRate[];
+  unsupported_dimensions?: string[];
+  source_rules?: Record<string, unknown> | null;
 };
 
 type AdapterNativeRatio = {
@@ -36,7 +43,9 @@ type AdapterNativeRatio = {
 
 export type AdapterPricingResponse = {
   data?: {
+    normalization_version?: number;
     status?: string;
+    basis?: string;
     source?: string;
     prices?: AdapterModelPrice[];
     native_ratios?: AdapterNativeRatio[];
@@ -109,16 +118,39 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
   const body = response?.data;
   if (!body) return map;
 
+  // .50 (P0): ONLY backend-verified `basis === 'official_list'` (normalization_version >= 2)
+  // represents a first-party official publisher list price. Channel/reseller feeds such as
+  // OpenRouter (`basis === 'advertised'`) remain `'channel_quote'` and MUST NEVER be discounted.
+  const isVerifiedOfficialList =
+    body.basis === 'official_list' &&
+    (body.normalization_version == null || body.normalization_version >= 2);
+  const resolvedSource: UpstreamStandardPrice['source'] = isVerifiedOfficialList
+    ? 'official_list'
+    : 'channel_quote';
+
   for (const item of body.prices ?? []) {
     if (!item.model || !Array.isArray(item.rates)) continue;
+    // Reject unqualified tiered or audio-only entries so tiered prices are never flattened.
+    if (
+      Array.isArray(item.unsupported_dimensions) &&
+      item.unsupported_dimensions.some(
+        d =>
+          d === 'tiered_input_range_requires_qualification' ||
+          d === 'audio_only_modality' ||
+          d === 'missing_pricing_rules' ||
+          d === 'no_public_pricing_rule',
+      )
+    ) {
+      continue;
+    }
+    // NEVER collapse conditional rates (`peak`/`off_peak`/`batch`/`1h`) into flat standard rates!
     const unconditional = item.rates.filter(r => !r.condition);
-    const pool = unconditional.length > 0 ? unconditional : item.rates;
-    // Choose the conservative maximum rate per meter so conditional off-peak or
-    // lower-tier rows never prefill default selling prices below peak purchase cost.
+    if (unconditional.length === 0) continue;
     const maxRateByMeter = (meter: string, currencyFilter?: string): { nanos: bigint; currency: string } | null => {
       let best: { nanos: bigint; currency: string } | null = null;
-      for (const r of pool) {
+      for (const r of unconditional) {
         if (r.meter !== meter || !r.amount || !r.currency || !r.per_units) continue;
+        if (r.unit && r.unit !== 'token' && r.unit !== 'tokens') continue;
         const curr = r.currency.toUpperCase();
         if (currencyFilter && curr !== currencyFilter) continue;
         const nanos = rateToPer1MNanos(r.amount, r.per_units);
@@ -144,7 +176,7 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
       cachedInputPer1MNanos: cached !== null ? cached.nanos.toString() : null,
       cacheWriteInputPer1MNanos: cacheWrite !== null ? cacheWrite.nanos.toString() : null,
       reasoningOutputPer1MNanos: reasoning !== null ? reasoning.nanos.toString() : null,
-      source: 'official',
+      source: resolvedSource,
     };
     map.set(item.model, entry);
     map.set(item.model.toLowerCase(), entry);

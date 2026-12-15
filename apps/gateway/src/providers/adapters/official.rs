@@ -54,18 +54,6 @@ const CAPS: &[&str] = &[
     "no_machine_readable_prices",
 ];
 
-pub static GOOGLE: Official = Official {
-    id: "google",
-    name: "Google AI Studio",
-    protocol: "gemini",
-    api_base: "https://generativelanguage.googleapis.com/v1beta",
-    website: "https://aistudio.google.com/apikey",
-    api_key_url: Some("https://aistudio.google.com/apikey"),
-    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
-    model_families: &["google", "gemini", "gemma", "imagen", "veo"],
-    price_source: "https://ai.google.dev/gemini-api/docs/pricing",
-    capabilities: CAPS,
-};
 pub static OPENAI: Official = Official {
     id: "openai",
     name: "OpenAI",
@@ -166,19 +154,6 @@ pub static MINIMAX_CN: Official = Official {
     capabilities: CAPS,
 };
 
-pub static TYPESAFE: Official = Official {
-    id: "typesafe",
-    name: "TypeSafe",
-    protocol: "openai",
-    api_base: crate::typesafe::BASE,
-    website: "https://console.typesafe.ai/keys",
-    api_key_url: Some("https://console.typesafe.ai/keys"),
-    api_key_url_kind: Some(ApiKeyHelpKind::Direct),
-    model_families: &["typesafe", "jev", "systemone", "system one"],
-    price_source: "https://typesafe.ai/pricing",
-    capabilities: CAPS,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,7 +161,6 @@ mod tests {
     #[test]
     fn official_endpoints_never_infer_prices() {
         for adapter in [
-            &GOOGLE,
             &OPENAI,
             &ANTHROPIC,
             &QWEN,
@@ -194,7 +168,6 @@ mod tests {
             &VOLCENGINE,
             &MINIMAX,
             &MINIMAX_CN,
-            &TYPESAFE,
         ] {
             let descriptor = adapter.descriptor();
             assert!(
@@ -212,7 +185,6 @@ mod tests {
             assert_eq!(quote.recovery, Some("qualify_monetary_basis"));
             assert!(quote.prices.is_empty());
         }
-        assert_eq!(GOOGLE.descriptor().protocol, "gemini");
         assert_eq!(ANTHROPIC.descriptor().protocol, "anthropic");
         assert_eq!(VOLCENGINE.descriptor().protocol, "ark");
     }
