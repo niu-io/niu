@@ -536,62 +536,40 @@ export function describeKeyStatus(
           : translateUI('Re-checking automatically now', locale)
         : nextClock
           ? isAuthRejected
-            ? formatLocalizedMessage('Verification failed · auto re-check {0}', [nextClock], locale)
-            : formatLocalizedMessage('Cooling down · auto re-check {0}', [nextClock], locale)
+            ? formatLocalizedMessage('Verification failed · {0} auto re-check', [nextClock], locale)
+            : formatLocalizedMessage('Cooling down · {0} auto re-check', [nextClock], locale)
           : fallbackClock
             ? formatLocalizedMessage('Cooling down · next check {0}', [fallbackClock], locale)
             : isAuthRejected
               ? translateUI('Verification failed · awaiting automatic re-check', locale)
               : translateUI('Cooling down', locale);
-    // BP1 (432): Only mention sibling takeover when an active healthy sibling key has
-    // observed traffic more recent than this key's own activity/check (never guess).
-    const thisActivityMs = Math.max(
-      Number.isFinite(usedAtMsEarly) ? usedAtMsEarly : 0,
-      connection.last_verified_at ? Date.parse(connection.last_verified_at) || 0 : 0,
+    // BX1 (.165, 452): Never guess sibling takeover from timestamps on a key row;
+    // confirmed request takeover belongs once on the provider outcome card backed by real attempts.
+    const hasScheduledAutoRecheck = Boolean(
+      connection.revalidation_checking || revalDue || nextClock || fallbackClock,
     );
-    const observedSiblingTakeover = siblings
-      .filter(
-        other =>
-          other.id !== connection.id &&
-          other.enabled &&
-          other.has_credential &&
-          !other.cooling_down &&
-          Boolean(other.last_used_at),
-      )
-      .map(other => ({
-        other,
-        usedMs: Date.parse(other.last_used_at || ''),
-      }))
-      .filter(item => Number.isFinite(item.usedMs) && item.usedMs > thisActivityMs)
-      .sort((a, b) => b.usedMs - a.usedMs)[0]?.other;
-    const takeoverSuffix = observedSiblingTakeover
-      ? formatLocalizedMessage('Key {0} took over', [keyOrdinal(observedSiblingTakeover)], locale)
-      : null;
-    const composedPrimary = takeoverSuffix
-      ? connection.revalidation_checking || revalDue
-        ? `${translateUI('Re-checking', locale)} · ${takeoverSuffix}`
-        : `${primaryLine} · ${takeoverSuffix}`
-      : primaryLine;
     return {
-      primaryLine: composedPrimary,
+      primaryLine,
       secondaryLine: combineSecondary(
-        localizedCurrentKeyError || ((colliding || missingHint) && createdLabel ? createdLabel : null),
+        !hasScheduledAutoRecheck ? localizedCurrentKeyError : null,
+        (colliding || missingHint) && createdLabel ? createdLabel : null,
         failedReplacementNote,
       ),
-      tone: isAuthRejected ? 'danger' : 'warning',
+      tone: hasScheduledAutoRecheck ? 'default' : isAuthRejected ? 'danger' : 'warning',
     };
   }
 
-  // AV1 .127 (342) + BP1 .155 (430–431):
-  // - Healthy key with real business usage after recovery: show ONLY `Last used · ...`
+  // AV1 .127 (342) + BP1 .155 (430–431) + BX1 .165 (453):
+  // - Healthy key with real business usage AFTER recovery: show ONLY `Last used · ...`
   //   on the default row; historical re-check & replacement outcomes live in Key details (431).
-  // - If re-check recovery is newer than the last call (or no call yet), show recovery cleanly.
+  // - If current-credential verification recovery is newer than the last call (or no call yet),
+  //   show `{HH:MM} re-check passed · Available` (`09:27 复查通过 · 可用`, 453).
   const revalPassedClock =
     connection.last_revalidation_outcome === 'recovered' && connection.last_revalidation_at
       ? formatShortClock(connection.last_revalidation_at, locale)
       : '';
   const revalPassedLabel = revalPassedClock
-    ? formatLocalizedMessage('Automatic re-check passed at {0}', [revalPassedClock], locale)
+    ? formatLocalizedMessage('{0} re-check passed · Available', [revalPassedClock], locale)
     : null;
   const revalAtMs = revalAtMsEarly;
   const usedAtMs = usedAtMsEarly;
@@ -601,7 +579,6 @@ export function describeKeyStatus(
       return {
         primaryLine: revalPassedLabel,
         secondaryLine: combineSecondary(
-          formatLocalizedMessage('Last used · {0}', [formatLastUsedStamp(connection.last_used_at, locale)], locale),
           localizedCurrentKeyError,
           failedReplacementNote,
         ),

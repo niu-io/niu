@@ -141,10 +141,19 @@ export default function ProviderKeyRow({
     connection.enabled &&
     !verifying &&
     status.tone === 'default';
-  // On exceptional rows awaiting or checking purchase terms, keep the main row calm
-  // and uncluttered at 390px by moving Replace into More (`···`) and giving Add agreement
-  // its own dedicated line below the status text (436–437). Healthy keys keep direct Replace!
-  const moveReplaceToMore = needsAgreementAction || isCheckingAgreement;
+  // BX1 (.165, 452): Automatic rechecks do not call for manual intervention — keep Replace in More (`···`).
+  const isAutoRecheckingIsolated = Boolean(
+    connection.enabled &&
+      connection.cooling_down &&
+      (connection.revalidation_checking ||
+        connection.revalidation_next_check_at ||
+        connection.requires_recovery_evidence),
+  );
+  // On exceptional rows awaiting or checking purchase terms, or automatically re-checking,
+  // keep the main row calm and uncluttered at 390px by moving Replace into More (`···`).
+  // Healthy keys keep direct Replace!
+  const moveReplaceToMore =
+    needsAgreementAction || isCheckingAgreement || isAutoRecheckingIsolated;
 
   const primaryStatusClass =
     status.tone === 'danger'

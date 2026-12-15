@@ -16,6 +16,8 @@ import { useDashboardContext } from '@/shell/dashboard-context';
 import { providerPathSegment, resolveProvider, useProviderParams } from '@/shell/provider-route';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { cachedGet, isBuiltinPresetConnection, peekCachedGet, resolveBuiltinBrandSlug, type ProviderConnection } from '@/features/providers/api';
+import { useActiveIncidents } from '@/features/incidents/useActiveIncidents';
+import { formatStatementMoney } from '@/lib/money';
 import ProviderDiscoveryDialog, {
   formatShortDiscoveryTime,
   resolveProviderDiscoveryPresentation,
@@ -80,6 +82,7 @@ export default function ProviderConfigurationPage({
   const moreMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [renameNotice, setRenameNotice] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const activeIncidents = useActiveIncidents(context.token, Boolean(context.token && canonicalId));
 
   const [summary, setSummary] = useState<DirectoryProviderSummary | null>(() => {
     const cached = context.token
@@ -148,8 +151,10 @@ export default function ProviderConfigurationPage({
     hasActiveWork,
     enabled: Boolean(context.token && canonicalId),
     onRefresh: useCallback(() => {
+      activeIncidents.refreshNow();
       setReloadTick(v => v + 1);
-    }, []),
+      window.dispatchEvent(new Event('niu:provider-connections-updated'));
+    }, [activeIncidents]),
   });
 
   if (!(context.session?.kind === 'installation' || context.session?.permissions?.platform_admin)) {
@@ -189,13 +194,67 @@ export default function ProviderConfigurationPage({
   const modelsCatalogHref = presentation.modelsHref;
   const enabledKeys = (summary?.keys ?? []).filter(k => k.enabled && k.has_credential);
   const isolatedKeys = enabledKeys.filter(k => k.cooling_down && k.requires_recovery_evidence);
-  const healthyKeys = enabledKeys.filter(k => !k.cooling_down);
+  const isolatedKeyIds = useMemo(() => new Set(isolatedKeys.map(k => k.id)), [isolatedKeys]);
+  const keyReceiptsById = useMemo(() => {
+    const map = new Map<string, NonNullable<ProviderDiscoverySummary['receipts']>[number]>();
+    for (const r of summary?.discovery?.receipts ?? []) {
+      map.set(r.vendor_id, r);
+    }
+    return map;
+  }, [summary?.discovery?.receipts]);
+  // BX1 (.165, 452): Only count keys that genuinely have ready models or confirmed live service —
+  // NEVER count an unpriced or never-served key as serving or recovered!
+  const servingKeys = enabledKeys.filter(k => {
+    if (k.cooling_down) return false;
+    const receipt = keyReceiptsById.get(k.id);
+    if ((receipt?.ready_models ?? 0) > 0) return true;
+    return Boolean(k.last_used_at && (receipt?.awaiting_pricing_models ?? 0) === 0);
+  });
+
+  // BX1 (452–453): Match active incidents strictly to THIS provider and currently open,
+  // unrecovered credentials so resolved incidents retire immediately from the current view.
+  const providerActiveIncidents = useMemo(() => {
+    const slugToMatch = summary?.slug || activeSlug;
+    const providerKeyIds = new Set((summary?.keys ?? []).map(k => k.id));
+    return activeIncidents.items.filter(item => {
+      const belongsToProvider =
+        (Boolean(slugToMatch) && item.provider?.slug === slugToMatch) ||
+        (Boolean(item.vendor_id) && providerKeyIds.has(item.vendor_id!));
+      if (!belongsToProvider) return false;
+      // Ignore stale incident records once the current credential verification has resolved isolation.
+      if (item.vendor_id && providerKeyIds.has(item.vendor_id) && !isolatedKeyIds.has(item.vendor_id)) {
+        const keyObj = (summary?.keys ?? []).find(k => k.id === item.vendor_id);
+        if (keyObj && !keyObj.cooling_down) return false;
+      }
+      return true;
+    });
+  }, [activeIncidents.items, summary?.slug, activeSlug, summary?.keys, isolatedKeyIds]);
+
+  // BX1 (452): Find confirmed request takeover & exact same-request settled charge evidence.
+  const confirmedTakeover = useMemo(() => {
+    for (const incident of providerActiveIncidents) {
+      const impact = incident.operation_impact;
+      if (!impact || impact.switched_succeeded <= 0) continue;
+      const ops = Array.isArray(impact.operations) ? impact.operations : [];
+      const matchedOp = ops.find(op => op.outcome === 'switched_succeeded') ?? null;
+      return {
+        incident,
+        switchedCount: impact.switched_succeeded,
+        matchedOp,
+      };
+    }
+    return null;
+  }, [providerActiveIncidents]);
+
+  const primaryActiveIncident = confirmedTakeover?.incident ?? providerActiveIncidents[0] ?? null;
   const nextRevalTimestamps = isolatedKeys
     .map(k => k.revalidation_next_check_at)
     .filter((v): v is string => Boolean(v))
     .sort();
   const earliestReval = nextRevalTimestamps[0] ?? null;
-  const revalIsChecking = isolatedKeys.some(k => k.revalidation_checking) || (Boolean(earliestReval) && isScheduledTimeDue(earliestReval, nowMs));
+  const revalIsChecking =
+    isolatedKeys.some(k => k.revalidation_checking) ||
+    (Boolean(earliestReval) && isScheduledTimeDue(earliestReval, nowMs));
   const earliestRevalClock = earliestReval && !revalIsChecking
     ? (() => {
         const dt = new Date(earliestReval);
@@ -204,6 +263,7 @@ export default function ProviderConfigurationPage({
           : '';
       })()
     : '';
+  const showActiveIncidentOutcome = isolatedKeys.length > 0 || providerActiveIncidents.length > 0;
 
   return (
     <div className="space-y-6 pb-6">
@@ -389,29 +449,96 @@ export default function ProviderConfigurationPage({
         </section>
       )}
 
-      {isolatedKeys.length > 0 && (
+      {/* BX1 (.165, 452–453): Single unified provider outcome card during an active incident; retires once resolved */}
+      {showActiveIncidentOutcome && (
         <section
-          aria-label={uiT('Automatic recovery status', '自动复查状态')}
-          className="rounded-xl border border-border bg-card px-4 py-3.5 text-sm space-y-1"
+          role="status"
+          data-testid="provider-active-incident-outcome"
+          aria-label={uiT('Current incident outcome', '当前运行状态')}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card px-5 py-4 text-sm"
         >
-          <p className="font-medium text-foreground">
-            {healthyKeys.length === 0
-              ? uiT('Temporarily unavailable', '暂时无法使用')
-              : uiT('Recovered · ready for new requests', '已恢复，可以发送新请求')}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {healthyKeys.length === 0
-              ? revalIsChecking
-                ? uiT('Re-verifying rejected keys automatically now.', '正在自动重新验证被拒绝的密钥。')
-                : earliestRevalClock
-                  ? uiF('{0} keys rejected · automatic re-check at {1}.', [isolatedKeys.length, earliestRevalClock])
-                  : uiF('{0} keys rejected · waiting for automatic re-check.', [isolatedKeys.length])
-              : revalIsChecking
-                ? uiF('{0} key(s) serving · re-verifying remaining key(s) now.', [healthyKeys.length])
-                : earliestRevalClock
-                  ? uiF('{0} key(s) serving · remaining key(s) will re-check at {1}.', [healthyKeys.length, earliestRevalClock])
-                  : uiF('{0} key(s) serving · remaining key(s) scheduled for re-check.', [healthyKeys.length])}
-          </p>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {confirmedTakeover ? (
+              <>
+                <p className="font-semibold text-foreground">
+                  {uiT('Another source took over', '其他来源已接手')}
+                </p>
+                <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">
+                  {confirmedTakeover.matchedOp &&
+                  confirmedTakeover.matchedOp.charge_count === 1 &&
+                  confirmedTakeover.matchedOp.charge_currency &&
+                  BigInt(confirmedTakeover.matchedOp.charge_nanos || '0') > 0n
+                    ? uiF('Request completed · charged once {0}', [
+                        formatStatementMoney(
+                          confirmedTakeover.matchedOp.charge_nanos,
+                          confirmedTakeover.matchedOp.charge_currency,
+                        ),
+                      ])
+                    : confirmedTakeover.matchedOp &&
+                        confirmedTakeover.matchedOp.charge_count === 0
+                      ? uiT('Request completed · waived', '请求已完成 · 免扣款')
+                      : confirmedTakeover.switchedCount === 1
+                        ? uiT(
+                            'Request completed by another eligible source.',
+                            '请求已由其他可用来源完成。',
+                          )
+                        : uiF('{0} requests completed by another eligible source.', [
+                            confirmedTakeover.switchedCount,
+                          ])}
+                </p>
+              </>
+            ) : servingKeys.length > 0 ? (
+              <>
+                <p className="font-semibold text-foreground">
+                  {uiT('Other keys are still serving', '其他密钥仍在服务')}
+                </p>
+                <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">
+                  {revalIsChecking
+                    ? uiF('{0} key(s) serving · re-verifying remaining key(s) now.', [
+                        servingKeys.length,
+                      ])
+                    : earliestRevalClock
+                      ? uiF('{0} key(s) serving · remaining key(s) will re-check at {1}.', [
+                          servingKeys.length,
+                          earliestRevalClock,
+                        ])
+                      : uiF('{0} key(s) serving · remaining key(s) scheduled for re-check.', [
+                          servingKeys.length,
+                        ])}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-semibold text-foreground">
+                  {uiT('Temporarily unavailable', '暂时无法使用')}
+                </p>
+                <p className="text-xs leading-relaxed text-muted-foreground tabular-nums">
+                  {revalIsChecking
+                    ? uiT(
+                        'Re-verifying rejected keys automatically now.',
+                        '正在自动重新验证被拒绝的密钥。',
+                      )
+                    : earliestRevalClock
+                      ? uiF('{0} keys rejected · automatic re-check at {1}.', [
+                          Math.max(1, isolatedKeys.length),
+                          earliestRevalClock,
+                        ])
+                      : uiF('{0} keys rejected · waiting for automatic re-check.', [
+                          Math.max(1, isolatedKeys.length),
+                        ])}
+                </p>
+              </>
+            )}
+          </div>
+          {primaryActiveIncident && (
+            <Button asChild variant="outline" size="sm" className="shrink-0">
+              <Link
+                to={`/admin/incidents?incident=${encodeURIComponent(primaryActiveIncident.reference)}`}
+              >
+                {uiT('View record', '查看记录')}
+              </Link>
+            </Button>
+          )}
         </section>
       )}
 
