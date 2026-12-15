@@ -547,7 +547,7 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(providerEditor).toContain('allowOpenRouterAdapter');
     expect(providersView).not.toContain('<ProviderLogo');
     expect(providersView).toContain('<ProviderKeyRow');
-    expect(keyRow).toContain('<IconKey');
+    expect(keyRow).toContain('<ProviderKeyDetailDialog');
     expect(integrationSettings).toContain('gatewayIntegrationTypes');
     expect(integrationSettings).not.toContain('Object.entries(integrationLabels).map');
   });

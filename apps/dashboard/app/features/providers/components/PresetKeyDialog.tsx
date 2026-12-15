@@ -28,7 +28,7 @@ import {
 } from '../api';
 import type { ProviderPreset } from '../provider-presets';
 import {
-  formatKeyIdentity,
+  formatDisambiguatedKeyIdentity,
   isExplicitInvalidKeyCode,
   localizeCredentialErrorCode,
 } from './key-display';
@@ -61,6 +61,7 @@ type ReplaceProps = {
   preset?: ProviderPreset | null;
   logoUrl?: string;
   connection: ProviderConnection;
+  siblings?: ReadonlyArray<ProviderConnection>;
   fallbackOrdinal?: number;
   token: string;
   onClose: () => void;
@@ -132,7 +133,13 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
   const keyHelpUrl = safeExternalUrl(verifiedPresetForHelp?.apiKeyUrl);
   const keyHelpKind = keyHelpUrl ? (verifiedPresetForHelp?.apiKeyUrlKind ?? null) : null;
   const keyIdentity = targetConn
-    ? formatKeyIdentity(targetConn, locale, replaceFallbackOrdinal)
+    ? formatDisambiguatedKeyIdentity(
+        targetConn,
+        props.mode === 'replace' ? (props.siblings ?? []) : [],
+        props.mode === 'replace' ? props.providerName : null,
+        locale,
+        replaceFallbackOrdinal,
+      )
     : '';
 
   function handleClose() {
@@ -365,10 +372,24 @@ export default function PresetKeyDialog(props: PresetKeyDialogProps) {
       if (credentialChanged) {
         setApiKey('');
         idempotencyKeyRef.current = createIdempotencyKey('key-replace');
+        const liveById = new Map((res.data ?? []).map(c => [c.id, c]));
+        const knownSiblings = props.siblings ?? [];
+        const freshSiblings =
+          knownSiblings.length > 0
+            ? knownSiblings.map(s => liveById.get(s.id) ?? s)
+            : [fresh];
         setError(
           format(
             'Target key was updated in another session ({0}). Review the updated target and confirm again if you still want to replace it.',
-            [formatKeyIdentity(fresh, locale, replaceFallbackOrdinal)],
+            [
+              formatDisambiguatedKeyIdentity(
+                fresh,
+                freshSiblings,
+                props.providerName,
+                locale,
+                replaceFallbackOrdinal,
+              ),
+            ],
           ),
         );
         requestAnimationFrame(() => inputRef.current?.focus());

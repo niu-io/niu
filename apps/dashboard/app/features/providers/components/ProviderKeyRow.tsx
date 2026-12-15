@@ -1,5 +1,5 @@
-import { useRef, type Ref } from 'react';
-import { IconDots, IconKey } from '@tabler/icons-react';
+import { useRef, useState, type Ref } from 'react';
+import { IconDots } from '@tabler/icons-react';
 import { useLocale } from '@/shell/ui-locale';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,9 +13,11 @@ import {
   describeKeyStatus,
   formatCreatedStamp,
   formatKeyIdentity,
+  hasDuplicateSuffix,
   isKeyVerifying,
   optionalOperationalNote,
 } from './key-display';
+import ProviderKeyDetailDialog from './ProviderKeyDetailDialog';
 import {
   formatShortDiscoveryTime,
   type ProviderDiscoveryReceipt,
@@ -70,19 +72,25 @@ export default function ProviderKeyRow({
 }: ProviderKeyRowProps) {
   const { locale, t, format } = useLocale();
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const identityTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+
   const identity = formatKeyIdentity(connection, locale, fallbackOrdinal);
-  // Z1 227/230 / AC1 243 / .94: Show creation timestamp ONCE on its own line when
-  // multiple keys exist (including identical masked suffixes), and suppress duplicate
-  // "Added ..." repetition inside `describeKeyStatus`.
-  const addedTimestamp =
-    (siblings.length > 1 || showAddedTimestamp) && connection.created_at
+  const note = optionalOperationalNote(connection, providerName);
+  const colliding = hasDuplicateSuffix(connection, siblings);
+  const missingHint = connection.has_credential && !connection.credential_hint;
+  // BP1 (.155, 430 & 432): Show creation timestamp on the default row ONLY when
+  // disambiguating same-suffix keys / missing hint / explicit request (and no custom alias
+  // already distinguishes this key). Otherwise added time lives cleanly inside Key details (431).
+  const addedDisambiguation =
+    !note && (colliding || missingHint || showAddedTimestamp) && connection.created_at
       ? formatCreatedStamp(connection.created_at, locale)
       : '';
   const status = describeKeyStatus(connection, siblings, locale, {
-    omitAddedTimestamp: Boolean(addedTimestamp),
+    omitAddedTimestamp: true,
     nowMs,
   });
-  const note = optionalOperationalNote(connection, providerName);
   const verifying = isKeyVerifying(connection);
   const isPaused =
     connection.has_credential &&
@@ -211,80 +219,82 @@ export default function ProviderKeyRow({
       : '';
 
   return (
+    <>
     <li
       ref={rowRef}
       tabIndex={-1}
       data-connection-id={connection.id}
-      className={`flex flex-col gap-3 px-4 py-3.5 transition-colors focus:outline-none sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
+      className={`flex items-center justify-between gap-3 px-4 py-3.5 transition-colors focus:outline-none sm:gap-4 ${
         highlighted ? 'ring-2 ring-inset ring-primary bg-primary/[0.04]' : ''
       }`}
     >
-      <div className="flex min-w-0 flex-1 items-start gap-3">
-        <span
-          className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground"
-          aria-hidden="true"
-        >
-          <IconKey size={16} />
-        </span>
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-sm font-medium text-foreground break-words">
-              {identity}
-            </span>
-            {note && (
-              <span className="text-xs text-muted-foreground break-words">
-                {note}
-              </span>
-            )}
-          </div>
-          {addedTimestamp && (
-            <p className="text-xs text-muted-foreground break-words">
-              {format('Added {0}', [addedTimestamp])}
-            </p>
-          )}
-          {discoveryStatus?.replacesPrimary ? (
-            discoveryStatus.clickable && onOpenDiscoveryResult ? (
-              <p className="text-xs leading-relaxed">
-                <Button
-                  type="button"
-                  variant="link"
-                  className="h-auto p-0 text-xs font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                  onClick={event => onOpenDiscoveryResult(event.currentTarget)}
-                >
-                  {discoveryStatus.text}
-                </Button>
-              </p>
-            ) : (
-              <p className="text-xs leading-relaxed text-muted-foreground break-words">
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div>
+          <Button
+            ref={identityTriggerRef}
+            type="button"
+            variant="link"
+            className="h-auto p-0 text-left text-sm font-medium leading-snug text-foreground hover:text-primary break-words whitespace-normal"
+            onClick={() => {
+              detailTriggerRef.current = identityTriggerRef.current;
+              setDetailOpen(true);
+            }}
+          >
+            {identity}
+          </Button>
+        </div>
+        {note && (
+          <p className="text-xs text-muted-foreground break-words">
+            {note}
+          </p>
+        )}
+        {addedDisambiguation && (
+          <p className="text-xs text-muted-foreground tabular-nums break-words">
+            {format('Added {0}', [addedDisambiguation])}
+          </p>
+        )}
+        {discoveryStatus?.replacesPrimary ? (
+          discoveryStatus.clickable && onOpenDiscoveryResult ? (
+            <p className="text-xs leading-relaxed">
+              <Button
+                type="button"
+                variant="link"
+                className="h-auto p-0 text-xs font-normal text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                onClick={event => onOpenDiscoveryResult(event.currentTarget)}
+              >
                 {discoveryStatus.text}
-              </p>
-            )
-          ) : showPricingSavedFallback ? (
-            <p className="text-xs leading-relaxed text-muted-foreground break-words">
-              {t('Purchase price saved, waiting for model verification.', '采购价已保存，等待模型验证。')}
-            </p>
-          ) : showAwaitingPricingFallback ? (
-            <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 break-words">
-              {t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价')}
-            </p>
-          ) : rotatedTime ? (
-            <p className="text-xs leading-relaxed text-muted-foreground break-words">
-              {format('New key verified · replaced {0}', [rotatedTime])}
+              </Button>
             </p>
           ) : (
-            <p className={`text-xs leading-relaxed break-words ${primaryStatusClass}`}>
-              {status.primaryLine}
-            </p>
-          )}
-          {status.secondaryLine && (
             <p className="text-xs leading-relaxed text-muted-foreground break-words">
-              {status.secondaryLine}
+              {discoveryStatus.text}
             </p>
-          )}
-        </div>
+          )
+        ) : showPricingSavedFallback ? (
+          <p className="text-xs leading-relaxed text-muted-foreground break-words">
+            {t('Purchase price saved, waiting for model verification.', '采购价已保存，等待模型验证。')}
+          </p>
+        ) : showAwaitingPricingFallback ? (
+          <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 break-words">
+            {t('Models discovered · Purchase price needed', '已发现模型 · 缺少采购价')}
+          </p>
+        ) : rotatedTime ? (
+          <p className="text-xs leading-relaxed text-muted-foreground break-words">
+            {format('New key verified · replaced {0}', [rotatedTime])}
+          </p>
+        ) : (
+          <p className={`text-xs leading-relaxed break-words tabular-nums ${primaryStatusClass}`}>
+            {status.primaryLine}
+          </p>
+        )}
+        {status.secondaryLine && (
+          <p className="text-xs leading-relaxed text-muted-foreground break-words">
+            {status.secondaryLine}
+          </p>
+        )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         {awaitingPricing && !pricingSavedVerifying && !isPaused && onAddPurchasePrice && (
           <Button
             type="button"
@@ -332,6 +342,14 @@ export default function ProviderKeyRow({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onSelect={() => {
+                detailTriggerRef.current = moreButtonRef.current;
+                setDetailOpen(true);
+              }}
+            >
+              {t('Key details', '密钥详情')}
+            </DropdownMenuItem>
             {isPaused ? (
               <DropdownMenuItem onSelect={() => onReplace(connection, moreButtonRef.current)}>
                 {t('Replace key')}
@@ -370,5 +388,20 @@ export default function ProviderKeyRow({
         </DropdownMenu>
       </div>
     </li>
+    <ProviderKeyDetailDialog
+      open={detailOpen}
+      connection={connection}
+      siblings={siblings}
+      providerName={providerName}
+      fallbackOrdinal={fallbackOrdinal}
+      discoveryReceipt={discoveryReceipt}
+      onClose={() => setDetailOpen(false)}
+      onCloseAutoFocus={event => {
+        if (!detailTriggerRef.current?.isConnected) return;
+        event.preventDefault();
+        detailTriggerRef.current.focus();
+      }}
+    />
+    </>
   );
 }

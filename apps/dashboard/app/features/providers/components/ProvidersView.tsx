@@ -998,6 +998,7 @@ export default function ProvidersView({
           }
           logoUrl={providerLogoUrl}
           connection={replaceTarget.connection}
+          siblings={connections}
           fallbackOrdinal={replaceTarget.fallbackOrdinal}
           token={token}
           onClose={() => {
@@ -1018,6 +1019,8 @@ export default function ProvidersView({
           key={`detail-pause:${pauseTarget.connection.id}:${pauseTarget.connection.revision}`}
           token={token}
           connection={pauseTarget.connection}
+          siblings={connections}
+          providerName={effectiveProviderName}
           fallbackOrdinal={pauseTarget.fallbackOrdinal}
           onClose={() => {
             duplicateHighlightIdRef.current = null;

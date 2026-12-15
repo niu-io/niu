@@ -16,11 +16,13 @@ import {
   type ProviderConnection,
   type ProviderPauseImpact,
 } from '../api';
-import { formatKeyIdentity, isZhLocale } from './key-display';
+import { formatDisambiguatedKeyIdentity, isZhLocale } from './key-display';
 
 type PauseKeyDialogProps = {
   token: string;
   connection: ProviderConnection;
+  siblings?: ReadonlyArray<ProviderConnection>;
+  providerName?: string | null;
   fallbackOrdinal?: number;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
@@ -30,6 +32,8 @@ type PauseKeyDialogProps = {
 export default function PauseKeyDialog({
   token,
   connection,
+  siblings = [],
+  providerName = null,
   fallbackOrdinal = 1,
   onClose,
   onCloseAutoFocus,
@@ -121,12 +125,14 @@ export default function PauseKeyDialog({
     }
   }
 
-  const keyLabel = formatKeyIdentity(
+  const keyLabel = formatDisambiguatedKeyIdentity(
     {
+      ...connection,
       key_ordinal: impact?.key_ordinal ?? connection.key_ordinal,
       credential_hint: impact?.credential_hint ?? connection.credential_hint,
-      has_credential: connection.has_credential,
     },
+    siblings,
+    providerName,
     locale,
     fallbackOrdinal,
   );

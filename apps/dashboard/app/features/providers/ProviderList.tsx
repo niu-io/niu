@@ -933,6 +933,12 @@ export default function ProviderList() {
     return replaceTarget.connection;
   }, [allConfigured, replaceTarget]);
 
+  const activeReplaceSiblings = useMemo(() => {
+    if (!replaceTarget) return [];
+    const liveProvider = allConfigured.find(p => p.id === replaceTarget.provider.id);
+    return liveProvider?.keys ?? replaceTarget.provider.keys ?? [];
+  }, [allConfigured, replaceTarget]);
+
   const activePauseConnection = useMemo(() => {
     if (!pauseTarget) return null;
     for (const p of allConfigured) {
@@ -940,6 +946,12 @@ export default function ProviderList() {
       if (fresh) return fresh;
     }
     return pauseTarget.connection;
+  }, [allConfigured, pauseTarget]);
+
+  const activePauseSiblings = useMemo(() => {
+    if (!pauseTarget) return [];
+    const liveProvider = allConfigured.find(p => p.id === pauseTarget.provider.id);
+    return liveProvider?.keys ?? pauseTarget.provider.keys ?? [];
   }, [allConfigured, pauseTarget]);
 
   const activeDiscoveryProvider = discoveryTargetId
@@ -1116,6 +1128,7 @@ export default function ProviderList() {
           }
           logoUrl={replaceTarget.provider.logo_url}
           connection={activeReplaceConnection}
+          siblings={activeReplaceSiblings}
           fallbackOrdinal={replaceTarget.fallbackOrdinal}
           token={token}
           onClose={() => {
@@ -1139,6 +1152,8 @@ export default function ProviderList() {
           key={`pause:${activePauseConnection.id}:${activePauseConnection.revision}`}
           token={token}
           connection={activePauseConnection}
+          siblings={activePauseSiblings}
+          providerName={pauseTarget.provider.name}
           fallbackOrdinal={pauseTarget.fallbackOrdinal}
           onClose={() => {
             duplicateHighlightIdRef.current = null;
