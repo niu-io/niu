@@ -18,6 +18,7 @@ import { blockInputEnterSubmit } from '@/features/retail-pricing/text-diff';
 import { amountFromNanos, amountToNanos, money } from '@/lib/money';
 import { notifyFundingChanged } from '@/shell/payment-readiness';
 import type { CustomerBalanceGrantInput, PreparedCustomerBalanceGrant, IssuedCustomerBalanceGrant } from '@niu-io/sdk/admin';
+import { hasControlCharacters } from './customer-shared';
 import type { Editor } from './page';
 
 type Intent = PreparedCustomerBalanceGrant;
@@ -80,7 +81,7 @@ export function GrantEditor({ token, editor, onClose, onIssued }: { token: strin
     if (!input) {
       try {
         const nanos = amountToNanos(amount), note = reason.trim();
-        if (BigInt(nanos) <= 0n || !note || [...note].length > 500 || /[\u0000-\u001f\u007f-\u009f]/.test(note)) throw new Error();
+        if (BigInt(nanos) <= 0n || !note || [...note].length > 500 || hasControlCharacters(note)) throw new Error();
         input = { amount_nanos: nanos, reason: note, application_policy: policy, idempotency_key: key.current };
       } catch { setError('Enter a positive amount with at most nine decimal places and a single-line reason of up to 500 characters.'); return; }
       setAttempt(input);
@@ -109,7 +110,7 @@ export function GrantEditor({ token, editor, onClose, onIssued }: { token: strin
     {issued ? <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-lg font-medium">{money(issued.amount_nanos, issued.currency)}</p><Badge variant="outline">{uiT("Issued")}</Badge></div>
       <p className="break-words">{issued.reason}</p><p className="text-sm text-muted-foreground">{uiT(policyLabel(issued.application_policy))}{" "}{uiT("· Prepared")}{" "}{createdAt(issued.created_at)}</p>
-      <div className="space-y-2"><p>{uiT("Noncash grant issued.")}</p><p className="text-sm">{uiT("Applied to credit:")}{" "}{money(issued.result!.applied_to_credit_nanos, issued.currency)}</p><p className="text-sm">{uiT("Original future allocation:")}{" "}{money(issued.result!.retained_for_future_consumption_nanos, issued.currency)}</p><p className="text-sm text-muted-foreground">{uiT("This is the original allocation, not current spendable balance or received cash.")}</p></div>
+      <div className="space-y-2"><p>{uiT("Noncash grant issued.")}</p><p className="text-sm">{uiT("Applied to credit:")}{" "}{money(issued.result?.applied_to_credit_nanos ?? '0', issued.currency)}</p><p className="text-sm">{uiT("Original future allocation:")}{" "}{money(issued.result?.retained_for_future_consumption_nanos ?? '0', issued.currency)}</p><p className="text-sm text-muted-foreground">{uiT("This is the original allocation, not current spendable balance or received cash.")}</p></div>
       <div className="flex justify-end"><Button variant="outline" onClick={onClose}>{uiT("Close")}</Button></div>
     </div> : <form className="space-y-4" onKeyDown={blockInputEnterSubmit} onSubmit={event => void submit(event)}>
       <div className="grid grid-cols-2 gap-4 border-b pb-4"><div><p className="text-sm text-muted-foreground">{uiT("Posted balance")}</p><p className="font-medium">{editor.account ? money(editor.account.balance_nanos, currency) : uiT("No currency account")}</p></div><div><p className="text-sm text-muted-foreground">{uiT("Estimated after grant")}</p><p className="font-medium">{preview ?? uiT("Enter an amount")}</p></div></div>

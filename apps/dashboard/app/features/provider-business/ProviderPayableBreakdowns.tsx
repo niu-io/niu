@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { IconCheck, IconAlertTriangle, IconScale } from '@tabler/icons-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -250,6 +250,15 @@ export function formatUnsupportedDimensions(
   return labels;
 }
 
+function withUniqueLabels(prefix: string, labels: readonly string[]): Array<{ key: string; label: string }> {
+  const seen = new Map<string, number>();
+  return labels.map(label => {
+    const count = (seen.get(label) ?? 0) + 1;
+    seen.set(label, count);
+    return { key: count === 1 ? `${prefix}:${label}` : `${prefix}:${label}#${count}`, label };
+  });
+}
+
 export default function ProviderPayableBreakdowns({
   token,
   providerId,
@@ -262,11 +271,12 @@ export default function ProviderPayableBreakdowns({
   onReconciled: () => void;
 }) {
   const { t, format } = useLocale();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [onlyPending, setOnlyPending] = useState(false);
   const [rows, setRows] = useState<ProviderEarningBreakdown[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [reload, setReload] = useState(0);
 
   const [target, setTarget] = useState<ProviderEarningBreakdown | null>(null);
   const [amountInput, setAmountInput] = useState('');
@@ -275,34 +285,50 @@ export default function ProviderPayableBreakdowns({
   const [saveError, setSaveError] = useState('');
   const [notice, setNotice] = useState('');
   const openerRef = useRef<HTMLButtonElement | null>(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
-  useEffect(() => {
+  const loadBreakdowns = useCallback(async () => {
     if (!token || !providerId) return;
+    activeRequestRef.current?.abort();
     const controller = new AbortController();
+    activeRequestRef.current = controller;
     setLoading(true);
     setError('');
-    void request<{ data: ProviderEarningBreakdown[] }>(
-      token,
-      `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50`,
-      'GET',
-      undefined,
-      controller.signal,
-    )
-      .then(res => {
-        if (!controller.signal.aborted) {
-          setRows(Array.isArray(res?.data) ? res.data : []);
-        }
-      })
-      .catch(cause => {
-        if (!controller.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : t('Could not load payable breakdowns.', '无法加载应付分项明细。'));
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [token, providerId, onlyPending, refreshSignal, reload]);
+    try {
+      const res = await request<{ data: ProviderEarningBreakdown[] }>(
+        token,
+        `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50`,
+        'GET',
+        undefined,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setRows(Array.isArray(res?.data) ? res.data : []);
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : tRef.current('Could not load payable breakdowns.', '无法加载应付分项明细。'),
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [token, providerId, onlyPending]);
+
+  useEffect(() => {
+    void loadBreakdowns();
+    return () => activeRequestRef.current?.abort();
+  }, [loadBreakdowns]);
+
+  useEffect(() => {
+    if (lastRefreshSignalRef.current === refreshSignal) return;
+    lastRefreshSignalRef.current = refreshSignal;
+    void loadBreakdowns();
+  }, [refreshSignal, loadBreakdowns]);
 
   async function handleReconcile(event: FormEvent) {
     event.preventDefault();
@@ -333,7 +359,7 @@ export default function ProviderPayableBreakdowns({
       );
       setTarget(null);
       setNotice(t('Payable reconciled and synchronized across reports and unpaid totals.', '应付金额已核对入账，报表与未付总额已同步。'));
-      setReload(value => value + 1);
+      void loadBreakdowns();
       onReconciled();
     } catch (cause) {
       setSaveError(
@@ -407,7 +433,7 @@ export default function ProviderPayableBreakdowns({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{error}</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadBreakdowns()}>
               {t('Retry', '重试')}
             </Button>
           </AlertDescription>
@@ -475,15 +501,15 @@ export default function ProviderPayableBreakdowns({
                     <TableCell className="align-top whitespace-normal text-xs">
                       {supported.length > 0 && (
                         <ul className="space-y-0.5 text-muted-foreground">
-                          {supported.map((label, idx) => (
-                            <li key={`sup-${idx}`}>{label}</li>
+                          {withUniqueLabels(`sup:${row.attempt_id}`, supported).map(({ key, label }) => (
+                            <li key={key}>{label}</li>
                           ))}
                         </ul>
                       )}
                       {unsupported.length > 0 && (
                         <ul className="mt-1 space-y-0.5 text-amber-700 dark:text-amber-300">
-                          {unsupported.map((label, idx) => (
-                            <li key={`unsup-${idx}`} className="flex items-start gap-1">
+                          {withUniqueLabels(`unsup:${row.attempt_id}`, unsupported).map(({ key, label }) => (
+                            <li key={key} className="flex items-start gap-1">
                               <IconAlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
                               <span>{label}</span>
                             </li>

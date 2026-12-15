@@ -1232,7 +1232,17 @@ impl Store {
             "SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
                 'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
-                    AND NOT (m.capabilities ? 'video_schema') THEN niu_public_model_id(v.api_base,m.upstream_model) END,
+                    AND NOT (m.capabilities ? 'video_schema') THEN COALESCE(
+                        niu_public_model_id(v.api_base,m.upstream_model),
+                        (SELECT p.alias
+                         FROM model_route_pools p
+                         WHERE p.organization_id IS NULL
+                           AND p.provider_managed
+                           AND p.enabled
+                           AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                         ORDER BY p.alias ASC
+                         LIMIT 1)
+                    ) END,
                 'public_catalog',m.public_catalog,'enabled',m.enabled,
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",
@@ -1861,6 +1871,15 @@ impl Store {
                   AND (
                       m.alias = $1
                       OR niu_public_model_id(v.api_base, m.upstream_model) = $1
+                      OR EXISTS (
+                          SELECT 1
+                          FROM model_route_pools p
+                          WHERE p.alias = $1
+                            AND p.organization_id IS NULL
+                            AND p.provider_managed
+                            AND p.enabled
+                            AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                      )
                   )
             ), scored AS (
                 SELECT mt.alias,

@@ -1665,7 +1665,7 @@ fn parse_catalog_page(
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let supports_gen = methods.iter().any(|m| *m == "generateContent");
+            let supports_gen = methods.contains(&"generateContent");
             let emb = methods
                 .iter()
                 .any(|m| *m == "embedContent" || *m == "batchEmbedContents");

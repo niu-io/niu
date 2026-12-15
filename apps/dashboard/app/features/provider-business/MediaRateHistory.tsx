@@ -253,7 +253,8 @@ export default function MediaRateHistory({ token, supplier, organization, canCon
 
   const effectiveNow = (() => {
     const current = BigInt(Math.floor(Date.now() / 1000));
-    return current > now ? current : now;
+    if (current > now) return current;
+    return now;
   })();
   const editable = (record: RateRecord) => canConfigure && period(record, effectiveNow) !== 'Ended';
 

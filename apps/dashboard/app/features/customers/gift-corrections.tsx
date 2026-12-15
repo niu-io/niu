@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { request } from '@/features/providers/api';
 import { money } from '@/lib/money';
 import type { CustomerBalanceGiftCorrectionInput, IssuedCustomerBalanceGrant } from '@niu-io/sdk/admin';
+import { hasControlCharacters } from './customer-shared';
 import type { Editor } from './page';
 
 const base=(organization:string,currency:string)=>`/api/v1/organizations/${encodeURIComponent(organization)}/billing/accounts/${currency}/grants`;
@@ -78,7 +79,7 @@ export function GiftCorrectionEditor({token,editor,onClose,onCorrected}:{token:s
   async function submit(event:FormEvent){
     event.preventDefault();if(pending||!verified||gift.correction)return;
     let input=attempt;
-    if(!input){const note=reason.trim();if(!note||[...note].length>500||/[\u0000-\u001f\u007f-\u009f]/.test(note)){setError('Enter a single-line correction reason of up to 500 characters.');return;}input={amount_nanos:gift.amount_nanos,reason:note,idempotency_key:key.current};setAttempt(input);}
+    if(!input){const note=reason.trim();if(!note||[...note].length>500||hasControlCharacters(note)){setError('Enter a single-line correction reason of up to 500 characters.');return;}input={amount_nanos:gift.amount_nanos,reason:note,idempotency_key:key.current};setAttempt(input);}
     setPending(true);setError('');
     try{
       await request<{data:{id:string}}>(token,endpoint+'/correction','POST',input);

@@ -7,7 +7,7 @@ import { useLocale } from '@/shell/ui-locale';
 import { requestOutcomeLabel } from '@/lib/request-status';
 import type { GatewayRequest } from '@/features/executions/components/GatewayRequestDetailSheet';
 import { providerPathSegment } from '@/shell/provider-route';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { IconCoin, IconArrowDownRight, IconArrowUpRight, IconCalendarStats, IconChevronDown, IconDownload, IconFileTypePdf, IconMinus, IconRefresh } from '@tabler/icons-react';
 import { useDashboardContext } from '@/shell/dashboard-context';
@@ -59,19 +59,26 @@ function ReportRequestDetail({ token, workspace, attempt }: {
   token: string; workspace: string; attempt: string;
 }) {
   const { t } = useLocale();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [record, setRecord] = useState<GatewayRequest>();
   const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
+  const requestRef = useRef<AbortController | null>(null);
+  const loadDetail = useCallback(() => {
+    requestRef.current?.abort();
     const controller = new AbortController();
+    requestRef.current = controller;
     setError('');
-    request<{data: GatewayRequest}>(token, `/api/v1/workspaces/${encodeURIComponent(workspace)}/requests/${encodeURIComponent(attempt)}`, 'GET', undefined, controller.signal)
+    void request<{data: GatewayRequest}>(token, `/api/v1/workspaces/${encodeURIComponent(workspace)}/requests/${encodeURIComponent(attempt)}`, 'GET', undefined, controller.signal)
       .then(result => { if (!controller.signal.aborted) setRecord(result.data); })
-      .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : t('Could not load request', '请求加载失败')); });
-    return () => controller.abort();
-  }, [token, workspace, attempt, retry, t]);
+      .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : tRef.current('Could not load request', '请求加载失败')); });
+  }, [token, workspace, attempt]);
+  useEffect(() => {
+    loadDetail();
+    return () => requestRef.current?.abort();
+  }, [loadDetail]);
   if (error) return <Alert variant="destructive"><AlertDescription>{error}
-    <Button variant="link" onClick={() => setRetry(value => value + 1)}>{t('Retry')}</Button>
+    <Button variant="link" onClick={loadDetail}>{t('Retry')}</Button>
   </AlertDescription></Alert>;
   if (!record) return <TableSkeleton label={t("Loading request", "正在加载请求")} columns={2} rows={2} />;
   const fields = [
@@ -370,9 +377,9 @@ function CommercialStatement({ token }: { token: string }) {
   const { settings: branding, logo } = useBranding();
   const [search, setSearch] = useSearchParams();
   const [refresh, setRefresh] = useState(0);
+  const [asOf, setAsOf] = useState(() => new Date());
   // Tabs and model details inspect the same financial snapshot.
-  const asOf = useMemo(() => new Date(), [refresh]);
-  const months = useMemo(() => buildRecentMonths(12, asOf, locale, uiF), [asOf, locale]);
+  const months = useMemo(() => buildRecentMonths(12, asOf, locale, uiF), [asOf, locale, uiF]);
   const normalizedSearch = useMemo(() => {
     const next = new URLSearchParams(search);
     if (next.get('mode') === 'range') {
@@ -391,7 +398,7 @@ function CommercialStatement({ token }: { token: string }) {
   const {currency:platformCurrency,ready:currencyReady,failed:currencyFailed,reload:reloadCurrency} = usePlatformCurrency();
   const requestedCurrency = search.get('currency');
   const currency = requestedCurrency && /^[A-Z]{3}$/.test(requestedCurrency) ? requestedCurrency : platformCurrency;
-  const interval = useMemo(() => resolveInterval(normalizedSearch, months, asOf, locale, uiF), [normalizedSearch, months, asOf, locale]);
+  const interval = useMemo(() => resolveInterval(normalizedSearch, months, asOf, locale, uiF), [normalizedSearch, months, asOf, locale, uiF]);
 
   const scope = token || 'public';
   const currentBundleKey = currency
@@ -450,7 +457,7 @@ function CommercialStatement({ token }: { token: string }) {
       setLoading(true);
     }
 
-    const force = refresh > 0;
+    const force = refresh > 0 || priorAttempt > 0;
     const currentPromise = fetchQuery(
       scope,
       currentBundleKey,
@@ -491,7 +498,7 @@ function CommercialStatement({ token }: { token: string }) {
       });
 
     return () => controller.abort();
-  }, [scope, token, currency, currentBundleKey, priorBundleKey, interval.mode, interval.days, interval.from, interval.until, interval.priorFrom, interval.priorUntil, asOf, refresh, priorAttempt]);
+  }, [scope, token, currency, currentBundleKey, priorBundleKey, interval.from, interval.until, interval.priorFrom, interval.priorUntil, refresh, priorAttempt]);
 
   function updateParams(patch: Record<string, string | null>) {
     setSearch(current => {
@@ -998,7 +1005,7 @@ function CommercialStatement({ token }: { token: string }) {
           <Button
             variant="outline"
             disabled={loading}
-            onClick={() => setRefresh(value => value + 1)}
+            onClick={() => { setAsOf(new Date()); setRefresh(value => value + 1); }}
           >
             <IconRefresh size={16} />
             <span>{uiT("Refresh")}</span>
@@ -1045,7 +1052,7 @@ function CommercialStatement({ token }: { token: string }) {
         <Alert variant="destructive">
           <AlertDescription className="flex items-center justify-between gap-3">
             <span>{uiT(error)}</span>
-          <Button variant="outline" size="sm" onClick={() => setRefresh(value => value + 1)}>
+          <Button variant="outline" size="sm" onClick={() => { setAsOf(new Date()); setRefresh(value => value + 1); }}>
               {uiT("Retry")}</Button>
           </AlertDescription>
         </Alert>

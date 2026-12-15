@@ -33,7 +33,7 @@ describe('Batch 4 customer onboarding and credit risk preview', () => {
         owner_name: 'Alice',
         owner_email: 'alice@acme.test',
         trial_credit_nanos: '10000000000',
-        password_setup_path: '/reset-password#token=niu_reset_' + 'a'.repeat(64),
+        password_setup_path: `/reset-password#token=niu_reset_${'a'.repeat(64)}`,
         password_setup_expires_at_unix: 1_900_000_000,
         password_setup_email_sent: false,
       },

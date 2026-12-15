@@ -1673,3 +1673,535 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
     assert!(cont_job.probe_budget_authorized);
     assert!(!cont_job.auto_publish_standard_price);
 }
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn provider_managed_pool_resolves_unified_public_model_id_with_strict_boundaries(
+    pool: PgPool,
+) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    store.configure_platform_currency("USD").await.unwrap();
+
+    // Create two independent custom OpenAI-compatible Providers (niu_public_model_id IS NULL).
+    let provider_a = store
+        .create_provider_business(&format!("Camellia Local {}", Uuid::new_v4()))
+        .await
+        .unwrap();
+    let provider_b = store
+        .create_provider_business(&format!("Magnolia Local {}", Uuid::new_v4()))
+        .await
+        .unwrap();
+
+    let vendor_a = Uuid::new_v4();
+    let vendor_b = Uuid::new_v4();
+    let vendor_personal = Uuid::new_v4();
+    for (vid, pid, name, base) in [
+        (
+            vendor_a,
+            Some(provider_a),
+            "Camellia Key",
+            "http://127.0.0.1:5607/v1",
+        ),
+        (
+            vendor_b,
+            Some(provider_b),
+            "Magnolia Key",
+            "http://127.0.0.1:5608/v1",
+        ),
+        (
+            vendor_personal,
+            None,
+            "Personal Key",
+            "http://127.0.0.1:5609/v1",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO vendors(id, name, adapter, api_base, enabled, credential_ciphertext)
+             VALUES($1, $2, 'openai', $3, TRUE, $4)",
+        )
+        .bind(vid)
+        .bind(name)
+        .bind(base)
+        .bind(vec![11u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+        if let Some(provider_id) = pid {
+            store
+                .associate_vendor_supplier(vid, provider_id, 1)
+                .await
+                .unwrap();
+        }
+    }
+
+    let org = store
+        .create_prepaid_organization("Personal Owner Org", "USD")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO personal_vendor_ownership(vendor_id, organization_id, access_scope)
+         VALUES($1, $2, 'personal')",
+    )
+    .bind(vendor_personal)
+    .bind(org)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Commercial text routes for Provider A, Provider B, custom-pool route, media route, and personal route.
+    for (alias, vid, upstream, caps) in [
+        (
+            "openai/qwen2.5-0.5b-instruct",
+            vendor_a,
+            "qwen2.5-0.5b-instruct",
+            json!({"chat": true}),
+        ),
+        (
+            "magnolia-local/qwen2.5-0.5b-instruct",
+            vendor_b,
+            "qwen2.5-0.5b-instruct",
+            json!({"chat": true}),
+        ),
+        (
+            "magnolia-local/custom-only",
+            vendor_b,
+            "custom-only",
+            json!({"chat": true}),
+        ),
+        (
+            "magnolia-local/video-only",
+            vendor_b,
+            "video-only",
+            json!({"video_schema": {"version": 1, "channel": "ark-direct-v1"}}),
+        ),
+        (
+            "personal/qwen2.5-0.5b-instruct",
+            vendor_personal,
+            "qwen2.5-0.5b-instruct",
+            json!({"chat": true}),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO vendor_models(alias, vendor_id, upstream_model, public_catalog, enabled, capabilities)
+             VALUES($1, $2, $3, TRUE, TRUE, $4)",
+        )
+        .bind(alias)
+        .bind(vid)
+        .bind(upstream)
+        .bind(caps)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Active provider-managed pool uniting Provider A + Provider B under openai/qwen2.5-0.5b-instruct.
+    sqlx::query(
+        "INSERT INTO model_route_pools(
+            alias, organization_id, provider_managed, public_catalog, billing_mode,
+            enabled, revision, candidates, rules, default_action
+         ) VALUES (
+            'openai/qwen2.5-0.5b-instruct', NULL, TRUE, TRUE, 'pool_tariff',
+            TRUE, 1, $1, '[]'::jsonb, 'candidates'
+         )",
+    )
+    .bind(json!([
+        {"alias": "openai/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": true},
+        {"alias": "magnolia-local/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": true}
+    ]))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Non-provider-managed (custom operator) pool referencing custom-only, media, and personal routes:
+    // MUST NOT override public_model_id!
+    sqlx::query(
+        "INSERT INTO model_route_pools(
+            alias, organization_id, provider_managed, public_catalog, billing_mode,
+            enabled, revision, candidates, rules, default_action
+         ) VALUES (
+            'custom/operator-pool', NULL, FALSE, TRUE, 'pool_tariff',
+            TRUE, 1, $1, '[]'::jsonb, 'candidates'
+         )",
+    )
+    .bind(json!([
+        {"alias": "magnolia-local/custom-only", "priority": 0, "weight": 1, "enabled": true},
+        {"alias": "magnolia-local/video-only", "priority": 0, "weight": 1, "enabled": true},
+        {"alias": "personal/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": true}
+    ]))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Add a text offer for Provider B's secondary candidate to verify provider_offer_page too.
+    let offer_id = Uuid::new_v4();
+    let rev_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO provider_offers(id, provider_id, model_alias, vendor_id, active)
+         VALUES($1, $2, 'magnolia-local/qwen2.5-0.5b-instruct', $3, FALSE)",
+    )
+    .bind(offer_id)
+    .bind(provider_b)
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO provider_offer_revisions(id, offer_id, rate_kind, currency, prompt_rate, completion_rate)
+         VALUES($1, $2, 'text', 'USD', 500000000, 1500000000)",
+    )
+    .bind(rev_id)
+    .bind(offer_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE provider_offers SET current_revision = $2 WHERE id = $1")
+        .bind(offer_id)
+        .bind(rev_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. vendor_models_with_availability resolves unified public_model_id ONLY for the active
+    //    provider-managed commercial text route, preserving custom/media/personal boundaries.
+    let b_models = store
+        .vendor_models_with_availability(vendor_b)
+        .await
+        .unwrap();
+    let by_alias: std::collections::BTreeMap<String, serde_json::Value> = b_models
+        .into_iter()
+        .map(|v| (v["alias"].as_str().unwrap().to_owned(), v))
+        .collect();
+    assert_eq!(
+        by_alias["magnolia-local/qwen2.5-0.5b-instruct"]["public_model_id"],
+        json!("openai/qwen2.5-0.5b-instruct")
+    );
+    assert!(by_alias["magnolia-local/custom-only"]["public_model_id"].is_null());
+    assert!(by_alias["magnolia-local/video-only"]["public_model_id"].is_null());
+
+    let personal_models = store
+        .vendor_models_with_availability(vendor_personal)
+        .await
+        .unwrap();
+    assert!(personal_models[0]["public_model_id"].is_null());
+
+    // 2. provider_offer_page exposes unified public_model_id while retaining route model_alias.
+    let offer_page = store
+        .provider_offer_page(provider_b, None, 20)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer_row = &offer_page["data"][0];
+    assert_eq!(
+        offer_row["model_alias"],
+        json!("magnolia-local/qwen2.5-0.5b-instruct")
+    );
+    assert_eq!(
+        offer_row["public_model_id"],
+        json!("openai/qwen2.5-0.5b-instruct")
+    );
+
+    // 3. list_canonical_commercial_aliases returns both Provider A and Provider B routes.
+    let canonical_aliases = store
+        .list_canonical_commercial_aliases("openai/qwen2.5-0.5b-instruct")
+        .await
+        .unwrap();
+    assert!(canonical_aliases.contains(&"openai/qwen2.5-0.5b-instruct".to_owned()));
+    assert!(canonical_aliases.contains(&"magnolia-local/qwen2.5-0.5b-instruct".to_owned()));
+
+    // 4. registered_retail_models exposes the unified alias and hides the internal pool branch.
+    let registered = store.registered_retail_models(None, 100).await.unwrap();
+    let registered_aliases: Vec<&str> = registered["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["model_alias"].as_str())
+        .collect();
+    assert!(registered_aliases.contains(&"openai/qwen2.5-0.5b-instruct"));
+    assert!(!registered_aliases.contains(&"magnolia-local/qwen2.5-0.5b-instruct"));
+    assert!(registered_aliases.contains(&"magnolia-local/custom-only"));
+
+    // 5. Disabled candidate boundary: disabling the candidate inside the pool removes unified membership.
+    sqlx::query(
+        "UPDATE model_route_pools
+         SET candidates = $1, revision = revision + 1
+         WHERE alias = 'openai/qwen2.5-0.5b-instruct'",
+    )
+    .bind(json!([
+        {"alias": "openai/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": true},
+        {"alias": "magnolia-local/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": false}
+    ]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after_cand_disable = store
+        .vendor_models_with_availability(vendor_b)
+        .await
+        .unwrap();
+    let cand_row = after_cand_disable
+        .iter()
+        .find(|v| v["alias"] == "magnolia-local/qwen2.5-0.5b-instruct")
+        .unwrap();
+    assert!(cand_row["public_model_id"].is_null());
+    let canonical_after_disable = store
+        .list_canonical_commercial_aliases("openai/qwen2.5-0.5b-instruct")
+        .await
+        .unwrap();
+    assert!(!canonical_after_disable.contains(&"magnolia-local/qwen2.5-0.5b-instruct".to_owned()));
+
+    // 6. Disabled pool boundary: re-enable candidate, disable the pool -> must NOT resolve public_model_id.
+    sqlx::query(
+        "UPDATE model_route_pools
+         SET enabled = FALSE, candidates = $1, revision = revision + 1
+         WHERE alias = 'openai/qwen2.5-0.5b-instruct'",
+    )
+    .bind(json!([
+        {"alias": "openai/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": true},
+        {"alias": "magnolia-local/qwen2.5-0.5b-instruct", "priority": 0, "weight": 1, "enabled": true}
+    ]))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after_pool_disable = store
+        .vendor_models_with_availability(vendor_b)
+        .await
+        .unwrap();
+    let pool_row = after_pool_disable
+        .iter()
+        .find(|v| v["alias"] == "magnolia-local/qwen2.5-0.5b-instruct")
+        .unwrap();
+    assert!(pool_row["public_model_id"].is_null());
+
+    // 7. Live callable readiness vs. preserved historical verification evidence:
+    //    Re-enable pool, publish unified retail price, authorize & activate offer, record historical
+    //    verified readiness, then manually disable model+offer -> callable_ready MUST become false,
+    //    operator_disabled MUST become true, historical probe/pricing evidence MUST remain intact,
+    //    and waiting-pricing reverify MUST NOT re-enqueue a paid probe.
+    sqlx::query(
+        "UPDATE model_route_pools SET enabled = TRUE, revision = revision + 1
+         WHERE alias = 'openai/qwen2.5-0.5b-instruct'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let head_id = Uuid::new_v4();
+    let std_rev_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_retail_price_heads(id, model_alias, currency, rate_kind, dimensions, meter, version)
+         VALUES($1, 'openai/qwen2.5-0.5b-instruct', 'USD', 'text', '{}'::jsonb, '', 1)",
+    )
+    .bind(head_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO platform_retail_price_changes(id, head_id, version, action, idempotency_key, intent, reason, actor_kind)
+         VALUES($1, $2, 1, 'standard_published', $3, '{}'::jsonb, 'test retail', 'installation')",
+    )
+    .bind(std_rev_id)
+    .bind(head_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO platform_retail_standard_revisions(id, head_id, schedule)
+         VALUES($1, $2, $3)",
+    )
+    .bind(std_rev_id)
+    .bind(head_id)
+    .bind(json!({"kind":"text","prompt_rate":"1000000000","completion_rate":"2000000000","request_fee_nanos":"0","minimum_charge_nanos":"0","context_tiers":[]}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE platform_retail_price_heads SET current_revision = $2 WHERE id = $1")
+        .bind(head_id)
+        .bind(std_rev_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Authorize & activate Provider B's offer so live dispatch predicate is true.
+    let auth_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO provider_offer_authorizations(id, provider_id, offer_id, offer_revision, vendor_id, vendor_revision, model_alias, model_revision, decision, actor_kind)
+         VALUES($1, $2, $3, $4, $5, 1, 'magnolia-local/qwen2.5-0.5b-instruct', 1, 'authorized', 'installation')",
+    )
+    .bind(auth_id)
+    .bind(provider_b)
+    .bind(offer_id)
+    .bind(rev_id)
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE provider_offers SET current_authorization = $2, active = TRUE WHERE id = $1",
+    )
+    .bind(offer_id)
+    .bind(auth_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vendor_model_readiness(
+            vendor_id, model_alias, upstream_model, vendor_revision,
+            discovery_status, pricing_status, pricing_basis, pricing_details,
+            probe_status, probe_verified_at, probe_cost_nanos, callable_ready
+         ) VALUES (
+            $1, 'magnolia-local/qwen2.5-0.5b-instruct', 'qwen2.5-0.5b-instruct', 1,
+            'discovered', 'verified_contract', 'agreement', '{}'::jsonb,
+            'verified', clock_timestamp(), 39000, TRUE
+         )",
+    )
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Active state: callable_ready == true, operator_disabled == false.
+    let state_on = store
+        .get_vendor_onboarding_state(vendor_b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state_on["models"][0]["callable_ready"], json!(true));
+    assert_eq!(state_on["models"][0]["operator_disabled"], json!(false));
+    assert_eq!(state_on["active_offers_count"], json!(1));
+
+    // Disable model & offer (simulating clicking Disable on /models):
+    sqlx::query("UPDATE provider_offers SET active = FALSE WHERE id = $1")
+        .bind(offer_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE vendor_models SET enabled = FALSE, revision = revision + 1
+         WHERE vendor_id = $1 AND alias = 'magnolia-local/qwen2.5-0.5b-instruct'",
+    )
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state_off = store
+        .get_vendor_onboarding_state(vendor_b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state_off["models"][0]["callable_ready"], json!(false));
+    assert_eq!(state_off["models"][0]["operator_disabled"], json!(true));
+    // Historical verification & pricing evidence MUST remain intact!
+    assert_eq!(state_off["models"][0]["probe_status"], json!("verified"));
+    assert_eq!(
+        state_off["models"][0]["pricing_status"],
+        json!("verified_contract")
+    );
+    assert_eq!(state_off["active_offers_count"], json!(0));
+
+    let discovered_off = store
+        .list_provider_discovered_readiness(provider_b)
+        .await
+        .unwrap();
+    assert_eq!(discovered_off[0]["callable_ready"], json!(false));
+    assert_eq!(discovered_off[0]["operator_disabled"], json!(true));
+    assert_eq!(discovered_off[0]["probe_status"], json!("verified"));
+    assert_eq!(
+        discovered_off[0]["pricing_status"],
+        json!("verified_contract")
+    );
+
+    // Manually disabled verified models MUST NOT trigger duplicate waiting-pricing reverify!
+    let waiting = store
+        .list_waiting_pricing_vendors_for_provider(provider_b, None, None)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
+
+    // Re-enable model & offer -> live callable immediately flips back to true!
+    sqlx::query(
+        "UPDATE vendor_models SET enabled = TRUE, revision = revision + 1
+         WHERE vendor_id = $1 AND alias = 'magnolia-local/qwen2.5-0.5b-instruct'",
+    )
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let new_mrev: i64 = sqlx::query_scalar(
+        "SELECT revision FROM vendor_models WHERE vendor_id = $1 AND alias = 'magnolia-local/qwen2.5-0.5b-instruct'",
+    )
+    .bind(vendor_b)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let auth_id_2 = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO provider_offer_authorizations(id, provider_id, offer_id, offer_revision, vendor_id, vendor_revision, model_alias, model_revision, decision, actor_kind)
+         VALUES($1, $2, $3, $4, $5, 1, 'magnolia-local/qwen2.5-0.5b-instruct', $6, 'authorized', 'installation')",
+    )
+    .bind(auth_id_2)
+    .bind(provider_b)
+    .bind(offer_id)
+    .bind(rev_id)
+    .bind(vendor_b)
+    .bind(new_mrev)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE provider_offers SET current_authorization = $2, active = TRUE WHERE id = $1",
+    )
+    .bind(offer_id)
+    .bind(auth_id_2)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state_back = store
+        .get_vendor_onboarding_state(vendor_b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state_back["models"][0]["callable_ready"], json!(true));
+    assert_eq!(state_back["models"][0]["operator_disabled"], json!(false));
+    assert_eq!(state_back["active_offers_count"], json!(1));
+
+    // 8. Unverified probe boundary: a row without probe_status = 'verified' MUST NOT report callable_ready.
+    sqlx::query(
+        "UPDATE vendor_model_readiness SET probe_status = 'pending'
+         WHERE vendor_id = $1 AND model_alias = 'magnolia-local/qwen2.5-0.5b-instruct'",
+    )
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state_unprobed = store
+        .get_vendor_onboarding_state(vendor_b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state_unprobed["models"][0]["callable_ready"], json!(false));
+
+    // Restore verified probe, then verify unset platform_currency boundary:
+    // empty platform_currency MUST NOT report a commercial model as callable_ready.
+    sqlx::query(
+        "UPDATE vendor_model_readiness SET probe_status = 'verified'
+         WHERE vendor_id = $1 AND model_alias = 'magnolia-local/qwen2.5-0.5b-instruct'",
+    )
+    .bind(vendor_b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM platform_currency")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let state_no_currency = store
+        .get_vendor_onboarding_state(vendor_b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state_no_currency["models"][0]["callable_ready"],
+        json!(false)
+    );
+}

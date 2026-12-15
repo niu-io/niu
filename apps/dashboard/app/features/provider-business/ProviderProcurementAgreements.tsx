@@ -72,6 +72,7 @@ type DiscoveredCandidate = {
   pricing_status: string;
   probe_status: string;
   callable_ready: boolean;
+  operator_disabled?: boolean;
 };
 
 type ExtendedParsedProcurementExpression = ParsedProcurementExpression & {
@@ -396,6 +397,8 @@ export default function ProviderProcurementAgreements({
   onChanged?: () => void;
 }) {
   const { t, format, isZh } = useLocale();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { currency: platformCurrency } = usePlatformCurrency();
   const [search, setSearch] = useSearchParams();
   const urlVendorId = search.get('vendor') ?? '';
@@ -409,7 +412,9 @@ export default function ProviderProcurementAgreements({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [reload, setReload] = useState(0);
+  const connectionsRequestRef = useRef<AbortController | null>(null);
+  const agreementsRequestRef = useRef<AbortController | null>(null);
+  const lastRefreshSignalRef = useRef(refreshSignal);
 
   // Edit / Create agreement single-level dialog state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -461,73 +466,84 @@ export default function ProviderProcurementAgreements({
   }, [urlVendorId]);
 
   // Load credentials belonging to this provider using the canonical supplier-scoped endpoint
-  useEffect(() => {
+  const loadConnections = useCallback(async () => {
     if (!token || !providerId) return;
+    connectionsRequestRef.current?.abort();
     const controller = new AbortController();
-    void request<{ data: ProviderConnection[] }>(
-      token,
-      `/api/v1/admin/providers/connections?supplier=${encodeURIComponent(providerId)}`,
-      'GET',
-      undefined,
-      controller.signal,
-    )
-      .then(res => {
-        if (!controller.signal.aborted && Array.isArray(res?.data)) {
-          setConnections(res.data);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setConnections([]);
-      });
-    return () => controller.abort();
-  }, [token, providerId, refreshSignal]);
-
-  const loadAgreements = useCallback(
-    async (signal: AbortSignal) => {
-      setLoading(true);
-      setError('');
-      try {
-        const params = new URLSearchParams();
-        if (selectedVendorId) params.set('vendor_id', selectedVendorId);
-        if (includeInactive) params.set('include_inactive', 'true');
-        const qs = params.size ? `?${params.toString()}` : '';
-        const res = await request<{
-          data: ProcurementAgreementRecord[];
-          discovered_candidates?: DiscoveredCandidate[];
-        }>(
-          token,
-          `/api/v1/admin/providers/${encodeURIComponent(providerId)}/agreements${qs}`,
-          'GET',
-          undefined,
-          signal,
-        );
-        if (!signal.aborted) {
-          setAgreements(Array.isArray(res?.data) ? res.data : []);
-          setDiscoveredCandidates(
-            Array.isArray(res?.discovered_candidates) ? res.discovered_candidates : [],
-          );
-        }
-      } catch (cause) {
-        if (!signal.aborted) {
-          setError(
-            cause instanceof VendorRequestError
-              ? cause.message
-              : t('Could not load procurement agreements.', '无法读取采购约定。'),
-          );
-        }
-      } finally {
-        if (!signal.aborted) setLoading(false);
+    connectionsRequestRef.current = controller;
+    try {
+      const res = await request<{ data: ProviderConnection[] }>(
+        token,
+        `/api/v1/admin/providers/connections?supplier=${encodeURIComponent(providerId)}`,
+        'GET',
+        undefined,
+        controller.signal,
+      );
+      if (!controller.signal.aborted && Array.isArray(res?.data)) {
+        setConnections(res.data);
       }
-    },
-    [token, providerId, selectedVendorId, includeInactive, t],
-  );
+    } catch {
+      if (!controller.signal.aborted) setConnections([]);
+    }
+  }, [token, providerId]);
 
   useEffect(() => {
+    void loadConnections();
+    return () => connectionsRequestRef.current?.abort();
+  }, [loadConnections]);
+
+  const loadAgreements = useCallback(async () => {
     if (!token || !providerId) return;
+    agreementsRequestRef.current?.abort();
     const controller = new AbortController();
-    void loadAgreements(controller.signal);
-    return () => controller.abort();
-  }, [token, providerId, loadAgreements, reload, refreshSignal]);
+    agreementsRequestRef.current = controller;
+    setLoading(true);
+    setError('');
+    try {
+      const params = new URLSearchParams();
+      if (selectedVendorId) params.set('vendor_id', selectedVendorId);
+      if (includeInactive) params.set('include_inactive', 'true');
+      const qs = params.size ? `?${params.toString()}` : '';
+      const res = await request<{
+        data: ProcurementAgreementRecord[];
+        discovered_candidates?: DiscoveredCandidate[];
+      }>(
+        token,
+        `/api/v1/admin/providers/${encodeURIComponent(providerId)}/agreements${qs}`,
+        'GET',
+        undefined,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setAgreements(Array.isArray(res?.data) ? res.data : []);
+        setDiscoveredCandidates(
+          Array.isArray(res?.discovered_candidates) ? res.discovered_candidates : [],
+        );
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(
+          cause instanceof VendorRequestError
+            ? cause.message
+            : tRef.current('Could not load procurement agreements.', '无法读取采购约定。'),
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [token, providerId, selectedVendorId, includeInactive]);
+
+  useEffect(() => {
+    void loadAgreements();
+    return () => agreementsRequestRef.current?.abort();
+  }, [loadAgreements]);
+
+  useEffect(() => {
+    if (lastRefreshSignalRef.current === refreshSignal) return;
+    lastRefreshSignalRef.current = refreshSignal;
+    void loadConnections();
+    void loadAgreements();
+  }, [refreshSignal, loadConnections, loadAgreements]);
 
   const openEditor = useCallback(
     (target: ProcurementAgreementRecord | null, presetVendor?: string) => {
@@ -974,7 +990,7 @@ export default function ProviderProcurementAgreements({
             ? format('Agreement saved and automatically resumed model verification for {0} key(s).', [resumedCount])
             : t('Agreement saved. Checking applicable rates against verified pricing evidence.', '约定已保存，正在核对实际费率。'),
       );
-      setReload(v => v + 1);
+      void loadAgreements();
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       onChanged?.();
     } catch (cause) {
@@ -1002,7 +1018,7 @@ export default function ProviderProcurementAgreements({
       );
       setCancelTarget(null);
       setNotice(t('Procurement agreement cancelled. No replacement discount was created.', '已取消该采购约定，未新建任何替代折扣。'));
-      setReload(v => v + 1);
+      void loadAgreements();
       onChanged?.();
     } catch (cause) {
       setCancelError(
@@ -1115,7 +1131,7 @@ export default function ProviderProcurementAgreements({
             size="icon-sm"
             disabled={loading}
             aria-label={t('Refresh agreements', '刷新采购约定')}
-            onClick={() => setReload(v => v + 1)}
+            onClick={() => void loadAgreements()}
           >
             <IconRefresh size={15} className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
           </Button>
@@ -1144,7 +1160,7 @@ export default function ProviderProcurementAgreements({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{error}</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => setReload(v => v + 1)}>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadAgreements()}>
               {t('Retry', '重试')}
             </Button>
           </AlertDescription>
@@ -1196,9 +1212,15 @@ export default function ProviderProcurementAgreements({
                     <TableCell className="align-top whitespace-normal">
                       {termsList.length > 0 ? (
                         <ul className="space-y-0.5 text-sm">
-                          {termsList.map((term, idx) => (
-                            <li key={idx}>{summarizeTerm(term, row.currency, t, format, isZh)}</li>
-                          ))}
+                          {(() => {
+                            const seenTerms = new Map<string, number>();
+                            return termsList.map(term => {
+                              const base = `${row.id}:${JSON.stringify(term)}`;
+                              const count = (seenTerms.get(base) ?? 0) + 1;
+                              seenTerms.set(base, count);
+                              return <li key={count === 1 ? base : `${base}#${count}`}>{summarizeTerm(term, row.currency, t, format, isZh)}</li>;
+                            });
+                          })()}
                         </ul>
                       ) : (
                         <p className="text-sm text-muted-foreground">
@@ -1597,11 +1619,11 @@ export default function ProviderProcurementAgreements({
               </Alert>
             )}
 
-            {discoveredCandidates.filter(c => !c.callable_ready && (!editorVendorId || c.vendor_id === editorVendorId)).length > 0 && (
+            {discoveredCandidates.filter(c => !c.callable_ready && !c.operator_disabled && (!editorVendorId || c.vendor_id === editorVendorId)).length > 0 && (
               <p className="text-xs text-muted-foreground">
                 {format('Applies to discovered model(s): {0}', [
                   discoveredCandidates
-                    .filter(c => !c.callable_ready && (!editorVendorId || c.vendor_id === editorVendorId))
+                    .filter(c => !c.callable_ready && !c.operator_disabled && (!editorVendorId || c.vendor_id === editorVendorId))
                     .map(c => c.upstream_model || c.model_alias)
                     .slice(0, 6)
                     .join(', '),
@@ -1648,38 +1670,47 @@ export default function ProviderProcurementAgreements({
                 )}
 
                 {/* Explicitly list all resolved scope/basis/window parameters in review */}
-                {windowResolution.ok && (
-                  <div className="grid gap-1 rounded-md border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">
-                    <p>
-                      <span className="font-medium text-foreground">{t('Scope:', '适用范围：')}</span>{' '}
-                      {editorVendorId && connectionsById.get(editorVendorId)
-                        ? formatConnectionTag(connectionsById.get(editorVendorId)!)
-                        : t('Provider account scope', '供应商账户范围')}{' '}
-                      · {basisLabel(basisKind, t)} · {currency}
-                    </p>
-                    <p className="tabular-nums" data-testid="agreement-window-preview">
-                      {windowResolution.endUtc
-                        ? format('Effective window [{0}, {1}) in {2} · UTC {3} to {4}', [
-                            windowResolution.startNormalized,
-                            windowResolution.endNormalized ?? '',
-                            windowResolution.timezone,
-                            windowResolution.startUtc,
-                            windowResolution.endUtc,
-                          ])
-                        : format('Effective from {0} in {1} · UTC {2} (ongoing)', [
-                            windowResolution.startNormalized,
-                            windowResolution.timezone,
-                            windowResolution.startUtc,
-                          ])}
-                    </p>
-                  </div>
-                )}
+                {windowResolution.ok && (() => {
+                  const editorConnection = editorVendorId ? connectionsById.get(editorVendorId) : undefined;
+                  return (
+                    <div className="grid gap-1 rounded-md border border-border/50 bg-background/70 px-3 py-2 text-xs text-muted-foreground">
+                      <p>
+                        <span className="font-medium text-foreground">{t('Scope:', '适用范围：')}</span>{' '}
+                        {editorConnection
+                          ? formatConnectionTag(editorConnection)
+                          : t('Provider account scope', '供应商账户范围')}{' '}
+                        · {basisLabel(basisKind, t)} · {currency}
+                      </p>
+                      <p className="tabular-nums" data-testid="agreement-window-preview">
+                        {windowResolution.endUtc
+                          ? format('Effective window [{0}, {1}) in {2} · UTC {3} to {4}', [
+                              windowResolution.startNormalized,
+                              windowResolution.endNormalized ?? '',
+                              windowResolution.timezone,
+                              windowResolution.startUtc,
+                              windowResolution.endUtc,
+                            ])
+                          : format('Effective from {0} in {1} · UTC {2} (ongoing)', [
+                              windowResolution.startNormalized,
+                              windowResolution.timezone,
+                              windowResolution.startUtc,
+                            ])}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 {parsed.terms.length > 0 && (
                   <ul className="list-disc space-y-1 pl-5 text-xs">
-                    {parsed.terms.map((term, idx) => (
-                      <li key={idx}>{summarizeTerm(term, currency, t, format, isZh)}</li>
-                    ))}
+                    {(() => {
+                      const seenTerms = new Map<string, number>();
+                      return parsed.terms.map(term => {
+                        const base = JSON.stringify(term);
+                        const count = (seenTerms.get(base) ?? 0) + 1;
+                        seenTerms.set(base, count);
+                        return <li key={count === 1 ? base : `${base}#${count}`}>{summarizeTerm(term, currency, t, format, isZh)}</li>;
+                      });
+                    })()}
                   </ul>
                 )}
 
@@ -1687,33 +1718,42 @@ export default function ProviderProcurementAgreements({
                   <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200">
                     <p className="font-medium">{t('Missing or ambiguous details:', '以下条款仍需明确：')}</p>
                     <ul className="list-disc space-y-0.5 pl-4">
-                      {parsed.parse_gaps.map((gap, i) => (
-                        <li key={i}>{localizeParseGap(gap, t)}</li>
-                      ))}
+                      {(() => {
+                        const seenGaps = new Map<string, number>();
+                        return parsed.parse_gaps.map(gap => {
+                          const count = (seenGaps.get(gap) ?? 0) + 1;
+                          seenGaps.set(gap, count);
+                          return <li key={count === 1 ? gap : `${gap}#${count}`}>{localizeParseGap(gap, t)}</li>;
+                        });
+                      })()}
                     </ul>
                   </div>
                 )}
 
-                {(conflictActive || activeForEditorScope) && (
-                  <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
-                    <p className="font-medium text-foreground">
-                      {conflictActive
-                        ? format('Latest active version on server (v{0})', [conflictActive.revision])
-                        : format('Currently active on this scope (v{0})', [(activeForEditorScope as ProcurementAgreementRecord).revision])}
-                    </p>
-                    <p className="mt-0.5">
-                      {(conflictActive ?? activeForEditorScope)?.raw_expression ||
-                        t('Existing structured terms', '既有结构化约定')}{' '}
-                      ·{' '}
-                      {formatDateWindow(
-                        (conflictActive ?? activeForEditorScope)!.effective_from,
-                        (conflictActive ?? activeForEditorScope)!.effective_until,
-                        (conflictActive ?? activeForEditorScope)!.timezone,
-                        format,
-                      )}
-                    </p>
-                  </div>
-                )}
+                {(() => {
+                  const existingActive = conflictActive ?? activeForEditorScope;
+                  if (!existingActive) return null;
+                  return (
+                    <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                      <p className="font-medium text-foreground">
+                        {conflictActive
+                          ? format('Latest active version on server (v{0})', [conflictActive.revision])
+                          : format('Currently active on this scope (v{0})', [existingActive.revision])}
+                      </p>
+                      <p className="mt-0.5">
+                        {existingActive.raw_expression ||
+                          t('Existing structured terms', '既有结构化约定')}{' '}
+                        ·{' '}
+                        {formatDateWindow(
+                          existingActive.effective_from,
+                          existingActive.effective_until,
+                          existingActive.timezone,
+                          format,
+                        )}
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

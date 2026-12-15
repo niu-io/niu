@@ -791,7 +791,16 @@ SELECT jsonb_build_object(
     ) -> Result<Option<Value>, StoreError> {
         let reference = reference.to_string();
         let mut snapshot = self.begin_bounded_read_snapshot().await?;
-        let org: Option<(Uuid, String, String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        type CustomerOrgSummaryRow = (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let org: Option<CustomerOrgSummaryRow> = sqlx::query_as(
             "SELECT o.id, o.name, o.slug, o.account_kind, to_jsonb(o.created_at) #>> '{}', \
                     to_jsonb(o.deactivated_at) #>> '{}', o.deactivated_reason \
              FROM organizations o

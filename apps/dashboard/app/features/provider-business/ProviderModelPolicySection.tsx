@@ -42,6 +42,7 @@ type DiscoveredCandidateRow = {
   pricing_status: string;
   probe_status: string;
   callable_ready: boolean;
+  operator_disabled?: boolean;
   next_check_at?: string | null;
 };
 
@@ -138,7 +139,7 @@ export default function ProviderModelPolicySection({
   }, [token, providerId, revision, connections.length]);
 
   const unreadyCandidates = useMemo(
-    () => discoveredCandidates.filter(item => !item.callable_ready),
+    () => discoveredCandidates.filter(item => !item.callable_ready && !item.operator_disabled),
     [discoveredCandidates],
   );
 
@@ -157,7 +158,7 @@ export default function ProviderModelPolicySection({
     return resolvedRows.filter(row => {
       if (existing.has(row.alias)) return false;
       if (!q) return true;
-      return `${row.alias} ${row.primary?.model.upstream_model ?? ''}`.toLowerCase().includes(q);
+      return `${row.publicId} ${row.alias} ${row.primary?.model.upstream_model ?? ''}`.toLowerCase().includes(q);
     });
   }, [resolvedRows, scopedListAliases, pickerQuery]);
 
@@ -517,7 +518,10 @@ export default function ProviderModelPolicySection({
                           return (
                             <TableRow key={alias}>
                               <TableCell className="font-medium break-all">
-                                {row?.primary?.model.upstream_model ?? alias}
+                                {row?.primary?.model.upstream_model ?? row?.publicId ?? alias}
+                                {row?.primary && row.primary.model.upstream_model !== row.publicId && (
+                                  <p className="font-mono text-xs font-normal text-muted-foreground break-all">{row.publicId}</p>
+                                )}
                               </TableCell>
                               {accessMode === 'allowlist' && commercialEnabled && (
                                 <TableCell className="whitespace-nowrap text-sm">

@@ -43,6 +43,7 @@ import {
   ShellSidebar,
   SignOutFailureDialog,
 } from './ShellSections';
+import { PageHeaderRouteTitleContext, type RouteTitleOverride } from '@/components/PageHeader';
 import { useAccountAppearance } from './useAccountAppearance';
 import { useCatalogModels } from './useCatalogModels';
 import { useGatewayConnection } from './useGatewayConnection';
@@ -70,6 +71,7 @@ export default function AppLayout() {
 
   const [workspaceCreateOpen, setWorkspaceCreateOpen] = useState(false);
   const [organizationCreateOpen, setOrganizationCreateOpen] = useState(false);
+  const [routeTitleOverride, setRouteTitleOverride] = useState<RouteTitleOverride | null>(null);
   const openCreateOrganization = useCallback(() => setOrganizationCreateOpen(true), []);
 
   const navigate = useNavigate();
@@ -441,6 +443,10 @@ export default function AppLayout() {
   const shown = settingsBackground.shown;
   // Route metadata already localizes labels; resource names must stay verbatim.
   const shownTitle = shown.title;
+  const routeTitleController = useMemo(
+    () => ({ pathname: shown.location.pathname, setOverride: setRouteTitleOverride }),
+    [shown.location.pathname],
+  );
 
   const sidebarViewportWidth = useRef(typeof window !== 'undefined' ? window.innerWidth : sidebarBreakpoint);
   const [phoneNavigation, setPhoneNavigation] = useState(
@@ -686,8 +692,10 @@ export default function AppLayout() {
             platform={shown.platform}
             modelsHref={modelsHref}
             title={shownTitle}
+            routeTitleOverride={routeTitleOverride}
           />
         )}
+        <PageHeaderRouteTitleContext.Provider value={routeTitleController}>
         <div className="page-content" id="dashboard-content" tabIndex={-1}>
           {gatewayStatus === 'checking' && (
             <WorkspaceShellSkeleton label={t('Connecting to your workspace…', '正在连接工作空间…')} />
@@ -720,6 +728,7 @@ export default function AppLayout() {
             </div>
           )}
         </div>
+        </PageHeaderRouteTitleContext.Provider>
       </SidebarInset>
     {(settingsArea || settingsBackground.openingSettings) && settingsBackground.renderModal(<SettingsDialog context={context} pendingSection={settingsBackground.pendingSection}>{settingsBackground.openingSettings ? <FormSectionSkeleton fields={3} label={t('Opening settings…', '正在打开设置…')} /> : settingsBackground.settingsOutlet}</SettingsDialog>)}</SidebarProvider></ShellNavigationContext.Provider>)}</>
   );

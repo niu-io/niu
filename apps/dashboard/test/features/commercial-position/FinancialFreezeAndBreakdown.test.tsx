@@ -1,12 +1,16 @@
+import { useMemo, useRef, useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import PageHeader, { PageHeaderRouteTitleContext, type RouteTitleOverride } from '@/components/PageHeader';
+import { SidebarProvider } from '@/components/ui/sidebar';
 import CommercialPositionPage from '@/features/commercial-position/page';
 import ProviderPayableBreakdowns from '@/features/provider-business/ProviderPayableBreakdowns';
 import ProvidersRoute from '@/features/providers/page';
 import { getAdminNavGroups } from '@/shell/admin-navigation';
 import type { DashboardContext } from '@/shell/dashboard-context';
+import ShellHeader from '@/shell/ShellHeader';
 
 vi.mock('@/shell/platform-currency', () => ({
   usePlatformCurrency: () => ({
@@ -23,6 +27,63 @@ vi.mock('@/shell/platform-currency', () => ({
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+function ProviderHeaderHarness({
+  loading,
+  supplierName,
+  supplierId,
+  pathname,
+  showOverride,
+}: {
+  loading: boolean;
+  supplierName: string;
+  supplierId: string;
+  pathname: string;
+  showOverride: boolean;
+}) {
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const [override, setOverride] = useState<RouteTitleOverride | null>(null);
+  const controller = useMemo(() => ({ pathname, setOverride }), [pathname]);
+  return (
+    <MemoryRouter key={pathname} initialEntries={[pathname]}>
+      <SidebarProvider>
+        <ShellHeader
+          toggleRef={toggleRef}
+          hasSidebar={false}
+          modelFiltersAvailable={false}
+          supplierArea
+          supplierManagement
+          destination="Administration"
+          settingsArea={false}
+          activityArea={false}
+          adminArea
+          workspaceDirectoryArea={false}
+          phoneNavigation={false}
+          brandingName="Niu"
+          logo="/logo.png"
+          activeWorkspacePath="/"
+          activePath={pathname.slice(1)}
+          organization={null}
+          workspace={null}
+          workspaces={[]}
+          selectWorkspace={() => {}}
+          activeNavigation={undefined}
+          scopedNavigation={[]}
+          adminSupplierId={supplierId}
+          adminSupplierName={supplierName}
+          providerDirectoryLoading={loading}
+          platform
+          modelsHref="/models"
+          title="采购约定"
+          routeTitleOverride={override}
+        />
+        <PageHeaderRouteTitleContext.Provider value={controller}>
+          {showOverride ? <PageHeader title="模型与报价" syncRouteTitle /> : null}
+        </PageHeaderRouteTitleContext.Provider>
+      </SidebarProvider>
+    </MemoryRouter>
+  );
+}
 
 function renderWithRouter(routes: React.ReactNode, initialEntries = ['/admin/reports']) {
   const ctx = {
@@ -265,5 +326,63 @@ describe('Batch 6 financial truth, precision, and invalid-link coverage', () => 
       '/admin/audit',
       '/admin/settings',
     ]);
+  });
+
+  it('shows localized loading title then resolved provider name on direct /models link without UUID or stale Loading Provider text', () => {
+    localStorage.setItem('niu-dashboard-locale', 'zh-CN');
+    try {
+      const { rerender } = render(
+        <ProviderHeaderHarness
+          loading
+          supplierName=""
+          supplierId="magnolia-local"
+          pathname="/admin/providers/magnolia-local/models"
+          showOverride={false}
+        />,
+      );
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('正在加载供应商…');
+      expect(screen.queryByText(/Loading Provider/i)).toBeNull();
+
+      // Even if a transient error/override PageHeader mounts and then unmounts once loaded,
+      // ShellHeader must recover cleanly to the live resolved Provider name, never stale text.
+      rerender(
+        <ProviderHeaderHarness
+          loading
+          supplierName=""
+          supplierId="magnolia-local"
+          pathname="/admin/providers/magnolia-local/models"
+          showOverride
+        />,
+      );
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('模型与报价');
+
+      rerender(
+        <ProviderHeaderHarness
+          loading={false}
+          supplierName="Magnolia Local"
+          supplierId="magnolia-local"
+          pathname="/admin/providers/magnolia-local/models"
+          showOverride={false}
+        />,
+      );
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Magnolia Local');
+      expect(screen.queryByText(/Loading Provider/i)).toBeNull();
+
+      // UUID direct links must never expose the raw UUID in the header while loading.
+      const uuid = '11111111-2222-3333-4444-555555555555';
+      rerender(
+        <ProviderHeaderHarness
+          loading
+          supplierName=""
+          supplierId={uuid}
+          pathname={`/admin/providers/${uuid}/models`}
+          showOverride={false}
+        />,
+      );
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('正在加载供应商…');
+      expect(screen.getByRole('heading', { level: 1 }).textContent).not.toContain(uuid);
+    } finally {
+      localStorage.removeItem('niu-dashboard-locale');
+    }
   });
 });

@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features/providers/api';
+import { hasControlCharacters } from './customer-shared';
 
 type ExternalRefundStatus =
   | 'simulated_credits_withdrawn'
@@ -468,7 +469,7 @@ export function CompanyBrandedUnitsDialog({
 
   function checkedReason(raw: string): string | null {
     const reason = raw.trim();
-    if (!reason || [...reason].length > 500 || /[\u0000-\u001f\u007f-\u009f]/.test(reason)) {
+    if (!reason || [...reason].length > 500 || hasControlCharacters(reason)) {
       setActionError(uiT("Enter a single-line reason of up to 500 characters."));
       return null;
     }
@@ -669,17 +670,17 @@ export function CompanyBrandedUnitsDialog({
     event.preventDefault();
     if (!activeReversal || submittingReceipt) return;
     const ref = receiptReference.trim();
-    if (!ref || [...ref].length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(ref)) {
+    if (!ref || [...ref].length > 200 || hasControlCharacters(ref)) {
       setActionError(uiT("Enter a single-line external refund voucher reference (up to 200 characters)."));
       return;
     }
     const channel = receiptChannel.trim() || null;
-    if (channel && ([...channel].length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(channel))) {
+    if (channel && ([...channel].length > 80 || hasControlCharacters(channel))) {
       setActionError(uiT("Enter a single-line channel name (up to 80 characters)."));
       return;
     }
     const note = receiptNote.trim() || null;
-    if (note && ([...note].length > 500 || /[\u0000-\u001f\u007f-\u009f]/.test(note))) {
+    if (note && ([...note].length > 500 || hasControlCharacters(note))) {
       setActionError(uiT("Enter a single-line note of up to 500 characters."));
       return;
     }

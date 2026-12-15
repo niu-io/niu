@@ -325,7 +325,12 @@ export function ProviderPolicyDialogs({
                           });
                         }}
                       />
-                      <span className="min-w-0 flex-1 break-all font-medium">{candidate.primary?.model.upstream_model ?? candidate.alias}</span>
+                      <div className="min-w-0 flex-1">
+                        <span className="block break-all font-medium">{candidate.primary?.model.upstream_model ?? candidate.publicId}</span>
+                        {candidate.primary && candidate.primary.model.upstream_model !== candidate.publicId && (
+                          <span className="block font-mono text-xs text-muted-foreground break-all">{candidate.publicId}</span>
+                        )}
+                      </div>
                     </label>
                   );
                 })
@@ -366,13 +371,13 @@ export function ProviderPolicyDialogs({
       {activeModal === 'single-discount' && singleDiscountRow && (
         <ModelDiscountDialog
           open
-          alias={singleDiscountRow.alias}
+          alias={singleDiscountRow.publicId}
           upstreamModel={singleDiscountRow.primary?.model.upstream_model}
           currency={platformCurrency}
           upstreamHint={singleDiscountRow.upstream}
           officialReference={matchOfficialReferencePrice({
             catalog: officialCatalog,
-            alias: singleDiscountRow.alias,
+            alias: singleDiscountRow.publicId,
             upstreamModel: singleDiscountRow.primary?.model.upstream_model,
             platformCurrency,
           })}
@@ -382,7 +387,7 @@ export function ProviderPolicyDialogs({
           initialStandardCacheWriteNanos={singleDiscountRow.stdCacheWriteNanos}
           initialStandardReasoningNanos={singleDiscountRow.stdReasoningOutputNanos}
           initialDiscountPercent={singleDiscountRow.discountPercent ?? defaultDiscountPercent}
-          sharedPrice={Boolean(singleDiscountRow.primary?.model.public_model_id)}
+          sharedPrice={singleDiscountRow.isSharedIdentity}
           hasExistingCustomerPrice={Boolean(singleDiscountRow.retail)}
           existingRetail={singleDiscountRow.retail}
           enabling={!singleDiscountRow.isActive}

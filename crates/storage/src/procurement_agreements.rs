@@ -246,9 +246,9 @@ fn detect_dimension_name(clause_lower: &str) -> Option<&'static str> {
 /// Returns `Ok(Some((dimension, rate_per_1m_nanos, currency)))`, `Ok(None)` if this
 /// clause is not a unit-rate clause, or `Err(gap_code)` if a unit-rate intent is
 /// missing explicit unit or currency.
-fn parse_direct_unit_rate_clause(
-    clause: &str,
-) -> Result<Option<(&'static str, i64, Option<&'static str>)>, String> {
+type DirectUnitRateMatch = (&'static str, i64, Option<&'static str>);
+
+fn parse_direct_unit_rate_clause(clause: &str) -> Result<Option<DirectUnitRateMatch>, String> {
     let lower = clause.to_ascii_lowercase();
     let Some(dim) = detect_dimension_name(&lower) else {
         return Ok(None);
@@ -839,8 +839,6 @@ pub fn parse_procurement_expression(
 
     let suggested_basis_kind = if requires_verified_official_basis {
         "official_list"
-    } else if has_direct_unit_rate {
-        "custom_net"
     } else {
         "custom_net"
     };

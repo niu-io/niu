@@ -126,7 +126,7 @@ function AuditLogs({ token }: { token: string }) {
     ].filter(([, label]) => label.toLowerCase().includes(search.toLowerCase())).map(([key]) => key);
     if (labels.length) params.set('labels', labels.join(','));
   }
-  const path = '/api/v1/admin/audit?' + params;
+  const path = `/api/v1/admin/audit?${params}`;
   const pending = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -161,7 +161,7 @@ function AuditLogs({ token }: { token: string }) {
     const controller = new AbortController(); pending.current?.abort(); pending.current = controller;
     setLoading(true); setError('');
     try {
-      const page: PlatformAuditPage = await request(token, path + '&cursor=' + encodeURIComponent(cursor), 'GET', undefined, controller.signal);
+      const page: PlatformAuditPage = await request(token, `${path}&cursor=${encodeURIComponent(cursor)}`, 'GET', undefined, controller.signal);
       if (controller.signal.aborted) return;
       if (page.next_cursor === cursor) throw new Error('Audit history did not advance.');
       setRows(previous => {
@@ -239,7 +239,7 @@ function AuditLogs({ token }: { token: string }) {
       <TableHeader className="max-sm:hidden"><TableRow><TableHead className="w-48">{tzMode === 'utc' ? uiT("Time (UTC)") : uiT("Time (Local)", "时间（本地）")}</TableHead><TableHead>{uiT("Action")}</TableHead><TableHead className="hidden md:table-cell">{uiT("Actor")}</TableHead><TableHead className="hidden md:table-cell">{uiT("Target")}</TableHead></TableRow></TableHeader>
       <TableBody>{(rows ?? []).map(event => <TableRow key={event.id} className="max-sm:flex max-sm:flex-col max-sm:gap-1 max-sm:py-3 max-sm:[&>td]:p-0">
         <TableCell className="align-top whitespace-normal text-xs tabular-nums sm:whitespace-nowrap"><span className="sm:hidden">{tzMode === 'utc' ? 'UTC ' : ''}</span><time dateTime={event.created_at}>{formatAuditTimestamp(event.created_at)}</time></TableCell>
-        <TableCell className="align-top whitespace-normal break-words"><span>{eventAction(event.action)}{event.action === 'role_changed' && event.before_role && event.after_role ? ' · ' + roleName(event.before_role) + ' → ' + roleName(event.after_role) : ''}</span><small className="mt-1 block text-muted-foreground">{translateUI(categories[event.category])}</small><dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs md:hidden"><div><dt className="inline text-xs text-muted-foreground">{uiT("Actor:")}{" "}</dt><dd className="inline">{actorName(event)}</dd></div><div><dt className="inline text-xs text-muted-foreground">{uiT("Target:")}{" "}</dt><dd className="inline">{targetName(event)}</dd></div></dl></TableCell>
+        <TableCell className="align-top whitespace-normal break-words"><span>{eventAction(event.action)}{event.action === 'role_changed' && event.before_role && event.after_role ? ` · ${roleName(event.before_role)} → ${roleName(event.after_role)}` : ''}</span><small className="mt-1 block text-muted-foreground">{translateUI(categories[event.category])}</small><dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs md:hidden"><div><dt className="inline text-xs text-muted-foreground">{uiT("Actor:")}{" "}</dt><dd className="inline">{actorName(event)}</dd></div><div><dt className="inline text-xs text-muted-foreground">{uiT("Target:")}{" "}</dt><dd className="inline">{targetName(event)}</dd></div></dl></TableCell>
         <TableCell className="hidden align-top whitespace-normal break-words md:table-cell">{actorName(event)}</TableCell>
         <TableCell className="hidden align-top whitespace-normal break-words md:table-cell">{targetName(event)}</TableCell>
       </TableRow>)}</TableBody>

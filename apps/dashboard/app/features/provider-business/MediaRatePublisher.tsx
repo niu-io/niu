@@ -239,7 +239,7 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
           const rate = record.card.tariff;
           if ((!customer && record.card.offer_revision !== selected!.offer_revision) || rate.dimensions.model !== model || rate.dimensions.channel !== dimensions.channel || rate.dimensions.resolution !== resolution || rate.dimensions.reference_video !== reference) return false;
           const ends = [rate.effective_until, record.retirement_effective_until].filter((value): value is string => value !== null).map(BigInt);
-          const stop = ends.length ? ends.reduce((a,b) => a < b ? a : b) : null;
+          const stop = ends.length ? ends.reduce((a, b) => { if (a < b) return a; return b; }) : null;
           return (stop === null || stop > BigInt(start)) && (end === null || BigInt(rate.effective_from) < BigInt(end));
         })) throw new Error('This specification already has an active rate. Edit that rate instead.');
 

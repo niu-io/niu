@@ -316,6 +316,7 @@ export function useProviderModelPolicy(providerId: string) {
     invalidateQueries('/api/v1/admin/pricing/standard-prices');
     invalidateQueries('/api/v1/models');
     void refreshModels?.();
+    window.dispatchEvent(new Event('niu:provider-models-updated'));
     setRevision(v => v + 1);
   }
 
@@ -654,12 +655,12 @@ export function useProviderModelPolicy(providerId: string) {
             if (syncResult.failures.length) setError(syncResult.failures[0]);
           }
         }
-        setNotice(uiF('Removed {0} from blocklist.', [alias]));
+        setNotice(uiF('Removed {0} from blocklist.', [row?.publicId ?? alias]));
       } else if (accessMode === 'allowlist') {
         const nextList = allowlistedModels.filter(item => item !== alias);
         await persistPolicyUpdate({ allowlisted_models: nextList });
         if (row) await disableProviderModel({ token, providerId, info: row });
-        setNotice(uiF('Removed {0} from allowlist.', [alias]));
+        setNotice(uiF('Removed {0} from allowlist.', [row?.publicId ?? alias]));
       }
       refreshAll();
     } catch (reason) {
@@ -688,7 +689,7 @@ export function useProviderModelPolicy(providerId: string) {
       });
       setActiveModal(null);
       setSingleDiscountAlias(null);
-      setNotice(uiF('{0} saved and active ({1}).', [row.alias, formatDiscountBadge(payload.discountPercent, isZh)]));
+      setNotice(uiF('{0} saved and active ({1}).', [row.publicId, formatDiscountBadge(payload.discountPercent, isZh)]));
       refreshAll();
     } catch (reason) {
       setDiscountError(reason instanceof Error ? reason.message : 'Could not save discount.');

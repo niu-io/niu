@@ -831,8 +831,9 @@ describe('Provider setup and shared pricing', () => {
 
   it('preserves the public tariff when adding another route', () => {
     const actions = readFileSync(resolve(process.cwd(), 'app/features/provider-business/provider-model-actions.ts'), 'utf8');
-    expect(actions).toContain('const retail = retailPrices.get(publicId)');
-    expect(actions).toContain('!existingRetail || (!targetRoute.model.public_model_id && pricing.updateCustomerPrice)');
+    expect(actions).toContain('const resolvedPublicModelId = primary?.model.public_model_id ?? offer?.public_model_id ?? null;');
+    expect(actions).toContain('const retail = retailPrices.get(publicId) ?? null;');
+    expect(actions).toContain('!existingRetail || (!isShared && pricing.updateCustomerPrice)');
     expect(actions).toContain('model_alias: publicId');
   });
 });
@@ -861,4 +862,15 @@ it('enforces Niu brand mark in admin rail, narrow 2x3 six-tab layout, canonical 
   expect(rejectDialog).toContain('if (!trimmedNote)');
   const agreements = readFileSync(resolve(process.cwd(), 'app/features/provider-business/ProviderProcurementAgreements.tsx'), 'utf8');
   expect(agreements).not.toContain('/connections`');
+  const pageHeader = readFileSync(resolve(process.cwd(), 'app/components/PageHeader.tsx'), 'utf8');
+  expect(pageHeader).not.toContain('headerTitle.textContent');
+  expect(pageHeader).toContain('PageHeaderRouteTitleContext');
+  const theme = readFileSync(resolve(process.cwd(), 'app/shell/theme.ts'), 'utf8');
+  expect(theme).not.toContain('style.colorScheme =');
+  const printCss = readFileSync(resolve(process.cwd(), 'app/styles/print.css'), 'utf8');
+  expect(printCss).toMatch(/@page\s*\{[\s\S]*background:\s*#ffffff;/);
+  for (const file of ['grants.tsx', 'gift-corrections.tsx', 'unit-accounts.tsx']) {
+    const src = readFileSync(resolve(process.cwd(), 'app/features/customers', file), 'utf8');
+    expect(src).toContain('hasControlCharacters');
+  }
 });

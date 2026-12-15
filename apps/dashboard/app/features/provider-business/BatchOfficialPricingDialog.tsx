@@ -285,7 +285,7 @@ export function BatchOfficialPricingDialog({
         const purchaseReasoningNanos = baseReasoningNanos ? applyDiscountNanos(baseReasoningNanos, discountPercent) : null;
 
         let unitTariff: Parameters<typeof activateProviderModel>[0]['unitTariff'] = null;
-        if (creditsModeActive && unitDef && currentUnitRevision && !(row.retail && row.primary?.model.public_model_id)) {
+        if (creditsModeActive && unitDef && currentUnitRevision && !(row.retail && row.isSharedIdentity)) {
           const promptAtoms = convertCurrencyNanosToCreditAtoms(sellInputNanos, creditsPerCurrency, unitDef.atomsPerUnit);
           const completionAtoms = convertCurrencyNanosToCreditAtoms(sellOutputNanos, creditsPerCurrency, unitDef.atomsPerUnit);
           if (promptAtoms && completionAtoms) {
@@ -342,7 +342,7 @@ export function BatchOfficialPricingDialog({
             }
           }
         } catch (reason) {
-          failures.push(`${draft.alias}: ${reason instanceof Error ? reason.message : 'failed'}`);
+          failures.push(`${row.publicId}: ${reason instanceof Error ? reason.message : 'failed'}`);
         }
       }
 
@@ -540,7 +540,7 @@ export function BatchOfficialPricingDialog({
                 const inputNanos = parsePer1MAmountToNanos(draft.input);
                 const outputNanos = parsePer1MAmountToNanos(draft.output);
                 const row = rowByAlias.get(draft.alias);
-                const keepPrice = row?.retail && row.primary?.model.public_model_id;
+                const keepPrice = Boolean(row?.retail && row.isSharedIdentity);
                 const sellIn = inputNanos ? applyDiscountNanos(inputNanos, markupPercent) : null;
                 const sellOut = outputNanos ? applyDiscountNanos(outputNanos, markupPercent) : null;
                 const creditIn =

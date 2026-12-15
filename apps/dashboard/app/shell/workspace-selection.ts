@@ -6,7 +6,8 @@ export const EXPLICIT_WORKSPACE_STORAGE_KEY = 'niu.explicit-workspace';
 export function readExplicitWorkspaceId(): string | null {
   try {
     const raw = window.localStorage.getItem(EXPLICIT_WORKSPACE_STORAGE_KEY);
-    return raw && raw.trim() ? raw.trim() : null;
+    const trimmed = raw?.trim();
+    return trimmed ? trimmed : null;
   } catch {
     return null;
   }

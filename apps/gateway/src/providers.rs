@@ -3378,6 +3378,13 @@ pub struct CurrentOfferPage {
 ///                       "model_alias": {
 ///                         "type": "string"
 ///                       },
+///                       "public_model_id": {
+///                         "type": [
+///                           "string",
+///                           "null"
+///                         ],
+///                         "description": "Shared retail and inference identity for this offer's route when backed by a canonical or provider-managed multi-source pool. model_alias remains the Provider route key."
+///                       },
 ///                       "active": {
 ///                         "type": "boolean"
 ///                       },

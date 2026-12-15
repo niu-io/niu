@@ -167,13 +167,12 @@ export default function AdminRequestsPage({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
-
   const [evidence, setEvidence] = useState<AdminRequestEvidence | null>(null);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [evidenceError, setEvidenceError] = useState('');
-  const [evidenceRevision, setEvidenceRevision] = useState(0);
   const openerRef = useRef<HTMLElement | null>(null);
+  const listRequestRef = useRef<AbortController | null>(null);
+  const evidenceRequestRef = useRef<AbortController | null>(null);
 
   const buildQuery = useCallback(
     (before?: string | null) => {
@@ -187,11 +186,13 @@ export default function AdminRequestsPage({ token }: { token: string }) {
     [selectedWorkspace, selectedOutcome],
   );
 
-  useEffect(() => {
+  const loadRequests = useCallback(() => {
+    listRequestRef.current?.abort();
     const controller = new AbortController();
+    listRequestRef.current = controller;
     setLoading(true);
     setError('');
-    fetch(`/api/v1/admin/requests?${buildQuery()}`, {
+    void fetch(`/api/v1/admin/requests?${buildQuery()}`, {
       headers: { authorization: `Bearer ${token}` },
       signal: controller.signal,
     })
@@ -224,10 +225,15 @@ export default function AdminRequestsPage({ token }: { token: string }) {
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
-    return () => controller.abort();
-  }, [token, buildQuery, revision]);
+  }, [token, buildQuery]);
 
   useEffect(() => {
+    loadRequests();
+    return () => listRequestRef.current?.abort();
+  }, [loadRequests]);
+
+  const loadEvidence = useCallback(() => {
+    evidenceRequestRef.current?.abort();
     if (!activeRef) {
       setEvidence(null);
       setEvidenceError('');
@@ -235,10 +241,11 @@ export default function AdminRequestsPage({ token }: { token: string }) {
       return;
     }
     const controller = new AbortController();
+    evidenceRequestRef.current = controller;
     setEvidence(null);
     setEvidenceLoading(true);
     setEvidenceError('');
-    fetch(`/api/v1/admin/requests/${encodeURIComponent(activeRef)}`, {
+    void fetch(`/api/v1/admin/requests/${encodeURIComponent(activeRef)}`, {
       headers: { authorization: `Bearer ${token}` },
       signal: controller.signal,
     })
@@ -269,8 +276,12 @@ export default function AdminRequestsPage({ token }: { token: string }) {
       .finally(() => {
         if (!controller.signal.aborted) setEvidenceLoading(false);
       });
-    return () => controller.abort();
-  }, [activeRef, token, evidenceRevision]);
+  }, [token, activeRef]);
+
+  useEffect(() => {
+    loadEvidence();
+    return () => evidenceRequestRef.current?.abort();
+  }, [loadEvidence]);
 
   async function loadOlder() {
     if (!nextBefore || loadingOlder) return;
@@ -438,8 +449,8 @@ export default function AdminRequestsPage({ token }: { token: string }) {
               aria-label={uiT('Refresh requests', '刷新请求')}
               disabled={loading || loadingOlder}
               onClick={() => {
-                setRevision(v => v + 1);
-                if (activeRef) setEvidenceRevision(v => v + 1);
+                loadRequests();
+                if (activeRef) loadEvidence();
               }}
             >
               <IconRefresh size={16} aria-hidden="true" />
@@ -453,7 +464,7 @@ export default function AdminRequestsPage({ token }: { token: string }) {
           <AlertDescription>
             <p>{error}</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" onClick={() => setRevision(v => v + 1)}>
+              <Button variant="outline" size="sm" onClick={() => loadRequests()}>
                 {uiT('Try again')}
               </Button>
               {(selectedWorkspace || selectedOutcome) && (
@@ -784,7 +795,7 @@ export default function AdminRequestsPage({ token }: { token: string }) {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => setEvidenceRevision(v => v + 1)}
+                  onClick={() => loadEvidence()}
                 >
                   {uiT('Try again')}
                 </Button>

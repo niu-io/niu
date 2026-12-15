@@ -562,12 +562,15 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     return () => controller.abort();
   }, [disableTarget, token]);
 
-  useEffect(() => {
+  const onboardingRequestRef = useRef<AbortController | null>(null);
+  const loadOnboardingStates = useCallback(() => {
+    onboardingRequestRef.current?.abort();
     if (!canManage || !token || connections.length === 0) {
       setOnboardingById({});
       return;
     }
     const controller = new AbortController();
+    onboardingRequestRef.current = controller;
     void Promise.all(
       connections
         .filter(c => c.has_credential)
@@ -593,8 +596,17 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       }
       setOnboardingById(next);
     });
-    return () => controller.abort();
   }, [canManage, token, connections]);
+
+  useEffect(() => {
+    loadOnboardingStates();
+    const onModelsUpdated = () => loadOnboardingStates();
+    window.addEventListener('niu:provider-models-updated', onModelsUpdated);
+    return () => {
+      window.removeEventListener('niu:provider-models-updated', onModelsUpdated);
+      onboardingRequestRef.current?.abort();
+    };
+  }, [loadOnboardingStates]);
 
   const resumePolling = Boolean(
     resumeTarget &&
@@ -1203,7 +1215,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const latestJob = onboarding?.latest_job ?? null;
           const readinessRows = onboarding?.models ?? [];
           const callableModels = readinessRows.filter(r => r.callable_ready);
-          const pendingModels = readinessRows.filter(r => !r.callable_ready);
+          const disabledModels = readinessRows.filter(r => !r.callable_ready && r.operator_disabled);
+          const pendingModels = readinessRows.filter(r => !r.callable_ready && !r.operator_disabled);
           const isWaitingPricing =
             isReady &&
             (latestJob?.status === 'waiting_pricing' ||
@@ -1211,7 +1224,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const isAwaitingRetail =
             isReady &&
             callableModels.length === 0 &&
-            (Boolean(latestJob && isRetailPendingJob(latestJob)) ||
+            ((Boolean(latestJob && isRetailPendingJob(latestJob)) && disabledModels.length === 0) ||
               pendingModels.some(r => r.probe_status === 'verified' && !r.callable_ready));
           const isVerifyingNow =
             !needsKey && Boolean(latestJob && ['queued', 'running'].includes(latestJob.status));
@@ -1229,7 +1242,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     ? uiT('Awaiting retail price', '待发布标准售价')
                     : callableModels.length > 0
                       ? uiF('{0} callable', [callableModels.length])
-                      : uiT('Enabled', '已启用');
+                      : disabledModels.length > 0
+                        ? uiF('{0} callable', [0])
+                        : uiT('Enabled', '已启用');
           const activePoolCount = pooledConnectionsFor(connection, connections).filter(
             candidate => candidate.enabled && candidate.has_credential,
           ).length;
@@ -1246,7 +1261,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <h2 className="font-semibold break-words">{connection.name}</h2>
                       {badge.maskedLast4 && <span className="font-mono text-xs text-muted-foreground">{badge.maskedLast4}</span>}
                       {badge.disambiguator && <Badge variant="outline" className="font-mono text-xs">{badge.disambiguator}</Badge>}
-                      <Badge variant={isReady && !isWaitingPricing ? 'secondary' : 'outline'}>
+                      <Badge variant={isReady && !isWaitingPricing && !isAwaitingRetail && !(callableModels.length === 0 && disabledModels.length > 0) ? 'secondary' : 'outline'}>
                         {statusBadgeLabel}
                       </Badge>
                       {isReady && connection.cooling_down && (

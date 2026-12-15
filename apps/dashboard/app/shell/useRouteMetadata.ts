@@ -45,12 +45,20 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
     location.pathname.startsWith('/suppliers/');
   const supplierManagement =
     supplierArea && location.pathname !== '/providers' && location.pathname !== '/suppliers';
-  const adminSupplierId =
+  const rawAdminSupplierSegment =
     adminArea &&
     canManagePlatform(session) &&
     (location.pathname.startsWith('/admin/providers/') || location.pathname.startsWith('/admin/suppliers/'))
-      ? location.pathname.split('/')[3]
+      ? location.pathname.split('/')[3] ?? ''
       : '';
+  const adminSupplierId = (() => {
+    if (!rawAdminSupplierSegment) return '';
+    try {
+      return decodeURIComponent(rawAdminSupplierSegment);
+    } catch {
+      return rawAdminSupplierSegment;
+    }
+  })();
 
   const workspaceDirectoryArea = location.pathname === '/workspaces' || location.pathname === '/workspaces/';
   const usesSelectedWorkspace =

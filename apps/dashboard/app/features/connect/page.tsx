@@ -1,5 +1,5 @@
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { IconChevronDown, IconLanguage } from '@tabler/icons-react';
 import {
@@ -150,7 +150,9 @@ export default function ConnectAgent() {
   const [pending, setPending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
+  const grantRequestRef = useRef<AbortController | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const validCode = /^[0-9A-F]{12}$/.test(code);
   const capabilityLabels: Record<string, string> = {
@@ -207,8 +209,10 @@ export default function ConnectAgent() {
   const configureModelsHref = isPlatformAdmin ? '/admin/providers' : workspaceModelsHref;
 
   // Load authorization request metadata.
-  useEffect(() => {
+  const loadGrant = useCallback(() => {
+    grantRequestRef.current?.abort();
     const controller = new AbortController();
+    grantRequestRef.current = controller;
     setGrant(null);
     setError('');
     setLoading(true);
@@ -226,7 +230,7 @@ export default function ConnectAgent() {
       return;
     }
     if (!validCode) {
-      setError(t('Enter the 12-character verification code supplied by your agent.', '请输入 Agent 提供的 12 位验证码。'));
+      setError(tRef.current('Enter the 12-character verification code supplied by your agent.', '请输入 Agent 提供的 12 位验证码。'));
       setLoading(false);
       return;
     }
@@ -238,10 +242,10 @@ export default function ConnectAgent() {
         if (!response.ok) {
           throw new RequestLoadError(
             response.status === 401
-              ? t('Sign in again to review this connection.', '请重新登录以审核连接。')
+              ? tRef.current('Sign in again to review this connection.', '请重新登录以审核连接。')
               : response.status === 404
-                ? t('This request is unavailable or expired. Ask your agent to start again.', '请求不可用或已过期，请让 Agent 重新发起。')
-                : t('Could not load the request. Try again.', '无法加载请求，请重试。'),
+                ? tRef.current('This request is unavailable or expired. Ask your agent to start again.', '请求不可用或已过期，请让 Agent 重新发起。')
+                : tRef.current('Could not load the request. Try again.', '无法加载请求，请重试。'),
           );
         }
         return response.json();
@@ -254,14 +258,18 @@ export default function ConnectAgent() {
       })
       .catch(cause => {
         if (!controller.signal.aborted) {
-          setError(cause instanceof RequestLoadError ? cause.message : t('Could not load the request. Try again.', '无法加载请求，请重试。'));
+          setError(cause instanceof RequestLoadError ? cause.message : tRef.current('Could not load the request. Try again.', '无法加载请求，请重试。'));
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
-    return () => controller.abort();
-  }, [code, validCode, context.token, retry, isZh]);
+  }, [code, validCode, context.token]);
+
+  useEffect(() => {
+    loadGrant();
+    return () => grantRequestRef.current?.abort();
+  }, [loadGrant]);
 
   // Upfront model availability probe for the currently selected workspace.
   useEffect(() => {
@@ -890,7 +898,7 @@ export default function ConnectAgent() {
                           size="sm"
                           className="bg-background/90 text-foreground hover:bg-background"
                           disabled={pending}
-                          onClick={() => setRetry(value => value + 1)}
+                          onClick={loadGrant}
                         >
                           <RefreshCw className="size-3.5" aria-hidden="true" />
                           {t('Reload request', '重新加载请求')}

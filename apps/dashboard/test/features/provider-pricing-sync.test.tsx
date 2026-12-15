@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import {
   extractUpstreamStandardPrices,
@@ -6,13 +6,21 @@ import {
   inferDiscountPercent,
 } from '@/features/provider-business/upstream-pricing';
 import {
+  activateProviderModel,
   buildResolvedModelRow,
   buildStandardAndPurchaseSchedules,
   isRetailBelowPurchaseSchedule,
   shouldAutoSyncCustomerPrice,
+  syncProviderPolicyModels,
 } from '@/features/provider-business/provider-model-actions';
+import { ProviderModelsTable } from '@/features/provider-business/ProviderModelsTable';
 import { PriceComparison } from '@/features/retail-pricing/pricing-health';
+import type { ProviderConnection } from '@/features/providers/api';
 import type { ProviderOffer, RetailPriceRecord } from '@niu-io/sdk/admin';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('Provider standard pricing alignment & below_cost prevention', () => {
   it('extracts cache_write_tokens and reasoning_tokens alongside input/output/cached rates', () => {
@@ -334,5 +342,191 @@ describe('Provider standard pricing alignment & below_cost prevention', () => {
     // Internal route suffixes MUST NOT be exposed!
     expect(container.textContent).not.toContain('internal-vendor-1');
     expect(container.textContent).not.toContain('internal-vendor-2');
+  });
+
+  it('resolves unified calling identity and retail price for secondary custom-provider pool routes without duplicate retail creation', async () => {
+    const connection: ProviderConnection = {
+      id: '22222222-2222-2222-2222-222222222222',
+      name: 'Magnolia Local K-01',
+      adapter: 'openai',
+      api_base: 'http://127.0.0.1:5608/v1',
+      enabled: true,
+      has_credential: true,
+      owner_funded: false,
+      revision: '1',
+    };
+    const model = {
+      alias: 'magnolia-local/qwen2.5-0.5b-instruct',
+      public_model_id: 'openai/qwen2.5-0.5b-instruct',
+      vendor_id: connection.id,
+      upstream_model: 'qwen2.5-0.5b-instruct',
+      public_catalog: true,
+      enabled: true,
+      available: true,
+      owner_funded: false,
+      capabilities: { chat: true, streaming: true, tools: true },
+      pricing: null,
+      revision: '2',
+    };
+    const offer: ProviderOffer = {
+      id: '33333333-3333-3333-3333-333333333333',
+      model_alias: 'magnolia-local/qwen2.5-0.5b-instruct',
+      public_model_id: 'openai/qwen2.5-0.5b-instruct',
+      revision: '44444444-4444-4444-4444-444444444444',
+      active: true,
+      qualified: true,
+      route_ready: true,
+      rate_kind: 'text',
+      currency: 'USD',
+      prompt_rate: '500000000',
+      completion_rate: '1500000000',
+      cached_prompt_rate: null,
+      cache_write_prompt_rate: null,
+      reasoning_completion_rate: null,
+      context_tiers: [],
+    };
+    const unifiedRetail: RetailPriceRecord = {
+      price_id: '55555555-5555-5555-5555-555555555555',
+      model_alias: 'openai/qwen2.5-0.5b-instruct',
+      currency: 'USD',
+      version: '1',
+      revision: '66666666-6666-6666-6666-666666666666',
+      published_at: '2026-12-15T16:00:00Z',
+      schedule: {
+        kind: 'text',
+        prompt_rate: '1000000000',
+        completion_rate: '2000000000',
+        cached_prompt_rate: null,
+        cache_write_prompt_rate: null,
+        reasoning_completion_rate: null,
+        request_fee_nanos: '0',
+        minimum_charge_nanos: '0',
+        context_tiers: [],
+      },
+    };
+    const entriesByAlias = new Map([[model.alias, [{ connection, model }]]]);
+    const offerByAlias = new Map([[offer.model_alias, offer]]);
+    const retailPrices = new Map([[unifiedRetail.model_alias, unifiedRetail]]);
+
+    const row = buildResolvedModelRow({
+      alias: model.alias,
+      entriesByAlias,
+      offerByAlias,
+      retailPrices,
+      upstreamPrices: new Map(),
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      connections: [connection],
+    });
+
+    expect(row.alias).toBe('magnolia-local/qwen2.5-0.5b-instruct');
+    expect(row.publicId).toBe('openai/qwen2.5-0.5b-instruct');
+    expect(row.isSharedIdentity).toBe(true);
+    expect(row.retail?.model_alias).toBe('openai/qwen2.5-0.5b-instruct');
+    expect(row.isActive).toBe(true);
+    expect(row.offerActiveButMissingRetail).toBe(false);
+
+    // Table must render the unified calling name, Enabled status, and Disable action — never internal alias or Needs selling price.
+    const { container } = render(
+      <ProviderModelsTable
+        rows={[row]}
+        commercialEnabled
+        platformCurrency="USD"
+        canManage
+        busy={false}
+        rowBusy=""
+        hasEnabledKey
+        hasConnections
+        selectedAliases={new Set()}
+        allVisibleSelected={false}
+        checks={{}}
+        onToggleAll={() => {}}
+        onToggleRow={() => {}}
+        onEnable={() => {}}
+        onDisable={() => {}}
+        onOpenDiscount={() => {}}
+        onCheck={() => {}}
+        onEditRoute={() => {}}
+        onAddRoute={() => {}}
+        onMediaRates={() => {}}
+      />,
+    );
+    expect(screen.getByText('openai/qwen2.5-0.5b-instruct')).toBeTruthy();
+    expect(screen.getByText('Enabled')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
+    expect(container.textContent).not.toContain('magnolia-local/qwen2.5-0.5b-instruct');
+    expect(container.textContent).not.toContain('Needs selling price');
+
+    // Batch policy sync must recognize the row is already active and issue zero HTTP calls.
+    const fetchSpy = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchSpy);
+    const syncResult = await syncProviderPolicyModels({
+      token: 'admin-token',
+      providerId: 'provider-magnolia',
+      mode: 'all',
+      defaultDiscountBps: 10000,
+      allowlistedModels: [],
+      blocklistedModels: [],
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      connections: [connection],
+      rows: [row],
+      updateExistingDiscounts: false,
+    });
+    expect(syncResult).toEqual({ activated: 0, disabled: 0, skippedUnpriced: 0, failures: [] });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Re-enabling a temporarily disabled secondary route keeps original channel alias for the offer
+    // and NEVER creates a duplicate retail price under magnolia-local/* or overwrites openai/*.
+    const disabledRow = buildResolvedModelRow({
+      alias: model.alias,
+      entriesByAlias: new Map([[model.alias, [{ connection, model: { ...model, enabled: false } }]]]),
+      offerByAlias: new Map([[offer.model_alias, { ...offer, active: false, route_ready: false }]]),
+      retailPrices,
+      upstreamPrices: new Map(),
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      connections: [connection],
+    });
+    expect(disabledRow.isActive).toBe(false);
+    expect(disabledRow.publicId).toBe('openai/qwen2.5-0.5b-instruct');
+
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({
+          url,
+          method: init?.method ?? 'GET',
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return Response.json({ data: { ok: true } });
+      }),
+    );
+
+    await activateProviderModel({
+      token: 'admin-token',
+      providerId: 'provider-magnolia',
+      commercialEnabled: true,
+      platformCurrency: 'USD',
+      info: disabledRow,
+      connections: [connection],
+      pricing: {
+        standardInputNanos: '500000000',
+        standardOutputNanos: '1500000000',
+        standardCachedInputNanos: null,
+        discountPercent: 100,
+        purchaseInputNanos: '500000000',
+        purchaseOutputNanos: '1500000000',
+        purchaseCachedInputNanos: null,
+        updateCustomerPrice: true,
+      },
+    });
+    expect(calls.some(c => c.url.includes('/standard-prices'))).toBe(false);
+    expect(calls.find(c => c.url.includes('/offers'))?.body).toMatchObject({
+      model_alias: 'magnolia-local/qwen2.5-0.5b-instruct',
+      activate: true,
+    });
   });
 });

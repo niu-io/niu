@@ -355,6 +355,7 @@ pub struct UnfreezeFailedPurchaseRefundInput<'a> {
     pub idempotency_key: Uuid,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_baseline_refund_event(
     tx: &mut Transaction<'_, Postgres>,
     reversal_id: Uuid,
@@ -1074,7 +1075,7 @@ impl Store {
         if rows.len() != 1 {
             return Ok(None);
         }
-        let (
+        let Some((
             reversal_id,
             organization_id,
             order_id,
@@ -1083,7 +1084,10 @@ impl Store {
             provider_charge_id,
             payment_currency,
             refund_payment_nanos,
-        ) = rows.into_iter().next().unwrap();
+        )) = rows.into_iter().next()
+        else {
+            return Ok(None);
+        };
         Ok(Some(ReversalVerificationTarget {
             reversal_id,
             organization_id,

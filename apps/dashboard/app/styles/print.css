@@ -1,38 +1,45 @@
 @page {
   size: A4 portrait;
   margin: 10mm 11mm 14mm 11mm;
+  background: #ffffff;
+  color: #0f172a;
   @bottom-right {
     content: counter(page) " / " counter(pages);
     font-size: 8.5px;
     color: #475569;
+    background: #ffffff;
   }
 }
 
 @media print {
-  /* Force light high-contrast design tokens even when printing from dark mode. */
+  /* Force light high-contrast design tokens and root canvas even when printing from dark mode. */
   :root,
   html,
   html.dark,
+  :root.dark,
+  :root[data-theme='dark'],
+  html[data-theme='dark'],
+  html.dark body,
   .dark,
   body {
-    color-scheme: light !important;
-    --background: #ffffff !important;
-    --foreground: #0f172a !important;
-    --card: #ffffff !important;
-    --card-foreground: #0f172a !important;
-    --popover: #ffffff !important;
-    --popover-foreground: #0f172a !important;
-    --primary: #0f172a !important;
-    --primary-foreground: #ffffff !important;
-    --secondary: #f1f5f9 !important;
-    --secondary-foreground: #0f172a !important;
-    --muted: #f8fafc !important;
-    --muted-foreground: #475569 !important;
-    --accent: #f1f5f9 !important;
-    --accent-foreground: #0f172a !important;
-    --border: #cbd5e1 !important;
-    --input: #cbd5e1 !important;
-    --ring: #94a3b8 !important;
+    color-scheme: light;
+    --background: #ffffff;
+    --foreground: #0f172a;
+    --card: #ffffff;
+    --card-foreground: #0f172a;
+    --popover: #ffffff;
+    --popover-foreground: #0f172a;
+    --primary: #0f172a;
+    --primary-foreground: #ffffff;
+    --secondary: #f1f5f9;
+    --secondary-foreground: #0f172a;
+    --muted: #f8fafc;
+    --muted-foreground: #475569;
+    --accent: #f1f5f9;
+    --accent-foreground: #0f172a;
+    --border: #cbd5e1;
+    --input: #cbd5e1;
+    --ring: #94a3b8;
   }
   .commercial-statement thead {
     display: table-header-group;
@@ -43,13 +50,16 @@
   .commercial-statement table {
     border-collapse: collapse;
   }
+  html.dark .commercial-statement th,
+  html.dark .commercial-statement td,
   .commercial-statement th,
   .commercial-statement td {
-    border-color: #cbd5e1 !important;
-    color: #0f172a !important;
+    border-color: #cbd5e1;
+    color: #0f172a;
   }
+  html.dark .commercial-statement .text-muted-foreground,
   .commercial-statement .text-muted-foreground {
-    color: #475569 !important;
+    color: #475569;
   }
   .dashboard-skip,.app-rail,.niu-workspace-sidebar,.niu-workspace-sidebar-mobile,[data-slot="sidebar"],[data-slot="sidebar-gap"],[data-slot="sidebar-container"],.mobile-product-navigation,.dashboard-page-header,.commercial-print-hide {
     display: none !important;

@@ -359,9 +359,9 @@ fn extract_section_declared_ids(preamble: &str) -> Vec<String> {
             }
             if line.starts_with("*[`") && !line.ends_with('*') {
                 in_italic_decl = true;
-            } else if in_italic_decl && line.ends_with('*') {
-                break;
-            } else if !in_italic_decl && !ids.is_empty() {
+            } else if (in_italic_decl && line.ends_with('*'))
+                || (!in_italic_decl && !ids.is_empty())
+            {
                 break;
             }
         } else if !ids.is_empty() {
@@ -656,7 +656,7 @@ fn split_md_row(line: &str) -> Vec<String> {
     line.trim()
         .trim_matches('|')
         .split('|')
-        .map(|cell| clean_html_cell_text(cell))
+        .map(clean_html_cell_text)
         .collect()
 }
 
@@ -1138,10 +1138,9 @@ fn parse_paid_cell_rates(
 
     // Group by `(condition, meter)` so date-scheduled clauses select the EXACT rate active
     // on `reference_date` (never keeping an expired `through_date` rate!).
-    let mut grouped: BTreeMap<
-        (&'static str, &'static str),
-        Vec<(String, Option<Ymd>, Option<Ymd>)>,
-    > = BTreeMap::new();
+    type ScheduledRateEntry = (String, Option<Ymd>, Option<Ymd>);
+    let mut grouped: BTreeMap<(&'static str, &'static str), Vec<ScheduledRateEntry>> =
+        BTreeMap::new();
     for pc in parsed_clauses {
         for m in pc.meters {
             grouped.entry((pc.condition, m)).or_default().push((

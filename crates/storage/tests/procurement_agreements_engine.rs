@@ -148,7 +148,7 @@ async fn procurement_agreements_enforce_optimistic_lock_official_basis_and_full_
             currency: "USD",
             timezone: "UTC",
             effective_from: "2026-12-01T00:00:00Z",
-            effective_until: Some("2027-04-01T00:00:00Z".into()),
+            effective_until: Some("2027-04-01T00:00:00Z"),
             status: "active",
             pricing_wait_status: "resolved",
             expected_revision: None,

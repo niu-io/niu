@@ -13,6 +13,19 @@ SELECT ($2::text IS NULL OR EXISTS(SELECT 1 FROM anchor)),
     jsonb_build_object(
         'data',COALESCE((SELECT jsonb_agg(jsonb_build_object(
             'id',o.id,'model_alias',o.model_alias,'active',o.active,
+            'public_model_id',CASE WHEN r.rate_kind='text'
+                AND NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
+                AND NOT (m.capabilities ? 'video_schema') THEN COALESCE(
+                    niu_public_model_id(v.api_base,m.upstream_model),
+                    (SELECT p.alias
+                     FROM model_route_pools p
+                     WHERE p.organization_id IS NULL
+                       AND p.provider_managed
+                       AND p.enabled
+                       AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+                     ORDER BY p.alias ASC
+                     LIMIT 1)
+                ) END,
             'qualified',q.qualified,
             'revision',r.id,'rate_kind',r.rate_kind,'currency',r.currency,
             'prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,

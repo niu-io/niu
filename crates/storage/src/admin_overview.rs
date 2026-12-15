@@ -213,64 +213,69 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
 
-        let missing_agreement_credentials: Vec<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object(
+        let missing_agreement_sql = format!(
+            "{}
+             SELECT jsonb_build_object(
                 'provider_id', p.id,
                 'provider_slug', p.slug,
                 'provider_name', p.name,
-                'vendor_id', v.id,
-                'vendor_revision', v.revision,
-                'key_alias', m.key_alias,
-                'short_label', m.short_label,
-                'key_last4', m.key_last4,
+                'vendor_id', r.vendor_id,
+                'vendor_revision', r.vendor_revision,
+                'key_alias', r.key_alias,
+                'short_label', r.short_label,
+                'key_last4', r.key_last4,
                 'model_count', count(DISTINCT r.model_alias),
                 'models', jsonb_agg(DISTINCT r.model_alias ORDER BY r.model_alias)
              )
-             FROM vendor_model_readiness r
-             JOIN vendors v ON v.id = r.vendor_id AND v.revision = r.vendor_revision
-             JOIN vendor_supplier_ownership vso ON vso.vendor_id = v.id
+             FROM live_vendor_model_readiness r
+             JOIN vendor_supplier_ownership vso ON vso.vendor_id = r.vendor_id
              JOIN provider_businesses p ON p.id = vso.provider_id AND p.deleted_at IS NULL
-             LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
-             WHERE v.enabled = TRUE
-               AND octet_length(v.credential_ciphertext) > 0
-               AND COALESCE(m.retired_at IS NULL, TRUE)
-               AND COALESCE(m.paused_at IS NULL, TRUE)
+             WHERE r.vendor_enabled = TRUE
+               AND r.has_credential
+               AND r.retired_at IS NULL
+               AND r.paused_at IS NULL
                AND r.pricing_status IN ('missing_agreement', 'channel_advertised')
                AND NOT r.callable_ready
-             GROUP BY p.id, p.slug, p.name, v.id, v.revision, m.key_alias, m.short_label, m.key_last4
-             ORDER BY p.name ASC, m.short_label ASC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+               AND NOT r.operator_disabled
+             GROUP BY p.id, p.slug, p.name, r.vendor_id, r.vendor_revision, r.key_alias, r.short_label, r.key_last4
+             ORDER BY p.name ASC, r.short_label ASC",
+            crate::vendor_credentials::LIVE_VENDOR_MODEL_READINESS_CTE
+        );
+        let missing_agreement_credentials: Vec<Value> = sqlx::query_scalar(&missing_agreement_sql)
+            .fetch_all(&self.pool)
+            .await?;
 
-        let awaiting_official_pricing_credentials: Vec<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object(
+        let awaiting_official_sql = format!(
+            "{}
+             SELECT jsonb_build_object(
                 'provider_id', p.id,
                 'provider_slug', p.slug,
                 'provider_name', p.name,
-                'vendor_id', v.id,
-                'key_alias', m.key_alias,
-                'short_label', m.short_label,
-                'key_last4', m.key_last4,
+                'vendor_id', r.vendor_id,
+                'key_alias', r.key_alias,
+                'short_label', r.short_label,
+                'key_last4', r.key_last4,
                 'model_count', count(DISTINCT r.model_alias),
                 'next_check_at', CASE WHEN min(r.next_check_at) IS NOT NULL THEN to_char(min(r.next_check_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END
              )
-             FROM vendor_model_readiness r
-             JOIN vendors v ON v.id = r.vendor_id AND v.revision = r.vendor_revision
-             JOIN vendor_supplier_ownership vso ON vso.vendor_id = v.id
+             FROM live_vendor_model_readiness r
+             JOIN vendor_supplier_ownership vso ON vso.vendor_id = r.vendor_id
              JOIN provider_businesses p ON p.id = vso.provider_id AND p.deleted_at IS NULL
-             LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
-             WHERE v.enabled = TRUE
-               AND octet_length(v.credential_ciphertext) > 0
-               AND COALESCE(m.retired_at IS NULL, TRUE)
-               AND COALESCE(m.paused_at IS NULL, TRUE)
+             WHERE r.vendor_enabled = TRUE
+               AND r.has_credential
+               AND r.retired_at IS NULL
+               AND r.paused_at IS NULL
                AND r.pricing_status = 'awaiting_official_reference'
                AND NOT r.callable_ready
-             GROUP BY p.id, p.slug, p.name, v.id, m.key_alias, m.short_label, m.key_last4
-             ORDER BY p.name ASC, m.short_label ASC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+               AND NOT r.operator_disabled
+             GROUP BY p.id, p.slug, p.name, r.vendor_id, r.key_alias, r.short_label, r.key_last4
+             ORDER BY p.name ASC, r.short_label ASC",
+            crate::vendor_credentials::LIVE_VENDOR_MODEL_READINESS_CTE
+        );
+        let awaiting_official_pricing_credentials: Vec<Value> =
+            sqlx::query_scalar(&awaiting_official_sql)
+                .fetch_all(&self.pool)
+                .await?;
 
         let active_onboarding_jobs: Vec<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object(

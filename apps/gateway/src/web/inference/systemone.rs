@@ -183,13 +183,12 @@ fn classify_systemone_failure(
     let preview = std::str::from_utf8(&body_bytes[..body_bytes.len().min(512)])
         .unwrap_or("")
         .to_ascii_lowercase();
-    let kind = if status == StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS {
-        niu_storage::RequestFailureKind::UpstreamRegionUnavailable
-    } else if status == StatusCode::FORBIDDEN
-        && (preview.contains("region")
-            || preview.contains("country")
-            || preview.contains("territory")
-            || preview.contains("unsupported_country"))
+    let kind = if status == StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+        || (status == StatusCode::FORBIDDEN
+            && (preview.contains("region")
+                || preview.contains("country")
+                || preview.contains("territory")
+                || preview.contains("unsupported_country")))
     {
         niu_storage::RequestFailureKind::UpstreamRegionUnavailable
     } else if status == StatusCode::FORBIDDEN {

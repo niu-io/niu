@@ -25,6 +25,15 @@ export function generateStrongPassword(length = 18): string {
   return result;
 }
 
+/** Reject ASCII C0 (U+0000–U+001F), DEL (U+007F), and C1 (U+0080–U+009F) control characters in single-line customer notes. */
+export function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 export type CompanyOwnerSummary = { name: string; email: string | null };
 export type CompanyWorkspaceSummary = {
   id: string;

@@ -1837,6 +1837,7 @@ impl Store {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn record_provider_period_settlement_with_amount(
         &self,
         provider: Uuid,

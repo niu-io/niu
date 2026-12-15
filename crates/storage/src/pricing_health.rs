@@ -82,6 +82,8 @@ fn build_pricing_health(schedule: &Value, currency: &str, matching: &[&Value]) -
                 _ => "missing_agreement",
             };
             json!({
+                "route": c["route"],
+                "vendor_id": c["vendor_id"],
                 "provider": c["provider"],
                 "provider_id": c["provider_id"],
                 "key_short_label": c["key_short_label"],
@@ -127,6 +129,7 @@ fn at(schedule: &Value, input: i64) -> &Value {
 fn compare(sell: &Value, currency: &str, cost: &Value) -> Value {
     let mut result = json!({
         "route": cost["route"],
+        "vendor_id": cost["vendor_id"],
         "provider": cost["provider"],
         "key_short_label": cost["key_short_label"],
         "key_last4": cost["key_last4"],

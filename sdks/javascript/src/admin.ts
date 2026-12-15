@@ -567,6 +567,7 @@ export type VendorModelReadinessRecord = {
   probe_verified_at: string | null;
   probe_cost_nanos: number;
   callable_ready: boolean;
+  operator_disabled?: boolean;
   next_check_at: string | null;
   updated_at: string;
 };
@@ -1372,7 +1373,7 @@ export type CustomerBilling = {
 /** `qualified` is a compatibility readiness field, not proof of evidence review or live access. */
 export type ProviderOffer = {
   context_tiers?: ContextPriceTier[];
-  id: string; model_alias: string; revision: string; active: boolean; qualified: boolean; route_ready: boolean;
+  id: string; model_alias: string; public_model_id?: string | null; revision: string; active: boolean; qualified: boolean; route_ready: boolean;
   cached_prompt_rate?: string | null;
   reasoning_completion_rate?: string | null;
   cache_write_prompt_rate?: string | null;
@@ -2205,6 +2206,8 @@ export type ProviderEarningBreakdownRecord = {
   created_at: string;
 };
 export type PlatformPricingHealthPendingSource = {
+  route?: string | null;
+  vendor_id?: string | null;
   provider?: string | null;
   provider_id?: string | null;
   key_short_label?: string | null;
@@ -2222,7 +2225,7 @@ export type PlatformPricingHealth = {
   active_providers?: string[];
   pending_sources?: PlatformPricingHealthPendingSource[];
   checks: Array<{
-    route?: string | null; provider?: string | null;
+    route?: string | null; vendor_id?: string | null; provider?: string | null;
     key_short_label?: string | null;
     key_last4?: string | null;
     same_last4_disambiguator?: number | null;

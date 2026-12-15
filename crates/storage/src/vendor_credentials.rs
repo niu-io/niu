@@ -68,6 +68,127 @@ pub struct VendorOnboardingJob {
     pub completed_at: Option<String>,
 }
 
+/// Single authoritative live readiness projection shared by onboarding status,
+/// provider discovered candidates, waiting-pricing rechecks, and admin overview.
+///
+/// Historical verification evidence (`probe_status`, `pricing_status`, timestamps,
+/// costs) stays intact in `vendor_model_readiness`, while `callable_ready` is
+/// always evaluated live against enabled credential/route/offer qualification,
+/// verified probe evidence, and an active standard retail revision in the
+/// configured `platform_currency` (never treating unset currency or unverified
+/// history as callable).
+pub(crate) const LIVE_VENDOR_MODEL_READINESS_CTE: &str = "
+WITH live_vendor_model_readiness AS (
+    SELECT r.vendor_id,
+           r.model_alias,
+           r.upstream_model,
+           r.vendor_revision,
+           r.discovery_status,
+           r.pricing_status,
+           r.pricing_source_url,
+           r.pricing_source_digest,
+           r.pricing_observed_at,
+           r.pricing_basis,
+           r.pricing_details,
+           r.probe_status,
+           r.probe_response_model,
+           r.probe_usage,
+           r.probe_http_status,
+           r.probe_verified_at,
+           r.probe_cost_nanos,
+           r.callable_ready AS historical_callable_ready,
+           r.next_check_at,
+           r.updated_at,
+           v.enabled AS vendor_enabled,
+           m.key_alias,
+           m.short_label,
+           m.key_last4,
+           m.account_scope_key,
+           m.paused_at,
+           m.retired_at,
+           octet_length(v.credential_ciphertext) > 0 AS has_credential,
+           live.callable_ready,
+           (
+               NOT live.callable_ready
+               AND (
+                   NOT v.enabled
+                   OR m.paused_at IS NOT NULL
+                   OR (
+                       vm.alias IS NOT NULL
+                       AND (NOT vm.enabled OR (o.id IS NOT NULL AND NOT o.active))
+                       AND (
+                           r.callable_ready
+                           OR (
+                               o.id IS NOT NULL
+                               AND r.probe_status = 'verified'
+                               AND r.pricing_status IN ('verified_official', 'verified_contract', 'verified_free')
+                           )
+                       )
+                   )
+               )
+           ) AS operator_disabled
+    FROM vendor_model_readiness r
+    JOIN vendors v ON v.id = r.vendor_id AND v.revision = r.vendor_revision
+    LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
+    LEFT JOIN vendor_models vm ON vm.vendor_id = r.vendor_id AND vm.alias = r.model_alias
+    LEFT JOIN provider_offers o ON o.vendor_id = r.vendor_id AND o.model_alias = r.model_alias
+    CROSS JOIN LATERAL (
+        SELECT (
+            v.enabled
+            AND octet_length(v.credential_ciphertext) > 0
+            AND m.retired_at IS NULL
+            AND m.paused_at IS NULL
+            AND vm.alias IS NOT NULL
+            AND vm.enabled
+            AND r.probe_status = 'verified'
+            AND (
+                EXISTS (SELECT 1 FROM personal_vendor_ownership pvo WHERE pvo.vendor_id = v.id)
+                OR (
+                    COALESCE(o.active, FALSE)
+                    AND niu_supplier_model_route_available(vm.alias)
+                    AND (
+                        CASE WHEN vm.capabilities ? 'video_schema' THEN
+                            EXISTS (
+                                SELECT 1
+                                FROM platform_retail_price_heads h
+                                JOIN platform_currency c ON c.singleton AND c.currency = h.currency
+                                JOIN platform_retail_standard_revisions s ON s.id = h.current_revision
+                                WHERE h.model_alias = vm.alias
+                                  AND h.rate_kind = 'media'
+                                  AND h.current_revision IS NOT NULL
+                            )
+                        ELSE
+                            EXISTS (
+                                SELECT 1
+                                FROM platform_retail_price_heads h
+                                JOIN platform_currency c ON c.singleton AND c.currency = h.currency
+                                JOIN platform_retail_standard_revisions s ON s.id = h.current_revision
+                                WHERE h.model_alias = COALESCE(
+                                    niu_public_model_id(v.api_base, vm.upstream_model),
+                                    (SELECT p.alias
+                                     FROM model_route_pools p
+                                     WHERE p.organization_id IS NULL
+                                       AND p.provider_managed
+                                       AND p.enabled
+                                       AND p.candidates @> jsonb_build_array(jsonb_build_object('alias', vm.alias, 'enabled', true))
+                                     ORDER BY p.alias ASC
+                                     LIMIT 1),
+                                    vm.alias
+                                )
+                                  AND h.rate_kind = 'text'
+                                  AND h.dimensions = '{}'::jsonb
+                                  AND h.meter = ''
+                                  AND h.current_revision IS NOT NULL
+                            )
+                        END
+                    )
+                )
+            )
+        ) AS callable_ready
+    ) live
+)
+";
+
 #[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
 pub struct VendorModelReadinessRecord {
     pub vendor_id: Uuid,
@@ -88,6 +209,8 @@ pub struct VendorModelReadinessRecord {
     pub probe_verified_at: Option<String>,
     pub probe_cost_nanos: i64,
     pub callable_ready: bool,
+    #[serde(default)]
+    pub operator_disabled: bool,
     pub next_check_at: Option<String>,
     pub updated_at: String,
 }
@@ -173,6 +296,7 @@ pub struct StartCandidateRotationInput<'a> {
     pub actor: OperatorAuditActor,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum StartCandidateRotationOutcome {
     Started(VendorOnboardingJob),
     DuplicateKey(DuplicateCredentialMatch),
@@ -1199,7 +1323,13 @@ impl Store {
                        SELECT 1 FROM vendor_model_readiness r
                        WHERE r.vendor_id = v.id
                          AND r.vendor_revision = v.revision
-                         AND r.callable_ready = TRUE
+                         AND (
+                             r.callable_ready = TRUE
+                             OR (
+                                 r.probe_status = 'verified'
+                                 AND r.pricing_status IN ('verified_official', 'verified_contract', 'verified_free')
+                             )
+                         )
                    )
                )
              RETURNING j.id",
@@ -1649,6 +1779,7 @@ impl Store {
         Ok(updated)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_vendor_verification_summary_fenced(
         &self,
         job_id: Uuid,
@@ -2327,25 +2458,27 @@ impl Store {
             .find(|j| j.job_kind != "protocol_qualification")
             .or_else(|| recent_jobs.first())
             .cloned();
-        let readiness: Vec<VendorModelReadinessRecord> = sqlx::query_as(
-            "SELECT vendor_id, model_alias, upstream_model, vendor_revision,
+        let readiness_sql = format!(
+            "{LIVE_VENDOR_MODEL_READINESS_CTE}
+             SELECT vendor_id, model_alias, upstream_model, vendor_revision,
                     discovery_status, pricing_status, pricing_source_url,
                     pricing_source_digest,
                     CASE WHEN pricing_observed_at IS NOT NULL THEN to_char(pricing_observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') END AS pricing_observed_at,
                     pricing_basis, pricing_details, probe_status, probe_response_model,
                     probe_usage, probe_http_status,
                     CASE WHEN probe_verified_at IS NOT NULL THEN to_char(probe_verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') END AS probe_verified_at,
-                    probe_cost_nanos, callable_ready,
+                    probe_cost_nanos, callable_ready, operator_disabled,
                     CASE WHEN next_check_at IS NOT NULL THEN to_char(next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') END AS next_check_at,
                     to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at
-             FROM vendor_model_readiness
+             FROM live_vendor_model_readiness
              WHERE vendor_id = $1 AND vendor_revision = $2
-             ORDER BY model_alias ASC",
-        )
-        .bind(vendor_id)
-        .bind(vendor.revision)
-        .fetch_all(&self.pool)
-        .await?;
+             ORDER BY model_alias ASC"
+        );
+        let readiness: Vec<VendorModelReadinessRecord> = sqlx::query_as(&readiness_sql)
+            .bind(vendor_id)
+            .bind(vendor.revision)
+            .fetch_all(&self.pool)
+            .await?;
 
         let probe_expenses: Vec<PlatformProbeExpenseRecord> = sqlx::query_as(
             "SELECT id, job_id, vendor_id, provider_id, vendor_revision, model_alias,
@@ -2364,7 +2497,15 @@ impl Store {
         .await?;
 
         let active_offers_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM provider_offers WHERE vendor_id = $1 AND active",
+            "SELECT count(*)
+             FROM provider_offers o
+             JOIN vendor_models vm ON vm.vendor_id = o.vendor_id AND vm.alias = o.model_alias
+             JOIN vendors v ON v.id = o.vendor_id
+             WHERE o.vendor_id = $1
+               AND v.enabled
+               AND vm.enabled
+               AND o.active
+               AND niu_supplier_model_route_available(o.model_alias)",
         )
         .bind(vendor_id)
         .fetch_one(&self.pool)
@@ -3373,7 +3514,7 @@ impl Store {
                         .bind(next_pool_rev)
                         .bind(&display_name)
                         .bind(&description)
-                        .bind(&saved_slug.or(slug))
+                        .bind(saved_slug.or(slug))
                         .bind(&cands_val)
                         .bind(&rules)
                         .bind(&default_action)
@@ -3956,16 +4097,17 @@ impl Store {
         &self,
         provider_id: Uuid,
     ) -> Result<Vec<Value>, StoreError> {
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object(
+        let sql = format!(
+            "{LIVE_VENDOR_MODEL_READINESS_CTE}
+             SELECT jsonb_build_object(
                 'vendor_id', r.vendor_id,
                 'vendor_revision', r.vendor_revision,
-                'key_alias', m.key_alias,
-                'short_label', m.short_label,
-                'key_last4', m.key_last4,
-                'account_scope_key', m.account_scope_key,
-                'vendor_enabled', v.enabled,
-                'paused_at', CASE WHEN m.paused_at IS NOT NULL THEN to_char(m.paused_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
+                'key_alias', r.key_alias,
+                'short_label', r.short_label,
+                'key_last4', r.key_last4,
+                'account_scope_key', r.account_scope_key,
+                'vendor_enabled', r.vendor_enabled,
+                'paused_at', CASE WHEN r.paused_at IS NOT NULL THEN to_char(r.paused_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
                 'model_alias', r.model_alias,
                 'upstream_model', r.upstream_model,
                 'discovery_status', r.discovery_status,
@@ -3974,21 +4116,21 @@ impl Store {
                 'pricing_details', r.pricing_details,
                 'probe_status', r.probe_status,
                 'callable_ready', r.callable_ready,
+                'operator_disabled', r.operator_disabled,
                 'next_check_at', CASE WHEN r.next_check_at IS NOT NULL THEN to_char(r.next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
                 'updated_at', to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
              )
-             FROM vendor_model_readiness r
-             JOIN vendors v ON v.id = r.vendor_id AND v.revision = r.vendor_revision
-             JOIN vendor_supplier_ownership vso ON vso.vendor_id = v.id
-             LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
+             FROM live_vendor_model_readiness r
+             JOIN vendor_supplier_ownership vso ON vso.vendor_id = r.vendor_id
              WHERE vso.provider_id = $1
-               AND COALESCE(m.retired_at IS NULL, TRUE)
-               AND octet_length(v.credential_ciphertext) > 0
-             ORDER BY r.callable_ready DESC, r.model_alias ASC, m.short_label ASC",
-        )
-        .bind(provider_id)
-        .fetch_all(&self.pool)
-        .await?;
+               AND r.retired_at IS NULL
+               AND r.has_credential
+             ORDER BY r.callable_ready DESC, r.model_alias ASC, r.short_label ASC"
+        );
+        let rows: Vec<Value> = sqlx::query_scalar(&sql)
+            .bind(provider_id)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows)
     }
 
@@ -4001,8 +4143,9 @@ impl Store {
         vendor_id_filter: Option<Uuid>,
         account_scope_filter: Option<&str>,
     ) -> Result<Vec<(Uuid, i64)>, StoreError> {
-        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
-            "SELECT DISTINCT v.id, v.revision
+        let sql = format!(
+            "{LIVE_VENDOR_MODEL_READINESS_CTE}
+             SELECT DISTINCT v.id, v.revision
              FROM vendors v
              JOIN vendor_supplier_ownership vso ON vso.vendor_id = v.id
              LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
@@ -4015,12 +4158,14 @@ impl Store {
                AND ($3::text IS NULL OR m.account_scope_key = $3)
                AND (
                    EXISTS (
-                       SELECT 1 FROM vendor_model_readiness r
+                       SELECT 1 FROM live_vendor_model_readiness r
                        WHERE r.vendor_id = v.id
                          AND r.vendor_revision = v.revision
+                         AND NOT r.callable_ready
+                         AND NOT r.operator_disabled
                          AND (
                              r.pricing_status IN ('missing_agreement', 'awaiting_official_reference', 'channel_advertised')
-                             OR NOT r.callable_ready
+                             OR NOT r.historical_callable_ready
                          )
                    )
                    OR EXISTS (
@@ -4029,13 +4174,14 @@ impl Store {
                          AND j.expected_vendor_revision = v.revision
                          AND j.status IN ('waiting_pricing', 'waiting_verification')
                    )
-               )",
-        )
-        .bind(provider_id)
-        .bind(vendor_id_filter)
-        .bind(account_scope_filter)
-        .fetch_all(&self.pool)
-        .await?;
+               )"
+        );
+        let rows: Vec<(Uuid, i64)> = sqlx::query_as(&sql)
+            .bind(provider_id)
+            .bind(vendor_id_filter)
+            .bind(account_scope_filter)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows)
     }
 
@@ -4076,7 +4222,13 @@ impl Store {
                        SELECT 1 FROM vendor_model_readiness r
                        WHERE r.vendor_id = v.id
                          AND r.vendor_revision = v.revision
-                         AND r.callable_ready = TRUE
+                         AND (
+                             r.callable_ready = TRUE
+                             OR (
+                                 r.probe_status = 'verified'
+                                 AND r.pricing_status IN ('verified_official', 'verified_contract', 'verified_free')
+                             )
+                         )
                    )
                )
              ORDER BY j.next_retry_at ASC
@@ -4273,7 +4425,7 @@ impl Store {
         vendor_id: Uuid,
         alias: &str,
     ) -> Result<Option<VerifiedProtocolProbePricing>, StoreError> {
-        let offer_row: Option<(
+        type VerifiedOfferPricingRow = (
             Uuid,
             String,
             i64,
@@ -4281,7 +4433,8 @@ impl Store {
             Option<i64>,
             Option<i64>,
             Option<i64>,
-        )> = sqlx::query_as(
+        );
+        let offer_row: Option<VerifiedOfferPricingRow> = sqlx::query_as(
             "SELECT o.provider_id, r.currency, r.prompt_rate, r.completion_rate,
                     r.cached_prompt_rate, r.cache_write_prompt_rate, r.reasoning_completion_rate
              FROM provider_offers o
@@ -4447,6 +4600,7 @@ impl Store {
         Ok(ProtocolQualificationJobStart::Created(job))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn finish_protocol_qualification_job(
         &self,
         job_id: Uuid,

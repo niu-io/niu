@@ -48,6 +48,55 @@ function formatSpread({ nanos, quantity }: UnitSpread, currency: string) {
   return units === 1n ? amount : `${amount} / ${units}`;
 }
 
+function withUniqueKeys<T>(items: readonly T[], baseKey: (item: T) => string): Array<{ key: string; item: T }> {
+  const seen = new Map<string, number>();
+  return items.map(item => {
+    const base = baseKey(item);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return { key: count === 1 ? base : `${base}#${count}`, item };
+  });
+}
+
+/** Stable internal React key from underlying row identity — NEVER displayed in UI. */
+function pendingSourceBaseKey(src: PlatformPricingHealthPendingSource): string {
+  return [
+    'pending',
+    src.route ?? '',
+    src.vendor_id ?? '',
+    src.provider_id ?? '',
+    src.account_scope_key ?? '',
+    src.key_last4 ?? '',
+    src.same_last4_disambiguator ?? '',
+    src.pricing_wait_status,
+    src.pricing_observed_at ?? '',
+    src.next_check_at ?? '',
+  ].join(':');
+}
+
+/** Stable internal React key for media-rate rows including tier/meter tuple — NEVER displayed in UI. */
+function mediaCheckBaseKey(check: Check): string {
+  const media = check.media_rates;
+  const purchase = media
+    ? `${media.purchase.amount_units}/${media.purchase.decimal_places}/${media.purchase.per_quantity.numerator}/${media.purchase.per_quantity.denominator}`
+    : '';
+  const selling = media
+    ? `${media.selling.amount_units}/${media.selling.decimal_places}/${media.selling.per_quantity.numerator}/${media.selling.per_quantity.denominator}`
+    : '';
+  return [
+    'media',
+    check.route ?? '',
+    check.vendor_id ?? '',
+    check.account_scope_key ?? '',
+    check.key_last4 ?? '',
+    check.same_last4_disambiguator ?? '',
+    check.provider ?? '',
+    media?.meter ?? '',
+    purchase,
+    selling,
+  ].join(':');
+}
+
 /** Human-readable source label using Provider + credential short label / masked last4 — NEVER internal route suffixes. */
 function formatSourceLabel(
   source: {
@@ -136,16 +185,22 @@ function UnifiedTextComparison({
   const grouped = new Map<string, UnifiedRow[]>();
   const seenSignatures = new Set<string>();
 
-  for (let idx = 0; idx < checks.length; idx += 1) {
-    const check = checks[idx];
+  for (const check of checks) {
     const sourceLabel = formatSourceLabel(check, fallbackSource);
+    const underlyingSourceId = [
+      check.route ?? '',
+      check.vendor_id ?? '',
+      check.account_scope_key ?? '',
+      check.key_last4 ?? '',
+      check.same_last4_disambiguator ?? '',
+    ].join(':');
     for (const rate of check.rates ?? []) {
       // Deduplicate identical source+threshold+dimension+rates rows while keeping distinct sources visible.
       const sig = `${sourceLabel}|${rate.minimum_input_tokens}|${rate.dimension}|${rate.purchase}|${rate.selling}`;
       if (seenSignatures.has(sig)) continue;
       seenSignatures.add(sig);
       const row: UnifiedRow = {
-        key: `${idx}:${sig}`,
+        key: `${underlyingSourceId}|${sig}`,
         threshold: rate.minimum_input_tokens,
         dimension: rate.dimension,
         sourceLabel,
@@ -213,8 +268,8 @@ function UnifiedTextComparison({
         ))}
         {pendingSources.length > 0 && (
           <TableBody>
-            {pendingSources.map((src, idx) => (
-              <TableRow key={`pending:${idx}:${src.provider ?? ''}:${src.key_short_label ?? ''}`}>
+            {withUniqueKeys(pendingSources, pendingSourceBaseKey).map(({ key, item: src }) => (
+              <TableRow key={key}>
                 {showSourceColumn && (
                   <TableCell data-label={t('Source', '来源')} className="font-medium">
                     {formatSourceLabel(src, t('Pending source', '待核价来源'))}
@@ -278,8 +333,8 @@ export function PriceComparison({ health, currency, sellingLabel, summaryShowsLo
           summaryShowsLoss={summaryShowsLoss}
         />
       )}
-      {mediaChecks.map((check, index) => (
-        <section key={`media:${index}`} className="space-y-2">
+      {withUniqueKeys(mediaChecks, mediaCheckBaseKey).map(({ key, item: check }) => (
+        <section key={key} className="space-y-2">
           <h3 className="font-medium">{formatSourceLabel(check, t('Active source', '生效来源'))}</h3>
           {check.status === 'below_cost' && (!summaryShowsLoss || checks.length > 1) && (
             <p className="text-destructive">{t('Below purchase cost', '低于采购成本')}</p>

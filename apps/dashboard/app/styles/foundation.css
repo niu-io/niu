@@ -2,6 +2,7 @@
 /* Shared semantic tokens live in branding/tokens.css. Keep Niu brand helpers
    aligned with the deeper burnt orange-brown primary and warm stone ramp. */
 :root {
+  color-scheme: light;
   --brand-orange: #B3471A;
   --brand-accent: #B3471A;
   --brand-ink: #45352F;
@@ -19,6 +20,7 @@
 }
 .dark,
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --brand-orange: #B84B1C;
   --brand-accent: #E68652;
   --destructive-ink: #F27B72;

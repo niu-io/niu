@@ -307,11 +307,12 @@ function ScopedModels({
       const details = info.routes
         .map(r => `${r.model.public_model_id ?? ''} ${r.model.upstream_model} ${r.model.capabilities?.catalog?.name ?? ''} ${r.connection.name}`)
         .join(' ');
-      return `${info.alias} ${details}`.toLowerCase().includes(q);
+      return `${info.publicId} ${info.alias} ${details}`.toLowerCase().includes(q);
     });
     if (!q) return matched;
     const rank = (info: ResolvedModelRow): number => {
       const ids = [
+        info.publicId,
         info.alias,
         ...info.routes.flatMap(r => [
           r.model.public_model_id ?? '',
@@ -323,7 +324,7 @@ function ScopedModels({
       if (ids.some(id => id.startsWith(q))) return 1;
       return 2;
     };
-    return [...matched].sort((a, b) => rank(a) - rank(b) || a.alias.localeCompare(b.alias));
+    return [...matched].sort((a, b) => rank(a) - rank(b) || a.publicId.localeCompare(b.publicId));
   }, [resolvedRows, query, statusFilter]);
 
   function refreshAll() {
@@ -331,6 +332,7 @@ function ScopedModels({
     invalidateQueries('/api/v1/admin/pricing/standard-prices');
     invalidateQueries('/api/v1/models');
     void dashboardContext?.refreshModels?.();
+    window.dispatchEvent(new Event('niu:provider-models-updated'));
     setRevision(v => v + 1);
     onSaved();
   }
@@ -484,7 +486,7 @@ function ScopedModels({
           });
           succeeded += 1;
         } catch (reason) {
-          failures.push(`${info.alias}: ${reason instanceof Error ? reason.message : 'failed'}`);
+          failures.push(`${info.publicId}: ${reason instanceof Error ? reason.message : 'failed'}`);
         }
       }
       if (failures.length > 0) {
@@ -833,7 +835,7 @@ function ScopedModels({
         <ModelDiscountDialog
           key={`${discountDialog.alias}:${discountTarget.offer?.revision ?? 'new'}`}
           open
-          alias={discountDialog.alias}
+          alias={discountTarget.publicId}
           upstreamModel={discountTarget.primary?.model.upstream_model}
           currency={platformCurrency}
           upstreamHint={discountTarget.upstream}
@@ -844,7 +846,7 @@ function ScopedModels({
           initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
           initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
-          sharedPrice={Boolean(discountTarget.primary?.model.public_model_id)}
+          sharedPrice={discountTarget.isSharedIdentity}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           existingRetail={discountTarget.retail}
           enabling={discountDialog.enabling}

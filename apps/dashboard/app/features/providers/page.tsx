@@ -102,8 +102,7 @@ export default function ProvidersRoute() {
     if (context.providerDirectoryLoading || (!context.providerDirectory && !isUuid)) {
       return (
         <div className="space-y-5">
-          <PageHeader title={taskTitle} syncRouteTitle />
-          <WorkspaceShellSkeleton label={uiT("Loading Provider…")} />
+          <WorkspaceShellSkeleton label={uiT("Loading Provider…", "正在加载供应商…")} />
         </div>
       );
     }

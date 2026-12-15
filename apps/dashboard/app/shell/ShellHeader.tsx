@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useSidebar } from '@/components/ui/sidebar';
 import { cn } from '@/lib/utils';
+import type { RouteTitleOverride } from '@/components/PageHeader';
 import type { Organization, Workspace } from './dashboard-context';
 import { useLocale } from './ui-locale';
 import { navigation } from './navigation';
@@ -121,6 +122,7 @@ export default function ShellHeader({
   platform,
   modelsHref,
   title,
+  routeTitleOverride = null,
 }: {
   toggleRef: RefObject<HTMLButtonElement | null>;
   hasSidebar: boolean;
@@ -149,12 +151,17 @@ export default function ShellHeader({
   platform: boolean;
   modelsHref: string;
   title: string;
+  routeTitleOverride?: RouteTitleOverride | null;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const { t } = useLocale();
   const location = useLocation();
   const { state: sidebarState } = useSidebar();
   const trimmedPath = location.pathname.replace(/\/+$/, '');
+  const activeRouteTitleOverride =
+    routeTitleOverride && routeTitleOverride.pathname === location.pathname
+      ? routeTitleOverride.title
+      : null;
   const isProviderOverview = Boolean(
     adminSupplierId && (
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}` ||
@@ -164,11 +171,17 @@ export default function ShellHeader({
   const isProviderTabSurface = Boolean(
     isProviderOverview ||
     (adminSupplierId && (
+      trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/keys` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/models` ||
+      trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/offers` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/usage` ||
+      trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/consumption` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/settlements` ||
+      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/keys` ||
       trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/models` ||
+      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/offers` ||
       trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/usage` ||
+      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/consumption` ||
       trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/settlements`
     )),
   );
@@ -350,7 +363,7 @@ export default function ShellHeader({
               </>
             )}
             <BreadcrumbItem className="min-w-0">
-              <h1 key={location.pathname} className="dashboard-route-title">{title}</h1>
+              <h1 key={location.pathname} className="dashboard-route-title">{activeRouteTitleOverride ?? title}</h1>
             </BreadcrumbItem>
           </BreadcrumbList>
         </Breadcrumb>
@@ -366,13 +379,13 @@ export default function ShellHeader({
             {!adminSupplierName && !providerDirectoryLoading ? (
               <BreadcrumbItem className="min-w-0">
                 <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
-                  {title}
+                  {activeRouteTitleOverride ?? title}
                 </h1>
               </BreadcrumbItem>
             ) : isProviderTabSurface ? (
               <BreadcrumbItem className="min-w-0">
                 <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
-                  {adminSupplierName || t('Loading Provider…', '正在加载供应商…')}
+                  {activeRouteTitleOverride ?? (adminSupplierName || t('Loading Provider…', '正在加载供应商…'))}
                 </h1>
               </BreadcrumbItem>
             ) : (
@@ -390,7 +403,7 @@ export default function ShellHeader({
                 <BreadcrumbSeparator />
                 <BreadcrumbItem className="min-w-0">
                   <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
-                    {title}
+                    {activeRouteTitleOverride ?? title}
                   </h1>
                 </BreadcrumbItem>
               </>
@@ -408,7 +421,7 @@ export default function ShellHeader({
             <BreadcrumbSeparator className="hidden sm:block" />
             <BreadcrumbItem className="min-w-0">
               <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
-                {title}
+                {activeRouteTitleOverride ?? title}
               </h1>
             </BreadcrumbItem>
           </BreadcrumbList>
@@ -443,7 +456,9 @@ export default function ShellHeader({
             )}
             <BreadcrumbItem className="min-w-0">
               <h1 key={location.pathname} className="dashboard-route-title">
-                {destination === 'Models' && activePath.startsWith('models/') ? (
+                {activeRouteTitleOverride ? (
+                  activeRouteTitleOverride
+                ) : destination === 'Models' && activePath.startsWith('models/') ? (
                   <NavLink to={modelsHref + location.search}>
                     {t('Models', '模型')}
                   </NavLink>

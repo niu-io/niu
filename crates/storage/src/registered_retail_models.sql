@@ -2,6 +2,14 @@
 WITH registered AS MATERIALIZED (
     SELECT m.alias FROM vendor_models m
     WHERE NOT EXISTS (SELECT 1 FROM personal_vendor_ownership p WHERE p.vendor_id=m.vendor_id)
+      AND NOT EXISTS (
+          SELECT 1 FROM model_route_pools pool
+          WHERE pool.organization_id IS NULL
+            AND pool.provider_managed
+            AND pool.enabled
+            AND pool.alias <> m.alias
+            AND pool.candidates @> jsonb_build_array(jsonb_build_object('alias', m.alias, 'enabled', true))
+      )
     UNION SELECT alias FROM model_route_pools
 ), page AS (
     SELECT alias FROM registered WHERE $1::text IS NULL OR alias > $1

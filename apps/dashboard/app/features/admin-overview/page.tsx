@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   IconAlertTriangle,
@@ -185,7 +185,8 @@ export default function AdminOverviewPage() {
   const [googlePreset, setGooglePreset] = useState<ProviderPreset>(FALLBACK_GOOGLE_PRESET);
   const [connectOpen, setConnectOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [revision, setRevision] = useState(0);
+  const overviewRequestRef = useRef<AbortController | null>(null);
+  const refreshIncidentsRef = useRef<(() => void) | null>(null);
   const [incidentMonitor, setIncidentMonitor] = useState<IncidentMonitorState>({
     items: [],
     checked: false,
@@ -240,12 +241,18 @@ export default function AdminOverviewPage() {
     setLoading(false);
   }, [token, localTimeZone]);
 
-  useEffect(() => {
+  const triggerOverviewLoad = useCallback(() => {
     if (!token) return;
+    overviewRequestRef.current?.abort();
     const controller = new AbortController();
+    overviewRequestRef.current = controller;
     void loadAll(controller.signal);
-    return () => controller.abort();
-  }, [token, revision, loadAll]);
+  }, [token, loadAll]);
+
+  useEffect(() => {
+    triggerOverviewLoad();
+    return () => overviewRequestRef.current?.abort();
+  }, [triggerOverviewLoad]);
 
   // Single unified active-incident monitor (only meaningful once at least one Provider exists).
   const hasConnectedProviders = Boolean(providers && providers.length > 0);
@@ -298,22 +305,27 @@ export default function AdminOverviewPage() {
       if (errored || !pending) void refreshIncidents();
     }
 
+    refreshIncidentsRef.current = () => {
+      void refreshIncidents();
+    };
     void refreshIncidents();
     window.addEventListener('online', handleWake);
     window.addEventListener('focus', handleWake);
     document.addEventListener('visibilitychange', handleWake);
     return () => {
+      refreshIncidentsRef.current = null;
       controller.abort();
       window.clearTimeout(retryTimer);
       window.removeEventListener('online', handleWake);
       window.removeEventListener('focus', handleWake);
       document.removeEventListener('visibilitychange', handleWake);
     };
-  }, [token, hasConnectedProviders, revision]);
+  }, [token, hasConnectedProviders]);
 
   function refreshAll() {
     reloadCurrency();
-    setRevision(value => value + 1);
+    triggerOverviewLoad();
+    refreshIncidentsRef.current?.();
   }
 
   const decisions: DecisionItem[] = [];
@@ -413,7 +425,8 @@ export default function AdminOverviewPage() {
           onSaved={() => {
             invalidateForMutation(token, '/api/v1/admin/providers', 'POST');
             window.dispatchEvent(new Event('niu:provider-profile-updated'));
-            setRevision(value => value + 1);
+            triggerOverviewLoad();
+            refreshIncidentsRef.current?.();
           }}
         />
       )}

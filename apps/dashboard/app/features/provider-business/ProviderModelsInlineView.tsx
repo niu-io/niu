@@ -85,7 +85,7 @@ export function ProviderModelsInlineView({
           inline
           key={`${discountDialog.alias}:${discountTarget.offer?.revision ?? 'new'}`}
           open
-          alias={discountDialog.alias}
+          alias={discountTarget.publicId}
           upstreamModel={discountTarget.primary?.model.upstream_model}
           currency={currency}
           upstreamHint={discountTarget.upstream}
@@ -96,7 +96,7 @@ export function ProviderModelsInlineView({
           initialStandardCacheWriteNanos={discountTarget.stdCacheWriteNanos}
           initialStandardReasoningNanos={discountTarget.stdReasoningOutputNanos}
           initialDiscountPercent={discountTarget.discountPercent}
-          sharedPrice={Boolean(discountTarget.primary?.model.public_model_id)}
+          sharedPrice={discountTarget.isSharedIdentity}
           hasExistingCustomerPrice={Boolean(discountTarget.retail)}
           existingRetail={discountTarget.retail}
           enabling={discountDialog.enabling}
