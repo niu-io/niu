@@ -1,6 +1,6 @@
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { usePlatformCurrency } from '@/shell/platform-currency';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IconAlertTriangle, IconChevronDown } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -11,8 +11,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features/providers/api';
 import { amountFromNanos, amountToNanos, formatStatementMoney, money } from '@/lib/money';
-import { lookupProviderDefaultTextSchedule, registeredTextModelChoices } from './api';
+import {
+  fetchCurrentStandardPriceRecord,
+  lookupProviderDefaultTextSchedule,
+  registeredTextModelChoices,
+} from './api';
 import type { PricingHealth } from './pricing-health';
+import { reconcileTextPriceConflict } from './price-conflict';
 import {
   blockRepeatedButtonActivation,
   computeTextScheduleChanges,
@@ -32,15 +37,22 @@ import type { RetailPriceRecord, RetailPublicationResult, RetailStandardPublicat
 import { ContextTierFields, TextRateBand } from './text-rate-band';
 import { tokenBand, ratesFrom, checkedRates, checkedTiers, type Rates, type Tier, type TextSchedule } from './text-terms';
 
+const RECONCILE_RETRY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000] as const;
+const UNCERTAIN_RETRY_DELAYS_MS = [2500, 5000, 10000, 15000, 30000] as const;
+
 /**
- * BS1 (.159 P0, 440–441): Single-level standard text price dialog.
+ * BS1 (.159 P0, 440–441) + BU1 (.162, 446–447): Single-level standard text price dialog.
  * - Prefills active rates at full server precision; folds extra charge types with an
  *   active summary so hidden rates/tiers/fees are preserved verbatim.
  * - Never submits implicitly on Enter inside inputs or during IME composition; only
  *   deliberate activation of the Publish button can publish.
- * - Disables publication for unchanged, invalid, pending, or conflicting drafts.
- * - Shows in-dialog diff of changed rates only + exact BigInt before/after comparison
- *   against a compatible recent standard-rate usage snapshot (omitted if unavailable).
+ * - On HTTP 409 version conflict, automatically reconciles against the current server
+ *   version in place: hides stale estimates while fetching, revalidates identity/scope,
+ *   keeps draft edits, adopts untouched server fields (including hidden pricing),
+ *   recomputes diff & usage comparison against live rates, or shows the clean
+ *   already-effective state (`Done`, zero writes).
+ * - On ambiguous timeouts/5xx, preserves the exact original publication identity and
+ *   automatically retries before permitting any new mutation.
  */
 export function TextStandardEditor({
   token,
@@ -50,6 +62,7 @@ export function TextStandardEditor({
   onCloseAutoFocus,
   onClose,
   onSaved,
+  onBaselineRefreshed,
 }: {
   token: string;
   previous: (RetailPriceRecord & { pricing_health?: PricingHealth }) | null;
@@ -58,12 +71,14 @@ export function TextStandardEditor({
   onCloseAutoFocus?: (event: Event) => void;
   onClose: (pending: boolean, conflict?: boolean) => void;
   onSaved: () => void;
+  onBaselineRefreshed?: () => void;
 }) {
   const { locale, t: uiT, format: uiF } = useUILocale();
-  const original = previous?.schedule.kind === 'text' ? previous.schedule : undefined;
+  const [baseline, setBaseline] = useState<(RetailPriceRecord & { pricing_health?: PricingHealth }) | null>(previous);
+  const original = baseline?.schedule.kind === 'text' ? baseline.schedule : undefined;
   const [model, setModel] = useState(previous?.model_alias ?? initialModel);
   const { currency: platformCurrency } = usePlatformCurrency();
-  const currency = previous?.currency ?? platformCurrency;
+  const currency = baseline?.currency ?? platformCurrency;
   const [models, setModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState('');
   const [query, setQuery] = useState('');
@@ -80,6 +95,13 @@ export function TextStandardEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileRetrying, setReconcileRetrying] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState('');
+  const [tierConflictNotice, setTierConflictNotice] = useState('');
+  const [conflictMatchedEffective, setConflictMatchedEffective] = useState(false);
+  const [uncertainRetryPending, setUncertainRetryPending] = useState(false);
+  const [baselineWasRefreshed, setBaselineWasRefreshed] = useState(false);
   const [zeroConfirmed, setZeroConfirmed] = useState(false);
   const [purchaseFloor, setPurchaseFloor] = useState<ComparableTextSchedule | null>(() =>
     maxPurchaseScheduleFromHealth(previous?.pricing_health),
@@ -87,6 +109,77 @@ export function TextStandardEditor({
   const [attempt, setAttempt] = useState<RetailStandardPublication | null>(null);
   const key = useRef(crypto.randomUUID());
   const publishingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const reconcileAbortRef = useRef<AbortController | null>(null);
+  const reconcileTimerRef = useRef<number | null>(null);
+  const reconcileAttemptRef = useRef(0);
+  const uncertainTimerRef = useRef<number | null>(null);
+  const uncertainAttemptRef = useRef(0);
+  const lastEditedFieldRef = useRef<{ id: string; start: number | null; end: number | null } | null>(null);
+
+  const latestDraftRef = useRef({
+    baseline,
+    model,
+    currency,
+    rates,
+    fee,
+    minimum,
+    tiers,
+    locale,
+  });
+  latestDraftRef.current = {
+    baseline,
+    model,
+    currency,
+    rates,
+    fee,
+    minimum,
+    tiers,
+    locale,
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reconcileAbortRef.current?.abort();
+      if (reconcileTimerRef.current !== null) {
+        window.clearTimeout(reconcileTimerRef.current);
+      }
+      if (uncertainTimerRef.current !== null) {
+        window.clearTimeout(uncertainTimerRef.current);
+      }
+    };
+  }, []);
+
+  const recordEditedField = useCallback((el: HTMLInputElement | null) => {
+    if (!el || !el.id) return;
+    lastEditedFieldRef.current = {
+      id: el.id,
+      start: el.selectionStart,
+      end: el.selectionEnd,
+    };
+  }, []);
+
+  const restoreEditedFieldFocus = useCallback(() => {
+    const saved = lastEditedFieldRef.current;
+    const fallbackId = 'standard-prompt_rate';
+    window.requestAnimationFrame(() => {
+      if (!mountedRef.current) return;
+      const targetId = saved?.id || fallbackId;
+      const el = document.getElementById(targetId) as HTMLInputElement | null;
+      if (!el || el.disabled) return;
+      el.focus({ preventScroll: true });
+      if (saved && saved.id === targetId && saved.start != null && saved.end != null) {
+        try {
+          const maxLen = el.value.length;
+          el.setSelectionRange(Math.min(saved.start, maxLen), Math.min(saved.end, maxLen));
+        } catch {
+          /* ignore non-selectable input types */
+        }
+      }
+    });
+  }, []);
 
   const isZeroRateText = (value: string) => {
     const trimmed = value.trim();
@@ -103,7 +196,7 @@ export function TextStandardEditor({
   }, [rates.prompt_rate, rates.completion_rate]);
 
   useEffect(() => {
-    if (previous) return;
+    if (baseline) return;
     const controller = new AbortController();
     void registeredTextModelChoices(token, controller.signal)
       .then(choices => {
@@ -115,10 +208,10 @@ export function TextStandardEditor({
         }
       });
     return () => controller.abort();
-  }, [token, previous]);
+  }, [token, baseline]);
 
   useEffect(() => {
-    if (previous || !model || !/^[A-Z]{3}$/.test(currency)) return;
+    if (baseline || !model || !/^[A-Z]{3}$/.test(currency)) return;
     const controller = new AbortController();
     void lookupProviderDefaultTextSchedule(token, model, currency, controller.signal).then(schedule => {
       if (controller.signal.aborted || !schedule) return;
@@ -136,7 +229,7 @@ export function TextStandardEditor({
       });
     });
     return () => controller.abort();
-  }, [token, previous, model, currency]);
+  }, [token, baseline, model, currency]);
 
   const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -170,9 +263,10 @@ export function TextStandardEditor({
     return computeUsageImpactComparison(
       original,
       draftScheduleResult.schedule,
-      previous?.latest_charge,
+      baseline?.latest_charge,
+      currency,
     );
-  }, [original, draftScheduleResult.schedule, scheduleChanges.length, previous?.latest_charge]);
+  }, [original, draftScheduleResult.schedule, scheduleChanges.length, baseline?.latest_charge, currency]);
 
   const activeExtraCount = useMemo(() => {
     if (draftScheduleResult.schedule) {
@@ -181,17 +275,169 @@ export function TextStandardEditor({
     return original ? countActiveExtraTextTerms(original) : 0;
   }, [draftScheduleResult.schedule, original]);
 
+  const showAlreadyEffective =
+    conflictMatchedEffective &&
+    scheduleChanges.length === 0 &&
+    !reconciling &&
+    !attempt &&
+    !conflict;
+
   function requestClose() {
     if (busy) return;
-    if (hasActualChanges && !attempt && !conflict) setConfirmDiscard(true);
-    else onClose(!!attempt && !conflict, conflict);
+    if (showAlreadyEffective) {
+      onClose(false, true);
+      return;
+    }
+    if (hasActualChanges && !attempt && !conflict && !reconciling) setConfirmDiscard(true);
+    else onClose(!!attempt && !conflict, conflict || baselineWasRefreshed);
   }
 
-  const locked = busy || !!attempt || conflict;
+  const locked = busy || !!attempt || conflict || reconciling;
   const draftBelowCost = (() => {
     if (!purchaseFloor || !draftScheduleResult.schedule) return [];
     return findBelowCostDimensions(draftScheduleResult.schedule, purchaseFloor);
   })();
+
+  const clearReconcileTimer = useCallback(() => {
+    if (reconcileTimerRef.current !== null) {
+      window.clearTimeout(reconcileTimerRef.current);
+      reconcileTimerRef.current = null;
+    }
+  }, []);
+
+  const clearUncertainTimer = useCallback(() => {
+    if (uncertainTimerRef.current !== null) {
+      window.clearTimeout(uncertainTimerRef.current);
+      uncertainTimerRef.current = null;
+    }
+  }, []);
+
+  const runConflictReconciliation = useCallback(async () => {
+    clearReconcileTimer();
+    reconcileAbortRef.current?.abort();
+    const controller = new AbortController();
+    reconcileAbortRef.current = controller;
+    setReconciling(true);
+    setError('');
+    try {
+      const snap = latestDraftRef.current;
+      const lookupTarget = snap.baseline
+        ? { price_id: snap.baseline.price_id }
+        : { model_alias: snap.model, currency: snap.currency, kind: 'text' as const };
+      const latestRecord = await fetchCurrentStandardPriceRecord(token, lookupTarget, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
+
+      const outcome = reconcileTextPriceConflict({
+        previousBaseline: snap.baseline,
+        latestRecord,
+        expectedIdentity: { model_alias: snap.model, currency: snap.currency },
+        draft: {
+          rates: snap.rates,
+          fee: snap.fee,
+          minimum: snap.minimum,
+          tiers: snap.tiers,
+        },
+        locale: snap.locale,
+      });
+
+      reconcileAttemptRef.current = 0;
+      setReconcileRetrying(false);
+
+      if (outcome.status === 'incompatible') {
+        setReconciling(false);
+        setConflict(true);
+        setConflictNotice('');
+        setTierConflictNotice('');
+        setConflictMatchedEffective(false);
+        setError(
+          uiT(
+            'The active price scope or billing basis changed and cannot be merged automatically. Your draft has been preserved.',
+            '当前价格的适用范围或计价方式已变更，无法自动合并。已保留你的修改内容。',
+          ),
+        );
+        return;
+      }
+
+      const nextBaseline: RetailPriceRecord & { pricing_health?: PricingHealth } = {
+        ...outcome.latestRecord,
+        pricing_health: snap.baseline?.pricing_health,
+      };
+      setBaseline(nextBaseline);
+      setRates(outcome.rebasedRates);
+      setFee(outcome.rebasedFee);
+      setMinimum(outcome.rebasedMinimum);
+      setTiers(outcome.rebasedTiers);
+      setBaselineWasRefreshed(true);
+      setConflict(false);
+      setReconciling(false);
+      onBaselineRefreshed?.();
+
+      if (outcome.status === 'already_effective') {
+        setConflictNotice('');
+        setTierConflictNotice('');
+        setConflictMatchedEffective(true);
+        setDirty(false);
+      } else {
+        setConflictMatchedEffective(false);
+        setConflictNotice(outcome.notice);
+        setTierConflictNotice(
+          outcome.incompatibleTiers
+            ? uiT(
+                'Context tiers also changed on the server and were not merged automatically. Review Other billing terms before publishing.',
+                '上下文分档也在其他位置被修改，未自动合并。发布前请先检查其他计费项。',
+              )
+            : '',
+        );
+        setDirty(true);
+      }
+      restoreEditedFieldFocus();
+    } catch (failure) {
+      if (controller.signal.aborted || !mountedRef.current) return;
+      if (failure instanceof ProviderRequestError && (failure.status === 401 || failure.status === 403)) {
+        reconcileAttemptRef.current = 0;
+        setReconciling(false);
+        setReconcileRetrying(false);
+        setConflict(true);
+        setError(
+          uiT(
+            'Your administrator permission changed or your session expired. Sign in again to review current prices.',
+            '你的管理权限已变更或登录已过期，请重新登录后再查看当前价格。',
+          ),
+        );
+        return;
+      }
+      // Transient transport / server failure while reconciling: preserve draft, keep
+      // stale estimate hidden, and auto-retry with bounded backoff + foreground hooks.
+      setReconcileRetrying(true);
+      const delay =
+        RECONCILE_RETRY_DELAYS_MS[
+          Math.min(reconcileAttemptRef.current, RECONCILE_RETRY_DELAYS_MS.length - 1)
+        ];
+      reconcileAttemptRef.current += 1;
+      reconcileTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          void runConflictReconciliation();
+        }
+      }, delay);
+    }
+  }, [clearReconcileTimer, onBaselineRefreshed, restoreEditedFieldFocus, token, uiT]);
+
+  // Foreground / reconnect recovery for transient reconciliation failures (BU1 447).
+  useEffect(() => {
+    if (!reconcileRetrying || !open) return;
+    const retryNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      void runConflictReconciliation();
+    };
+    window.addEventListener('online', retryNow);
+    window.addEventListener('focus', retryNow);
+    document.addEventListener('visibilitychange', retryNow);
+    return () => {
+      window.removeEventListener('online', retryNow);
+      window.removeEventListener('focus', retryNow);
+      document.removeEventListener('visibilitychange', retryNow);
+    };
+  }, [open, reconcileRetrying, runConflictReconciliation]);
 
   function matchPurchaseFloor() {
     if (!purchaseFloor) return;
@@ -222,10 +468,14 @@ export function TextStandardEditor({
     }
   }
 
+  const publishRef = useRef<() => Promise<void>>(async () => {});
+
   async function publish() {
     if (busy || conflict || confirmDiscard) return;
+    if (reconciling) return;
     if (publishingRef.current) return;
     if (original && scheduleChanges.length === 0 && !attempt) return;
+    clearUncertainTimer();
     let input = attempt;
     if (!input) {
       try {
@@ -237,7 +487,9 @@ export function TextStandardEditor({
           /[\u0000-\u001f\u007f-\u009f]/.test(note)
         ) {
           throw new Error(
-            'Choose a model, uppercase three-letter currency and an optional single-line note of up to 500 characters.',
+            uiT(
+              'Choose a model, uppercase three-letter currency and an optional single-line note of up to 500 characters.',
+            ),
           );
         }
         const context_tiers = checkedTiers(tiers);
@@ -251,12 +503,12 @@ export function TextStandardEditor({
             minimum_charge_nanos: amountToNanos(minimum, true),
             context_tiers,
           },
-          expected_version: previous?.version ?? '0',
+          expected_version: baseline?.version ?? '0',
           idempotency_key: key.current,
           reason: note,
         };
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : 'Invalid selling terms.');
+        setError(failure instanceof Error ? failure.message : uiT('Invalid selling terms.'));
         return;
       }
     }
@@ -280,43 +532,98 @@ export function TextStandardEditor({
       ) {
         throw new Error('Publication response could not be confirmed.');
       }
+      uncertainAttemptRef.current = 0;
+      setUncertainRetryPending(false);
       onSaved();
     } catch (failure) {
+      if (!mountedRef.current) return;
       const uncertain =
         writeMayHaveCommitted(failure) ||
         !(failure instanceof Error) ||
         failure.message === 'Publication response could not be confirmed.';
-      if (!uncertain) {
-        if (failure instanceof ProviderRequestError && failure.status === 409) {
-          setConflict(true);
+      if (uncertain) {
+        // BU1 (447): Reconcile the original publication identity (same idempotency_key
+        // and expected_version) automatically before permitting any new mutation.
+        setUncertainRetryPending(true);
+        setError('');
+        const delay =
+          UNCERTAIN_RETRY_DELAYS_MS[
+            Math.min(uncertainAttemptRef.current, UNCERTAIN_RETRY_DELAYS_MS.length - 1)
+          ];
+        uncertainAttemptRef.current += 1;
+        uncertainTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) {
+            void publishRef.current();
+          }
+        }, delay);
+      } else if (failure instanceof ProviderRequestError && failure.status === 409) {
+        // BU1 (446): Confirmed version conflict — clear stale attempt, mint a new
+        // idempotency key for any future explicit approval, and reconcile automatically.
+        uncertainAttemptRef.current = 0;
+        setUncertainRetryPending(false);
+        setAttempt(null);
+        key.current = crypto.randomUUID();
+        reconcileAttemptRef.current = 0;
+        setReconcileRetrying(false);
+        setConflictNotice('');
+        setTierConflictNotice('');
+        setConflictMatchedEffective(false);
+        void runConflictReconciliation();
+      } else {
+        uncertainAttemptRef.current = 0;
+        setUncertainRetryPending(false);
+        setAttempt(null);
+        key.current = crypto.randomUUID();
+        if (failure instanceof ProviderRequestError && (failure.status === 401 || failure.status === 403)) {
+          setError(
+            uiT(
+              'Your administrator permission changed or your session expired. Sign in again to publish prices.',
+              '你的管理权限已变更或登录已过期，请重新登录后再发布价格。',
+            ),
+          );
         } else {
-          setAttempt(null);
-          key.current = crypto.randomUUID();
+          setError(
+            uiT(
+              'Could not publish this price. Check the values and try again; your draft has been preserved.',
+              '暂时无法发布本次价格调整。请核对填写内容后重试，已保留你的修改。',
+            ),
+          );
         }
       }
-      setError(
-        (failure instanceof Error ? failure.message : 'Publication outcome unavailable.') +
-          (uncertain
-            ? ' Retry this submission to confirm the original outcome before starting another publication.'
-            : failure instanceof ProviderRequestError && failure.status === 409
-              ? ' Close and refresh current prices before editing again.'
-              : ' Correct the fields and submit again. Your draft has been preserved.'),
-      );
     } finally {
       publishingRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
+  publishRef.current = publish;
+
+  // Foreground / reconnect recovery for ambiguous timeouts (BU1 447).
+  useEffect(() => {
+    if (!uncertainRetryPending || !attempt || !open) return;
+    const retryOriginal = () => {
+      if (document.visibilityState === 'hidden') return;
+      void publishRef.current();
+    };
+    window.addEventListener('online', retryOriginal);
+    window.addEventListener('focus', retryOriginal);
+    document.addEventListener('visibilitychange', retryOriginal);
+    return () => {
+      window.removeEventListener('online', retryOriginal);
+      window.removeEventListener('focus', retryOriginal);
+      document.removeEventListener('visibilitychange', retryOriginal);
+    };
+  }, [attempt, open, uncertainRetryPending]);
 
   const publishDisabled =
     busy ||
     conflict ||
+    reconciling ||
     !model ||
     (!attempt && draftScheduleResult.invalid) ||
     (Boolean(original) && !attempt && scheduleChanges.length === 0) ||
     (hasZeroBaseRate && !zeroConfirmed);
 
-  const isRevision = Boolean(previous);
+  const isRevision = Boolean(baseline);
 
   return (
     <Dialog open={open} onOpenChange={value => { if (!value) requestClose(); }}>
@@ -345,6 +652,7 @@ export function TextStandardEditor({
           onChange={() => {
             setDirty(true);
             setError('');
+            if (conflictMatchedEffective) setConflictMatchedEffective(false);
           }}
         >
           {isRevision ? (
@@ -419,6 +727,42 @@ export function TextStandardEditor({
             </>
           )}
 
+          {/* BU1 (446): Reconciling status or plain conflict update notice — no red lock, no close-and-reload */}
+          {reconciling && (
+            <p
+              role="status"
+              data-testid="price-conflict-reconciling"
+              className="text-sm text-muted-foreground"
+            >
+              {reconcileRetrying
+                ? uiT(
+                    'Current price changed, and the latest rate could not be loaded yet. Your draft is preserved while retrying automatically.',
+                    '当前价格已变更，暂时无法读取最新价格。已保留你的修改，正在自动重试。',
+                  )
+                : uiT(
+                    'Current price changed. Checking the latest active price…',
+                    '当前价格已变更，正在核对最新生效价格…',
+                  )}
+            </p>
+          )}
+
+          {!reconciling && conflictNotice && !showAlreadyEffective && (
+            <p
+              role="status"
+              data-testid="price-conflict-notice"
+              className="text-sm leading-relaxed text-foreground"
+            >
+              {conflictNotice}
+            </p>
+          )}
+
+          {!reconciling && tierConflictNotice && (
+            <Alert data-testid="price-tier-conflict-alert">
+              <IconAlertTriangle size={16} aria-hidden="true" />
+              <AlertDescription>{tierConflictNotice}</AlertDescription>
+            </Alert>
+          )}
+
           {isRevision ? (
             <>
               <div className="grid grid-cols-2 gap-3">
@@ -429,9 +773,12 @@ export function TextStandardEditor({
                     inputMode="decimal"
                     value={rates.prompt_rate}
                     disabled={locked}
-                    onChange={event =>
-                      setRates(current => ({ ...current, prompt_rate: event.target.value }))
-                    }
+                    onFocus={event => recordEditedField(event.currentTarget)}
+                    onSelect={event => recordEditedField(event.currentTarget)}
+                    onChange={event => {
+                      recordEditedField(event.currentTarget);
+                      setRates(current => ({ ...current, prompt_rate: event.target.value }));
+                    }}
                   />
                 </div>
                 <div className="grid gap-2">
@@ -441,9 +788,12 @@ export function TextStandardEditor({
                     inputMode="decimal"
                     value={rates.completion_rate}
                     disabled={locked}
-                    onChange={event =>
-                      setRates(current => ({ ...current, completion_rate: event.target.value }))
-                    }
+                    onFocus={event => recordEditedField(event.currentTarget)}
+                    onSelect={event => recordEditedField(event.currentTarget)}
+                    onChange={event => {
+                      recordEditedField(event.currentTarget);
+                      setRates(current => ({ ...current, completion_rate: event.target.value }));
+                    }}
                   />
                 </div>
               </div>
@@ -475,12 +825,15 @@ export function TextStandardEditor({
                         value={rates.cached_prompt_rate}
                         placeholder={rates.prompt_rate}
                         disabled={locked}
-                        onChange={event =>
+                        onFocus={event => recordEditedField(event.currentTarget)}
+                        onSelect={event => recordEditedField(event.currentTarget)}
+                        onChange={event => {
+                          recordEditedField(event.currentTarget);
                           setRates(current => ({
                             ...current,
                             cached_prompt_rate: event.target.value,
-                          }))
-                        }
+                          }));
+                        }}
                       />
                     </div>
                     <div className="grid gap-2">
@@ -493,12 +846,15 @@ export function TextStandardEditor({
                         value={rates.cache_write_prompt_rate}
                         placeholder={rates.prompt_rate}
                         disabled={locked}
-                        onChange={event =>
+                        onFocus={event => recordEditedField(event.currentTarget)}
+                        onSelect={event => recordEditedField(event.currentTarget)}
+                        onChange={event => {
+                          recordEditedField(event.currentTarget);
                           setRates(current => ({
                             ...current,
                             cache_write_prompt_rate: event.target.value,
-                          }))
-                        }
+                          }));
+                        }}
                       />
                     </div>
                     <div className="grid gap-2">
@@ -511,12 +867,15 @@ export function TextStandardEditor({
                         value={rates.reasoning_completion_rate}
                         placeholder={rates.completion_rate}
                         disabled={locked}
-                        onChange={event =>
+                        onFocus={event => recordEditedField(event.currentTarget)}
+                        onSelect={event => recordEditedField(event.currentTarget)}
+                        onChange={event => {
+                          recordEditedField(event.currentTarget);
                           setRates(current => ({
                             ...current,
                             reasoning_completion_rate: event.target.value,
-                          }))
-                        }
+                          }));
+                        }}
                       />
                     </div>
                   </div>
@@ -528,7 +887,12 @@ export function TextStandardEditor({
                         value={fee}
                         disabled={locked}
                         inputMode="decimal"
-                        onChange={event => setFee(event.target.value)}
+                        onFocus={event => recordEditedField(event.currentTarget)}
+                        onSelect={event => recordEditedField(event.currentTarget)}
+                        onChange={event => {
+                          recordEditedField(event.currentTarget);
+                          setFee(event.target.value);
+                        }}
                       />
                     </div>
                     <div className="grid gap-2">
@@ -538,7 +902,12 @@ export function TextStandardEditor({
                         value={minimum}
                         disabled={locked}
                         inputMode="decimal"
-                        onChange={event => setMinimum(event.target.value)}
+                        onFocus={event => recordEditedField(event.currentTarget)}
+                        onSelect={event => recordEditedField(event.currentTarget)}
+                        onChange={event => {
+                          recordEditedField(event.currentTarget);
+                          setMinimum(event.target.value);
+                        }}
                       />
                     </div>
                   </div>
@@ -556,6 +925,7 @@ export function TextStandardEditor({
                       value={reason}
                       maxLength={500}
                       disabled={locked}
+                      onFocus={event => recordEditedField(event.currentTarget)}
                       onChange={event => setReason(event.target.value)}
                     />
                   </div>
@@ -615,8 +985,8 @@ export function TextStandardEditor({
             </>
           )}
 
-          {/* BS1 441: In-dialog live diff of changes + exact usage comparison (only when valid & compatible) */}
-          {isRevision && scheduleChanges.length > 0 && (
+          {/* BS1 441 + BU1 446: Live diff & usage comparison — hidden while reconciling so obsolete estimates never appear */}
+          {isRevision && !reconciling && scheduleChanges.length > 0 && (
             <div
               data-testid="price-change-impact"
               className="space-y-1.5 rounded-xl border border-border/80 bg-card px-4 py-3 text-sm"
@@ -644,7 +1014,7 @@ export function TextStandardEditor({
             </div>
           )}
 
-          {draftBelowCost.length > 0 && (
+          {!reconciling && draftBelowCost.length > 0 && (
             <Alert variant="destructive" data-testid="text-editor-below-cost-alert">
               <IconAlertTriangle size={16} aria-hidden="true" />
               <AlertDescription className="space-y-2.5">
@@ -680,7 +1050,7 @@ export function TextStandardEditor({
             </Alert>
           )}
 
-          {hasZeroBaseRate && (
+          {!reconciling && hasZeroBaseRate && !showAlreadyEffective && (
             <Alert variant="destructive">
               <IconAlertTriangle size={16} aria-hidden="true" />
               <AlertDescription className="space-y-3">
@@ -699,12 +1069,39 @@ export function TextStandardEditor({
             </Alert>
           )}
 
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {uiT(
-              'New standard price takes effect immediately and applies to new requests only.',
-              '新标准价发布后立即生效，仅影响新请求。',
-            )}
-          </p>
+          {/* BU1 (447): Already-effective state or normal effectiveness footnote */}
+          {showAlreadyEffective ? (
+            <p
+              role="status"
+              data-testid="price-already-effective"
+              className="text-sm leading-relaxed text-muted-foreground"
+            >
+              {uiT(
+                'The current price already matches your changes. No new publication is needed.',
+                '当前价格已与你填写的一致，无需再次发布。',
+              )}
+            </p>
+          ) : (
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {uiT(
+                'New standard price takes effect immediately and applies to new requests only.',
+                '新标准价发布后立即生效，仅影响新请求。',
+              )}
+            </p>
+          )}
+
+          {uncertainRetryPending && (
+            <p
+              role="status"
+              data-testid="price-uncertain-retrying"
+              className="text-sm leading-relaxed text-muted-foreground"
+            >
+              {uiT(
+                'Could not confirm whether this price change was published. Your draft is preserved while retrying the original request.',
+                '暂时无法确认本次调价是否已生效，已保留你填写的内容，正在自动重试原请求。',
+              )}
+            </p>
+          )}
 
           {error && (
             <Alert variant="destructive">
@@ -713,13 +1110,23 @@ export function TextStandardEditor({
           )}
 
           {confirmDiscard ? <DialogFooter key="discard" className="flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <Button type="button" variant="outline" onClick={() => onClose(false)}>
+              <Button type="button" variant="outline" onClick={() => onClose(false, baselineWasRefreshed)}>
                 {uiT('Discard changes', '放弃修改')}
               </Button>
               <Button type="button" autoFocus onClick={() => setConfirmDiscard(false)}>
                 {uiT('Keep editing', '继续编辑')}
               </Button>
-            </DialogFooter> : (
+            </DialogFooter> : showAlreadyEffective ? (
+            <DialogFooter key="done" className="flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                className="w-full sm:w-auto"
+                onClick={() => onClose(false, true)}
+              >
+                {uiT('Done', '完成')}
+              </Button>
+            </DialogFooter>
+          ) : (
             <DialogFooter key="publish" className="flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <Button
                 type="button"

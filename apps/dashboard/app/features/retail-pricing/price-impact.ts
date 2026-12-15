@@ -318,8 +318,12 @@ export function computeUsageImpactComparison(
   original: TextSchedule,
   draft: TextSchedule,
   latestCharge: RetailLatestCharge | null | undefined,
+  expectedCurrency?: string,
 ): TextUsageComparison | null {
   if (!latestCharge || !latestCharge.breakdown || latestCharge.breakdown.lines.length === 0) {
+    return null;
+  }
+  if (expectedCurrency && latestCharge.currency && latestCharge.currency !== expectedCurrency) {
     return null;
   }
   let promptTokens = 0n;

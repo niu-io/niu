@@ -86,7 +86,36 @@ function CutoffEditor({ token, price, observed, onClose, onSaved }: { token: str
       const result = await request<{ data: RetailPublicationResult }>(token, endpoint(price.price_id) + '/' + encodeURIComponent(observed.row.revision) + '/retire', 'POST', input);
       if (result.data?.price_id !== price.price_id || !result.data.revision || BigInt(result.data.version) !== BigInt(input.expected_version) + 1n) throw new Error('Cutoff response could not be confirmed.');
       onSaved();
-    } catch (failure) { const uncertain = writeMayHaveCommitted(failure); if (!uncertain) { if (failure instanceof ProviderRequestError && failure.status === 409) setConflict(true); else { setAttempt(null); key.current = crypto.randomUUID(); } } setError((failure instanceof Error ? failure.message : 'Cutoff outcome unavailable.') + (uncertain ? ' Keep this form open and retry its exact original submission.' : failure instanceof ProviderRequestError && failure.status === 409 ? ' Close and refresh states before another change.' : ' Correct the fields and submit again. Your draft has been preserved.')); }
+    } catch (failure) {
+      const uncertain = writeMayHaveCommitted(failure);
+      if (!uncertain && failure instanceof ProviderRequestError && failure.status === 409) {
+        setAttempt(null);
+        key.current = crypto.randomUUID();
+        setConflict(true);
+        setError(
+          uiT(
+            'The promotion state changed while editing. Your cutoff was not saved.',
+            '促销状态已变更，本次截止设置尚未保存。',
+          ),
+        );
+      } else {
+        if (!uncertain) {
+          setAttempt(null);
+          key.current = crypto.randomUUID();
+        }
+        setError(
+          uncertain
+            ? uiT(
+                'Could not confirm whether this cutoff was saved. Keep this form open to retry the original request.',
+                '暂时无法确认本次截止设置是否已保存，请保留窗口以重试原请求。',
+              )
+            : uiT(
+                'Could not save this cutoff. Check the values and try again; your draft has been preserved.',
+                '暂时无法保存本次截止设置。请核对填写内容后重试，已保留你的修改。',
+              ),
+        );
+      }
+    }
     finally { publishingRef.current = false; setBusy(false); }
   }
   return <Dialog open onOpenChange={open => { if (!open && !busy && (!attempt || conflict)) onClose(); }}><DialogContent><DialogHeader><DialogTitle>{uiT("Set promotion cutoff")}</DialogTitle><DialogDescription>{price.model_alias} · {price.currency} · {observed.row.scope === 'global' ? uiT("All customers") : observed.row.customer_name || uiT("Customer name unavailable")}{uiT(". Existing request prices remain unchanged.")}</DialogDescription></DialogHeader><form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}><p className="text-sm text-muted-foreground">{uiT("Original period:")}{" "}{at(observed.row.effective_from)} – {at(observed.row.effective_until)}{uiT(". A cutoff before the start cancels a scheduled promotion. Only one cutoff can be recorded.")}</p><div className="space-y-2"><Label htmlFor="promotion-cutoff">{uiT("Eligibility ends")}</Label><Input id="promotion-cutoff" type="datetime-local" step={1} value={until} disabled={locked} onChange={event => { setUntil(event.target.value); setError(''); }} /><p className="text-sm text-muted-foreground">{uiT("Times use this browser's local timezone.")}</p></div><div className="space-y-2"><Label htmlFor="cutoff-reason">{uiT("Reason")}</Label><Input id="cutoff-reason" maxLength={500} value={reason} disabled={locked} onChange={event => { setReason(event.target.value); setError(''); }} /></div>{error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" disabled={busy || (!!attempt && !conflict)} onClick={onClose}>{uiT("Close")}</Button><Button type="button" disabled={busy || conflict} onKeyDown={blockRepeatedButtonActivation} onClick={() => void save()}>{busy ? uiT("Saving…") : attempt ? uiT("Retry exact cutoff") : uiT("Save cutoff")}</Button></div></form></DialogContent></Dialog>;

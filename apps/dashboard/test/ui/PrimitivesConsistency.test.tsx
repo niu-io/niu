@@ -48,10 +48,10 @@ describe('Shared UI primitives layout safeguards', () => {
 
   const tsxFiles = collectTsxFiles(appDir);
 
-  it('pins both credit tariff writes to the revision shown on opening', () => {
+  it('pins both credit tariff writes to the revision shown on opening or explicitly reconciled after 409', () => {
     const source = readFileSync(join(appDir, 'features/retail-pricing/unit-tariffs.tsx'), 'utf8');
     expect(source.match(/const \[config\] = useState\(openingConfig\)/g)).toHaveLength(2);
-    expect(source.match(/expected_revision: config\.revision/g)).toHaveLength(2);
+    expect(source.match(/expected_revision: activeConfig\.revision/g)).toHaveLength(2);
     expect(source).not.toContain('expected_revision: latestCfg');
   });
 
@@ -321,11 +321,13 @@ describe('Shared UI primitives layout safeguards', () => {
     }
   });
 
-  it('forbids implicit Enter submission across all retail price editors (BS1 .159 P0)', () => {
+  it('forbids implicit Enter submission and close-and-reload conflict dead-ends across all retail price editors (BS1 .159 + BU1 .162)', () => {
     for (const file of ['text-editor.tsx', 'media-editor.tsx', 'promotion-editor.tsx', 'promotions.tsx', 'unit-tariffs.tsx']) {
       const source = readFileSync(join(appDir, 'features/retail-pricing', file), 'utf8');
       expect(source).toContain('preventImplicitPriceFormSubmit');
       expect(source).not.toContain('type="submit"');
+      expect(source).not.toContain('Close and refresh');
+      expect(source).not.toContain('Reopen the tariff to review the current rate.');
     }
   });
 

@@ -131,9 +131,38 @@ describe('BS1 (.159 P0, 440–441) safe standard price changes', () => {
   });
 
   it('440–441: omits usage example when no compatible snapshot exists, preserves hidden extra terms, and retains draft on HTTP 409 conflict', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      Response.json({ error: { message: 'Version conflict' } }, { status: 409 }),
-    );
+    const previous = makePreviousPrice({
+      latest_charge: null,
+      schedule: {
+        kind: 'text',
+        prompt_rate: '1000000000',
+        completion_rate: '2000000000',
+        cached_prompt_rate: '250000000',
+        cache_write_prompt_rate: null,
+        reasoning_completion_rate: null,
+        request_fee_nanos: '1000',
+        minimum_charge_nanos: '0',
+        context_tiers: [],
+      },
+    });
+    const serverV2 = {
+      ...previous,
+      revision: 'rev-2',
+      version: '2',
+      schedule: {
+        ...previous.schedule,
+        kind: 'text' as const,
+        prompt_rate: '1200000000',
+      },
+    };
+    const postBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return Response.json({ error: { message: 'Version conflict' } }, { status: 409 });
+      }
+      return Response.json({ data: [serverV2], next_after: null });
+    });
     vi.stubGlobal('fetch', fetchMock);
     const user = userEvent.setup();
 
@@ -141,20 +170,7 @@ describe('BS1 (.159 P0, 440–441) safe standard price changes', () => {
       <MemoryRouter>
         <TextStandardEditor
           token="admin-token"
-          previous={makePreviousPrice({
-            latest_charge: null,
-            schedule: {
-              kind: 'text',
-              prompt_rate: '1000000000',
-              completion_rate: '2000000000',
-              cached_prompt_rate: '250000000',
-              cache_write_prompt_rate: null,
-              reasoning_completion_rate: null,
-              request_fee_nanos: '1000',
-              minimum_charge_nanos: '0',
-              context_tiers: [],
-            },
-          })}
+          previous={previous}
           onClose={vi.fn()}
           onSaved={vi.fn()}
         />
@@ -172,10 +188,11 @@ describe('BS1 (.159 P0, 440–441) safe standard price changes', () => {
     expect(impact.textContent).toContain('输入单价从 $1.00 调至 $1.255');
     expect(impact.textContent).not.toContain('相同用量');
 
-    // Submit triggers 409 -> preserves hidden cached_prompt_rate + request_fee AND keeps user's '1.255' in place!
+    // Submit triggers 409 -> preserves hidden cached_prompt_rate + request_fee AND reconciles in place keeping user's '1.255'!
     await user.click(screen.getByRole('button', { name: '发布新价格' }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+    await screen.findByTestId('price-conflict-notice');
+    expect(postBodies).toHaveLength(1);
+    const sent = postBodies[0] as { schedule: { cached_prompt_rate: string; request_fee_nanos: string } };
     expect(sent.schedule.cached_prompt_rate).toBe('250000000');
     expect(sent.schedule.request_fee_nanos).toBe('1000');
     expect(inputField.value).toBe('1.255');

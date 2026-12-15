@@ -61,6 +61,79 @@ export async function fetchAllStandardTextPrices(token: string, signal: AbortSig
   return nextRetail;
 }
 
+export type StandardPriceLookupTarget =
+  | { price_id: string }
+  | { model_alias: string; currency: string; kind: 'text' }
+  | {
+      model_alias: string;
+      currency: string;
+      kind: 'media';
+      dimensions: {
+        model: string;
+        channel: string;
+        resolution: string;
+        reference_video: boolean;
+      };
+      meter: string;
+    };
+
+/**
+ * BU1 (.162): Fetch the authoritative active standard-price record from the
+ * server when reconciling a version conflict (HTTP 409). Propagates auth and
+ * transport errors so callers distinguish permission loss vs transient failure.
+ */
+export async function fetchCurrentStandardPriceRecord(
+  token: string,
+  target: StandardPriceLookupTarget,
+  signal?: AbortSignal,
+): Promise<RetailPriceRecord | null> {
+  let after: string | null = null;
+  const seen = new Set<string>();
+  for (let page = 0; page < 50; page += 1) {
+    if (signal?.aborted) return null;
+    const path =
+      '/api/v1/admin/pricing/standard-prices?limit=100' +
+      (after ? `&after=${encodeURIComponent(after)}` : '');
+    const res: { data: RetailPriceRecord[]; next_after?: string | null } = await request(
+      token,
+      path,
+      'GET',
+      undefined,
+      signal,
+    );
+    const rows = Array.isArray(res?.data) ? res.data : [];
+    for (const row of rows) {
+      if ('price_id' in target) {
+        if (row.price_id === target.price_id) return row;
+      } else if (target.kind === 'text') {
+        if (
+          row.schedule?.kind === 'text' &&
+          row.model_alias === target.model_alias &&
+          row.currency === target.currency
+        ) {
+          return row;
+        }
+      } else if (
+        row.schedule?.kind === 'media' &&
+        row.model_alias === target.model_alias &&
+        row.currency === target.currency &&
+        row.schedule.meter === target.meter &&
+        row.schedule.dimensions.model === target.dimensions.model &&
+        row.schedule.dimensions.channel === target.dimensions.channel &&
+        row.schedule.dimensions.resolution === target.dimensions.resolution &&
+        row.schedule.dimensions.reference_video === target.dimensions.reference_video
+      ) {
+        return row;
+      }
+    }
+    const nextCursor = res?.next_after ?? null;
+    if (!nextCursor || seen.has(nextCursor)) break;
+    seen.add(nextCursor);
+    after = nextCursor;
+  }
+  return null;
+}
+
 export type DefaultProviderTextSchedule = {
   prompt_rate: string;
   completion_rate: string;

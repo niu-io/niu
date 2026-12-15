@@ -433,8 +433,14 @@ function UnitTextTariffDialog({
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const [config] = useState(openingConfig);
+  const [reconciledConfig, setReconciledConfig] = useState<UnitPlatformConfig | null>(null);
+  const activeConfig = reconciledConfig ?? config;
+  const [baselineTariff, setBaselineTariff] = useState<UnitTextTariffRecord | null>(initial);
   const [conflict, setConflict] = useState(false);
-  const unitName = config.definition?.name ?? uiT("Niu Credits");
+  const [reconciling, setReconciling] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState('');
+  const [conflictMatchedEffective, setConflictMatchedEffective] = useState(false);
+  const unitName = activeConfig.definition?.name ?? uiT("Niu Credits");
   const [modelAlias, setModelAlias] = useState(initial?.model_alias ?? '');
   const [models, setModels] = useState<RetailModelChoice[]>([]);
   const [modelsLoading, setModelsLoading] = useState(() => !initial);
@@ -447,7 +453,7 @@ function UnitTextTariffDialog({
   const [requestFee, setRequestFee] = useState(initial ? unitAmountFromAtoms(initial.price.request_fee_atoms) : '0');
   const [minimumCharge, setMinimumCharge] = useState(initial ? unitAmountFromAtoms(initial.price.minimum_charge_atoms) : '0');
   const [saving, setSaving] = useState(false);
-  const draftLocked = saving || modelsLoading;
+  const draftLocked = saving || modelsLoading || reconciling;
   const [error, setError] = useState('');
   const { dismiss, confirmDiscard, keepEditing } = useTariffDismiss([modelAlias, rates, tiers, requestFee, minimumCharge], saving, onClose);
 
@@ -462,8 +468,69 @@ function UnitTextTariffDialog({
     return () => controller.abort();
   }, [token, initial, modelsRevision]);
 
+  async function reconcileConflict(model: string, submittedPrice: UnitTextPrice) {
+    setReconciling(true);
+    setError('');
+    try {
+      const latestResp = await request<{ data: UnitPlatformConfig }>(token, '/api/v1/admin/units', 'GET');
+      const latestCfg = latestResp.data;
+      if (!latestCfg?.definition || latestCfg.definition.revision !== activeConfig.definition?.revision) {
+        setConflict(true);
+        setError(uiT('The active price scope or billing basis changed and cannot be merged automatically. Your draft has been preserved.', '当前价格的适用范围或计价方式已变更，无法自动合并。已保留你的修改内容。'));
+        return;
+      }
+      const latestTariff = (latestCfg.text_tariffs ?? []).find(row => row.model_alias === model) ?? null;
+      const prevPrice = baselineTariff?.price ?? null;
+      let nextRates = { ...rates };
+      let nextFee = requestFee;
+      let nextMin = minimumCharge;
+      if (latestTariff) {
+        const serverRates = ratesFrom(latestTariff.price);
+        for (const field of ['prompt_rate', 'completion_rate', 'cached_prompt_rate', 'cache_write_prompt_rate', 'reasoning_completion_rate'] as const) {
+          const prevVal = prevPrice?.[field] ?? null;
+          const draftVal = submittedPrice[field] ?? null;
+          if (prevVal === draftVal) {
+            nextRates[field] = serverRates[field];
+          }
+        }
+        if ((prevPrice?.request_fee_atoms ?? '0') === submittedPrice.request_fee_atoms) {
+          nextFee = unitAmountFromAtoms(latestTariff.price.request_fee_atoms);
+        }
+        if ((prevPrice?.minimum_charge_atoms ?? '0') === submittedPrice.minimum_charge_atoms) {
+          nextMin = unitAmountFromAtoms(latestTariff.price.minimum_charge_atoms);
+        }
+        setRates(nextRates);
+        setRequestFee(nextFee);
+        setMinimumCharge(nextMin);
+      }
+      setReconciledConfig(latestCfg);
+      setBaselineTariff(latestTariff);
+      onConflict();
+      const matchesServer = Boolean(
+        latestTariff &&
+          JSON.stringify({
+            ...checkedRates(nextRates),
+            request_fee_atoms: unitAmountToAtoms(nextFee, true),
+            minimum_charge_atoms: unitAmountToAtoms(nextMin, true),
+            context_tiers: checkedTiers(tiers),
+          }) === JSON.stringify(latestTariff.price),
+      );
+      if (matchesServer) {
+        setConflictMatchedEffective(true);
+        setConflictNotice('');
+      } else {
+        setConflictMatchedEffective(false);
+        setConflictNotice(uiT('Current price has been updated. Your changes have not been published.', '当前价格已更新。你的修改尚未发布。'));
+      }
+    } catch {
+      setError(uiT('Current price changed, and the latest rate could not be loaded yet. Your draft is preserved while retrying automatically.', '当前价格已变更，暂时无法读取最新价格。已保留你的修改，正在自动重试。'));
+    } finally {
+      setReconciling(false);
+    }
+  }
+
   async function submit() {
-    if (saving || conflict || !config.definition) return;
+    if (saving || conflict || reconciling || !activeConfig.definition) return;
     const model = modelAlias.trim();
     if (!model) { setError(uiT("Choose a registered model.")); return; }
     if (!rates.prompt_rate.trim() || !rates.completion_rate.trim()) { setError(uiT("Enter input and output rates.")); return; }
@@ -485,17 +552,15 @@ function UnitTextTariffDialog({
     try {
       await request(token, '/api/v1/admin/units/tariffs', 'POST', {
         model_alias: model,
-        definition_revision: config.definition.revision,
-        expected_revision: config.revision,
+        definition_revision: activeConfig.definition.revision,
+        expected_revision: activeConfig.revision,
         idempotency_key: crypto.randomUUID(),
         price,
       });
       onSaved(model);
     } catch (cause) {
       if (cause instanceof ProviderRequestError && cause.status === 409) {
-        setConflict(true);
-        setError(uiT('Pricing changed. Reopen the tariff to review the current rate.', '价格已更新。重新打开费率可查看现价。'));
-        onConflict();
+        void reconcileConflict(model, price);
       } else {
         setError(cause instanceof Error ? cause.message : uiT('Could not publish Credits text tariff.'));
       }
@@ -505,7 +570,7 @@ function UnitTextTariffDialog({
   }
 
   return (
-    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
+    <Dialog open onOpenChange={open => { if (!open) { if (conflictMatchedEffective) onClose(); else dismiss(); } }}>
       <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); restoreFocus(); }} className="w-[calc(100vw-2rem)] sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{initial ? uiF("Revise {0} text tariff", [unitName]) : uiF("Publish {0} text tariff", [unitName])}</DialogTitle>
@@ -513,15 +578,17 @@ function UnitTextTariffDialog({
         {confirmDiscard ? <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>{uiT("Discard changes", "放弃修改")}</Button>
           <Button type="button" autoFocus onClick={keepEditing}>{uiT("Keep editing", "继续编辑")}</Button>
-        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models are available for pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
+        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models are available for pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onChange={() => { if (conflictMatchedEffective) setConflictMatchedEffective(false); }} onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
+          {reconciling && <p role="status" className="text-sm text-muted-foreground">{uiT('Current price changed. Checking the latest active price…', '当前价格已变更，正在核对最新生效价格…')}</p>}
+          {!reconciling && conflictNotice && !conflictMatchedEffective && <p role="status" className="text-sm text-foreground">{conflictNotice}</p>}
           <div className="space-y-1.5">
             <Label htmlFor="unit-tariff-model">{uiT("Model")}</Label>
             {initial ? <p className="break-words">{modelAlias}</p> : <DialogModelPicker id="unit-tariff-model" modelAlias={modelAlias} onSelect={choice => { setModelAlias(choice.model_alias); setError(''); }} choices={models} loading={modelsLoading} ariaLabel={uiT("Credits text tariff model")} />}
           </div>
           <h3 className="font-medium">{uiT("Base rates", "基础单价")}{tiers.length > 0 && ` · ${tokenBand('0', tiers[0].minimum_input_tokens)} ${uiT('Tokens')}`}</h3>
-          <TextRateBand id="unit-tariff" rates={rates} previous={initial ? ratesFrom(initial.price) : undefined}
+          <TextRateBand id="unit-tariff" rates={rates} previous={baselineTariff ? ratesFrom(baselineTariff.price) : undefined}
             disabled={draftLocked} onChange={(key, value) => setRates(current => ({ ...current, [key]: value }))} />
-          <ContextTierFields tiers={tiers} setTiers={setTiers} previous={initial?.price.context_tiers} locked={draftLocked} />
+          <ContextTierFields tiers={tiers} setTiers={setTiers} previous={baselineTariff?.price.context_tiers} locked={draftLocked} />
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="unit-tariff-fee">{uiT("Fixed request fee (")}{unitName})</Label>
@@ -532,10 +599,17 @@ function UnitTextTariffDialog({
               <Input id="unit-tariff-min" inputMode="decimal" value={minimumCharge} disabled={draftLocked} onChange={event => setMinimumCharge(event.target.value)} />
             </div>
           </div>
+          {conflictMatchedEffective && <p role="status" className="text-sm text-muted-foreground">{uiT('The current price already matches your changes. No new publication is needed.', '当前价格已与你填写的一致，无需再次发布。')}</p>}
           {error && <Alert variant="destructive" className={conflict ? "sticky bottom-0 z-10 bg-[var(--background)]!" : undefined} tabIndex={-1} ref={conflict ? focusConflictAlert : undefined}><AlertDescription>{uiT(error)}</AlertDescription></Alert>}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{uiT("Cancel")}</Button>
-            <Button type="button" disabled={saving || conflict || !modelAlias.trim() || !rates.prompt_rate.trim() || !rates.completion_rate.trim()} onKeyDown={blockRepeatedButtonActivation} onClick={() => void submit()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
+            {conflictMatchedEffective ? (
+              <Button type="button" onClick={onClose}>{uiT("Done", "完成")}</Button>
+            ) : (
+              <>
+                <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{uiT("Cancel")}</Button>
+                <Button type="button" disabled={saving || conflict || reconciling || !modelAlias.trim() || !rates.prompt_rate.trim() || !rates.completion_rate.trim()} onKeyDown={blockRepeatedButtonActivation} onClick={() => void submit()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
+              </>
+            )}
           </div>
         </form>}
       </DialogContent>
@@ -562,8 +636,14 @@ function UnitMediaTariffDialog({
 }) {
   const { t: uiT, format: uiF } = useUILocale();
   const [config] = useState(openingConfig);
+  const [reconciledConfig, setReconciledConfig] = useState<UnitPlatformConfig | null>(null);
+  const activeConfig = reconciledConfig ?? config;
+  const [baselineTariff, setBaselineTariff] = useState<UnitMediaTariffRecord | null>(initial);
   const [conflict, setConflict] = useState(false);
-  const unitName = config.definition?.name ?? uiT("Niu Credits");
+  const [reconciling, setReconciling] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState('');
+  const [conflictMatchedEffective, setConflictMatchedEffective] = useState(false);
+  const unitName = activeConfig.definition?.name ?? uiT("Niu Credits");
   const [modelAlias, setModelAlias] = useState(initial?.model_alias ?? '');
   const [models, setModels] = useState<RetailModelChoice[]>([]);
   const [modelsLoading, setModelsLoading] = useState(() => !initial);
@@ -577,7 +657,7 @@ function UnitMediaTariffDialog({
   const [minimumQuantity, setMinimumQuantity] = useState(initial ? mediaQuantityInput(initial.price.minimum_quantity) : '1');
   const [rounding, setRounding] = useState<'Down' | 'Up' | 'HalfEven'>(initial?.price.rounding ?? 'Up');
   const [saving, setSaving] = useState(false);
-  const draftLocked = saving || modelsLoading;
+  const draftLocked = saving || modelsLoading || reconciling;
   const [error, setError] = useState('');
   const { dismiss, confirmDiscard, keepEditing } = useTariffDismiss([modelAlias, channel, resolution, referenceVideo, amount, perQuantity, minimumQuantity, rounding], saving, onClose);
 
@@ -596,8 +676,84 @@ function UnitMediaTariffDialog({
   const resolutions = initial ? [resolution] : chosenMedia?.resolutions ?? [];
   const showReference = initial ? initial.reference_video : chosenMedia?.reference_video === true;
 
+  async function reconcileConflict(
+    model: string,
+    submitted: {
+      amountAtoms: string;
+      perQty: { numerator: string; denominator: string };
+      minQty: { numerator: string; denominator: string };
+      rounding: 'Down' | 'Up' | 'HalfEven';
+    },
+  ) {
+    setReconciling(true);
+    setError('');
+    try {
+      const [cfgResp, mediaResp] = await Promise.all([
+        request<{ data: UnitPlatformConfig }>(token, '/api/v1/admin/units', 'GET'),
+        request<{ data: UnitMediaTariffRecord[] }>(token, '/api/v1/admin/units/media/tariffs', 'GET'),
+      ]);
+      const latestCfg = cfgResp.data;
+      if (!latestCfg?.definition || latestCfg.definition.revision !== activeConfig.definition?.revision) {
+        setConflict(true);
+        setError(uiT('The active price scope or billing basis changed and cannot be merged automatically. Your draft has been preserved.', '当前价格的适用范围或计价方式已变更，无法自动合并。已保留你的修改内容。'));
+        return;
+      }
+      const latestTariff = (Array.isArray(mediaResp.data) ? mediaResp.data : []).find(
+        row =>
+          row.model_alias === model &&
+          row.channel === channel.trim() &&
+          row.resolution === resolution.trim() &&
+          row.reference_video === referenceVideo,
+      ) ?? null;
+      const prev = baselineTariff?.price ?? null;
+      let nextAmount = amount;
+      let nextPer = perQuantity;
+      let nextMin = minimumQuantity;
+      let nextRounding = rounding;
+      if (latestTariff) {
+        if (prev && prev.amount_atoms === submitted.amountAtoms) {
+          nextAmount = unitAmountFromAtoms(latestTariff.price.amount_atoms);
+        }
+        if (prev && JSON.stringify(prev.per_quantity) === JSON.stringify(submitted.perQty)) {
+          nextPer = mediaQuantityInput(latestTariff.price.per_quantity);
+        }
+        if (prev && JSON.stringify(prev.minimum_quantity) === JSON.stringify(submitted.minQty)) {
+          nextMin = mediaQuantityInput(latestTariff.price.minimum_quantity);
+        }
+        if (prev && prev.rounding === submitted.rounding) {
+          nextRounding = latestTariff.price.rounding;
+        }
+        setAmount(nextAmount);
+        setPerQuantity(nextPer);
+        setMinimumQuantity(nextMin);
+        setRounding(nextRounding);
+      }
+      setReconciledConfig(latestCfg);
+      setBaselineTariff(latestTariff);
+      onConflict();
+      const matchesServer = Boolean(
+        latestTariff &&
+          unitAmountToAtoms(nextAmount, true) === latestTariff.price.amount_atoms &&
+          JSON.stringify(mediaQuantity(nextPer, false)) === JSON.stringify(latestTariff.price.per_quantity) &&
+          JSON.stringify(mediaQuantity(nextMin, true)) === JSON.stringify(latestTariff.price.minimum_quantity) &&
+          nextRounding === latestTariff.price.rounding,
+      );
+      if (matchesServer) {
+        setConflictMatchedEffective(true);
+        setConflictNotice('');
+      } else {
+        setConflictMatchedEffective(false);
+        setConflictNotice(uiT('Current price has been updated. Your changes have not been published.', '当前价格已更新。你的修改尚未发布。'));
+      }
+    } catch {
+      setError(uiT('Current price changed, and the latest rate could not be loaded yet. Your draft is preserved while retrying automatically.', '当前价格已变更，暂时无法读取最新价格。已保留你的修改，正在自动重试。'));
+    } finally {
+      setReconciling(false);
+    }
+  }
+
   async function submit() {
-    if (saving || conflict || !config.definition) return;
+    if (saving || conflict || reconciling || !activeConfig.definition) return;
     const model = modelAlias.trim();
     if (!model) { setError(uiT("Choose a registered model.")); return; }
     if (!channel.trim() || !resolution.trim()) { setError(uiT("Choose a supported resolution.")); return; }
@@ -623,8 +779,8 @@ function UnitMediaTariffDialog({
     try {
       await request(token, '/api/v1/admin/units/media/tariffs', 'POST', {
         model_alias: model,
-        definition_revision: config.definition.revision,
-        expected_revision: config.revision,
+        definition_revision: activeConfig.definition.revision,
+        expected_revision: activeConfig.revision,
         idempotency_key: crypto.randomUUID(),
         price: {
           dimensions: {
@@ -643,9 +799,7 @@ function UnitMediaTariffDialog({
       onSaved(model);
     } catch (cause) {
       if (cause instanceof ProviderRequestError && cause.status === 409) {
-        setConflict(true);
-        setError(uiT('Pricing changed. Reopen the tariff to review the current rate.', '价格已更新。重新打开费率可查看现价。'));
-        onConflict();
+        void reconcileConflict(model, { amountAtoms, perQty, minQty, rounding });
       } else {
         setError(cause instanceof Error ? cause.message : uiT('Could not publish Credits media tariff.'));
       }
@@ -655,7 +809,7 @@ function UnitMediaTariffDialog({
   }
 
   return (
-    <Dialog open onOpenChange={open => { if (!open) dismiss(); }}>
+    <Dialog open onOpenChange={open => { if (!open) { if (conflictMatchedEffective) onClose(); else dismiss(); } }}>
       <DialogContent aria-describedby={undefined} onCloseAutoFocus={event => { event.preventDefault(); restoreFocus(); }} className="w-[calc(100vw-2rem)] sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{initial ? uiF("Revise {0} media tariff", [unitName]) : uiF("Publish {0} media tariff", [unitName])}</DialogTitle>
@@ -663,7 +817,9 @@ function UnitMediaTariffDialog({
         {confirmDiscard ? <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>{uiT("Discard changes", "放弃修改")}</Button>
           <Button type="button" autoFocus onClick={keepEditing}>{uiT("Keep editing", "继续编辑")}</Button>
-        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models use video-token media pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
+        </DialogFooter> : !initial && (!modelsLoading || modelsRevision > 0) && (modelsError || !models.length) ? <MissingTariffModel message={modelsError ? uiT(modelsError) : uiT("No registered models use video-token media pricing.")} failed={Boolean(modelsError)} loading={modelsLoading} onRefresh={() => refreshModels(value => value + 1)} onClose={onClose} /> : <form className="space-y-4" onChange={() => { if (conflictMatchedEffective) setConflictMatchedEffective(false); }} onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
+          {reconciling && <p role="status" className="text-sm text-muted-foreground">{uiT('Current price changed. Checking the latest active price…', '当前价格已变更，正在核对最新生效价格…')}</p>}
+          {!reconciling && conflictNotice && !conflictMatchedEffective && <p role="status" className="text-sm text-foreground">{conflictNotice}</p>}
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="unit-media-model">{uiT("Model")}</Label>
@@ -716,14 +872,21 @@ function UnitMediaTariffDialog({
             </DropdownMenu>
           </div>
 
+          {conflictMatchedEffective && <p role="status" className="text-sm text-muted-foreground">{uiT('The current price already matches your changes. No new publication is needed.', '当前价格已与你填写的一致，无需再次发布。')}</p>}
           {error && (
             <Alert variant="destructive" className={conflict ? "sticky bottom-0 z-10 bg-[var(--background)]!" : undefined} tabIndex={-1} ref={conflict ? focusConflictAlert : undefined}>
               <AlertDescription>{uiT(error)}</AlertDescription>
             </Alert>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{uiT("Cancel")}</Button>
-            <Button type="button" disabled={saving || conflict || !modelAlias.trim() || !resolution.trim() || !amount.trim()} onKeyDown={blockRepeatedButtonActivation} onClick={() => void submit()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
+            {conflictMatchedEffective ? (
+              <Button type="button" onClick={onClose}>{uiT("Done", "完成")}</Button>
+            ) : (
+              <>
+                <Button type="button" variant="outline" disabled={saving} onClick={dismiss}>{uiT("Cancel")}</Button>
+                <Button type="button" disabled={saving || conflict || reconciling || !modelAlias.trim() || !resolution.trim() || !amount.trim()} onKeyDown={blockRepeatedButtonActivation} onClick={() => void submit()}>{saving ? uiT("Publishing…") : uiT("Publish", "发布")}</Button>
+              </>
+            )}
           </div>
         </form>}
       </DialogContent>

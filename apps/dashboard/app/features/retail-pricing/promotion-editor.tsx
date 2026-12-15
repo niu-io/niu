@@ -82,11 +82,33 @@ export function PromotionEditor({ token, baseline, onClose, onSaved }: { token: 
       onSaved();
     } catch (failure) {
       const uncertain = writeMayHaveCommitted(failure);
-      if (!uncertain) {
-        if (failure instanceof ProviderRequestError && failure.status === 409) setConflict(true);
-        else { setAttempt(null); key.current = crypto.randomUUID(); }
+      if (!uncertain && failure instanceof ProviderRequestError && failure.status === 409) {
+        setAttempt(null);
+        key.current = crypto.randomUUID();
+        setConflict(true);
+        setError(
+          uiT(
+            'The standard price or promotion version changed while editing. Your draft was not published.',
+            '标准售价或促销版本已变更，本次修改尚未发布。',
+          ),
+        );
+      } else {
+        if (!uncertain) {
+          setAttempt(null);
+          key.current = crypto.randomUUID();
+        }
+        setError(
+          uncertain
+            ? uiT(
+                'Could not confirm whether this promotion was published. Keep this form open to retry the original request.',
+                '暂时无法确认本次促销是否已发布，请保留窗口以重试原请求。',
+              )
+            : uiT(
+                'Could not publish this promotion. Check the values and try again; your draft has been preserved.',
+                '暂时无法发布本次促销。请核对填写内容后重试，已保留你的修改。',
+              ),
+        );
       }
-      setError((failure instanceof Error ? failure.message : 'Publication outcome unavailable.') + (uncertain ? ' Keep this form open and retry its exact original submission.' : failure instanceof ProviderRequestError && failure.status === 409 ? ' Close and refresh prices/history before another edit.' : ' Correct the fields and submit again. Your draft has been preserved.'));
     } finally { publishingRef.current = false; setBusy(false); }
   }
   return <Dialog open onOpenChange={open => { if (!open && !busy && (!attempt || conflict)) onClose(); }}><DialogContent className="sm:max-w-3xl"><DialogHeader><DialogTitle>{uiT("Publish promotion")}</DialogTitle><DialogDescription>{baseline.model_alias} · {baseline.currency}{uiT(". Original standard published")}{" "}{new Date(baseline.published_at).toLocaleString(readUILocale())}</DialogDescription></DialogHeader><form className="space-y-4" onSubmit={event => event.preventDefault()} onKeyDown={preventImplicitPriceFormSubmit}>
