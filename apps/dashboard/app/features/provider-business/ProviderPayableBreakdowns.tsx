@@ -1,0 +1,611 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { IconCheck, IconAlertTriangle, IconScale } from '@tabler/icons-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ListRowsSkeleton } from '@/components/PageSkeletons';
+import { request } from '@/features/providers/api';
+import { money } from '@/lib/money';
+import { readLocale, useLocale } from '@/shell/ui-locale';
+
+const I64_MAX = 9_223_372_036_854_775_807n;
+
+export type SupportedDimensionEntry = {
+  dimension?: string;
+  modality?: string;
+  tokens?: number | string;
+  amount_nanos?: string | number;
+  applied_term_kind?: string | null;
+};
+
+export type UnsupportedDimensionEntry = {
+  dimension?: string;
+  modality?: string;
+  tokens?: number | string;
+  reason?: string;
+  minimum_spend_nanos?: string | number | null;
+  cap_tokens?: number | string | null;
+  cap_months?: number | null;
+};
+
+export type ProviderEarningBreakdown = {
+  attempt_id: string;
+  provider_id: string;
+  model_alias: string;
+  currency: string;
+  timezone: string;
+  applied_time_band: string;
+  context_minimum_input_tokens: number | null;
+  /** Exact decimal integer strings serialized from PostgreSQL i64 nanos (never IEEE-754 float). */
+  reserved_bound_nanos: string | null;
+  base_unadjusted_nanos: string | null;
+  settled_payable_nanos: string | null;
+  settlement_certainty: string;
+  supported_dimensions: Array<SupportedDimensionEntry | string>;
+  unsupported_dimensions: Array<UnsupportedDimensionEntry | string>;
+  reconciliation_status: string;
+  reconciled_amount_nanos: string | null;
+  variance_nanos: string | null;
+  variance_reason: string | null;
+  reconciled_at: string | null;
+  created_at: string;
+};
+
+/** Parse an exact signed decimal integer string (i64 range) without touching Number(). */
+export function parseExactInt64String(value: string | null | undefined): bigint | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^-?[0-9]+$/.test(trimmed)) return null;
+  try {
+    const parsed = BigInt(trimmed);
+    if (parsed < -I64_MAX - 1n || parsed > I64_MAX) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Parse a user decimal currency string into an exact non-negative i64 nanos decimal string. */
+export function parseDecimalCurrencyToExactNanosString(value: string): string {
+  const trimmed = value.trim();
+  if (!/^\d+(\.\d{1,9})?$/.test(trimmed)) {
+    throw new Error('Enter a non-negative amount with at most 9 decimal places.');
+  }
+  const [whole, frac = ''] = trimmed.split('.');
+  const total = BigInt(whole) * 1_000_000_000n + BigInt(frac.padEnd(9, '0'));
+  if (total < 0n || total > I64_MAX) {
+    throw new Error('Amount exceeds supported 64-bit integer nanounit limit.');
+  }
+  return total.toString();
+}
+
+/** Format an exact non-negative decimal nanos string into an editable decimal string using pure BigInt arithmetic. */
+export function nanosStringToDecimalInput(nanos: string | null | undefined): string {
+  const big = parseExactInt64String(nanos);
+  if (big === null || big < 0n) return '';
+  const whole = big / 1_000_000_000n;
+  const frac = (big % 1_000_000_000n).toString().padStart(9, '0').replace(/0+$/, '');
+  return frac ? `${whole.toString()}.${frac}` : whole.toString();
+}
+
+function humanDimensionName(
+  dimension: string | undefined,
+  modality: string | undefined,
+  t: (en: string, zh?: string) => string,
+): string {
+  switch (dimension) {
+    case 'input_tokens':
+      return modality === 'IMAGE'
+        ? t('Image input', '图像输入')
+        : modality === 'VIDEO'
+          ? t('Video input', '视频输入')
+          : t('Text input', '文本输入');
+    case 'cached_input_tokens':
+      return modality === 'IMAGE'
+        ? t('Cached image input', '缓存图像输入')
+        : modality === 'VIDEO'
+          ? t('Cached video input', '缓存视频输入')
+          : t('Cached input', '缓存读取');
+    case 'cache_write_tokens':
+      return t('Cache write', '缓存写入');
+    case 'output_tokens':
+      return t('Output', '输出');
+    case 'reasoning_tokens':
+      return t('Reasoning output', '推理输出');
+    case 'audio_input_tokens':
+      return t('Audio input', '音频输入');
+    case 'cached_audio_input_tokens':
+      return t('Cached audio input', '缓存音频输入');
+    case 'image_input_tokens':
+      return t('Image input', '图像输入');
+    case 'video_input_tokens':
+      return t('Video input', '视频输入');
+    case 'monthly_minimum':
+      return t('Monthly minimum spend', '月度最低消费');
+    case 'quarterly_rebate':
+      return t('Quarterly rebate', '季度返利');
+    case 'surcharge_threshold':
+      return t('Cumulative spend threshold', '累计消费门槛');
+    case 'tiered_cap':
+      return t('Account cumulative cap', '账户累计封顶');
+    case 'time_window_holiday_calendar':
+      return t('Holiday pricing calendar', '节假日分时日历');
+    default:
+      if (modality === 'AUDIO') return t('Audio usage', '音频用量');
+      if (modality === 'IMAGE') return t('Image usage', '图像用量');
+      if (modality === 'VIDEO') return t('Video usage', '视频用量');
+      return t('Usage component', '计费分项');
+  }
+}
+
+function humanUnsupportedReason(
+  reason: string | undefined,
+  t: (en: string, zh?: string) => string,
+): string {
+  switch (reason) {
+    case 'audio_modality_rate_missing':
+    case 'cached_audio_modality_rate_missing':
+      return t('audio rate unverified', '缺少音频费率');
+    case 'image_modality_rate_missing':
+      return t('image rate unverified', '缺少图像费率');
+    case 'video_modality_rate_missing':
+      return t('video rate unverified', '缺少视频费率');
+    case 'unmapped_modality_rate_missing':
+      return t('modality rate unverified', '缺少该模态费率');
+    case 'period_end_true_up_not_double_counted_per_request':
+      return t('reconciled at period end', '期末汇总核对');
+    case 'rebate_not_offset_against_immediate_payable':
+      return t('rebate settled separately', '返利另行核销');
+    case 'cumulative_threshold_reconciled_at_period_end':
+      return t('threshold verified at period end', '门槛于期末核对');
+    case 'account_cumulative_cap_reconciliation_required':
+      return t('cumulative cap verified at period end', '累计上限需对账核对');
+    case 'holiday_calendar_absent_conservative_peak_applied_pending_bill_reconciliation':
+      return t('conservative peak bound pending invoice', '暂按高峰上界，待账单核对');
+    default:
+      return t('pending invoice verification', '待供应商账单核对');
+  }
+}
+
+function humanTimeBand(band: string, t: (en: string, zh?: string) => string): string {
+  switch (band) {
+    case 'standard':
+      return t('Standard hours', '常规时段');
+    case 'peak':
+      return t('Peak hours', '高峰时段');
+    case 'off_peak':
+      return t('Off-peak hours', '低谷时段');
+    case 'holiday_calendar_absent_peak_bound':
+      return t('Conservative peak bound', '保守高峰上界');
+    default:
+      return t('Standard schedule', '约定排期');
+  }
+}
+
+export function formatSupportedDimensions(
+  raw: unknown,
+  currency: string,
+  t: (en: string, zh?: string) => string,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const locale = readLocale();
+  const labels: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      labels.push(humanDimensionName(item, undefined, t));
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as SupportedDimensionEntry;
+    const name = humanDimensionName(entry.dimension, entry.modality, t);
+    const parts: string[] = [];
+    if (entry.tokens != null) {
+      const tok = typeof entry.tokens === 'string' ? parseExactInt64String(entry.tokens) : BigInt(Math.trunc(entry.tokens));
+      if (tok !== null && tok > 0n) {
+        parts.push(`${tok.toLocaleString(locale)} tok`);
+      }
+    }
+    const amtStr = typeof entry.amount_nanos === 'string'
+      ? entry.amount_nanos
+      : typeof entry.amount_nanos === 'number' && Number.isSafeInteger(entry.amount_nanos)
+        ? String(entry.amount_nanos)
+        : null;
+    if (amtStr && parseExactInt64String(amtStr) !== null) {
+      parts.push(money(amtStr, currency));
+    }
+    labels.push(parts.length > 0 ? `${name} (${parts.join(' · ')})` : name);
+  }
+  return labels;
+}
+
+export function formatUnsupportedDimensions(
+  raw: unknown,
+  t: (en: string, zh?: string) => string,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const labels: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      labels.push(humanDimensionName(item, undefined, t));
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as UnsupportedDimensionEntry;
+    const name = humanDimensionName(entry.dimension, entry.modality, t);
+    const reason = humanUnsupportedReason(entry.reason, t);
+    labels.push(`${name} · ${reason}`);
+  }
+  return labels;
+}
+
+export default function ProviderPayableBreakdowns({
+  token,
+  providerId,
+  refreshSignal,
+  onReconciled,
+}: {
+  token: string;
+  providerId: string;
+  refreshSignal: number;
+  onReconciled: () => void;
+}) {
+  const { t, format } = useLocale();
+  const [onlyPending, setOnlyPending] = useState(false);
+  const [rows, setRows] = useState<ProviderEarningBreakdown[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+
+  const [target, setTarget] = useState<ProviderEarningBreakdown | null>(null);
+  const [amountInput, setAmountInput] = useState('');
+  const [reasonInput, setReasonInput] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [notice, setNotice] = useState('');
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!token || !providerId) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    void request<{ data: ProviderEarningBreakdown[] }>(
+      token,
+      `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50`,
+      'GET',
+      undefined,
+      controller.signal,
+    )
+      .then(res => {
+        if (!controller.signal.aborted) {
+          setRows(Array.isArray(res?.data) ? res.data : []);
+        }
+      })
+      .catch(cause => {
+        if (!controller.signal.aborted) {
+          setError(cause instanceof Error ? cause.message : t('Could not load payable breakdowns.', '无法加载应付分项明细。'));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [token, providerId, onlyPending, refreshSignal, reload]);
+
+  async function handleReconcile(event: FormEvent) {
+    event.preventDefault();
+    if (!target || saving) return;
+    const trimmedReason = reasonInput.trim();
+    if (!trimmedReason) {
+      setSaveError(t('Enter a reconciliation reason or invoice reference.', '请填写核对原因或供应商对账单号。'));
+      return;
+    }
+    let exactNanosString: string;
+    try {
+      exactNanosString = parseDecimalCurrencyToExactNanosString(amountInput);
+    } catch (cause) {
+      setSaveError(cause instanceof Error ? cause.message : t('Invalid amount.', '金额格式无效。'));
+      return;
+    }
+    setSaving(true);
+    setSaveError('');
+    try {
+      await request(
+        token,
+        `/api/v1/admin/providers/attempts/${encodeURIComponent(target.attempt_id)}/reconcile`,
+        'POST',
+        {
+          reconciled_amount_nanos: exactNanosString,
+          variance_reason: trimmedReason,
+        },
+      );
+      setTarget(null);
+      setNotice(t('Payable reconciled and synchronized across reports and unpaid totals.', '应付金额已核对入账，报表与未付总额已同步。'));
+      setReload(value => value + 1);
+      onReconciled();
+    } catch (cause) {
+      setSaveError(
+        cause instanceof Error ? cause.message : t('Could not record reconciliation.', '无法保存核对结果。'),
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function statusBadge(row: ProviderEarningBreakdown) {
+    if (row.reconciliation_status === 'reconciled') {
+      return <Badge variant="secondary" className="font-normal">{t('Reconciled', '已核对')}</Badge>;
+    }
+    if (row.settlement_certainty !== 'verified' || row.settled_payable_nanos === null) {
+      return <Badge variant="destructive" className="font-normal">{t('Uncertain — pending confirmation', '待核金额')}</Badge>;
+    }
+    if (row.reconciliation_status === 'pending_reconciliation' || row.reconciliation_status === 'disputed') {
+      return <Badge variant="outline" className="font-normal">{t('Pending reconciliation', '待核对')}</Badge>;
+    }
+    return <Badge variant="secondary" className="font-normal">{t('Verified', '已核定')}</Badge>;
+  }
+
+  const formatDateTime = (iso: string) => {
+    try {
+      return new Intl.DateTimeFormat(readLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso));
+    } catch {
+      return iso;
+    }
+  };
+
+  return (
+    <div className="provider-admin-block space-y-3">
+      <div className="provider-admin-section-heading flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2>{t('Itemized payable breakdowns & reconciliation', '应付分项与对账核销')}</h2>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'Per-request procurement breakdowns with supported vs. unsupported dimensions. Uncertain payables stay unconfirmed (never $0) until reconciled against supplier billing evidence.',
+              '按请求记录采购分项及已支持/未支持计费维度；金额不确定的记录保持待核状态（绝不按 0 计入），核对确认后自动同步报表与未付总额。',
+            )}
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={!onlyPending ? 'secondary' : 'outline'}
+            onClick={() => setOnlyPending(false)}
+          >
+            {t('All items', '全部记录')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={onlyPending ? 'secondary' : 'outline'}
+            onClick={() => setOnlyPending(true)}
+          >
+            {t('Pending reconciliation', '仅待核对')}
+          </Button>
+        </div>
+      </div>
+
+      {notice && (
+        <p role="status" className="flex items-center gap-1.5 text-sm text-emerald-700 dark:text-emerald-400">
+          <IconCheck size={15} aria-hidden="true" />
+          <span>{notice}</span>
+        </p>
+      )}
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{error}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>
+              {t('Retry', '重试')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {loading ? (
+        <ListRowsSkeleton rows={3} label={t('Loading payable breakdowns…', '正在加载应付分项…')} />
+      ) : rows.length === 0 ? (
+        <Empty className="min-h-24 bg-transparent py-5">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><IconScale size={18} aria-hidden="true" /></EmptyMedia>
+            <EmptyTitle>
+              {onlyPending
+                ? t('No pending payable reconciliations', '暂无待核对的应付分项')
+                : t('No itemized payable breakdowns yet', '暂无采购应付分项记录')}
+            </EmptyTitle>
+            <EmptyDescription>
+              {t(
+                'Breakdowns are captured automatically when requests execute under pinned procurement agreements.',
+                '请求按锁定采购约定执行后，分项明细将自动记录在此处。',
+              )}
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="table-wrap">
+          <Table aria-label={t('Itemized payable breakdowns', '应付分项明细')}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('Model & time', '模型与时间')}</TableHead>
+                <TableHead>{t('Status', '状态')}</TableHead>
+                <TableHead>{t('Dimensions', '计费维度')}</TableHead>
+                <TableHead className="text-right">{t('Reserved bound', '预留上界')}</TableHead>
+                <TableHead className="text-right">{t('Effective payable', '生效应付')}</TableHead>
+                <TableHead className="text-right">{t('Action', '操作')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map(row => {
+                const supported = formatSupportedDimensions(row.supported_dimensions, row.currency, t);
+                const unsupported = formatUnsupportedDimensions(row.unsupported_dimensions, t);
+                const effectiveStr = row.reconciled_amount_nanos ?? row.settled_payable_nanos;
+                const effectiveBig = parseExactInt64String(effectiveStr);
+                const reservedBig = parseExactInt64String(row.reserved_bound_nanos);
+                const varianceBig = parseExactInt64String(row.variance_nanos);
+                return (
+                  <TableRow key={row.attempt_id}>
+                    <TableCell className="align-top whitespace-normal">
+                      <div className="font-medium">{row.model_alias}</div>
+                      <div className="text-xs text-muted-foreground tabular-nums">
+                        {formatDateTime(row.created_at)} · {humanTimeBand(row.applied_time_band, t)} ({row.timezone})
+                      </div>
+                    </TableCell>
+                    <TableCell className="align-top">
+                      <div className="space-y-1">
+                        {statusBadge(row)}
+                        {row.variance_reason && (
+                          <p className="max-w-48 text-xs text-muted-foreground break-words">
+                            {row.variance_reason}
+                          </p>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="align-top whitespace-normal text-xs">
+                      {supported.length > 0 && (
+                        <ul className="space-y-0.5 text-muted-foreground">
+                          {supported.map((label, idx) => (
+                            <li key={`sup-${idx}`}>{label}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {unsupported.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 text-amber-700 dark:text-amber-300">
+                          {unsupported.map((label, idx) => (
+                            <li key={`unsup-${idx}`} className="flex items-start gap-1">
+                              <IconAlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+                              <span>{label}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right align-top tabular-nums">
+                      {reservedBig !== null ? money(reservedBig.toString(), row.currency) : '—'}
+                    </TableCell>
+                    <TableCell className="text-right align-top tabular-nums">
+                      {effectiveBig !== null ? (
+                        <div>
+                          <div className="font-medium">{money(effectiveBig.toString(), row.currency)}</div>
+                          {varianceBig !== null && varianceBig !== 0n && (
+                            <div className="text-xs text-muted-foreground">
+                              {format('Variance: {0}', [
+                                `${varianceBig > 0n ? '+' : '-'}${money((varianceBig < 0n ? -varianceBig : varianceBig).toString(), row.currency)}`,
+                              ])}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                          {t('Pending confirmation', '待核确认')}
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right align-top">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={event => {
+                          openerRef.current = event.currentTarget;
+                          setSaveError('');
+                          setAmountInput(nanosStringToDecimalInput(effectiveStr ?? row.base_unadjusted_nanos ?? '0'));
+                          setReasonInput(row.variance_reason ?? '');
+                          setTarget(row);
+                        }}
+                      >
+                        {row.reconciliation_status === 'reconciled'
+                          ? t('Adjust', '更正核对')
+                          : t('Reconcile', '核对确认')}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      <Dialog
+        open={Boolean(target)}
+        onOpenChange={open => {
+          if (!saving && !open) {
+            setTarget(null);
+            setSaveError('');
+          }
+        }}
+      >
+        <DialogContent
+          onCloseAutoFocus={event => {
+            if (openerRef.current?.isConnected) {
+              event.preventDefault();
+              openerRef.current.focus();
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t('Reconcile provider payable', '核对确认供应商应付')}</DialogTitle>
+            <DialogDescription>
+              {target
+                ? format('Confirm the exact billed payable for {0} ({1}). This updates unified payables and financial reports with an audited trail.', [
+                    target.model_alias,
+                    target.currency,
+                  ])
+                : t('Confirm the exact billed payable with an audited variance reason.', '核对并确认实际账单应付金额，系统将留存审计记录并同步报表与未付总额。')}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={event => void handleReconcile(event)} className="grid gap-4">
+            <div className="grid gap-2">
+              <Label htmlFor="reconcile-amount">
+                {target ? format('Confirmed payable ({0})', [target.currency]) : t('Confirmed payable', '确认应付金额')}
+              </Label>
+              <Input
+                id="reconcile-amount"
+                inputMode="decimal"
+                required
+                disabled={saving}
+                value={amountInput}
+                onChange={event => setAmountInput(event.target.value)}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="reconcile-reason">{t('Invoice reference & variance reason', '账单凭证与差异说明')}</Label>
+              <Input
+                id="reconcile-reason"
+                required
+                maxLength={500}
+                disabled={saving}
+                value={reasonInput}
+                placeholder={t('e.g. Monthly statement INV-2026-12 verified audio tier', '例如：12月对账单 INV-2026-12 核定音频分档价')}
+                onChange={event => setReasonInput(event.target.value)}
+              />
+            </div>
+            {saveError && (
+              <p role="alert" className="text-sm text-destructive">{saveError}</p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={saving} onClick={() => setTarget(null)}>
+                {t('Cancel', '取消')}
+              </Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? t('Saving…', '保存中…') : t('Confirm payable', '确认入账')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

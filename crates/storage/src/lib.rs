@@ -40,6 +40,10 @@ mod customer_unit_text_billing;
 mod customer_units;
 mod payment_verification;
 pub use customer_unit_grants::CustomerUnitGrantInput;
+pub use customer_unit_reversals::{
+    CustomerUnitRefundReceiptInput, RecordedRefundProof, ReversalVerificationTarget,
+    UnfreezeFailedPurchaseRefundInput, VerifiedExternalRefundProofInput,
+};
 pub use customer_unit_tariffs::{
     CustomerUnitMediaPrice, CustomerUnitMediaTariffInput, CustomerUnitTextPrice,
     CustomerUnitTextTariffInput,
@@ -49,6 +53,17 @@ pub use customer_units::{
 };
 pub use niu_metered_cost::CreditConversion;
 pub use payment_verification::PaymentReadinessFacts;
+mod vendor_credentials;
+pub use vendor_credentials::{
+    ActivateOnboardingModelInput, BeginProtocolQualificationJobInput, DuplicateCredentialMatch,
+    ExistingVendorContractRate, FinalizeJobProbeInput, ModalityTokenDetail,
+    OnboardVendorCredentialInput, OnboardVendorCredentialResult, OnboardingActivationOutcome,
+    PlatformProbeExpenseRecord, ProbeDispatchDecision, ProtocolQualificationJobStart,
+    ReserveJobProbeInput, StartCandidateRotationInput, StartCandidateRotationOutcome,
+    StartCredentialVerificationInput, SwapAuthorization, UpsertModelReadinessInput,
+    VendorCredentialIdentity, VendorModelReadinessRecord, VendorOnboardingJob,
+    VerifiedProtocolProbePricing,
+};
 mod platform_currency;
 mod workspace_asset_video_dispatch;
 pub use workspace_asset_video_dispatch::{
@@ -252,6 +267,7 @@ pub use vendors::{
     VendorAccessScope, VendorCatalogInputs, VendorCatalogRoute, VendorInput, VendorModelInput,
     VendorModelView, VendorPoolMember, VendorRoute, VendorUpdate, VendorView,
 };
+pub use workspace_spending::{WorkspaceLimitActor, WorkspaceLimitUpdate};
 mod context_pricing;
 pub use context_pricing::{
     ContextPriceTier, ContextTierRates, context_token_reservation, normalize_context_tiers,
@@ -291,6 +307,7 @@ pub use retail_publication::{
 };
 pub use retail_selection::RetailSelection;
 pub use retail_text_bindings::RetailTextEnrollmentPublication;
+mod admin_overview;
 mod customer_invoice_history;
 mod customer_tariff_history;
 mod key_capacity;
@@ -302,6 +319,14 @@ mod key_token_rate;
 mod ledger_history;
 mod platform_pricing;
 mod pricing_health;
+mod procurement_agreements;
+pub use procurement_agreements::{
+    AttemptProcurementSettlementInput, AttemptProcurementSettlementOutcome,
+    ParsedProcurementExpression, ProcurementAgreementConflict, ProcurementAgreementRecord,
+    ProviderEarningBreakdownRecord, ResolvedProcurementAgreementRates, StructuredProcurementTerm,
+    UpsertProcurementAgreementInput, UpsertProcurementAgreementOutcome, apply_exact_rational_nanos,
+    evaluate_attempt_procurement_settlement, parse_procurement_expression,
+};
 mod provider_offer_history;
 mod provider_settlement_history;
 pub use ledger_history::LedgerHistoryQuery;
@@ -454,6 +479,8 @@ pub struct WorkspaceResource {
     pub requests_30d: i64,
     pub requests_by_day: serde_json::Value,
     pub last_request_at_ms: Option<i64>,
+    pub deactivated_at: Option<String>,
+    pub deactivated_reason: Option<String>,
 }
 
 #[derive(Debug, sqlx::FromRow)]

@@ -40,6 +40,7 @@ enum ProviderSettlementSelection {
         currency: String,
         from_ms: Option<i64>,
         cutoff_ms: i64,
+        amount_nanos: Option<i64>,
     },
 }
 
@@ -62,10 +63,10 @@ async fn unpaid_provider_totals(
     currency: &str,
 ) -> Result<(String, i64), StoreError> {
     sqlx::query_as(
-        "SELECT COALESCE(SUM(e.amount_nanos),0)::text,COUNT(*) \
-         FROM provider_earnings e \
-         LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id \
-         WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 AND s.attempt_id IS NULL",
+        "SELECT COALESCE(SUM(e.unpaid_amount_nanos),0)::text, \
+                COUNT(*) FILTER (WHERE NOT e.is_settled AND e.effective_amount_nanos > 0) \
+         FROM provider_effective_payables e \
+         WHERE e.provider_id=$1 AND e.currency=$2 AND e.unpaid_amount_nanos <> 0",
     )
     .bind(provider)
     .bind(currency)
@@ -82,10 +83,10 @@ async fn unpaid_provider_totals_outside_period(
     cutoff_ms: i64,
 ) -> Result<(String, i64), StoreError> {
     sqlx::query_as(
-        "SELECT COALESCE(SUM(e.amount_nanos),0)::text,COUNT(*) \
-         FROM provider_earnings e \
-         LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id \
-         WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 AND s.attempt_id IS NULL \
+        "SELECT COALESCE(SUM(e.unpaid_amount_nanos),0)::text, \
+                COUNT(*) FILTER (WHERE NOT e.is_settled AND e.effective_amount_nanos > 0) \
+         FROM provider_effective_payables e \
+         WHERE e.provider_id=$1 AND e.currency=$2 AND e.unpaid_amount_nanos <> 0 \
            AND NOT (e.created_at <= to_timestamp($4::bigint / 1000.0) \
                     AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0)))",
     )
@@ -1437,9 +1438,83 @@ impl Store {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         attempt: Uuid,
     ) -> Result<(), StoreError> {
-        let row=sqlx::query("SELECT b.provider_id,b.revision_id,r.currency,r.prompt_rate,r.completion_rate,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers,a.prompt_tokens,a.completion_tokens,d.cached_input_tokens,d.reasoning_output_tokens,d.cache_write_input_tokens FROM provider_attempt_offers b JOIN attempts a ON a.id=b.attempt_id LEFT JOIN request_token_categories d ON d.attempt_id=a.id JOIN provider_offer_revisions r ON r.id=b.revision_id WHERE a.id=$1 AND r.rate_kind='text' AND a.execution='confirmed_completed' AND a.usage_confidence='provider_reported'")
+        // Serialize concurrent completions, late-usage arrivals, recovery sweeps, and
+        // audited reconciliation on the attempt row so nothing can double-count.
+        let attempt_exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM attempts WHERE id = $1 FOR UPDATE")
+                .bind(attempt)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if attempt_exists.is_none() {
+            return Ok(());
+        }
+
+        // Strict replay / late-usage idempotency: if this attempt has already been posted
+        // to `provider_earnings` OR already reconciled in `provider_earning_breakdowns`,
+        // never overwrite or double-post.
+        let already_finalized: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM provider_earnings WHERE attempt_id = $1) \
+                 OR EXISTS(SELECT 1 FROM provider_earning_breakdowns \
+                           WHERE attempt_id = $1 AND reconciliation_status = 'reconciled')",
+        )
+        .bind(attempt)
+        .fetch_one(&mut **tx)
+        .await?;
+        if already_finalized {
+            return Ok(());
+        }
+
+        let row=sqlx::query("SELECT b.provider_id,b.revision_id,o.model_alias,r.currency,r.prompt_rate,r.completion_rate,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers,a.usage_confidence,a.prompt_tokens,a.completion_tokens,d.cached_input_tokens,d.reasoning_output_tokens,d.cache_write_input_tokens,pb.vendor_id AS pinned_vendor_id,pb.vendor_revision AS pinned_vendor_revision,pb.account_scope_key AS pinned_account_scope_key,pb.agreement_id AS pinned_agreement_id,pb.agreement_revision AS pinned_agreement_revision,COALESCE(pb.agreement_timezone,'UTC') AS pinned_timezone,COALESCE(pb.time_window_band,'standard') AS pinned_time_band,pb.reserved_provider_bound_nanos AS pinned_reserved_bound,COALESCE(pb.agreement_terms_json,'[]'::jsonb) AS pinned_terms_json,COALESCE(pb.modality_rates_json,'{}'::jsonb) AS pinned_modality_rates_json,extract(epoch from COALESCE(a.dispatched_at,pb.pinned_at,clock_timestamp()))::double precision AS billing_epoch FROM provider_attempt_offers b JOIN provider_offers o ON o.id=b.offer_id JOIN attempts a ON a.id=b.attempt_id LEFT JOIN request_token_categories d ON d.attempt_id=a.id LEFT JOIN provider_attempt_procurement_bindings pb ON pb.attempt_id=a.id JOIN provider_offer_revisions r ON r.id=b.revision_id WHERE a.id=$1 AND r.rate_kind='text' AND a.execution='confirmed_completed'")
             .bind(attempt).fetch_optional(&mut **tx).await?;
         if let Some(row) = row {
+            let provider_id: Uuid = row.get("provider_id");
+            let revision_id: Uuid = row.get("revision_id");
+            let currency: String = row.get("currency");
+            let model_alias: String = row.get("model_alias");
+            let usage_confidence: String = row.get("usage_confidence");
+            let pinned_agreement_id: Option<Uuid> = row.get("pinned_agreement_id");
+            let time_window_band: String = row.get("pinned_time_band");
+
+            // Completed upstream response without reported usage evidence: preserve the
+            // attempt explicitly as uncertain/pending_reconciliation in breakdowns, and do
+            // NOT fabricate a zero `provider_earnings` row.
+            if usage_confidence != "provider_reported" {
+                sqlx::query(
+                    "INSERT INTO provider_earning_breakdowns (
+                        attempt_id, provider_id, vendor_id, vendor_revision, account_scope_key,
+                        model_alias, offer_revision_id, agreement_id, agreement_revision,
+                        currency, timezone, applied_time_band, context_minimum_input_tokens,
+                        reserved_bound_nanos, base_unadjusted_nanos, settled_payable_nanos,
+                        settlement_certainty, supported_dimensions, unsupported_dimensions,
+                        reconciliation_status, computation_tree
+                     ) VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8, $9,
+                        $10, $11, $12, NULL,
+                        $13, NULL, NULL,
+                        'uncertain', '[]'::jsonb, '[\"missing_usage_evidence\"]'::jsonb,
+                        'pending_reconciliation',
+                        '{\"status\":\"missing_usage_evidence\",\"note\":\"Upstream completed without verifiable token usage; held pending reconciliation without posting zero payable.\"}'::jsonb
+                     ) ON CONFLICT (attempt_id) DO NOTHING",
+                )
+                .bind(attempt)
+                .bind(provider_id)
+                .bind(row.get::<Option<Uuid>, _>("pinned_vendor_id"))
+                .bind(row.get::<Option<i64>, _>("pinned_vendor_revision"))
+                .bind(row.get::<Option<String>, _>("pinned_account_scope_key"))
+                .bind(&model_alias)
+                .bind(revision_id)
+                .bind(pinned_agreement_id)
+                .bind(row.get::<Option<i64>, _>("pinned_agreement_revision"))
+                .bind(&currency)
+                .bind(row.get::<String, _>("pinned_timezone"))
+                .bind(&time_window_band)
+                .bind(row.get::<Option<i64>, _>("pinned_reserved_bound"))
+                .execute(&mut **tx)
+                .await?;
+                return Ok(());
+            }
+
             let prompt: i64 = row.get("prompt_tokens");
             let completion: i64 = row.get("completion_tokens");
             let tiers: Vec<crate::ContextPriceTier> =
@@ -1454,15 +1529,14 @@ impl Store {
                 },
                 |tier| tier.ordinary,
             );
+            let observed_cached_tokens: Option<i64> = row.get("cached_input_tokens");
+            let observed_reasoning_tokens: Option<i64> = row.get("reasoning_output_tokens");
+            let observed_written_tokens: Option<i64> = row.get("cache_write_input_tokens");
             let cached = match selected.map_or_else(
                 || row.get::<Option<i64>, _>("cached_prompt_rate"),
                 |tier| tier.cached_prompt,
             ) {
-                Some(rate) => Some((
-                    row.get::<Option<i64>, _>("cached_input_tokens")
-                        .ok_or(StoreError::Unresolved)?,
-                    rate,
-                )),
+                Some(rate) => Some((observed_cached_tokens.ok_or(StoreError::Unresolved)?, rate)),
                 None => None,
             };
             let reasoning = match selected.map_or_else(
@@ -1470,8 +1544,7 @@ impl Store {
                 |tier| tier.reasoning_completion,
             ) {
                 Some(rate) => Some((
-                    row.get::<Option<i64>, _>("reasoning_output_tokens")
-                        .ok_or(StoreError::Unresolved)?,
+                    observed_reasoning_tokens.ok_or(StoreError::Unresolved)?,
                     rate,
                 )),
                 None => None,
@@ -1480,20 +1553,225 @@ impl Store {
                 || row.get::<Option<i64>, _>("cache_write_prompt_rate"),
                 |tier| tier.cache_write_prompt,
             ) {
-                Some(rate) => Some((
-                    row.get::<Option<i64>, _>("cache_write_input_tokens")
-                        .ok_or(StoreError::Unresolved)?,
-                    rate,
-                )),
+                Some(rate) => Some((observed_written_tokens.ok_or(StoreError::Unresolved)?, rate)),
                 None => None,
             };
-            let amount =
-                rates.charge_with_cache_write(prompt, completion, cached, written, reasoning)?;
-            let written_tokens = written.map(|(quantity, _)| quantity);
-            let cached_tokens = cached.map(|(quantity, _)| quantity);
-            let reasoning_tokens = reasoning.map(|(quantity, _)| quantity);
+
+            // Read real per-modality token details (if reported, e.g. Gemini audio/image/video/text).
+            let modality_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+                "SELECT modality, input_tokens, cached_input_tokens, output_tokens
+                 FROM request_modality_token_details
+                 WHERE attempt_id = $1
+                 ORDER BY modality ASC",
+            )
+            .bind(attempt)
+            .fetch_all(&mut **tx)
+            .await?;
+            let modality_details: Vec<crate::ModalityTokenDetail> = modality_rows
+                .into_iter()
+                .map(
+                    |(modality, input_tokens, cached_input_tokens, output_tokens)| {
+                        crate::ModalityTokenDetail {
+                            modality,
+                            input_tokens,
+                            cached_input_tokens,
+                            output_tokens,
+                        }
+                    },
+                )
+                .collect();
+
+            // Filter pinned agreement terms by half-open [effective_from, effective_until)
+            // against the attempt's exact dispatch timestamp in PostgreSQL so multi-phase
+            // agreements only apply the phase effective at dispatch!
+            let active_terms: Vec<crate::StructuredProcurementTerm> = if let Some(ag_id) =
+                pinned_agreement_id
+            {
+                let has_normalized_terms: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                            SELECT 1 FROM procurement_agreement_terms WHERE agreement_id = $1
+                         )",
+                )
+                .bind(ag_id)
+                .fetch_one(&mut **tx)
+                .await
+                .unwrap_or(false);
+                if has_normalized_terms {
+                    let term_rows: Vec<Value> = sqlx::query_scalar(
+                            "SELECT jsonb_build_object(
+                                'term_kind', t.term_kind,
+                                'applies_to_dimension', t.applies_to_dimension,
+                                'multiplier_num', t.multiplier_num,
+                                'multiplier_den', t.multiplier_den,
+                                'threshold_nanos', t.threshold_nanos,
+                                'extra_amount_nanos', t.extra_amount_nanos,
+                                'cap_tokens', t.cap_tokens,
+                                'cap_months', t.cap_months,
+                                'minimum_spend_nanos', t.minimum_spend_nanos,
+                                'account_shared', t.account_shared,
+                                'effective_from', to_char(t.effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                                'effective_until', CASE WHEN t.effective_until IS NOT NULL THEN to_char(t.effective_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
+                                'metadata', t.metadata
+                             )
+                             FROM procurement_agreement_terms t
+                             WHERE t.agreement_id = $1
+                               AND t.effective_from <= to_timestamp($2)
+                               AND (t.effective_until IS NULL OR t.effective_until > to_timestamp($2))
+                             ORDER BY t.term_order ASC",
+                        )
+                        .bind(ag_id)
+                        .bind(row.get::<f64, _>("billing_epoch"))
+                        .fetch_all(&mut **tx)
+                        .await
+                        .unwrap_or_default();
+                    term_rows
+                        .into_iter()
+                        .filter_map(|v| serde_json::from_value(v).ok())
+                        .collect()
+                } else {
+                    serde_json::from_value(row.get::<Value, _>("pinned_terms_json"))
+                        .unwrap_or_default()
+                }
+            } else {
+                vec![]
+            };
+
+            let modality_rates_json: Value = row.get("pinned_modality_rates_json");
+            let billing_epoch: f64 = row.get("billing_epoch");
+            let scheduled_rate_expired = modality_rates_json
+                .get("effective_until_epoch")
+                .and_then(Value::as_i64)
+                .is_some_and(|until| billing_epoch >= until as f64);
+
+            let mut settlement = crate::evaluate_attempt_procurement_settlement(
+                &crate::AttemptProcurementSettlementInput {
+                    prompt_tokens: prompt,
+                    completion_tokens: completion,
+                    cached_input_tokens: cached.map(|(q, _)| q),
+                    cache_write_input_tokens: written.map(|(q, _)| q),
+                    reasoning_output_tokens: reasoning.map(|(q, _)| q),
+                    base_prompt_rate: rates.prompt,
+                    base_completion_rate: rates.completion,
+                    base_cached_rate: cached.map(|(_, r)| r),
+                    base_cache_write_rate: written.map(|(_, r)| r),
+                    base_reasoning_rate: reasoning.map(|(_, r)| r),
+                    context_minimum_input_tokens: selected_threshold,
+                    modality_details: &modality_details,
+                    active_terms: &active_terms,
+                    modality_rates_json: &modality_rates_json,
+                    time_window_band: &time_window_band,
+                },
+            )?;
+            if scheduled_rate_expired {
+                settlement.settlement_certainty = "uncertain";
+                settlement.reconciliation_status = "pending_reconciliation";
+                settlement.settled_payable_nanos = None;
+                if let Some(arr) = settlement.unsupported_dimensions.as_array_mut() {
+                    arr.push(json!({
+                        "dimension": "scheduled_rate_change_expired",
+                        "effective_until_epoch": modality_rates_json.get("effective_until_epoch"),
+                        "next_rate_change_at": modality_rates_json.get("next_rate_change_at"),
+                        "reason": "official_scheduled_rate_transition_due_for_review",
+                    }));
+                }
+                if let Some(obj) = settlement.computation_tree.as_object_mut() {
+                    obj.insert("scheduled_rate_expired".to_owned(), json!(true));
+                }
+            }
+
+            // Preserve real observed prompt-cache / reasoning / cache-write token
+            // counts even when the active offer/contract has no distinct discounted
+            // cache rate (billing still uses the contract's prompt_rate, never inventing
+            // a cache discount while faithfully retaining actual token evidence).
+            let persisted_cached_tokens = cached
+                .map(|(quantity, _)| quantity)
+                .or_else(|| observed_cached_tokens.filter(|&q| q >= 0 && q <= prompt));
+            let persisted_reasoning_tokens = reasoning
+                .map(|(quantity, _)| quantity)
+                .or_else(|| observed_reasoning_tokens.filter(|&q| q >= 0 && q <= completion));
+            let persisted_written_tokens = written.map(|(quantity, _)| quantity).or_else(|| {
+                observed_written_tokens.filter(|&q| {
+                    q >= 0 && q <= prompt.saturating_sub(persisted_cached_tokens.unwrap_or(0))
+                })
+            });
+            if let Some(obj) = settlement.computation_tree.as_object_mut() {
+                if let Some(c) = persisted_cached_tokens {
+                    obj.insert("observed_cached_input_tokens".to_owned(), json!(c));
+                }
+                if let Some(r) = persisted_reasoning_tokens {
+                    obj.insert("observed_reasoning_output_tokens".to_owned(), json!(r));
+                }
+                if let Some(w) = persisted_written_tokens {
+                    obj.insert("observed_cache_write_input_tokens".to_owned(), json!(w));
+                }
+            }
+
+            // Persist or upgrade an un-reconciled uncertain breakdown when late usage arrives;
+            // never overwrite an already reconciled breakdown.
+            sqlx::query(
+                "INSERT INTO provider_earning_breakdowns (
+                    attempt_id, provider_id, vendor_id, vendor_revision, account_scope_key,
+                    model_alias, offer_revision_id, agreement_id, agreement_revision,
+                    currency, timezone, applied_time_band, context_minimum_input_tokens,
+                    reserved_bound_nanos, base_unadjusted_nanos, settled_payable_nanos,
+                    settlement_certainty, supported_dimensions, unsupported_dimensions,
+                    reconciliation_status, computation_tree
+                 ) VALUES (
+                    $1, $2, $3, $4, $5,
+                    $6, $7, $8, $9,
+                    $10, $11, $12, $13,
+                    $14, $15, $16,
+                    $17, $18, $19,
+                    $20, $21
+                 )
+                 ON CONFLICT (attempt_id) DO UPDATE SET
+                    context_minimum_input_tokens = EXCLUDED.context_minimum_input_tokens,
+                    base_unadjusted_nanos = EXCLUDED.base_unadjusted_nanos,
+                    settled_payable_nanos = EXCLUDED.settled_payable_nanos,
+                    settlement_certainty = EXCLUDED.settlement_certainty,
+                    supported_dimensions = EXCLUDED.supported_dimensions,
+                    unsupported_dimensions = EXCLUDED.unsupported_dimensions,
+                    reconciliation_status = EXCLUDED.reconciliation_status,
+                    computation_tree = EXCLUDED.computation_tree
+                 WHERE provider_earning_breakdowns.reconciliation_status <> 'reconciled'
+                   AND provider_earning_breakdowns.settlement_certainty = 'uncertain'",
+            )
+            .bind(attempt)
+            .bind(provider_id)
+            .bind(row.get::<Option<Uuid>, _>("pinned_vendor_id"))
+            .bind(row.get::<Option<i64>, _>("pinned_vendor_revision"))
+            .bind(row.get::<Option<String>, _>("pinned_account_scope_key"))
+            .bind(&model_alias)
+            .bind(revision_id)
+            .bind(pinned_agreement_id)
+            .bind(row.get::<Option<i64>, _>("pinned_agreement_revision"))
+            .bind(&currency)
+            .bind(row.get::<String, _>("pinned_timezone"))
+            .bind(&time_window_band)
+            .bind(selected_threshold)
+            .bind(row.get::<Option<i64>, _>("pinned_reserved_bound"))
+            .bind(settlement.base_unadjusted_nanos)
+            .bind(settlement.settled_payable_nanos)
+            .bind(settlement.settlement_certainty)
+            .bind(&settlement.supported_dimensions)
+            .bind(&settlement.unsupported_dimensions)
+            .bind(settlement.reconciliation_status)
+            .bind(&settlement.computation_tree)
+            .execute(&mut **tx)
+            .await?;
+
+            // CRITICAL: When `settlement_certainty == 'uncertain'` (`settled_payable_nanos == None`),
+            // DO NOT post $0 or a misleading partial row into `provider_earnings`! Keep the attempt
+            // explicitly pending audited reconciliation.
+            let Some(amount) = settlement.settled_payable_nanos else {
+                return Ok(());
+            };
+
+            let written_tokens = persisted_written_tokens;
+            let cached_tokens = persisted_cached_tokens;
+            let reasoning_tokens = persisted_reasoning_tokens;
             sqlx::query("INSERT INTO provider_earnings(attempt_id,provider_id,revision_id,currency,amount_nanos,prompt_tokens,completion_tokens,cached_prompt_tokens,reasoning_completion_tokens,cache_write_prompt_tokens,context_minimum_input_tokens) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(attempt_id) DO NOTHING")
-                .bind(attempt).bind(row.get::<Uuid,_>("provider_id")).bind(row.get::<Uuid,_>("revision_id")).bind(row.get::<String,_>("currency")).bind(amount).bind(prompt).bind(completion).bind(cached_tokens).bind(reasoning_tokens).bind(written_tokens).bind(selected_threshold).execute(&mut **tx).await?;
+                .bind(attempt).bind(provider_id).bind(revision_id).bind(&currency).bind(amount).bind(prompt).bind(completion).bind(cached_tokens).bind(reasoning_tokens).bind(written_tokens).bind(selected_threshold).execute(&mut **tx).await?;
             return Ok(());
         }
         let media: bool = sqlx::query_scalar(
@@ -1540,9 +1818,10 @@ impl Store {
             .id)
     }
 
-    /// Record a payout for every unpaid earning in one currency through an
-    /// inclusive cutoff. The server selects and sums the entries atomically;
-    /// callers never need to submit request-level identifiers.
+    /// Record a payout for unpaid earnings in one currency through an inclusive
+    /// cutoff. When `amount_nanos` is omitted, settles the full unpaid balance in
+    /// the window; when provided, allocates the exact split payment FIFO without
+    /// ever exceeding the unpaid payable balance.
     pub async fn record_provider_period_settlement(
         &self,
         provider: Uuid,
@@ -1552,6 +1831,22 @@ impl Store {
         from_ms: Option<i64>,
         cutoff_ms: i64,
     ) -> Result<ProviderSettlementResult, StoreError> {
+        self.record_provider_period_settlement_with_amount(
+            provider, key, reference, currency, from_ms, cutoff_ms, None,
+        )
+        .await
+    }
+
+    pub async fn record_provider_period_settlement_with_amount(
+        &self,
+        provider: Uuid,
+        key: Uuid,
+        reference: &str,
+        currency: &str,
+        from_ms: Option<i64>,
+        cutoff_ms: i64,
+        amount_nanos: Option<i64>,
+    ) -> Result<ProviderSettlementResult, StoreError> {
         self.record_provider_settlement_selection(
             provider,
             key,
@@ -1560,6 +1855,7 @@ impl Store {
                 currency: currency.to_owned(),
                 from_ms,
                 cutoff_ms,
+                amount_nanos,
             },
         )
         .await
@@ -1588,12 +1884,11 @@ impl Store {
             return Ok(None);
         }
         let (entry_count, amount_nanos): (i64, String) = sqlx::query_as(
-            "SELECT COUNT(*),COALESCE(SUM(e.amount_nanos),0)::text \
-             FROM provider_earnings e \
-             WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 \
+            "SELECT COUNT(*),COALESCE(SUM(e.unpaid_amount_nanos),0)::text \
+             FROM provider_effective_payables e \
+             WHERE e.provider_id=$1 AND e.currency=$2 AND e.unpaid_amount_nanos>0 \
                AND e.created_at <= to_timestamp($4::bigint / 1000.0) \
-               AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0)) \
-               AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id)",
+               AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0))",
         )
         .bind(provider)
         .bind(currency)
@@ -1646,14 +1941,18 @@ impl Store {
                 currency,
                 from_ms,
                 cutoff_ms,
+                amount_nanos,
             } => {
-                if !valid_settlement_period(&currency, from_ms, cutoff_ms) {
+                if !valid_settlement_period(&currency, from_ms, cutoff_ms)
+                    || amount_nanos.is_some_and(|v| v <= 0)
+                {
                     return Err(StoreError::InvalidProviderSettlement);
                 }
                 ProviderSettlementSelection::Period {
                     currency,
                     from_ms,
                     cutoff_ms,
+                    amount_nanos,
                 }
             }
         };
@@ -1692,11 +1991,13 @@ impl Store {
                     currency,
                     from_ms,
                     cutoff_ms,
+                    amount_nanos,
                 } => {
                     prior_reference.as_str() == reference
                         && prior_currency.as_str() == currency.as_str()
                         && prior_from == *from_ms
                         && prior_cutoff == Some(*cutoff_ms)
+                        && amount_nanos.is_none_or(|req| req == prior_amount)
                 }
             };
             if !matches {
@@ -1722,9 +2023,9 @@ impl Store {
         let rows: Vec<(Uuid, String, i64)> = match &selection {
             ProviderSettlementSelection::Attempts(sorted) => {
                 sqlx::query_as(
-                    "SELECT e.attempt_id,e.currency,e.amount_nanos FROM provider_earnings e \
+                    "SELECT e.attempt_id,e.currency,e.unpaid_amount_nanos FROM provider_effective_payables e \
                      WHERE e.provider_id=$1 AND e.attempt_id=ANY($2) \
-                       AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id)",
+                       AND e.unpaid_amount_nanos>0",
                 )
                 .bind(provider)
                 .bind(sorted)
@@ -1735,13 +2036,13 @@ impl Store {
                 currency,
                 from_ms,
                 cutoff_ms,
+                ..
             } => {
                 sqlx::query_as(
-                    "SELECT e.attempt_id,e.currency,e.amount_nanos FROM provider_earnings e \
-                     WHERE e.provider_id=$1 AND e.currency=$2 AND e.amount_nanos>0 \
+                    "SELECT e.attempt_id,e.currency,e.unpaid_amount_nanos FROM provider_effective_payables e \
+                     WHERE e.provider_id=$1 AND e.currency=$2 AND e.unpaid_amount_nanos>0 \
                        AND e.created_at <= to_timestamp($4::bigint / 1000.0) \
                        AND ($3::bigint IS NULL OR e.created_at >= to_timestamp($3::bigint / 1000.0)) \
-                       AND NOT EXISTS(SELECT 1 FROM provider_settlement_entries s WHERE s.attempt_id=e.attempt_id) \
                      ORDER BY e.created_at,e.attempt_id",
                 )
                 .bind(provider)
@@ -1765,20 +2066,47 @@ impl Store {
                 .ok_or(StoreError::Conflict)?,
             ProviderSettlementSelection::Period { currency, .. } => currency.clone(),
         };
-        let mut sorted = Vec::with_capacity(rows.len());
-        let mut amount = 0i64;
-        for (attempt, row_currency, row_amount) in rows {
-            if row_currency != currency {
+        let requested_cap = match &selection {
+            ProviderSettlementSelection::Period { amount_nanos, .. } => *amount_nanos,
+            ProviderSettlementSelection::Attempts(_) => None,
+        };
+        let mut total_available = 0i64;
+        for (_, row_currency, row_unpaid) in &rows {
+            if row_currency != &currency {
                 return Err(StoreError::InvalidPrice);
             }
-            amount = amount
-                .checked_add(row_amount)
+            total_available = total_available
+                .checked_add(*row_unpaid)
                 .ok_or(StoreError::AggregateOverflow)?;
-            sorted.push(attempt);
         }
-        if amount <= 0 {
+        if total_available <= 0 {
             return Err(StoreError::NoProviderSettlementEarnings);
         }
+        if let Some(requested) = requested_cap
+            && requested > total_available
+        {
+            return Err(StoreError::InvalidProviderSettlement);
+        }
+        let target_amount = requested_cap.unwrap_or(total_available);
+        let mut sorted = Vec::with_capacity(rows.len());
+        let mut settled_amounts = Vec::with_capacity(rows.len());
+        let mut remaining_to_allocate = target_amount;
+        for (attempt, _, row_unpaid) in rows {
+            if remaining_to_allocate <= 0 {
+                break;
+            }
+            let alloc = row_unpaid.min(remaining_to_allocate);
+            if alloc <= 0 {
+                continue;
+            }
+            sorted.push(attempt);
+            settled_amounts.push(alloc);
+            remaining_to_allocate -= alloc;
+        }
+        if remaining_to_allocate != 0 || sorted.is_empty() {
+            return Err(StoreError::InvalidProviderSettlement);
+        }
+        let amount = target_amount;
         let duplicate:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_settlements WHERE provider_id=$1 AND payment_reference=$2)").bind(provider).bind(reference).fetch_one(&mut *tx).await?;
         if duplicate {
             return Err(StoreError::Conflict);
@@ -1791,7 +2119,7 @@ impl Store {
         };
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO provider_settlements(id,provider_id,currency,amount_nanos,payment_reference,idempotency_key,period_start_ms,cutoff_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(id).bind(provider).bind(&currency).bind(amount).bind(reference).bind(key).bind(period_start_ms).bind(cutoff_ms).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO provider_settlement_entries(provider_id,settlement_id,attempt_id) SELECT $1,$2,unnest($3::uuid[])").bind(provider).bind(id).bind(&sorted).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO provider_settlement_entries(provider_id,settlement_id,attempt_id,settled_amount_nanos) SELECT $1,$2,u.attempt_id,u.settled_amount_nanos FROM unnest($3::uuid[],$4::bigint[]) AS u(attempt_id,settled_amount_nanos)").bind(provider).bind(id).bind(&sorted).bind(&settled_amounts).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO provider_audit_events(provider_id,action,resource_id) VALUES($1,'external_payment_recorded',$2)").bind(provider).bind(id).execute(&mut *tx).await?;
         let (remaining_unpaid_nanos, remaining_entry_count) =
             unpaid_provider_totals(&mut tx, provider, &currency).await?;
@@ -1838,9 +2166,9 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::Conflict)?;
-        let balances:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('currency',e.currency,'earned_nanos',SUM(e.amount_nanos)::text,'unpaid_nanos',SUM(CASE WHEN s.attempt_id IS NULL THEN e.amount_nanos ELSE 0 END)::text,'paid_nanos',SUM(CASE WHEN s.attempt_id IS NOT NULL THEN e.amount_nanos ELSE 0 END)::text,'period_nanos',COALESCE(SUM(e.amount_nanos) FILTER(WHERE e.created_at>=now()-make_interval(days=>$2)),0)::text) FROM provider_earnings e LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 GROUP BY e.currency ORDER BY e.currency").bind(provider).bind(days).fetch_all(&mut *tx).await?;
-        let traffic:Value=sqlx::query_scalar("SELECT jsonb_build_object('requests',COUNT(*)::text,'completed',COUNT(*) FILTER(WHERE a.execution='confirmed_completed')::text,'unresolved',COUNT(*) FILTER(WHERE e.attempt_id IS NULL)::text,'prompt_tokens',COALESCE(SUM(a.prompt_tokens),0)::text,'completion_tokens',COALESCE(SUM(a.completion_tokens),0)::text) FROM provider_attempt_offers b JOIN attempts a ON a.id=b.attempt_id LEFT JOIN provider_earnings e ON e.attempt_id=a.id WHERE b.provider_id=$1 AND a.dispatched_at>=now()-make_interval(days=>$2)").bind(provider).bind(days).fetch_one(&mut *tx).await?;
-        let daily:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('day',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD'),'currency',currency,'amount_nanos',SUM(amount_nanos)::text) FROM provider_earnings e WHERE provider_id=$1 AND created_at>=now()-make_interval(days=>$2) GROUP BY currency, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') ORDER BY to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD')")
+        let balances:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('currency',e.currency,'earned_nanos',SUM(e.effective_amount_nanos)::text,'unpaid_nanos',SUM(e.unpaid_amount_nanos)::text,'paid_nanos',SUM(e.paid_amount_nanos)::text,'period_nanos',COALESCE(SUM(e.effective_amount_nanos) FILTER(WHERE e.created_at>=now()-make_interval(days=>$2)),0)::text) FROM provider_effective_payables e WHERE e.provider_id=$1 GROUP BY e.currency ORDER BY e.currency").bind(provider).bind(days).fetch_all(&mut *tx).await?;
+        let traffic:Value=sqlx::query_scalar("SELECT jsonb_build_object('requests',COUNT(*)::text,'completed',COUNT(*) FILTER(WHERE a.execution='confirmed_completed')::text,'unresolved',COUNT(*) FILTER(WHERE e.attempt_id IS NULL OR e.reconciliation_status IN ('pending_reconciliation','disputed'))::text,'prompt_tokens',COALESCE(SUM(a.prompt_tokens),0)::text,'completion_tokens',COALESCE(SUM(a.completion_tokens),0)::text) FROM provider_attempt_offers b JOIN attempts a ON a.id=b.attempt_id LEFT JOIN provider_effective_payables e ON e.attempt_id=a.id WHERE b.provider_id=$1 AND a.dispatched_at>=now()-make_interval(days=>$2)").bind(provider).bind(days).fetch_one(&mut *tx).await?;
+        let daily:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('day',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD'),'currency',currency,'amount_nanos',SUM(effective_amount_nanos)::text) FROM provider_effective_payables e WHERE provider_id=$1 AND created_at>=now()-make_interval(days=>$2) GROUP BY currency, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') ORDER BY to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD')")
             .bind(provider).bind(days).fetch_all(&mut *tx).await?;
         let offer_page =
             crate::provider_offer_history::read_offer_page(&mut tx, provider, None, 1000)
@@ -1849,7 +2177,7 @@ impl Store {
         let offers = &offer_page["data"];
         let offers_has_more = !offer_page["next_after"].is_null();
         let earnings: Option<Vec<Value>> = if include_earnings {
-            Some(sqlx::query_scalar("SELECT jsonb_build_object('id',e.attempt_id,'model_alias',o.model_alias,'revision',e.revision_id,'offer_id',o.id,'context_minimum_input_tokens',e.context_minimum_input_tokens::text,'cached_prompt_tokens',e.cached_prompt_tokens::text,'cache_write_prompt_tokens',e.cache_write_prompt_tokens::text,'reasoning_completion_tokens',e.reasoning_completion_tokens::text,'currency',e.currency,'amount_nanos',e.amount_nanos::text,'prompt_tokens',e.prompt_tokens::text,'completion_tokens',e.completion_tokens::text,'billing_meter',e.billing_meter,'meter_quantity',e.meter_quantity,'created_at',e.created_at,'status',CASE WHEN s.attempt_id IS NULL THEN 'accrued' ELSE 'paid' END) FROM provider_earnings e JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 AND e.created_at>=now()-make_interval(days=>$2) ORDER BY e.created_at DESC,e.attempt_id LIMIT 100").bind(provider).bind(days).fetch_all(&mut *tx).await?)
+            Some(sqlx::query_scalar("SELECT jsonb_build_object('id',e.attempt_id,'model_alias',o.model_alias,'revision',e.revision_id,'offer_id',o.id,'context_minimum_input_tokens',e.context_minimum_input_tokens::text,'cached_prompt_tokens',e.cached_prompt_tokens::text,'cache_write_prompt_tokens',e.cache_write_prompt_tokens::text,'reasoning_completion_tokens',e.reasoning_completion_tokens::text,'currency',e.currency,'amount_nanos',e.effective_amount_nanos::text,'prompt_tokens',e.prompt_tokens::text,'completion_tokens',e.completion_tokens::text,'billing_meter',e.billing_meter,'meter_quantity',e.meter_quantity,'created_at',e.created_at,'status',CASE WHEN NOT e.is_settled THEN 'accrued' ELSE 'paid' END,'reconciliation_status',COALESCE(e.reconciliation_status,'not_required')) FROM provider_effective_payables e JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id WHERE e.provider_id=$1 AND e.created_at>=now()-make_interval(days=>$2) ORDER BY e.created_at DESC,e.attempt_id LIMIT 100").bind(provider).bind(days).fetch_all(&mut *tx).await?)
         } else {
             None
         };
@@ -1859,7 +2187,7 @@ impl Store {
             .bind(days)
             .fetch_all(&mut *tx)
             .await?;
-        let media_consumption:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('model_alias',o.model_alias,'meter',e.billing_meter,'currency',e.currency,'rate_revision',p.rate_revision,'resolution',p.snapshot->'tariff'->'dimensions'->>'resolution','reference_video',p.snapshot->'tariff'->'dimensions'->'reference_video','amount_units',p.snapshot->'tariff'->>'amount_units','decimal_places',p.snapshot->'tariff'->'decimal_places','per_quantity',p.snapshot->'tariff'->'per_quantity','requests',COUNT(*)::text,'quantity',SUM((e.meter_quantity->>'numerator')::numeric)::text,'quantity_denominator',e.meter_quantity->>'denominator','amount_nanos',SUM(e.amount_nanos)::text,'unpaid_nanos',SUM(CASE WHEN s.attempt_id IS NULL THEN e.amount_nanos ELSE 0 END)::text) FROM provider_earnings e JOIN supplier_media_attempt_pricing p ON p.attempt_id=e.attempt_id JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id LEFT JOIN provider_settlement_entries s ON s.attempt_id=e.attempt_id WHERE e.provider_id=$1 AND e.billing_meter<>'text_tokens' AND e.created_at>=now()-make_interval(days=>$2) GROUP BY o.model_alias,e.billing_meter,e.currency,p.rate_revision,p.snapshot,e.meter_quantity->>'denominator' ORDER BY o.model_alias,p.rate_revision,e.meter_quantity->>'denominator'").bind(provider).bind(days).fetch_all(&mut *tx).await?;
+        let media_consumption:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('model_alias',o.model_alias,'meter',e.billing_meter,'currency',e.currency,'rate_revision',p.rate_revision,'resolution',p.snapshot->'tariff'->'dimensions'->>'resolution','reference_video',p.snapshot->'tariff'->'dimensions'->'reference_video','amount_units',p.snapshot->'tariff'->>'amount_units','decimal_places',p.snapshot->'tariff'->'decimal_places','per_quantity',p.snapshot->'tariff'->'per_quantity','requests',COUNT(*)::text,'quantity',SUM((e.meter_quantity->>'numerator')::numeric)::text,'quantity_denominator',e.meter_quantity->>'denominator','amount_nanos',SUM(e.effective_amount_nanos)::text,'unpaid_nanos',SUM(e.unpaid_amount_nanos)::text) FROM provider_effective_payables e JOIN supplier_media_attempt_pricing p ON p.attempt_id=e.attempt_id JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id WHERE e.provider_id=$1 AND e.billing_meter<>'text_tokens' AND e.created_at>=now()-make_interval(days=>$2) GROUP BY o.model_alias,e.billing_meter,e.currency,p.rate_revision,p.snapshot,e.meter_quantity->>'denominator' ORDER BY o.model_alias,p.rate_revision,e.meter_quantity->>'denominator'").bind(provider).bind(days).fetch_all(&mut *tx).await?;
         crate::commit_tx(tx).await?;
         let mut response = json!({"id":provider,"name":name,"days":days,"balances":balances,"traffic":traffic,"daily":daily,"offers":offers,"offers_has_more":offers_has_more,"consumption":consumption,"media_consumption":media_consumption,"settlements":settlements});
         if let Some(earnings) = earnings

@@ -606,7 +606,7 @@ export default function AppLayout() {
     <>{settingsBackground.wrap(<ShellNavigationContext.Provider value={{context: {...context, workspace: activeContextWorkspace ?? effectiveActiveWorkspace}, workspacePath: activeWorkspacePath, modelsHref, generationsHref, onCreateWorkspace: () => setWorkspaceCreateOpen(true)}}><SidebarProvider
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
-      className="app-shell"
+      className={shown.adminArea ? 'app-shell is-admin-shell' : 'app-shell'}
       onPointerOver={handleLinkIntentPrefetch}
       onFocusCapture={handleLinkIntentPrefetch}
       style={
@@ -682,6 +682,7 @@ export default function AppLayout() {
             scopedNavigation={shown.scopedNavigation}
             adminSupplierId={shown.adminSupplierId}
             adminSupplierName={adminSupplierName}
+            providerDirectoryLoading={providerDirectoryLoading}
             platform={shown.platform}
             modelsHref={modelsHref}
             title={shownTitle}
@@ -696,7 +697,7 @@ export default function AppLayout() {
           {gateway.everConnected && (
             <div className="gateway-route-content" hidden={gatewayStatus !== 'online'}>
               {(!settingsArea || settingsBackground.hasBackground) && <ShellSectionTabs context={context} />}
-              {shown.adminSupplierId && (
+              {shown.adminSupplierId && Boolean(adminSupplierName) && (
                 <AdminProviderTabs
                   adminSupplierId={shown.adminSupplierId}
                   operatingMode={session?.operating_mode}

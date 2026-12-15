@@ -524,6 +524,7 @@ fn protocol_name(protocol: crate::guardrails::input::Protocol) -> &'static str {
         Protocol::Messages => "messages",
         Protocol::GenerateContent => "generate_content",
         Protocol::Embeddings => "embeddings",
+        Protocol::Decisions => "decisions",
         Protocol::VideoText => "video_text",
     }
 }

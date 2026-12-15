@@ -42,11 +42,11 @@ If discovery fails, inspect the error, fix the credential or endpoint, and retry
 
 ## Manage the Provider lifecycle
 
-Each Provider workspace is organized into two tabs — **Configuration** (business profile, default integration, API keys, and model access/discount policy on a single page, with a **Browse models** catalog dialog) and **Analytics** (90-day model consumption, payables, and settlement history). All available models are enabled by default with no discount (`100%`) unless restricted by an allowlist or blocklist; there is no Provider `Members` section. Keep credential rotation and enabled-state changes scoped to the selected credential; they must not replace the Provider identity or unrelated model mappings.
+Each Provider workspace is organized into three tabs — **Keys** (credential onboarding, standalone display-name rename, candidate-before-cutover key rotation, revision-pinned pause impact, pause/resume confirmation, and durable probe verification), **Terms** (account- and credential-revision-scoped deterministic procurement agreements parsed and previewed before explicit confirmation, plus model access and offer terms), and **Usage & settlements** (itemized per-attempt payable breakdowns separating supported vs. unsupported pricing dimensions, audited invoice reconciliation, 90-day consumption, payables, and payment history). There is no Provider `Members` section. Keep credential rotation, procurement agreements, and enabled-state changes strictly scoped to the selected credential or proven procurement account; they must not alter customer selling prices or unrelated credentials.
 
-Keep customer selling prices separate from Provider offers. Procurement rates, upstream expenses and platform margins belong to authorized platform administration; customer reports expose customer charges only. Provider membership does not enable portal access. Platform administrators manage financial and statistics records and can provide externally reviewed billing exports when needed.
+Keep customer selling prices separate from Provider procurement agreements and offers. Procurement rates, upstream expenses, itemized breakdowns, and platform margins belong strictly to authorized platform administration; customer APIs and reports expose customer charges only. Platform administrators manage financial and statistics records and can reconcile pending or uncertain payable breakdowns against actual supplier invoices without silently treating uncertain amounts as zero.
 
-For commercial supply in **Resale** mode, publish the agreed purchase rate, then have an authorized platform administrator explicitly enable the offer for its exact current revision. That action records the commercial authorization and pauses or invalidates it when the rate, route or credential changes. A personal upstream credential used for testing cannot supply a commercial offer. Authorization does not prove live upstream access, and customer selling prices and selling eligibility remain separate workspace decisions.
+For commercial supply, verify the credential and official/agreed purchase terms, then explicitly authorize the current offer revision. Rate, route, or credential revisions invalidate stale authorizations so an unverified key cannot serve commercial traffic. Authorization does not prove live upstream access, and customer selling prices and selling eligibility remain separate workspace decisions.
 
 ## Connection incidents
 
@@ -99,11 +99,11 @@ OpenRouter 建议使用 `https://openrouter.ai/api/v1`。New API 和 LiteLLM 应
 
 ## 管理模型供应商生命周期
 
-每个模型供应商详情页精简为**配置**（**Configuration**，在同一页面内集中管理基本资料与集成、API 密钥、模型可用范围与默认采购折扣，并通过「浏览模型」弹窗查看全量模型目录）和**统计**（**Analytics**，汇总近 90 天用量、应付账款与结算记录）两个标签页；默认无折扣启用全部可用模型，仅在配置黑名单或白名单时在页面展示对应名单，不提供供应商成员配置。请将凭证轮换和启用状态变更限制在所选凭证的范围内；这些操作不应替换模型供应商本身的身份或影响无关的模型映射。
+每个模型供应商详情页分为三个标签页：**密钥**（一键接入与去重、独立修改密钥显示名称、候选验证后再原子切换的密钥轮换、基于修订版本的暂停影响预览与暂停/恢复确认，以及可持久追踪的核验进度）、**采购约定**（按采购账户或凭据修订版本隔离的确定性采购条款解析、预览确认、显式取消与历史保留，以及模型报价与访问范围）和**用量与结算**（区分受支持与未覆盖计价维度的逐笔应付分项明细、人工发票对账核销、近 90 天用量、应付账款与付款登记）。系统不提供供应商成员配置。凭据轮换、采购约定与启用状态变更均严格限定在所选凭据或已证实的采购账户范围内，绝不影响客户销售价格或其他凭据。
 
-请将面向客户的销售价格与模型供应商报价严格分开。采购费率、上游支出和平台利润属于授权平台管理范畴；面向客户的报告仅展示客户费用。模型供应商成员身份不会开启独立的门户访问权限；平台管理员统一管理财务与统计记录，并可在需要时导出经外部核对的账单报表。
+请将面向客户的销售价格与模型供应商采购约定严格分开。采购费率、上游支出、分项应付明细与平台毛利仅限平台管理员查看；面向客户的接口与报表仅展示客户费用。金额尚不确定的分项应付会明确保持待对账状态，绝不静默归零，可由管理员依据实际供应商账单完成审计核销。
 
-在**商业转售**（**Resale**）模式下提供商业化模型供应时，请先发布约定采购费率，然后由经授权的平台管理员针对当前确切的报价修订版本显式启用商业供应授权。该操作会记录商业授权状态，并在费率、路由或凭证发生变更时自动暂停或失效。用于测试的个人上游凭证不能用于商业供应报价。完成商业授权并不证明实时上游访问一定可用，客户销售价格与销售资格仍然是独立的工作空间决策。
+提供商业化模型供应时，请先核验凭据与官方或约定采购条款，再针对当前确切的报价修订版本显式授权。费率、路由或凭据发生修订时会使旧授权失效，防止未核验凭据直接接单。完成授权并不证明实时上游必然可用，客户销售价格与销售资格仍然是独立的工作空间决策。
 
 ## 连接故障事件（Connection incidents）
 

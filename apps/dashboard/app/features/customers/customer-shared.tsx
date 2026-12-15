@@ -1,11 +1,14 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features/providers/api';
+import { blockInputEnterSubmit } from '@/features/retail-pricing/text-diff';
 import { amountFromNanos, amountToNanos, formatUnitAmountText, money } from '@/lib/money';
+import { notifyFundingChanged } from '@/shell/payment-readiness';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import type { CustomerBalance, IssuedCustomerBalanceGrant, PlatformCustomerCreditSummary, PlatformCustomerReadinessSummary, PlatformCustomerServiceReadiness, PreparedCustomerBalanceGrant } from '@niu-io/sdk/admin';
@@ -23,7 +26,14 @@ export function generateStrongPassword(length = 18): string {
 }
 
 export type CompanyOwnerSummary = { name: string; email: string | null };
-export type CompanyWorkspaceSummary = { id: string; name: string; slug: string | null; created_at: string };
+export type CompanyWorkspaceSummary = {
+  id: string;
+  name: string;
+  slug: string | null;
+  created_at: string;
+  deactivated_at?: string | null;
+  deactivated_reason?: string | null;
+};
 export type CompanyMemberSummary = {
   id: string;
   name: string;
@@ -47,6 +57,8 @@ export type Company = {
   account_kind?: 'personal' | 'organization';
   slug?: string;
   created_at?: string;
+  deactivated_at?: string | null;
+  deactivated_reason?: string | null;
   owner?: CompanyOwnerSummary | null;
   workspace_count?: number;
   member_count?: number;
@@ -121,22 +133,41 @@ export function formatCustomerShortDate(iso: string | undefined, locale: string)
   }).format(parsed);
 }
 
-export function formatCustomerDateTime(iso: string | undefined, locale: string): string {
+export function formatCustomerDateTime(
+  iso: string | undefined,
+  locale: string,
+  timeZone?: string,
+): string {
   if (!iso) return '—';
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '—';
-  return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+  const options: Intl.DateTimeFormatOptions = {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(parsed);
+    ...(timeZone ? { timeZone } : {}),
+  };
+  try {
+    return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', options).format(parsed);
+  } catch {
+    return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(parsed);
+  }
 }
 
 export function transactionKindLabel(kind: string, uiT: (en: string, zh?: string) => string): string {
   switch (kind) {
     case 'funding':
       return uiT('Top-up', '充值');
+    case 'noncash_grant':
+      return uiT('Noncash grant', '非现金赠金');
+    case 'grant_correction':
+      return uiT('Grant correction', '赠金更正');
     case 'charge':
       return uiT('Usage charge', '调用扣费');
     case 'refund':
@@ -200,26 +231,33 @@ export function CreditEditor({
   const [creditMode, setCreditMode] = useState<CreditMode>(initialMode);
   const [amount, setAmount] = useState(() => {
     const raw = account?.credit_limit_nanos ?? '0';
-    return BigInt(raw) > 0n ? amountFromNanos(raw) : '100';
+    return BigInt(raw) > 0n ? amountFromNanos(raw) : '';
   });
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [unlimitedConfirmed, setUnlimitedConfirmed] = useState(Boolean(account?.unlimited_credit));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (pending || uncertain) return;
     let nanos = '0';
     const unlimitedCredit = creditMode === 'unlimited';
+    if (unlimitedCredit && !account?.unlimited_credit && !unlimitedConfirmed) {
+      setError(uiT('Confirm uncapped credit risk before enabling unlimited credit.', '启用无限授信前请先勾选确认无上限欠费风险。'));
+      return;
+    }
     if (!/^[A-Z]{3}$/.test(currency)) {
       setError('Configure the platform currency in Admin → Settings before approving credit.');
       return;
     }
     if (creditMode === 'fixed') {
       try {
-        nanos = amountToNanos(amount, true);
+        if (!amount.trim()) throw new Error();
+        nanos = amountToNanos(amount, false);
+        if (BigInt(nanos) <= 0n) throw new Error();
       } catch {
-        setError('Enter a nonnegative credit amount with at most nine decimal places, within the supported range.');
+        setError(uiT('Enter a positive credit limit amount (at most nine decimal places).', '请填写大于 0 的固定授信金额（最多 9 位小数）。'));
         return;
       }
     }
@@ -240,6 +278,7 @@ export function CreditEditor({
       if (!result?.data?.revision || BigInt(result.data.revision) !== BigInt(account?.policy_revision ?? '0') + 1n) {
         throw new Error('Credit approval could not be confirmed.');
       }
+      notifyFundingChanged(company.organization_id);
       onSaved();
     } catch (reason) {
       if (writeMayHaveCommitted(reason)) {
@@ -254,17 +293,42 @@ export function CreditEditor({
   }
 
   let preview: string | null = null;
+  let proposedCreditNanos: bigint | null = null;
   if (creditMode === 'unlimited') {
     preview = uiT('Unlimited credit', '无限授信');
   } else if (creditMode === 'prepaid') {
     preview = currency ? money('0', currency) : '0';
+    proposedCreditNanos = 0n;
   } else {
     try {
-      preview = money(amountToNanos(amount, true), currency);
+      const parsed = amountToNanos(amount, true);
+      proposedCreditNanos = BigInt(parsed);
+      preview = money(parsed, currency);
     } catch {
       /* Invalid input is explained on submit. */
     }
   }
+
+  const postedNanos = BigInt(account?.balance_nanos ?? '0');
+  const debtNanos = postedNanos < 0n ? -postedNanos : 0n;
+  const reservedNanos = BigInt(account?.reserved_nanos ?? '0');
+  const currentSpendableLabel = !account
+    ? currency ? money('0', currency) : '0'
+    : account.unlimited_credit
+      ? uiT('Unlimited', '无上限')
+      : money(account.available_nanos, currency);
+  const projectedSpendableLabel =
+    creditMode === 'unlimited'
+      ? uiT('Unlimited', '无上限')
+      : proposedCreditNanos !== null && currency
+        ? money((postedNanos - reservedNanos + proposedCreditNanos > 0n ? postedNanos - reservedNanos + proposedCreditNanos : 0n).toString(), currency)
+        : uiT('Enter a valid amount');
+  const potentialExposureLabel =
+    creditMode === 'unlimited'
+      ? uiT('Uncapped unpaid exposure', '无上限潜在欠款风险')
+      : proposedCreditNanos !== null && currency
+        ? money((debtNanos > proposedCreditNanos ? debtNanos : proposedCreditNanos).toString(), currency)
+        : '—';
 
   const currentCreditLabel = !account
     ? uiT('No currency account')
@@ -292,17 +356,37 @@ export function CreditEditor({
             )}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-4 border-b pb-4">
+        <div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/40 p-3.5 text-sm">
           <div>
-            <p className="text-sm text-muted-foreground">{uiT("Current credit")}</p>
+            <p className="text-xs text-muted-foreground">{uiT("Current debt / arrears", "当前欠款")}</p>
+            <p className={`font-medium tabular-nums ${debtNanos > 0n ? 'text-destructive' : ''}`}>
+              {currency ? money(debtNanos.toString(), currency) : '—'}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">{uiT("In-flight reservations", "在途预留")}</p>
+            <p className="font-medium tabular-nums">{currency ? money(reservedNanos.toString(), currency) : '—'}</p>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">{uiT("Spendable now → after", "当前可花 → 变更后可花")}</p>
+            <p className="font-medium tabular-nums">{currentSpendableLabel} → {projectedSpendableLabel}</p>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">{uiT("Maximum unpaid exposure", "最大潜在欠款敞口")}</p>
+            <p className={`font-medium tabular-nums ${creditMode === 'unlimited' ? 'text-destructive' : ''}`}>
+              {potentialExposureLabel}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">{uiT("Current credit")}</p>
             <p className="font-medium">{currentCreditLabel}</p>
           </div>
           <div>
-            <p className="text-sm text-muted-foreground">{uiT("New credit")}</p>
+            <p className="text-xs text-muted-foreground">{uiT("New credit")}</p>
             <p className="font-medium">{preview ?? uiT("Enter a valid amount")}</p>
           </div>
         </div>
-        <form className="space-y-4" onSubmit={event => void submit(event)}>
+        <form className="space-y-4" onKeyDown={blockInputEnterSubmit} onSubmit={event => void submit(event)}>
           <p className="text-sm text-muted-foreground">{uiT("Currency:")}{" "}{currency || uiT("configure in Admin")}</p>
           <div className="grid gap-2">
             <Label>{uiT("Credit mode", "授信方式")}</Label>
@@ -361,12 +445,30 @@ export function CreditEditor({
             </p>
           )}
           {creditMode === 'unlimited' && (
-            <p className="text-sm text-muted-foreground">
-              {uiT(
-                "Allows continuous negative balance without payment-gateway setup (recommended for self-use and internal teams). Workspace and API key spending limits remain enforced.",
-                "允许持续欠费记账，无需配置在线收款网关（推荐自用及内部团队使用）；工作空间与 API 密钥消费限额继续生效。",
+            <div className="space-y-2.5 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+              <p className="text-sm text-foreground">
+                {uiT(
+                  "Allows continuous negative balance without payment-gateway setup (recommended for self-use and internal teams). Workspace and API key spending limits remain enforced.",
+                  "允许持续欠费记账，无需配置在线收款网关（推荐自用及内部团队使用）；工作空间与 API 密钥消费限额继续生效。",
+                )}
+              </p>
+              {!account?.unlimited_credit && (
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    id="confirm-unlimited-credit"
+                    checked={unlimitedConfirmed}
+                    disabled={pending || uncertain}
+                    onCheckedChange={checked => { setUnlimitedConfirmed(checked === true); setError(''); }}
+                  />
+                  <Label htmlFor="confirm-unlimited-credit" className="text-xs font-normal leading-snug">
+                    {uiT(
+                      "I acknowledge this account will have no monetary credit cap until switched back to prepaid or a fixed limit.",
+                      "我已知晓该客户账号在切换回预付费或固定额度前将无账面透支上限。",
+                    )}
+                  </Label>
+                </div>
               )}
-            </p>
+            </div>
           )}
           {error && <Alert variant="destructive"><AlertDescription>{uiT(error)}</AlertDescription></Alert>}
           <div className="flex justify-end gap-2">

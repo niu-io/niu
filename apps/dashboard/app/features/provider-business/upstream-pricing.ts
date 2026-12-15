@@ -9,7 +9,7 @@ export type UpstreamStandardPrice = {
   cachedInputPer1MNanos: string | null;
   cacheWriteInputPer1MNanos?: string | null;
   reasoningOutputPer1MNanos?: string | null;
-  source: 'official' | 'native_ratio';
+  source: 'official' | 'channel_advertised' | 'native_ratio';
 };
 
 type AdapterRate = {
@@ -38,6 +38,7 @@ export type AdapterPricingResponse = {
   data?: {
     status?: string;
     source?: string;
+    basis?: string;
     prices?: AdapterModelPrice[];
     native_ratios?: AdapterNativeRatio[];
   };
@@ -109,10 +110,14 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
   const body = response?.data;
   if (!body) return map;
 
+  const verifiedOfficialBasis = body.basis === 'official_list';
+
   for (const item of body.prices ?? []) {
     if (!item.model || !Array.isArray(item.rates)) continue;
-    const unconditional = item.rates.filter(r => !r.condition);
-    const pool = unconditional.length > 0 ? unconditional : item.rates;
+    // Exclude asynchronous batch rates from synchronous standard pricing extraction.
+    const syncRates = item.rates.filter(r => !r.condition || !r.condition.includes('batch'));
+    const unconditional = syncRates.filter(r => !r.condition);
+    const pool = unconditional.length > 0 ? unconditional : syncRates;
     // Choose the conservative maximum rate per meter so conditional off-peak or
     // lower-tier rows never prefill default selling prices below peak purchase cost.
     const maxRateByMeter = (meter: string, currencyFilter?: string): { nanos: bigint; currency: string } | null => {
@@ -144,7 +149,7 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
       cachedInputPer1MNanos: cached !== null ? cached.nanos.toString() : null,
       cacheWriteInputPer1MNanos: cacheWrite !== null ? cacheWrite.nanos.toString() : null,
       reasoningOutputPer1MNanos: reasoning !== null ? reasoning.nanos.toString() : null,
-      source: 'official',
+      source: verifiedOfficialBasis ? 'official' : 'channel_advertised',
     };
     map.set(item.model, entry);
     map.set(item.model.toLowerCase(), entry);
@@ -207,15 +212,23 @@ export function applyDiscountNanos(standardNanos: string, discountPercent: numbe
   return (clamped === 0n && bps > 0n ? 1n : clamped).toString();
 }
 
-/** Infer percentage (e.g. 70 for 7折, 100 for 无折扣) from offer vs standard nanos. */
+/** Infer percentage (e.g. 70 for 7折, 100 for 无折扣) from offer vs standard nanos.
+ * Preserves non-zero precision down to 0.0001% so a positive price NEVER rounds to 0% / 0 折.
+ */
 export function inferDiscountPercent(offerNanos: string | null | undefined, standardNanos: string | null | undefined): number | null {
   if (!offerNanos || !standardNanos) return null;
   try {
     const offer = BigInt(offerNanos);
     const standard = BigInt(standardNanos);
     if (standard <= 0n || offer < 0n) return null;
+    if (offer === 0n) return 0;
     const tenths = Number((offer * 1000n + standard / 2n) / standard);
-    return tenths / 10;
+    if (tenths > 0) {
+      return tenths / 10;
+    }
+    // Positive non-zero offer smaller than 0.05%: preserve higher precision instead of returning 0!
+    const tenThousandths = Number((offer * 1_000_000n + standard / 2n) / standard);
+    return Math.max(0.0001, tenThousandths / 10_000);
   } catch {
     return null;
   }
@@ -224,6 +237,12 @@ export function inferDiscountPercent(offerNanos: string | null | undefined, stan
 export function formatDiscountBadge(percent: number | null, isZh: boolean): string {
   if (percent === null || Math.abs(percent - 100) < 0.05) {
     return isZh ? '无折扣' : 'No discount';
+  }
+  if (percent === 0) {
+    return isZh ? '免费 (0%)' : 'Free (0%)';
+  }
+  if (percent > 0 && percent < 0.05) {
+    return isZh ? '<0.1%（非免费）' : '<0.1% (paid)';
   }
   const clean = Number.isInteger(percent) ? String(percent) : percent.toFixed(1).replace(/\.0$/, '');
   if (isZh && percent < 100) {
@@ -253,8 +272,8 @@ export function formatPer1MShort(nanos: string, currency: string): string {
   return `${symbol}${formatted}`;
 }
 
-const SUPPORTED_ADAPTER_PRICING = new Set(['openrouter', 'fastrouter', 'babelark', 'qiniu', 'deepseek']);
-const SUPPORTED_ADAPTER_PRICING_HOSTS = ['openrouter.ai', 'fastrouter', 'babelark.ai', 'qiniu', 'deepseek.com'];
+const SUPPORTED_ADAPTER_PRICING = new Set(['openrouter', 'fastrouter', 'babelark', 'qiniu', 'deepseek', 'google', 'typesafe']);
+const SUPPORTED_ADAPTER_PRICING_HOSTS = ['openrouter.ai', 'fastrouter', 'babelark.ai', 'qiniu', 'deepseek.com', 'generativelanguage.googleapis.com', 'typesafe.ai'];
 
 export function supportsAdapterPricing(connections: ProviderConnection[]): boolean {
   return connections.some(c => {

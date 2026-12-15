@@ -206,6 +206,7 @@ Use `node` as the command and the **absolute path** to that checkout's `sdks/mcp
 - `create_response` — Calls `POST /v1/responses` (`model`, `input`, optional `instructions`, `max_output_tokens`, `temperature`, `top_p`, `metadata`, `user`) and extracts `output_text`.
 - `create_message` — Calls `POST /v1/messages` (`model`, `max_tokens`, `messages`, optional `system`, `temperature`, `top_p`, `stop_sequences`, `tools`, `tool_choice`).
 - `generate_content` — Calls `POST /v1beta/models/{model}:generateContent` (`model`, `contents`, `generationConfig`, optional `systemInstruction`).
+- `create_systemone` — Calls `POST /v1/systemone` under the `decisions` protocol (`model`, shared `state`, named typed `questions` objects such as `noul`/`choice`/`score`/`box`, optional `assets`, and optional `danger_zone_images` / `danger_zone_long_context` headers; available in the `native_protocols` toolset).
 - `create_embeddings` — Calls `POST /v1/embeddings` (`model`, `input`, optional `encoding_format`, `dimensions`, `user`).
 - `create_image` — Calls `POST /v1/images/generations` (`model`, `prompt`, optional `n`, `size`, `aspect_ratio`, `quality`, `style`, `response_format`, `output_format`, `background`, `output_path`, `include_base64_image`). Supports both OpenRouter chat-image models (bridged transparently) and direct OpenAI-compatible image routes, with optional local file saving via `output_path`.
 
@@ -434,6 +435,7 @@ pnpm --dir sdks/mcp build
 - `create_response` — 调用 `POST /v1/responses`（`model`、`input`，以及可选的 `instructions`、`max_output_tokens`、`temperature`、`top_p`、`metadata`、`user`）并提取 `output_text`。
 - `create_message` — 调用 `POST /v1/messages`（`model`、`max_tokens`、`messages`，以及可选的 `system`、`temperature`、`top_p`、`stop_sequences`、`tools`、`tool_choice`）。
 - `generate_content` — 调用 `POST /v1beta/models/{model}:generateContent`（`model`、`contents`、`generationConfig`，以及可选的 `systemInstruction`）。
+- `create_systemone` — 在 `decisions` 协议下调用 `POST /v1/systemone`（传入 `model`、共享 `state`、由 `noul`/`choice`/`score`/`box` 等类型化对象构成的命名 `questions`，以及可选的 `assets` 与 `danger_zone_images` / `danger_zone_long_context` 头；归属 `native_protocols` 工具集）。
 - `create_embeddings` — 调用 `POST /v1/embeddings`（`model`、`input`，以及可选的 `encoding_format`、`dimensions`、`user`）。
 - `create_image` — 调用 `POST /v1/images/generations`（`model`、`prompt`，以及可选的 `n`、`size`、`aspect_ratio`、`quality`、`style`、`response_format`、`output_format`、`background`、`output_path`、`include_base64_image`），兼容 OpenRouter 对话出图模型（透明桥接）与原生 OpenAI 图像路由，并支持通过 `output_path` 将图像直接落盘。
 

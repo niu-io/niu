@@ -561,6 +561,22 @@ reverseCustomerUnitPurchase(organizationId: string, orderId: string, input: Cust
 }>;
 ```
 
+### recordCustomerUnitPurchaseRefundReceipt
+
+```typescript
+recordCustomerUnitPurchaseRefundReceipt(organizationId: string, orderId: string, reversalId: string, input: CustomerUnitPurchaseRefundReceiptInput, options?: RequestOptions): Promise<{
+    data: CustomerUnitPurchaseReversal;
+}>;
+```
+
+### unfreezeFailedCustomerUnitPurchaseRefund
+
+```typescript
+unfreezeFailedCustomerUnitPurchaseRefund(organizationId: string, orderId: string, reversalId: string, input: UnfreezeFailedPurchaseRefundInput, options?: RequestOptions): Promise<{
+    data: CustomerUnitPurchaseReversal;
+}>;
+```
+
 ### getCustomerUnitTextTariff
 
 ```typescript
@@ -757,9 +773,111 @@ createCompany(input: CompanyCreationInput, options?: CompanyCreateOptions): Prom
 ### onboardPlatformCustomer
 
 ```typescript
-/** Atomically onboard a customer account, Default workspace, optional owner sign-in, and optional trial credit in one transaction. */
+/** Atomically onboard a customer account, Default workspace, optional owner sign-in or one-time self-set-password setup link, and optional trial credit in one transaction. */
 onboardPlatformCustomer(input: PlatformCustomerOnboardingInput, options?: CompanyCreateOptions): Promise<{
     data: OnboardedPlatformCustomer;
+}>;
+```
+
+### checkCustomerEmailAvailability
+
+```typescript
+/** Pre-check whether an owner email is available before submitting customer onboarding. */
+checkCustomerEmailAvailability(email: string, options?: RequestOptions): Promise<{
+    data: {
+        email: string;
+        available: boolean;
+    };
+}>;
+```
+
+### setPlatformCustomerStatus
+
+```typescript
+/** Suspend or reactivate a customer organization while preserving financial history and in-flight settlements. */
+setPlatformCustomerStatus(customer: string, input: {
+    active: boolean;
+    reason?: string | null;
+}, options?: RequestOptions): Promise<{
+    data: PlatformCustomerStatusResult;
+}>;
+```
+
+### getPlatformOverview
+
+```typescript
+/** Read Platform Admin overview snapshot (deduplicated today's requests, recent evidence, pending decisions). */
+getPlatformOverview(query?: {
+    timezone?: string;
+}, options?: RequestOptions): Promise<{
+    data: Record<string, unknown>;
+}>;
+```
+
+### listAdminRequests
+
+```typescript
+/** List deduplicated customer requests across all workspaces as Platform Administrator (no message content or raw UUIDs). */
+listAdminRequests(query?: {
+    workspace?: string;
+    customer?: string;
+    outcome?: string;
+    model?: string;
+    before?: string;
+    limit?: number;
+}, options?: RequestOptions): Promise<{
+    summary: Record<string, unknown>;
+    workspaces: Array<Record<string, unknown>>;
+    data: Array<Record<string, unknown>>;
+    next_before: string | null;
+}>;
+```
+
+### getAdminRequestEvidence
+
+```typescript
+/** Read routing, token, customer billing, and provider payable evidence by public run reference (e.g. run-1). */
+getAdminRequestEvidence(reference: string, options?: RequestOptions): Promise<{
+    data: Record<string, unknown>;
+}>;
+```
+
+### adminListWorkspaceSpendingLimits
+
+```typescript
+/** Read a customer workspace's spending limits as Platform Administrator without workspace membership impersonation. */
+adminListWorkspaceSpendingLimits(workspaceId: string, options?: RequestOptions & {
+    timezone?: string;
+}): Promise<{
+    data: WorkspaceSpendingAccount[];
+}>;
+```
+
+### adminSetWorkspaceSpendingLimit
+
+```typescript
+/** Set a customer workspace's cumulative and/or monthly spending limit as Platform Administrator guarded by expected_revision. */
+adminSetWorkspaceSpendingLimit(workspaceId: string, currency: string, input: {
+    limit_nanos?: string;
+    monthly_limit_nanos?: string;
+    monthly_timezone?: string;
+    expected_revision: string;
+}, options?: RequestOptions): Promise<{
+    data: {
+        revision: string;
+    };
+}>;
+```
+
+### setWorkspaceStatus
+
+```typescript
+/** Suspend or reactivate an individual workspace independently without affecting sibling workspaces. */
+setWorkspaceStatus(workspace: string, input: {
+    active: boolean;
+    reason?: string | null;
+}, options?: RequestOptions): Promise<{
+    data: WorkspaceStatusResult;
 }>;
 ```
 
@@ -915,6 +1033,33 @@ getPlatformEPayConfiguration(options?: RequestOptions): Promise<{
 /** Revision checked; no implicit retry or merchant activation claim. */
 savePlatformEPayConfiguration(input: EPayConfigurationInput, options?: RequestOptions): Promise<{
     data: EPayConfiguration;
+}>;
+```
+
+### getBankPaymentDetails
+
+```typescript
+/** Platform administrator read of offline bank transfer details. */
+getBankPaymentDetails(options?: RequestOptions): Promise<{
+    data: PlatformBankPaymentDetailsState;
+}>;
+```
+
+### saveBankPaymentDetails
+
+```typescript
+/** Revision-checked update or clearing (details: null) of offline bank transfer details. */
+saveBankPaymentDetails(input: PlatformBankPaymentDetailsInput, options?: RequestOptions): Promise<{
+    data: PlatformBankPaymentDetailsState;
+}>;
+```
+
+### getCustomerBankPaymentDetails
+
+```typescript
+/** Read customer-facing bank transfer instructions and per-organization payment memo. */
+getCustomerBankPaymentDetails(organizationId: string, options?: RequestOptions): Promise<{
+    data: CustomerBankPaymentDetails | null;
 }>;
 ```
 
@@ -1103,10 +1248,10 @@ approveRegistration(registrationId: string, input: {
 ### rejectRegistration
 
 ```typescript
-/** Reject a pending Limited Preview registration without provisioning an account. */
+/** Reject a pending Limited Preview registration without provisioning an account. A non-empty note explaining the rejection reason is required. */
 rejectRegistration(registrationId: string, input: {
     expected_revision: string;
-    note?: string;
+    note: string;
 }, options?: RequestOptions): Promise<{
     data: RegistrationRequestRecord;
     notification_sent?: boolean;
@@ -2637,6 +2782,198 @@ createProviderCredential(input: ProviderCredentialCreateInput, options?: Request
 }>;
 ```
 
+### onboardProviderCredential
+
+```typescript
+/** One-step durable Provider onboarding with server-keyed deduplication, live official pricing, and optional bounded verification. */
+onboardProviderCredential(input: OnboardProviderCredentialInput, options?: RequestOptions): Promise<{
+    data: OnboardProviderCredentialResult;
+}>;
+```
+
+### getProviderCredentialOnboarding
+
+```typescript
+/** Durable read of onboarding / rotation progress, per-model readiness, and platform probe expenses. */
+getProviderCredentialOnboarding(id: string, options?: RequestOptions): Promise<{
+    data: ProviderCredentialOnboardingState;
+}>;
+```
+
+### startProviderCredentialVerification
+
+```typescript
+/** Authorize and start durable live verification on an already-saved credential (e.g., continuing after free discovery). */
+startProviderCredentialVerification(id: string, input: VerifyProviderCredentialInput, options?: RequestOptions): Promise<{
+    data: VendorOnboardingJob;
+}>;
+```
+
+### startProviderCredentialRotation
+
+```typescript
+/** Stage a replacement API key candidate for live verification and coverage diff BEFORE cutover. */
+startProviderCredentialRotation(id: string, input: RotateProviderCredentialCandidateInput, options?: RequestOptions): Promise<{
+    data: VendorOnboardingJob;
+}>;
+```
+
+### confirmProviderCredentialRotation
+
+```typescript
+/** Explicitly confirm swapping a waiting_confirmation rotation candidate after reviewing lost models or procurement account scope. */
+confirmProviderCredentialRotation(id: string, jobId: string, input?: ConfirmRotateProviderCredentialInput, options?: RequestOptions): Promise<{
+    data: {
+        vendor: Omit<ProviderCredential, 'supplier'>;
+        job: VendorOnboardingJob;
+        reauthorized_offers: number;
+    };
+}>;
+```
+
+### cancelProviderCredentialRotation
+
+```typescript
+/** Cancel an in-progress candidate rotation without interrupting the active key. */
+cancelProviderCredentialRotation(id: string, jobId: string, options?: RequestOptions): Promise<{
+    data: VendorOnboardingJob;
+}>;
+```
+
+### getProviderCredentialPauseImpact
+
+```typescript
+/** Revision-pinned pause impact preview showing affected models and remaining healthy sibling sources. */
+getProviderCredentialPauseImpact(id: string, options?: RequestOptions): Promise<{
+    data: ProviderCredentialPauseImpact;
+}>;
+```
+
+### pauseProviderCredential
+
+```typescript
+/** Pause an active credential with optimistic revision check; stamps paused_at and stops new dispatch. */
+pauseProviderCredential(id: string, expectedRevision: number, options?: RequestOptions): Promise<{
+    data: Omit<ProviderCredential, 'supplier'>;
+}>;
+```
+
+### renameProviderCredentialAlias
+
+```typescript
+/** Update only the display alias of a Provider credential without incrementing vendors.revision or invalidating verified models/offers. */
+renameProviderCredentialAlias(id: string, keyAlias: string, options?: RequestOptions): Promise<{
+    data: Record<string, unknown>;
+}>;
+```
+
+### qualifyProviderModelProtocols
+
+```typescript
+/** Live-verify native Messages and/or Responses support on a saved model under bounded platform probe authorization without invalidating existing procurement agreements or active offers. */
+qualifyProviderModelProtocols(id: string, input: QualifyProviderModelProtocolsInput, options?: RequestOptions): Promise<{
+    data: QualifyProviderModelProtocolsResult;
+}>;
+```
+
+### resumeProviderCredential
+
+```typescript
+/** Persist a durable re-verification job to re-verify and atomically resume a paused credential (returns 202 while verifying). */
+resumeProviderCredential(id: string, expectedRevision: number, options?: RequestOptions & {
+    probeBudgetCapNanos?: number | null;
+    autoPublishStandardPrice?: boolean;
+    retailPublicationConsent?: boolean;
+    autoPublishRetailMarginBps?: number | null;
+    idempotencyKey?: string;
+}): Promise<{
+    data: {
+        status: string;
+        id: string;
+        enabled: boolean;
+        revision: number;
+        vendor: Omit<ProviderCredential, 'supplier'>;
+        job: VendorOnboardingJob;
+    };
+}>;
+```
+
+### parseProcurementAgreementExpression
+
+```typescript
+/** Deterministically parse a human procurement agreement expression into structured terms and explicit draft gaps. */
+parseProcurementAgreementExpression(input: {
+    expression: string;
+    effective_from: string;
+    effective_until?: string | null;
+}, options?: RequestOptions): Promise<{
+    data: ParsedProcurementExpression;
+}>;
+```
+
+### listProcurementAgreements
+
+```typescript
+/** List full procurement agreement schedules (active, scheduled/future, caps, monthly minimums, rebates) for a Provider. */
+listProcurementAgreements(providerId: string, query?: {
+    vendor_id?: string;
+    include_inactive?: boolean;
+}, options?: RequestOptions): Promise<{
+    data: ProcurementAgreementRecord[];
+}>;
+```
+
+### upsertProcurementAgreement
+
+```typescript
+/** Create or supersede a scoped procurement agreement with optimistic concurrency check. */
+upsertProcurementAgreement(providerId: string, input: UpsertProcurementAgreementInput, options?: RequestOptions): Promise<{
+    data: ProcurementAgreementRecord;
+}>;
+```
+
+### cancelProcurementAgreement
+
+```typescript
+/** Explicitly cancel a procurement agreement by revision without creating any replacement discount. */
+cancelProcurementAgreement(providerId: string, agreementId: string, expectedRevision: number, options?: RequestOptions): Promise<{
+    data: ProcurementAgreementRecord;
+}>;
+```
+
+### getOpenRouterModelEndpoints
+
+```typescript
+/** Read-only inspection of OpenRouter per-endpoint pricing and conditional overrides for one model (`author/slug`). */
+getOpenRouterModelEndpoints(model: string, options?: RequestOptions): Promise<{
+    data: Record<string, unknown>;
+}>;
+```
+
+### listProviderEarningBreakdowns
+
+```typescript
+/** Read itemized provider payable breakdowns (supported vs unsupported dimensions, pinned agreement, reconciliation status). */
+listProviderEarningBreakdowns(providerId: string, query?: {
+    only_pending?: boolean;
+    limit?: number;
+}, options?: RequestOptions): Promise<{
+    data: ProviderEarningBreakdownRecord[];
+}>;
+```
+
+### reconcileProviderAttemptBreakdown
+
+```typescript
+/** Audited reconciliation of an uncertain or pending-reconciliation provider payable breakdown against supplier invoice evidence. Pass exact decimal integer strings for large nanounit values up to i64::MAX. */
+reconcileProviderAttemptBreakdown(attemptId: string, input: {
+    reconciled_amount_nanos: string | number;
+    variance_reason: string;
+}, options?: RequestOptions): Promise<{
+    data: ProviderEarningBreakdownRecord;
+}>;
+```
+
 ### importPersonalProviderModels
 
 ```typescript
@@ -2853,6 +3190,7 @@ listWorkspaceIncidents(workspaceId: string, options?: RequestOptions & {
 listConnectionIncidents(page?: {
     status?: 'active' | 'resolved';
     before?: string;
+    limit?: number;
 }, options?: RequestOptions): Promise<{
     data: PlatformConnectionIncident[];
     next_before: string | null;
@@ -3142,7 +3480,9 @@ listKeySpendingLimitHistory(scope: TenantScope, keyId: string, currency: string,
 
 ```typescript
 /** Currency discovery exposes this workspace's commitments, never company funds. */
-listWorkspaceSpendingLimits(scope: TenantScope, options?: RequestOptions): Promise<{
+listWorkspaceSpendingLimits(scope: TenantScope, options?: RequestOptions & {
+    timezone?: string;
+}): Promise<{
     data: WorkspaceSpendingAccount[];
 }>;
 ```
@@ -3160,7 +3500,9 @@ getWorkspaceSpendingLimit(scope: TenantScope, currency: string, options?: Reques
 ```typescript
 /** Owner-only retail limit; never changes company funds or procurement budgets. */
 setWorkspaceSpendingLimit(scope: TenantScope, currency: string, input: {
-    limit_nanos: string;
+    limit_nanos?: string;
+    monthly_limit_nanos?: string;
+    monthly_timezone?: string;
     expected_revision: string;
 }, options?: RequestOptions): Promise<{
     data: {

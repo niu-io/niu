@@ -69,6 +69,8 @@ export type GatewayRequestOptions = {
   taskId?: string;
   idempotencyKey?: string;
   anthropicBeta?: string | string[];
+  dangerZoneImages?: boolean | string;
+  dangerZoneLongContext?: boolean | string;
   basePrefix?: "v1" | "v1beta" | "catalog" | "api";
   skipAuth?: boolean;
 };
@@ -257,6 +259,14 @@ export async function createImage(
   options?: GatewayRequestOptions,
 ): Promise<GatewayResult> {
   return requestJson(client, "POST", "/images/generations", body, options);
+}
+
+export async function createSystemOne(
+  client: GatewayClient,
+  body: Record<string, unknown>,
+  options?: GatewayRequestOptions,
+): Promise<GatewayResult> {
+  return requestJson(client, "POST", "/systemone", body, options);
 }
 
 export async function listVideoModels(client: GatewayClient): Promise<unknown> {
@@ -579,6 +589,20 @@ function buildHeaders(
       ? options.anthropicBeta.filter((v) => v.trim()).join(",")
       : options.anthropicBeta.trim();
     if (beta) headers["anthropic-beta"] = beta;
+  }
+  if (options.dangerZoneImages !== undefined) {
+    const value =
+      typeof options.dangerZoneImages === "boolean"
+        ? String(options.dangerZoneImages)
+        : options.dangerZoneImages.trim();
+    if (value) headers["TypeSafe-Danger-Zone-Images"] = value;
+  }
+  if (options.dangerZoneLongContext !== undefined) {
+    const value =
+      typeof options.dangerZoneLongContext === "boolean"
+        ? String(options.dangerZoneLongContext)
+        : options.dangerZoneLongContext.trim();
+    if (value) headers["TypeSafe-Danger-Zone-Long-Context"] = value;
   }
   return headers;
 }

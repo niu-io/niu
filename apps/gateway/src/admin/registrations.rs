@@ -720,12 +720,20 @@ pub async fn reject(
     let Json(input) =
         input.map_err(|_| ApiError::invalid_request("Invalid registration rejection payload"))?;
     let expected = parse_expected_revision(&input.expected_revision)?;
+    let rejection_reason = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ApiError::invalid_request("Provide a reason before rejecting this registration request")
+        })?;
     let rejected = state
         .store
         .reject_registration_request(
             registration,
             expected,
-            input.note.as_deref(),
+            Some(rejection_reason),
             audit_actor(auth),
         )
         .await

@@ -413,6 +413,7 @@ struct StreamCompletion {
     usage: Option<(u64, u64)>,
     provider_model: Option<String>,
     token_categories: Option<niu_storage::RequestTokenCategories>,
+    modality_details: Vec<niu_storage::ModalityTokenDetail>,
     finish_reasons: Option<Vec<niu_storage::RequestChoiceFinish>>,
     invalid_output: bool,
 }
@@ -423,6 +424,7 @@ impl From<&ChatEvidence> for StreamCompletion {
             usage: evidence.usage(),
             provider_model: evidence.provider_model().map(str::to_owned),
             token_categories: evidence.token_categories(),
+            modality_details: Vec::new(),
             finish_reasons: evidence.finish_reasons(),
             invalid_output: false,
         }
@@ -468,6 +470,7 @@ impl StreamAttempt {
             usage,
             provider_model,
             token_categories,
+            modality_details,
             finish_reasons,
             invalid_output,
         } = observation;
@@ -479,6 +482,15 @@ impl StreamAttempt {
                 .is_err()
         {
             tracing::warn!(attempt_id = %self.id, "stream completion_id could not be saved");
+        }
+        if !modality_details.is_empty()
+            && self
+                .store
+                .save_request_modality_token_details(self.id, &modality_details)
+                .await
+                .is_err()
+        {
+            tracing::warn!(attempt_id = %self.id, "stream modality token details could not be saved before settlement");
         }
         let result = if self.priced {
             self.gateway_writes

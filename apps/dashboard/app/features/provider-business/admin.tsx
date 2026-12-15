@@ -19,9 +19,11 @@ import { Label } from "@/components/ui/label";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cachedGet, peekCachedGet, request, writeMayHaveCommitted, ProviderRequestError, type ProviderConnection, type ProviderModel } from "@/features/providers/api";
-import { money } from "@/lib/money";
+import { amountFromNanos, amountToNanos, money } from "@/lib/money";
 import MediaRateHistory from "./MediaRateHistory";
 import MediaRatePublisher from "./MediaRatePublisher";
+import ProviderPayableBreakdowns from "./ProviderPayableBreakdowns";
+import ProviderProcurementAgreements from "./ProviderProcurementAgreements";
 import type { ProviderOffer } from "@niu-io/sdk/admin";
 
 import { type ProviderSetup } from '@/features/providers/provider-setup';
@@ -156,6 +158,7 @@ function Administration({ token }: { token: string }) {
   const [cachedInputRate, setCachedInputRate] = useState("");
   const [outputRate, setOutputRate] = useState("");
   const [reference, setReference] = useState("");
+  const [settlementAmount, setSettlementAmount] = useState("");
   const [settlementCurrency, setSettlementCurrency] = useState("");
   const [settlementCutoff, setSettlementCutoff] = useState(defaultSettlementCutoff);
   const [settlementPreview, setSettlementPreview] = useState<SettlementPreview | null>(null);
@@ -207,6 +210,7 @@ function Administration({ token }: { token: string }) {
         )
           throw new Error("Settlement preview could not be read. Please retry.");
         setSettlementPreview(preview);
+        setSettlementAmount(BigInt(preview.amount_nanos) > 0n ? amountFromNanos(preview.amount_nanos) : "");
       })
       .catch(reason => {
         if (!controller.signal.aborted)
@@ -374,9 +378,25 @@ function Administration({ token }: { token: string }) {
   }
 
   const selectedBusiness = businesses.find(item => item.id === selected);
+  const payableBalances = (data?.balances ?? []).filter(
+    balance =>
+      /^[A-Z]{3}$/.test(balance.currency) &&
+      /^[0-9]+$/.test(balance.unpaid_nanos) &&
+      BigInt(balance.unpaid_nanos) > 0n,
+  );
   const sectionTitle = uiT({ overview: "Models & discounts", usage: "Analytics", models: internal ? "Models" : "Models & discounts", settlements: "Settlements" }[section] ?? "Providers");
   const sectionAction = !internal && (section === "usage" || section === "settlements") ? (
-    <Button variant="outline" className="header-icon-action" aria-label={uiT("Record payment")} title={uiT("Record payment")} disabled={!data} onClick={() => open("settlement")}><Plus size={16} /><span>{uiT("Record payment")}</span></Button>
+    <Button
+      variant="outline"
+      className="header-icon-action"
+      aria-label={uiT("Record payment")}
+      title={payableBalances.length === 0 && data ? uiT("No unpaid balance to record") : uiT("Record payment")}
+      disabled={!data || payableBalances.length === 0}
+      onClick={() => open("settlement")}
+    >
+      <Plus size={16} />
+      <span>{uiT("Record payment")}</span>
+    </Button>
   ) : null;
   function nanos(value: string) {
     if (!/^\d+(\.\d{1,9})?$/.test(value.trim()))
@@ -431,6 +451,29 @@ function Administration({ token }: { token: string }) {
           throw new Error("Choose a currency and cutoff with unpaid earnings.");
         if (!reference.trim() || /[\u0000-\u001f\u007f]/.test(reference) || new TextEncoder().encode(reference).length > 200)
           throw new Error("Enter a payment reference of at most 200 bytes without control characters.");
+        let customAmountNanos: string | undefined;
+        if (settlementAmount.trim()) {
+          let parsedNanos: string;
+          try {
+            parsedNanos = amountToNanos(settlementAmount.trim(), false);
+          } catch {
+            throw new Error(uiT("Enter a valid positive payment amount.", "请输入有效的正数付款金额。"));
+          }
+          if (BigInt(parsedNanos) <= 0n) {
+            throw new Error(uiT("Payment amount must be greater than zero.", "付款金额必须大于 0。"));
+          }
+          if (BigInt(parsedNanos) > BigInt(settlementPreview.amount_nanos)) {
+            throw new Error(
+              uiT(
+                "Payment amount cannot exceed unpaid payables through the selected cutoff.",
+                "本次付款金额不能超过所选截止日内的未付应付余额。",
+              ),
+            );
+          }
+          if (parsedNanos !== settlementPreview.amount_nanos) {
+            customAmountNanos = parsedNanos;
+          }
+        }
         settlementPreviewRequest.current?.abort();
         setSettlementPreviewLoading(false);
         setPaymentSubmitted(true);
@@ -443,6 +486,7 @@ function Administration({ token }: { token: string }) {
             payment_reference: reference,
             currency: settlementCurrency,
             cutoff_ms: cutoffMs,
+            ...(customAmountNanos ? { amount_nanos: customAmountNanos } : {}),
           },
         );
         const recorded = result?.data;
@@ -521,12 +565,6 @@ function Administration({ token }: { token: string }) {
     usage: internal ? 'Provider usage over the last 90 days.' : 'Provider usage and accrued purchase charges over the last 90 days.',
     settlements: 'Outstanding balances and confirmed payments to this provider.',
   }[section];
-  const payableBalances = (data?.balances ?? []).filter(
-    balance =>
-      /^[A-Z]{3}$/.test(balance.currency) &&
-      /^[0-9]+$/.test(balance.unpaid_nanos) &&
-      BigInt(balance.unpaid_nanos) > 0n,
-  );
   const settlementBalance = payableBalances.find(balance => balance.currency === settlementCurrency);
   const settlementCutoffValue = settlementCutoffMs(settlementCutoff);
   const settlementReady =
@@ -586,6 +624,15 @@ function Administration({ token }: { token: string }) {
           </div>}
           {(section === "overview" || section === "models") && <>
           {section === "models" && <div className="provider-admin-block">
+            {!internal && selected && (
+              <ProviderProcurementAgreements
+                key={`agreements:${selected}`}
+                token={token}
+                providerId={selected}
+                refreshSignal={revision}
+                onChanged={() => setRevision(value => value + 1)}
+              />
+            )}
             {pricingTab === "media" && !internal ? (
               <div className="space-y-4">
                 <div>
@@ -642,6 +689,14 @@ function Administration({ token }: { token: string }) {
               </div>) : <Empty className="provider-inline-empty min-h-28 py-6"><EmptyHeader><EmptyMedia variant="icon"><Building2 size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No provider charges recorded yet.")}</EmptyDescription></EmptyHeader></Empty>}
             </div>
           </div>}
+          {!internal && (section === "usage" || section === "settlements") && selected && (
+            <ProviderPayableBreakdowns
+              token={token}
+              providerId={selected}
+              refreshSignal={revision}
+              onReconciled={() => setRevision(value => value + 1)}
+            />
+          )}
           {!internal && (section === "usage" || section === "settlements") && <>
             <div className="provider-admin-section-heading"><h2>{uiT("Payment history")}</h2></div>
             {data?.settlements?.length ? <div className="table-wrap"><ShadcnTable className="provider-ledger"><TableHeader><TableRow><TableHead>{uiT("Date")}</TableHead><TableHead>{uiT("Payment reference")}</TableHead><TableHead className="text-right">{uiT("Amount")}</TableHead></TableRow></TableHeader><TableBody>
@@ -662,15 +717,24 @@ function Administration({ token }: { token: string }) {
         opener.focus();
       }}>
         <DialogHeader className="niu-modal-heading flex-row items-start justify-between text-left">
-          <div><DialogTitle>{uiT(
-          {
-            create: "New provider",
-            offer: offerId ? "Edit agreed rates" : "Set agreed rates",
-            settlement: "Record a confirmed external payment",
-            "offer-enable": "Enable offer",
-            "offer-pause": "Pause offer",
-          }[dialog] ?? "")
-        }</DialogTitle><DialogDescription>{dialog === "offer" ? uiT("Provider payments for model usage.") : uiT("Provider management")}</DialogDescription></div>
+          <div><DialogTitle>{
+          dialog === "settlement"
+            ? uiT("Record payment", "记录付款")
+            : uiT(
+                {
+                  create: "New provider",
+                  offer: offerId ? "Edit agreed rates" : "Set agreed rates",
+                  "offer-enable": "Enable offer",
+                  "offer-pause": "Pause offer",
+                }[dialog] ?? "",
+              )
+        }</DialogTitle><DialogDescription>{
+          dialog === "offer"
+            ? uiT("Provider payments for model usage.")
+            : dialog === "settlement"
+              ? uiT("Record a confirmed external payment against unpaid payables.", "登记已完成的外部付款并按时间顺序核销供应商未付余额。")
+              : uiT("Provider management")
+        }</DialogDescription></div>
           <DialogClose className="niu-modal-close" aria-label={uiT("Close dialog")}><X size={18} /></DialogClose>
         </DialogHeader>
         {error && (
@@ -737,7 +801,11 @@ function Administration({ token }: { token: string }) {
           {dialog === "settlement" && (
             <>
               <p>
-                {uiT("This records an external payment that has already completed. It does not initiate a transfer. Niu includes every unpaid earning in the selected currency through the cutoff.")}</p>
+                {uiT(
+                  "This records an external payment that has already completed. It does not initiate a transfer. You can pay the full unpaid balance through the cutoff or enter a smaller split payment allocated FIFO.",
+                  "登记已完成的外部付款（不会发起转账）。可按截止日全额核销，也可填写实际分笔金额按时间先后核销且绝不超额。",
+                )}
+              </p>
               {payableBalances.length === 0 ? (
                 <Empty className="provider-inline-empty min-h-28 py-5"><EmptyHeader><EmptyMedia variant="icon"><IconReceipt size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No unpaid earnings are available to settle.")}</EmptyDescription></EmptyHeader></Empty>
               ) : (
@@ -795,25 +863,61 @@ function Administration({ token }: { token: string }) {
                       </div>
                     )}
                     {settlementPreview && !settlementPreviewLoading && !settlementPreviewError && (
-                      <>
-                        <p className="provider-payment-total">
-                          <span>{uiF("Unpaid earnings included: {0}", [settlementPreview.entry_count.toLocaleString(readUILocale())])}</span>
-                          <strong>{money(settlementPreview.amount_nanos, settlementPreview.currency)}</strong>
-                        </p>
-                        {settlementPreview.entry_count === 0 ? (
-                          <p>{uiT("No unpaid earnings match this cutoff.")}</p>
-                        ) : settlementPreview.remaining_entry_count === 0 ? (
-                          <p>{uiF("No unpaid earnings remain in {0}.", [settlementPreview.currency])}</p>
-                        ) : (
-                          <p>{uiF("{0} remains unpaid in {1} across {2} earnings.", [
-                            money(settlementPreview.remaining_unpaid_nanos, settlementPreview.currency),
-                            settlementPreview.currency,
-                            settlementPreview.remaining_entry_count.toLocaleString(readUILocale()),
-                          ])}</p>
+                      <dl className="space-y-2 text-sm">
+                        {settlementBalance && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <dt className="text-muted-foreground">{uiF("Current unpaid ({0})", [settlementPreview.currency])}</dt>
+                            <dd className="font-medium tabular-nums">{money(settlementBalance.unpaid_nanos, settlementPreview.currency)}</dd>
+                          </div>
                         )}
-                      </>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <dt className="text-muted-foreground">{uiF("Amount to record ({0} earnings through cutoff)", [settlementPreview.entry_count.toLocaleString(readUILocale())])}</dt>
+                          <dd className="font-semibold tabular-nums">{money(settlementPreview.amount_nanos, settlementPreview.currency)}</dd>
+                        </div>
+                        {settlementPreview.entry_count > 0 ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+                            <dt className="text-muted-foreground">{uiT("Estimated remaining unpaid after recording")}</dt>
+                            <dd className="font-medium tabular-nums">
+                              {settlementPreview.remaining_entry_count === 0
+                                ? uiF("{0} (all unpaid {1} earnings through cutoff settled)", [money("0", settlementPreview.currency), settlementPreview.currency])
+                                : uiF("{0} ({1} later earnings)", [
+                                    money(settlementPreview.remaining_unpaid_nanos, settlementPreview.currency),
+                                    settlementPreview.remaining_entry_count.toLocaleString(readUILocale()),
+                                  ])}
+                            </dd>
+                          </div>
+                        ) : (
+                          <div className="space-y-1 border-t pt-2 text-muted-foreground">
+                            <p>{uiT("No unpaid earnings match this cutoff.")}</p>
+                            <p className="text-xs">
+                              {uiT("Earlier or later unpaid earnings remain unchanged.", "其他日期的未付余额保持不变。")}
+                            </p>
+                          </div>
+                        )}
+                      </dl>
                     )}
                   </div>
+                  {settlementPreview && settlementPreview.entry_count > 0 && (
+                    <div className="grid gap-2">
+                      <Label htmlFor="settlement-amount">
+                        {uiF("Payment amount ({0})", [settlementPreview.currency])}
+                      </Label>
+                      <Input
+                        id="settlement-amount"
+                        inputMode="decimal"
+                        required
+                        disabled={busy || paymentSubmitted}
+                        value={settlementAmount}
+                        placeholder={amountFromNanos(settlementPreview.amount_nanos)}
+                        onChange={(event) => setSettlementAmount(event.target.value)}
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        {uiF("Up to {0} unpaid through cutoff. Enter a smaller amount to record a partial/split payment.", [
+                          money(settlementPreview.amount_nanos, settlementPreview.currency),
+                        ])}
+                      </p>
+                    </div>
+                  )}
                   <div className="grid gap-2">
                     <Label htmlFor="settlement-reference">{uiT("External payment reference")}</Label>
                     <Input

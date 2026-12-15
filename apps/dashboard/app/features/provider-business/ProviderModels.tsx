@@ -300,13 +300,30 @@ function ScopedModels({
 
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return resolvedRows.filter(info => {
+    const matched = resolvedRows.filter(info => {
       if (statusFilter === 'active' && !info.isActive) return false;
       if (statusFilter === 'inactive' && info.isActive) return false;
       if (!q) return true;
-      const details = info.routes.map(r => `${r.model.upstream_model} ${r.connection.name}`).join(' ');
+      const details = info.routes
+        .map(r => `${r.model.public_model_id ?? ''} ${r.model.upstream_model} ${r.model.capabilities?.catalog?.name ?? ''} ${r.connection.name}`)
+        .join(' ');
       return `${info.alias} ${details}`.toLowerCase().includes(q);
     });
+    if (!q) return matched;
+    const rank = (info: ResolvedModelRow): number => {
+      const ids = [
+        info.alias,
+        ...info.routes.flatMap(r => [
+          r.model.public_model_id ?? '',
+          r.model.upstream_model,
+          r.model.capabilities?.catalog?.name ?? '',
+        ]),
+      ].map(s => s.trim().toLowerCase()).filter(Boolean);
+      if (ids.some(id => id === q)) return 0;
+      if (ids.some(id => id.startsWith(q))) return 1;
+      return 2;
+    };
+    return [...matched].sort((a, b) => rank(a) - rank(b) || a.alias.localeCompare(b.alias));
   }, [resolvedRows, query, statusFilter]);
 
   function refreshAll() {
@@ -649,6 +666,7 @@ function ScopedModels({
         onChangeConnection={connectionId => setEditor(current => (current ? { ...current, connectionId, model: null } : current))}
         onCloseEditor={() => setEditor(null)}
         onSaveManualModel={input => saveManualModel(input)}
+        onProtocolsQualified={() => refreshAll()}
       />
     );
   }
@@ -859,7 +877,7 @@ function ScopedModels({
         />
       )}
       <BatchDiscountDialog open={batchDiscountOpen} currency={platformCurrency} eligibleCount={batchSummary.eligible.length} skippedCount={batchSummary.skipped.length} busy={busy} error={dialogError} onClose={() => { if (!busy) setBatchDiscountOpen(false); }} onSubmit={handleBatchDiscountSubmit} />
-      <ProviderModelEditorDialog token={token} canManage={canManage} busy={busy} connections={connections} editor={editor} openerRef={opener} onChangeConnection={connectionId => setEditor(current => (current ? { ...current, connectionId, model: null } : current))} onClose={() => setEditor(null)} onSave={input => saveManualModel(input)} />
+      <ProviderModelEditorDialog token={token} canManage={canManage} busy={busy} connections={connections} editor={editor} openerRef={opener} onChangeConnection={connectionId => setEditor(current => (current ? { ...current, connectionId, model: null } : current))} onClose={() => setEditor(null)} onSave={input => saveManualModel(input)} onProtocolsQualified={() => refreshAll()} />
     </div>
   );
 }

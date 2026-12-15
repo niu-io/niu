@@ -19,5 +19,7 @@ export type Workspace = WorkspaceRoute & {
         request_count: number;
     }>;
     last_request_at_ms: number | null;
+    deactivated_at?: string | null;
+    deactivated_reason?: string | null;
 };
 ```

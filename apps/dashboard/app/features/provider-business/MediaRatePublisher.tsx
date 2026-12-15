@@ -67,8 +67,8 @@ function normalizePurchaseChoice(model: ProviderMediaOfferModel): RateModel {
   };
 }
 
-export default function MediaRatePublisher({ token, supplier, organization, previous, existing = [], initialModel = '', onClose, onSaved, returnFocus }: {
-  token: string; previous?: ProviderMediaRateRecord | CustomerMediaRateRecord; existing?: Array<ProviderMediaRateRecord | CustomerMediaRateRecord>; initialModel?: string; onClose: () => void; onSaved: () => void; returnFocus?: { current: HTMLElement | null };
+export default function MediaRatePublisher({ token, supplier, organization, previous, existing = [], initialModel = '', onClose, onSaved, returnFocus, withinDialog = false, onBackToModels }: {
+  token: string; previous?: ProviderMediaRateRecord | CustomerMediaRateRecord; existing?: Array<ProviderMediaRateRecord | CustomerMediaRateRecord>; initialModel?: string; onClose: () => void; onSaved: () => void; returnFocus?: { current: HTMLElement | null }; withinDialog?: boolean; onBackToModels?: () => void;
 } & ({ supplier: string; organization?: never } | { organization: string; supplier?: never })) {
   const { t: uiT } = useUILocale();
   const customer = organization !== undefined;
@@ -351,10 +351,32 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
       : `${uiT("per")} ${basisText(basis, meter)}`) : uiT("Choose a model to see the billing unit");
   const startLocked = Boolean(previous);
 
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent className="niu-modal vendor-dialog" showCloseButton={!busy} onCloseAutoFocus={event => { if (returnFocus?.current?.isConnected) { event.preventDefault(); returnFocus.current.focus(); } }}>
-    <DialogHeader><DialogTitle>{previous ? customer ? uiT("Edit selling rate") : uiT("Edit media rate") : customer ? uiT("Publish selling rate") : uiT("Publish media rate")}</DialogTitle><DialogDescription>{previous ? uiT("Save changes to this rate. Only future charges use the new price; existing jobs keep their original price.") : customer ? uiT("Customer prices for this specification. The model determines the billing unit.") : uiT("Agreed Provider purchase terms, separate from customer selling prices.")}</DialogDescription></DialogHeader>
-    {readError && <div role="alert" className="text-sm">{readError} <Button variant="ghost" size="sm" onClick={() => cursor ? void more() : setReadRevision(value => value + 1)}>{uiT("Retry")}</Button></div>}
-    {!loading && !readError && !models.length && !cursor ? <Empty className="min-h-40"><EmptyHeader><EmptyMedia variant="icon"><IconSparkles size={18} aria-hidden="true" /></EmptyMedia><EmptyDescription>{uiT("No eligible media models.")}{" "}<Link className="underline" to="/admin/providers" target="_blank" rel="noopener noreferrer">{uiT("Configure and qualify a Provider model (opens in a new tab)")}</Link>{uiT(", then refresh the choices here.")}</EmptyDescription></EmptyHeader><Button variant="outline" onClick={() => setReadRevision(value => value + 1)}>{uiT("Refresh model choices")}</Button></Empty> : <form onSubmit={event => void submit(event)} className="min-w-0 space-y-5">
+  const titleText = previous ? customer ? uiT("Edit selling rate") : uiT("Edit media rate") : customer ? uiT("Publish selling rate") : uiT("Publish media rate");
+  const descriptionText = previous ? uiT("Save changes to this rate. Only future charges use the new price; existing jobs keep their original price.") : customer ? uiT("Customer prices for this specification. The model determines the billing unit.") : uiT("Agreed Provider purchase terms, separate from customer selling prices.");
+  const content = (
+    <>
+      {readError && <div role="alert" className="text-sm">{readError} <Button variant="ghost" size="sm" onClick={() => cursor ? void more() : setReadRevision(value => value + 1)}>{uiT("Retry")}</Button></div>}
+      {!loading && !readError && !models.length && !cursor ? (
+        <Empty className="min-h-40">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><IconSparkles size={18} aria-hidden="true" /></EmptyMedia>
+            <EmptyDescription>
+              {onBackToModels
+                ? uiT("No eligible media models on this Provider yet. Add a video capability schema on a model first, then return here.")
+                : <>
+                    {uiT("No eligible media models.")}{" "}
+                    <Link className="underline" to="/admin/providers">{uiT("Configure a Provider media model")}</Link>
+                    {uiT(", then refresh the choices here.")}
+                  </>}
+            </EmptyDescription>
+          </EmptyHeader>
+          <div className="flex flex-wrap justify-center gap-2">
+            {onBackToModels && <Button type="button" variant="outline" onClick={onBackToModels}>{uiT("Back to models")}</Button>}
+            <Button type="button" variant="outline" onClick={() => setReadRevision(value => value + 1)}>{uiT("Refresh model choices")}</Button>
+            {withinDialog && <Button type="button" variant="ghost" onClick={onClose}>{uiT("Back to rates")}</Button>}
+          </div>
+        </Empty>
+      ) : <form onSubmit={event => void submit(event)} className="min-w-0 space-y-5">
       <div className="min-w-0 space-y-2"><Label htmlFor="media-rate-model">{uiT("Model")}</Label><DropdownMenu><DropdownMenuTrigger asChild><Button id="media-rate-model" type="button" variant="outline" aria-busy={loading || undefined} className="h-auto min-h-9 min-w-0 w-full justify-between whitespace-normal py-2 text-left" disabled={Boolean(previous) || Boolean(frozen) || busy}><span className="inline-flex min-w-0 items-center gap-2">{loading && !selected && !base && <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin text-muted-foreground" />}<span>{selected ? `${selected.model_alias} · ${selected.api_key_name}` : base?.dimensions.model ?? (loading ? uiT("Loading model choices…") : uiT("Choose model"))}</span></span>{loading && (selected || base) ? <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin text-muted-foreground" /> : <ChevronDown aria-hidden="true" className="size-4 shrink-0" />}</Button></DropdownMenuTrigger><DropdownMenuContent align="start" className="max-h-72 max-w-[calc(100vw-2rem)] overflow-y-auto">{models.length > 0 ? <DropdownMenuRadioGroup value={model} onValueChange={chooseModel}>{models.map(item => <DropdownMenuRadioItem key={item.model_alias} value={item.model_alias} disabled={!item.meter}>{item.model_alias} · {item.api_key_name}{!item.meter ? ` · ${uiT("No billing unit")}` : !customer && item.route_ready === false ? ` · ${uiT("Connection unavailable")}` : !customer && item.offer_active === false ? ` · ${uiT("Offer not enabled")}` : ''}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup> : loading ? <DropdownMenuLabel className="flex items-center gap-2 font-normal text-muted-foreground"><Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin" /><span>{uiT("Loading model choices…")}</span></DropdownMenuLabel> : null}</DropdownMenuContent></DropdownMenu></div>
       {cursor && <Button type="button" variant="ghost" size="sm" disabled={loading || Boolean(frozen)} onClick={() => void more()}>{loading ? uiT("Loading…") : uiT("Load more models")}</Button>}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -390,7 +412,30 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
         <div className="min-w-0 space-y-2"><Label htmlFor="media-rate-end">{uiT("Ends (optional)")}</Label><Input id="media-rate-end" type="datetime-local" step="1" value={until} onChange={event => setUntil(event.target.value)} disabled={Boolean(frozen) || busy} /></div>
       </div>
       {error && <p role="alert" className="text-sm">{error}{frozen && " " + uiT("Retry preserves the same terms. Close to review saved history before creating another rate.")}</p>}
-      <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>{uiT("Cancel")}</Button><Button type="submit" disabled={busy || loading || (!frozen && (Boolean(unavailable) || !currencyConfigured))}>{busy ? uiT("Saving…") : frozen ? uiT("Retry save") : previous ? uiT("Save changes") : needsProvision ? uiT("Publish rate and enable offer") : uiT("Publish rate")}</Button></div>
+      <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>{withinDialog ? uiT("Back to rates") : uiT("Cancel")}</Button><Button type="submit" disabled={busy || loading || (!frozen && (Boolean(unavailable) || !currencyConfigured))}>{busy ? uiT("Saving…") : frozen ? uiT("Retry save") : previous ? uiT("Save changes") : needsProvision ? uiT("Publish rate and enable offer") : uiT("Publish rate")}</Button></div>
     </form>}
+    </>
+  );
+
+  if (withinDialog) {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div>
+            <h3 className="text-base font-semibold leading-snug">{titleText}</h3>
+            <p className="text-sm text-muted-foreground">{descriptionText}</p>
+          </div>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClose}>
+            {uiT("Back to rates")}
+          </Button>
+        </div>
+        {content}
+      </div>
+    );
+  }
+
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}><DialogContent className="niu-modal vendor-dialog" showCloseButton={!busy} onCloseAutoFocus={event => { if (returnFocus?.current?.isConnected) { event.preventDefault(); returnFocus.current.focus(); } }}>
+    <DialogHeader><DialogTitle>{titleText}</DialogTitle><DialogDescription>{descriptionText}</DialogDescription></DialogHeader>
+    {content}
   </DialogContent></Dialog>;
 }

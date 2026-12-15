@@ -1,4 +1,5 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import {
   IconChevronDown,
   IconDownload,
@@ -26,9 +27,23 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
+import { request } from '@/features/providers/api';
 import { formatDiscountBadge, formatPer1MShort } from './upstream-pricing';
 import { ProviderPolicyDialogs } from './ProviderPolicyDialogs';
 import { useProviderModelPolicy } from './useProviderModelPolicy';
+
+type DiscoveredCandidateRow = {
+  vendor_id: string;
+  key_alias?: string | null;
+  short_label?: string | null;
+  key_last4?: string | null;
+  model_alias: string;
+  upstream_model: string;
+  pricing_status: string;
+  probe_status: string;
+  callable_ready: boolean;
+  next_check_at?: string | null;
+};
 
 export default function ProviderModelPolicySection({
   providerId,
@@ -99,6 +114,33 @@ export default function ProviderModelPolicySection({
   const batchPricingTriggerRef = useRef<HTMLButtonElement>(null);
   const discountTriggerRef = useRef<HTMLButtonElement>(null);
   const pickerTriggerRef = useRef<HTMLButtonElement>(null);
+  const [discoveredCandidates, setDiscoveredCandidates] = useState<DiscoveredCandidateRow[]>([]);
+
+  useEffect(() => {
+    if (!token || !providerId) return;
+    const controller = new AbortController();
+    void request<{ discovered_candidates?: DiscoveredCandidateRow[] }>(
+      token,
+      `/api/v1/admin/providers/${encodeURIComponent(providerId)}/agreements`,
+      'GET',
+      undefined,
+      controller.signal,
+    )
+      .then(res => {
+        if (!controller.signal.aborted) {
+          setDiscoveredCandidates(Array.isArray(res?.discovered_candidates) ? res.discovered_candidates : []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDiscoveredCandidates([]);
+      });
+    return () => controller.abort();
+  }, [token, providerId, revision, connections.length]);
+
+  const unreadyCandidates = useMemo(
+    () => discoveredCandidates.filter(item => !item.callable_ready),
+    [discoveredCandidates],
+  );
 
   const modeLabel = {
     all: uiT('All models (default)', '全部模型（默认）'),
@@ -121,7 +163,7 @@ export default function ProviderModelPolicySection({
 
   const singleDiscountRow = singleDiscountAlias ? rowByAlias.get(singleDiscountAlias) ?? null : null;
 
-  if (!error && !connections.length && !counts.total && !notice) return null;
+  if (!error && !connections.length && !counts.total && !unreadyCandidates.length && !notice) return null;
 
   const hasModelsToActivate = commercialEnabled && counts.unactivatedPricedCount > 0;
   const hasUnpricedModels = commercialEnabled && hasEnabledKey && counts.unpricedCount > 0;
@@ -297,7 +339,12 @@ export default function ProviderModelPolicySection({
                     ? uiT('All configured API keys are disabled.', '所有已配置的 API 密钥均已停用。')
                     : uiT('API key not configured', 'API 密钥未配置')}
                 </span>}
-                {hasEnabledKey && counts.total === 0 && <span>{uiT('No models synced yet.', '尚未同步模型。')}</span>}
+                {hasEnabledKey && counts.total === 0 && unreadyCandidates.length === 0 && <span>{uiT('No models synced yet.', '尚未同步模型。')}</span>}
+                {hasEnabledKey && counts.total === 0 && unreadyCandidates.length > 0 && (
+                  <span>
+                    {uiF('{0} model(s) discovered and awaiting procurement terms before automated verification can complete.', [unreadyCandidates.length])}
+                  </span>
+                )}
                 {hasEnabledKey && hasUnpricedModels && (
                   <span>
                     {officialCatalog
@@ -333,6 +380,75 @@ export default function ProviderModelPolicySection({
                           : uiF('Activate {0} priced models', [counts.unactivatedPricedCount])}
                     </Button>
                   )}
+                </div>
+              </div>
+            )}
+
+            {unreadyCandidates.length > 0 && (
+              <div className="border-t border-border/60 pt-4 space-y-3" data-testid="discovered-model-candidates">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <h3 className="text-sm font-medium">
+                      {uiF('Discovered models awaiting pricing or verification ({0})', [unreadyCandidates.length])}
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      {uiT(
+                        'Already discovered from your connected API keys (not callable yet). Saving an active procurement agreement automatically resumes verification without manual re-import.',
+                        '已从已接入密钥自动发现（暂不可调用）。补齐并确认采购约定后将自动继续实测验证，无需手动重复导入。',
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="table-wrap">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{uiT('Model', '模型')}</TableHead>
+                        <TableHead className="whitespace-nowrap">{uiT('Key', '密钥')}</TableHead>
+                        <TableHead className="whitespace-nowrap">{uiT('Status', '状态')}</TableHead>
+                        <TableHead className="text-right whitespace-nowrap">{uiT('Action', '操作')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {unreadyCandidates.map(cand => {
+                        const keyTag = [cand.short_label, cand.key_alias, cand.key_last4 ? `••••${cand.key_last4}` : null]
+                          .filter(Boolean)
+                          .join(' · ');
+                        const statusText =
+                          cand.pricing_status === 'missing_agreement'
+                            ? uiT('Awaiting procurement terms', '待补充采购约定')
+                            : cand.pricing_status === 'awaiting_official_reference'
+                              ? uiT('Awaiting official list price', '等待官方报价')
+                              : cand.pricing_status === 'channel_advertised'
+                                ? uiT('Channel price requires agreement', '渠道价待确认采购约定')
+                                : cand.probe_status === 'failed_auth'
+                                  ? uiT('Key check failed (auth)', '密钥鉴权未通过')
+                                  : uiT('Pending verification', '待实测验证');
+                        return (
+                          <TableRow key={`${cand.vendor_id}:${cand.model_alias}`}>
+                            <TableCell className="font-mono text-xs break-all">
+                              {cand.upstream_model || cand.model_alias}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                              {keyTag || uiT('Connected key', '已连接密钥')}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap">
+                              <Badge variant="outline" className="font-normal">{statusText}</Badge>
+                            </TableCell>
+                            <TableCell className="text-right whitespace-nowrap">
+                              <Button asChild size="xs" variant="outline">
+                                <Link
+                                  to={`/admin/providers/${encodeURIComponent(providerSlug || providerId)}/models?vendor=${encodeURIComponent(cand.vendor_id)}&action=edit-agreement`}
+                                >
+                                  {uiT('Set procurement terms', '补充采购约定')}
+                                </Link>
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
                 </div>
               </div>
             )}

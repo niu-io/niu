@@ -25,17 +25,50 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ProviderRequestError, request, writeMayHaveCommitted } from '@/features/providers/api';
 
+type ExternalRefundStatus =
+  | 'simulated_credits_withdrawn'
+  | 'awaiting_external_refund'
+  | 'receipt_submitted_pending_verification'
+  | 'confirmed_external_refund'
+  | 'external_refund_failed'
+  | 'external_refund_failed_unfrozen';
+
 type UnitBalanceGroup = {
   definition_revision: string;
   name: string;
   display_precision: number;
   provenance: 'purchased' | 'promotional' | 'simulated';
+  gross_issued_atoms?: string;
+  reversed_atoms?: string;
+  pending_refund_frozen_atoms?: string;
+  simulated_withdrawn_atoms?: string;
+  unfrozen_failed_refund_atoms?: string;
   issued_atoms: string;
   held_atoms: string;
   charged_atoms: string;
   restored_atoms: string;
   expired_atoms: string;
   available_atoms: string;
+};
+
+type UnitPurchaseReversalRecord = {
+  id: string;
+  created_at: string;
+  credit_atoms: string;
+  refund_payment_nanos: string;
+  refund_backing_nanos: string;
+  cash_backed?: boolean;
+  reason: string;
+  external_refund_status?: ExternalRefundStatus;
+  external_refund_executed?: boolean;
+  external_refund_terminal?: boolean;
+  external_refund_unfrozen?: boolean;
+  external_refund_revision?: string;
+  external_refund_channel?: string | null;
+  external_refund_reference?: string | null;
+  external_refund_note?: string | null;
+  external_refund_failure_reason?: string | null;
+  external_refund_updated_at?: string;
 };
 
 type UnitPurchaseSummary = {
@@ -45,11 +78,15 @@ type UnitPurchaseSummary = {
   name: string;
   display_precision: number;
   provenance: 'purchased' | 'simulated';
+  cash_backed?: boolean;
   payment_currency: string;
   payment_nanos: string;
+  backing_nanos?: string;
+  payment_notification_verified?: boolean;
   issued_atoms: string;
   reversed_atoms: string;
   available_atoms: string;
+  reversals?: UnitPurchaseReversalRecord[];
 };
 
 type UnitRecentCharge = {
@@ -85,8 +122,12 @@ type PurchaseReversalPreview = {
   name: string;
   display_precision: number;
   provenance: 'purchased' | 'simulated';
+  cash_backed?: boolean;
+  external_transfer_supported?: boolean;
+  payment_notification_verified?: boolean;
   payment_currency: string;
   payment_nanos: string;
+  backing_nanos?: string;
   issued_atoms: string;
   available_atoms: string;
   requested_atoms: string;
@@ -95,12 +136,7 @@ type PurchaseReversalPreview = {
   refund_backing_nanos: string;
   residual_credit_atoms: string;
   residual_payment_nanos: string;
-  reversals: {
-    created_at: string;
-    credit_atoms: string;
-    refund_payment_nanos: string;
-    reason: string;
-  }[];
+  reversals: UnitPurchaseReversalRecord[];
 };
 
 type UnitSummary = {
@@ -108,6 +144,10 @@ type UnitSummary = {
   name: string;
   precision: number;
   current: boolean;
+  grossIssued: bigint;
+  reversed: bigint;
+  pendingRefundFrozen: bigint;
+  simulatedWithdrawn: bigint;
   issued: bigint;
   held: bigint;
   charged: bigint;
@@ -115,7 +155,34 @@ type UnitSummary = {
   available: bigint;
 };
 
-type View = 'overview' | 'grant' | 'charge' | 'purchase';
+type View = 'overview' | 'grant' | 'charge' | 'purchase' | 'receipt' | 'unfreeze';
+
+type ActiveReversalTarget = {
+  orderId: string;
+  paymentCurrency: string;
+  unitName: string;
+  precision: number;
+  reversal: UnitPurchaseReversalRecord;
+};
+
+function refundStatusLabel(status: ExternalRefundStatus | undefined): string {
+  switch (status) {
+    case 'simulated_credits_withdrawn':
+      return translateUI('Simulated credits withdrawn (no cash)');
+    case 'awaiting_external_refund':
+      return translateUI('Awaiting external channel refund');
+    case 'receipt_submitted_pending_verification':
+      return translateUI('Voucher submitted · Pending verification');
+    case 'confirmed_external_refund':
+      return translateUI('External refund confirmed');
+    case 'external_refund_failed':
+      return translateUI('External refund failed');
+    case 'external_refund_failed_unfrozen':
+      return translateUI('Failed · Original credits unfrozen');
+    default:
+      return translateUI('Awaiting external channel refund');
+  }
+}
 
 const atoms = (value: string | null | undefined) => BigInt(value || '0');
 const dateText = (value: string) => {
@@ -132,8 +199,16 @@ function summarizeBalances(balances: UnitBalanceGroup[], currentRevision: string
     const key = `${balance.name}\u0000${balance.display_precision}`;
     const summary = grouped.get(key);
     const isCurrent = Boolean(currentRevision && balance.definition_revision === currentRevision);
+    const gross = atoms(balance.gross_issued_atoms ?? balance.issued_atoms);
+    const rev = atoms(balance.reversed_atoms ?? '0');
+    const pendingFrozen = atoms(balance.pending_refund_frozen_atoms ?? '0');
+    const simWithdrawn = atoms(balance.simulated_withdrawn_atoms ?? '0');
     if (summary) {
       summary.current ||= isCurrent;
+      summary.grossIssued += gross;
+      summary.reversed += rev;
+      summary.pendingRefundFrozen += pendingFrozen;
+      summary.simulatedWithdrawn += simWithdrawn;
       summary.issued += atoms(balance.issued_atoms);
       summary.held += atoms(balance.held_atoms);
       summary.charged += atoms(balance.charged_atoms);
@@ -145,6 +220,10 @@ function summarizeBalances(balances: UnitBalanceGroup[], currentRevision: string
         name: balance.name,
         precision: balance.display_precision,
         current: isCurrent,
+        grossIssued: gross,
+        reversed: rev,
+        pendingRefundFrozen: pendingFrozen,
+        simulatedWithdrawn: simWithdrawn,
         issued: atoms(balance.issued_atoms),
         held: atoms(balance.held_atoms),
         charged: atoms(balance.charged_atoms),
@@ -208,10 +287,23 @@ export function CompanyBrandedUnitsDialog({
   const [previewError, setPreviewError] = useState('');
   const [previewRevision, setPreviewRevision] = useState(0);
   const [reversalReason, setReversalReason] = useState('');
+  const [confirmingPurchase, setConfirmingPurchase] = useState(false);
   const [reversingPurchase, setReversingPurchase] = useState(false);
   const reversalKey = useRef(crypto.randomUUID());
 
-  const busy = issuingGrant || refundingCharge || reversingPurchase;
+  // External refund voucher / failed-refund unfreeze state.
+  const [activeReversal, setActiveReversal] = useState<ActiveReversalTarget | null>(null);
+  const [receiptChannel, setReceiptChannel] = useState('');
+  const [receiptReference, setReceiptReference] = useState('');
+  const [receiptNote, setReceiptNote] = useState('');
+  const [submittingReceipt, setSubmittingReceipt] = useState(false);
+  const receiptKey = useRef(crypto.randomUUID());
+
+  const [unfreezeReason, setUnfreezeReason] = useState('');
+  const [unfreezing, setUnfreezing] = useState(false);
+  const unfreezeKey = useRef(crypto.randomUUID());
+
+  const busy = issuingGrant || refundingCharge || reversingPurchase || submittingReceipt || unfreezing;
 
   async function loadSnapshot() {
     setLoading(true);
@@ -255,7 +347,16 @@ export function CompanyBrandedUnitsDialog({
       titleRef.current?.focus();
       return;
     }
-    const firstControl = view === 'grant' ? 'unit-grant-amount' : view === 'charge' ? 'unit-refund-charge' : 'unit-reverse-order';
+    const firstControl =
+      view === 'grant'
+        ? 'unit-grant-amount'
+        : view === 'charge'
+          ? 'unit-refund-charge'
+          : view === 'purchase'
+            ? 'unit-reverse-order'
+            : view === 'receipt'
+              ? 'unit-receipt-reference'
+              : 'unit-unfreeze-reason';
     document.getElementById(firstControl)?.focus();
   }, [view]);
 
@@ -310,6 +411,15 @@ export function CompanyBrandedUnitsDialog({
   const selectedPurchase = (snapshot?.purchases ?? []).find(purchase => purchase.order_id === selectedOrderId) ?? null;
   const refundableCharges = (snapshot?.recent_charges ?? []).filter(charge => atoms(charge.refundable_atoms) > 0n);
   const refundablePurchases = (snapshot?.purchases ?? []).filter(purchase => atoms(purchase.available_atoms) > 0n);
+  const recordedReversals: ActiveReversalTarget[] = (snapshot?.purchases ?? []).flatMap(purchase =>
+    (purchase.reversals ?? []).map(reversal => ({
+      orderId: purchase.order_id,
+      paymentCurrency: purchase.payment_currency,
+      unitName: purchase.name,
+      precision: purchase.display_precision,
+      reversal,
+    })),
+  );
   const creditsMode = snapshot?.billing_mode === 'credits' && Boolean(snapshot.definition);
 
   let grantAfter: string | null = null;
@@ -328,6 +438,7 @@ export function CompanyBrandedUnitsDialog({
     setActionError('');
     setConflict(false);
     setNotice('');
+    setConfirmingPurchase(false);
     setView(next);
   }
 
@@ -336,6 +447,8 @@ export function CompanyBrandedUnitsDialog({
     setView('overview');
     setActionError('');
     setConflict(false);
+    setConfirmingPurchase(false);
+    setActiveReversal(null);
     if (message) setNotice(message);
   }
 
@@ -496,9 +609,18 @@ export function CompanyBrandedUnitsDialog({
     const reason = checkedReason(reversalReason);
     if (!reason) return;
     if (atoms(reversalPreview.reversible_atoms) <= 0n) {
-      setActionError(uiT("No unused purchase credits can be refunded."));
+      setActionError(uiT("No unused purchase credits can be reversed."));
       return;
     }
+    if (!confirmingPurchase) {
+      setActionError('');
+      setConfirmingPurchase(true);
+      return;
+    }
+
+    const isCashBacked =
+      reversalPreview.provenance === 'purchased' &&
+      atoms(reversalPreview.refund_backing_nanos) > 0n;
 
     setReversingPurchase(true);
     setActionError('');
@@ -515,21 +637,116 @@ export function CompanyBrandedUnitsDialog({
           idempotency_key: reversalKey.current,
         },
       );
-      const message = uiF("Refunded {0} ({1}) to {2}.", [
-        formatUnitAtoms(reversalPreview.reversible_atoms, reversalPreview.name, reversalPreview.display_precision),
-        money(reversalPreview.refund_payment_nanos, reversalPreview.payment_currency),
-        organizationName,
-      ]);
+      const creditLabel = formatUnitAtoms(
+        reversalPreview.reversible_atoms,
+        reversalPreview.name,
+        reversalPreview.display_precision,
+      );
+      const message = isCashBacked
+        ? uiF("Reversed {0} locally ({1}). Awaiting payment channel confirmation; external refund is not yet confirmed.", [
+            creditLabel,
+            money(reversalPreview.refund_payment_nanos, reversalPreview.payment_currency),
+          ])
+        : uiF("Withdrew {0} from simulated purchase for {1}. Cash backing was $0.00; no external transfer was initiated.", [
+            creditLabel,
+            organizationName,
+          ]);
       reversalKey.current = crypto.randomUUID();
       setReversalReason('');
+      setConfirmingPurchase(false);
       onChanged(message);
       backToOverview(message);
       await loadSnapshot();
     } catch (cause) {
       if (!writeMayHaveCommitted(cause)) reversalKey.current = crypto.randomUUID();
-      requestFailure(cause, uiT("Could not refund this purchase."));
+      requestFailure(cause, uiT("Could not reverse this purchase."));
     } finally {
       setReversingPurchase(false);
+    }
+  }
+
+  async function handleSubmitRefundReceipt(event: FormEvent) {
+    event.preventDefault();
+    if (!activeReversal || submittingReceipt) return;
+    const ref = receiptReference.trim();
+    if (!ref || [...ref].length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(ref)) {
+      setActionError(uiT("Enter a single-line external refund voucher reference (up to 200 characters)."));
+      return;
+    }
+    const channel = receiptChannel.trim() || null;
+    if (channel && ([...channel].length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(channel))) {
+      setActionError(uiT("Enter a single-line channel name (up to 80 characters)."));
+      return;
+    }
+    const note = receiptNote.trim() || null;
+    if (note && ([...note].length > 500 || /[\u0000-\u001f\u007f-\u009f]/.test(note))) {
+      setActionError(uiT("Enter a single-line note of up to 500 characters."));
+      return;
+    }
+    setSubmittingReceipt(true);
+    setActionError('');
+    setConflict(false);
+    try {
+      await request(
+        token,
+        `/api/v1/organizations/${encodeURIComponent(organizationId)}/billing/units/purchases/${encodeURIComponent(activeReversal.orderId)}/reversals/${encodeURIComponent(activeReversal.reversal.id)}/receipt`,
+        'POST',
+        {
+          external_channel: channel,
+          external_reference: ref,
+          note,
+          expected_revision: activeReversal.reversal.external_refund_revision || '1',
+          idempotency_key: receiptKey.current,
+        },
+      );
+      const message = uiF("Refund voucher {0} recorded for verification. External settlement is not yet confirmed.", [ref]);
+      receiptKey.current = crypto.randomUUID();
+      setReceiptChannel('');
+      setReceiptReference('');
+      setReceiptNote('');
+      onChanged(message);
+      backToOverview(message);
+      await loadSnapshot();
+    } catch (cause) {
+      if (!writeMayHaveCommitted(cause)) receiptKey.current = crypto.randomUUID();
+      requestFailure(cause, uiT("Could not record this refund voucher."));
+    } finally {
+      setSubmittingReceipt(false);
+    }
+  }
+
+  async function handleUnfreezeFailedRefund(event: FormEvent) {
+    event.preventDefault();
+    if (!activeReversal || unfreezing) return;
+    const reason = checkedReason(unfreezeReason);
+    if (!reason) return;
+    setUnfreezing(true);
+    setActionError('');
+    setConflict(false);
+    try {
+      await request(
+        token,
+        `/api/v1/organizations/${encodeURIComponent(organizationId)}/billing/units/purchases/${encodeURIComponent(activeReversal.orderId)}/reversals/${encodeURIComponent(activeReversal.reversal.id)}/unfreeze`,
+        'POST',
+        {
+          reason,
+          expected_revision: activeReversal.reversal.external_refund_revision || '1',
+          idempotency_key: unfreezeKey.current,
+        },
+      );
+      const message = uiF("Unfroze {0} back to the original purchase lot after verified external refund failure.", [
+        formatUnitAtoms(activeReversal.reversal.credit_atoms, activeReversal.unitName, activeReversal.precision),
+      ]);
+      unfreezeKey.current = crypto.randomUUID();
+      setUnfreezeReason('');
+      onChanged(message);
+      backToOverview(message);
+      await loadSnapshot();
+    } catch (cause) {
+      if (!writeMayHaveCommitted(cause)) unfreezeKey.current = crypto.randomUUID();
+      requestFailure(cause, uiT("Could not unfreeze credits."));
+    } finally {
+      setUnfreezing(false);
     }
   }
 
@@ -538,15 +755,23 @@ export function CompanyBrandedUnitsDialog({
     : view === 'grant'
       ? uiT("Grant credits")
       : view === 'charge'
-        ? uiT("Refund a charge")
-        : uiT("Refund a purchase");
+        ? uiT("Restore a charge")
+        : view === 'receipt'
+          ? uiT("Submit refund voucher")
+          : view === 'unfreeze'
+            ? uiT("Unfreeze failed refund credits")
+            : uiT("Reverse a purchase");
   const description = view === 'overview'
     ? uiF("{0} · Credits balance and adjustments.", [organizationName])
     : view === 'grant'
       ? uiF("Add promotional {0} to {1}. This is not a cash receipt.", [unitName, organizationName])
       : view === 'charge'
-        ? uiF("Return unused {0} from a settled request to {1}. This is not a cash refund.", [unitName, organizationName])
-        : uiF("Refund unused purchased {0} through the original payment method for {1}.", [unitName, organizationName]);
+        ? uiF("Return unused {0} from a settled request to {1}. This is not a cash refund and does not alter supplier payables.", [unitName, organizationName])
+        : view === 'receipt'
+          ? uiT("Record an external refund voucher for verification. Submitting a voucher does not confirm customer payout.")
+          : view === 'unfreeze'
+            ? uiT("Restore original purchase lot credits after a verified external refund failure. Failure evidence remains preserved.")
+            : uiF("Freeze and reverse unused purchased {0} for {1}. External payment channel refunds are tracked and verified separately.", [unitName, organizationName]);
 
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) closeDialog(); }}>
@@ -627,8 +852,26 @@ export function CompanyBrandedUnitsDialog({
                     <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-3">
                       <div>
                         <dt className="text-muted-foreground">{uiT("Issued")}</dt>
-                        <dd className="tabular-nums">{formatUnitAtoms(summary.issued, summary.name, summary.precision)}</dd>
+                        <dd className="tabular-nums">{formatUnitAtoms(summary.grossIssued, summary.name, summary.precision)}</dd>
                       </div>
+                      {summary.pendingRefundFrozen > 0n && (
+                        <div>
+                          <dt className="text-muted-foreground">{uiT("Frozen (pending refund)")}</dt>
+                          <dd className="tabular-nums">{formatUnitAtoms(summary.pendingRefundFrozen, summary.name, summary.precision)}</dd>
+                        </div>
+                      )}
+                      {summary.reversed > 0n && (
+                        <div>
+                          <dt className="text-muted-foreground">{uiT("Confirmed reversed")}</dt>
+                          <dd className="tabular-nums">{formatUnitAtoms(summary.reversed, summary.name, summary.precision)}</dd>
+                        </div>
+                      )}
+                      {summary.simulatedWithdrawn > 0n && (
+                        <div>
+                          <dt className="text-muted-foreground">{uiT("Simulated withdrawn")}</dt>
+                          <dd className="tabular-nums">{formatUnitAtoms(summary.simulatedWithdrawn, summary.name, summary.precision)}</dd>
+                        </div>
+                      )}
                       <div>
                         <dt className="text-muted-foreground">{uiT("Held for active requests")}</dt>
                         <dd className="tabular-nums">{formatUnitAtoms(summary.held, summary.name, summary.precision)}</dd>
@@ -699,17 +942,103 @@ export function CompanyBrandedUnitsDialog({
                 >
                   <IconArrowBackUp className="size-5 shrink-0" aria-hidden="true" />
                   <span className="min-w-0 flex-1">
-                    <span className="block font-medium">{uiT("Refund a purchase")}</span>
+                    <span className="block font-medium">{uiT("Reverse a purchase")}</span>
                     <span className="block text-sm font-normal text-muted-foreground">
                       {refundablePurchases.length
-                        ? uiT("Reverse unused purchased credits through the original payment method.")
-                        : uiT("No purchases to refund.")}
+                        ? uiT("Freeze unused purchased credits and track external refund verification separately.")
+                        : uiT("No purchases with unused credits to reverse.")}
                     </span>
                   </span>
                   <IconChevronRight className="size-4 shrink-0" aria-hidden="true" />
                 </Button>
               </div>
             </div>
+
+            {recordedReversals.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-medium">{uiT("Purchase reversals & external refund status")}</h3>
+                <div className="divide-y overflow-hidden rounded-lg bg-muted/30 text-sm">
+                  {recordedReversals.map(item => {
+                    const rev = item.reversal;
+                    const status = rev.external_refund_status;
+                    const canSubmitVoucher =
+                      rev.cash_backed !== false &&
+                      atoms(rev.refund_backing_nanos) > 0n &&
+                      (status === 'awaiting_external_refund' || status === 'external_refund_failed');
+                    const canUnfreeze =
+                      rev.cash_backed !== false &&
+                      atoms(rev.refund_backing_nanos) > 0n &&
+                      status === 'external_refund_failed';
+                    return (
+                      <div key={rev.id} className="space-y-1.5 px-4 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium tabular-nums">
+                            {formatUnitAtoms(rev.credit_atoms, item.unitName, item.precision)} ·{" "}
+                            {money(rev.refund_payment_nanos, item.paymentCurrency)}
+                          </span>
+                          <Badge variant={status === 'confirmed_external_refund' ? 'secondary' : status === 'external_refund_failed' ? 'destructive' : 'outline'}>
+                            {uiT(refundStatusLabel(status))}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {dateText(rev.created_at)} · {rev.reason}
+                        </p>
+                        {rev.external_refund_reference && (
+                          <p className="text-xs text-muted-foreground">
+                            {uiF("Voucher reference: {0}", [rev.external_refund_reference])}
+                          </p>
+                        )}
+                        {rev.external_refund_failure_reason && (
+                          <p className="text-xs text-destructive">
+                            {uiF("Verified failure reason: {0}", [rev.external_refund_failure_reason])}
+                          </p>
+                        )}
+                        {(canSubmitVoucher || canUnfreeze) && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {canSubmitVoucher && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  setActiveReversal(item);
+                                  setReceiptChannel(rev.external_refund_channel ?? '');
+                                  setReceiptReference('');
+                                  setReceiptNote('');
+                                  setActionError('');
+                                  setConflict(false);
+                                  setView('receipt');
+                                }}
+                              >
+                                {uiT("Submit refund voucher")}
+                              </Button>
+                            )}
+                            {canUnfreeze && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  setActiveReversal(item);
+                                  setUnfreezeReason('');
+                                  setActionError('');
+                                  setConflict(false);
+                                  setView('unfreeze');
+                                }}
+                              >
+                                {uiT("Unfreeze original credits")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex justify-end">
               <Button variant="outline" disabled={busy} onClick={closeDialog}>
@@ -950,44 +1279,72 @@ export function CompanyBrandedUnitsDialog({
                   </AlertDescription>
                 </Alert>
               )}
-              {reversalPreview && (
-                <dl className="space-y-2 rounded-lg bg-muted/30 p-4 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <dt className="text-muted-foreground">{uiT("Refundable credits")}</dt>
-                    <dd className="font-medium tabular-nums">
-                      {formatUnitAtoms(
-                        reversalPreview.reversible_atoms,
-                        reversalPreview.name,
-                        reversalPreview.display_precision,
-                      )}
-                    </dd>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <dt className="text-muted-foreground">{uiT("Refund to original payment method")}</dt>
-                    <dd className="font-medium tabular-nums">
-                      {money(reversalPreview.refund_payment_nanos, reversalPreview.payment_currency)}
-                    </dd>
-                  </div>
-                  <p className="text-muted-foreground">
-                    {uiT("The payment provider calculates this refund at the original purchase rate.")}
-                  </p>
-                </dl>
-              )}
+              {reversalPreview && (() => {
+                const isCashBacked =
+                  reversalPreview.provenance === 'purchased' &&
+                  atoms(reversalPreview.refund_backing_nanos) > 0n;
+                return (
+                  <dl className="space-y-2 rounded-lg bg-muted/30 p-4 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">{uiT("Purchase source")}</dt>
+                      <dd className="font-medium">
+                        {isCashBacked ? uiT("Verified cash-backed purchase") : uiT("Simulated purchase ($0.00 cash backing)")}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">{uiT("Unused credits to freeze & reverse")}</dt>
+                      <dd className="font-medium tabular-nums">
+                        {formatUnitAtoms(
+                          reversalPreview.reversible_atoms,
+                          reversalPreview.name,
+                          reversalPreview.display_precision,
+                        )}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">
+                        {isCashBacked ? uiT("Cash-backed amount for external refund") : uiT("Cash backing")}
+                      </dt>
+                      <dd className="font-medium tabular-nums">
+                        {money(reversalPreview.refund_backing_nanos, reversalPreview.payment_currency)}
+                      </dd>
+                    </div>
+                    <p className="text-muted-foreground">
+                      {isCashBacked
+                        ? uiT("Reversing locks and removes unused credits locally. Niu does not initiate an external payment-processor transfer automatically; the refund stays pending until verified by the payment channel.")
+                        : uiT("Simulated purchase credits carry zero cash backing. Reversing withdraws unused simulated credits only and does not trigger an external cash refund.")}
+                    </p>
+                  </dl>
+                );
+              })()}
               {reversalPreview && atoms(reversalPreview.reversible_atoms) === 0n && (
-                <p className="text-sm text-muted-foreground">{uiT("No unused purchase credits can be refunded.")}</p>
+                <p className="text-sm text-muted-foreground">{uiT("No unused purchase credits can be reversed.")}</p>
               )}
 
-              <div className="space-y-2">
-                <Label htmlFor="unit-reverse-reason">{uiT("Reason")}</Label>
-                <Input
-                  id="unit-reverse-reason"
-                  maxLength={500}
-                  value={reversalReason}
-                  disabled={reversingPurchase || !reversalPreview}
-                  placeholder={uiT("Customer requested refund of unused Credits purchase")}
-                  onChange={event => { setReversalReason(event.target.value); setActionError(''); setConflict(false); }}
-                />
-              </div>
+              {!confirmingPurchase ? (
+                <div className="space-y-2">
+                  <Label htmlFor="unit-reverse-reason">{uiT("Reason")}</Label>
+                  <Input
+                    id="unit-reverse-reason"
+                    maxLength={500}
+                    value={reversalReason}
+                    disabled={reversingPurchase || !reversalPreview}
+                    placeholder={uiT("Customer requested refund of unused Credits purchase")}
+                    onChange={event => { setReversalReason(event.target.value); setActionError(''); setConflict(false); }}
+                  />
+                </div>
+              ) : (
+                <Alert>
+                  <AlertDescription className="space-y-1 text-sm">
+                    <p className="font-medium">{uiT("Confirm purchase reversal")}</p>
+                    <p>
+                      {reversalPreview?.provenance === 'purchased' && atoms(reversalPreview.refund_backing_nanos) > 0n
+                        ? uiF("Reason: {0}. Credits will be frozen locally while external payment channel refund remains unconfirmed.", [reversalReason.trim()])
+                        : uiF("Reason: {0}. Simulated credits will be withdrawn with zero external cash movement.", [reversalReason.trim()])}
+                    </p>
+                  </AlertDescription>
+                </Alert>
+              )}
               {actionError && (
                 <Alert variant="destructive">
                   <AlertDescription>
@@ -1001,25 +1358,157 @@ export function CompanyBrandedUnitsDialog({
                 </Alert>
               )}
               <div className="flex flex-wrap justify-end gap-2">
-                <Button type="button" variant="outline" disabled={reversingPurchase} onClick={() => backToOverview()}>
-                  {uiT("Cancel")}
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={reversingPurchase}
+                  onClick={() => confirmingPurchase ? setConfirmingPurchase(false) : backToOverview()}
+                >
+                  {confirmingPurchase ? uiT("Back to edit") : uiT("Cancel")}
                 </Button>
                 <Button
                   type="submit"
                   disabled={reversingPurchase || !reversalPreview || atoms(reversalPreview.reversible_atoms) <= 0n}
                 >
-                  {reversingPurchase ? uiT("Refunding…") : uiT("Refund purchase")}
+                  {reversingPurchase
+                    ? uiT("Saving…")
+                    : confirmingPurchase
+                      ? (reversalPreview?.provenance === 'purchased' && atoms(reversalPreview.refund_backing_nanos) > 0n
+                          ? uiT("Confirm credit reversal")
+                          : uiT("Withdraw simulated credits"))
+                      : uiT("Review reversal")}
                 </Button>
               </div>
             </form>
           ) : (
             <div className="space-y-4">
-              <p className="text-sm text-muted-foreground">{uiT("No purchases are available to refund.")}</p>
+              <p className="text-sm text-muted-foreground">{uiT("No purchases have unused credits to reverse.")}</p>
               <div className="flex justify-end">
                 <Button variant="outline" onClick={() => backToOverview()}>{uiT("Back")}</Button>
               </div>
             </div>
           )
+        )}
+
+        {snapshot && view === 'receipt' && activeReversal && (
+          <form className="space-y-4" onSubmit={event => void handleSubmitRefundReceipt(event)}>
+            <dl className="space-y-1 rounded-lg bg-muted/30 p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{uiT("Reversed credits")}</dt>
+                <dd className="font-medium tabular-nums">
+                  {formatUnitAtoms(activeReversal.reversal.credit_atoms, activeReversal.unitName, activeReversal.precision)}
+                </dd>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{uiT("Expected external refund")}</dt>
+                <dd className="font-medium tabular-nums">
+                  {money(activeReversal.reversal.refund_payment_nanos, activeReversal.paymentCurrency)}
+                </dd>
+              </div>
+            </dl>
+            <div className="space-y-2">
+              <Label htmlFor="unit-receipt-reference">{uiT("External refund voucher reference")}</Label>
+              <Input
+                id="unit-receipt-reference"
+                maxLength={200}
+                value={receiptReference}
+                disabled={submittingReceipt}
+                placeholder={uiT("e.g. re_... or bank transfer reference")}
+                onChange={event => { setReceiptReference(event.target.value); setActionError(''); setConflict(false); }}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="unit-receipt-channel">{uiT("Payment channel (optional)")}</Label>
+              <Input
+                id="unit-receipt-channel"
+                maxLength={80}
+                value={receiptChannel}
+                disabled={submittingReceipt}
+                placeholder={uiT("e.g. stripe or bank_transfer")}
+                onChange={event => { setReceiptChannel(event.target.value); setActionError(''); setConflict(false); }}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="unit-receipt-note">{uiT("Note (optional)")}</Label>
+              <Input
+                id="unit-receipt-note"
+                maxLength={500}
+                value={receiptNote}
+                disabled={submittingReceipt}
+                onChange={event => { setReceiptNote(event.target.value); setActionError(''); setConflict(false); }}
+              />
+            </div>
+            {actionError && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {uiT(actionError)}{" "}
+                  {conflict && (
+                    <Button type="button" variant="outline" disabled={submittingReceipt} onClick={() => void reloadCurrent()}>
+                      {uiT("Reload credits")}
+                    </Button>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" disabled={submittingReceipt} onClick={() => backToOverview()}>
+                {uiT("Cancel")}
+              </Button>
+              <Button type="submit" disabled={submittingReceipt}>
+                {submittingReceipt ? uiT("Submitting…") : uiT("Submit voucher for verification")}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {snapshot && view === 'unfreeze' && activeReversal && (
+          <form className="space-y-4" onSubmit={event => void handleUnfreezeFailedRefund(event)}>
+            <dl className="space-y-1 rounded-lg bg-muted/30 p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{uiT("Original credits to unfreeze")}</dt>
+                <dd className="font-medium tabular-nums">
+                  {formatUnitAtoms(activeReversal.reversal.credit_atoms, activeReversal.unitName, activeReversal.precision)}
+                </dd>
+              </div>
+              {activeReversal.reversal.external_refund_failure_reason && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{uiT("Verified failure reason")}</dt>
+                  <dd className="text-destructive">{activeReversal.reversal.external_refund_failure_reason}</dd>
+                </div>
+              )}
+            </dl>
+            <div className="space-y-2">
+              <Label htmlFor="unit-unfreeze-reason">{uiT("Reason")}</Label>
+              <Input
+                id="unit-unfreeze-reason"
+                maxLength={500}
+                value={unfreezeReason}
+                disabled={unfreezing}
+                placeholder={uiT("External refund failed; restore unused credits to customer")}
+                onChange={event => { setUnfreezeReason(event.target.value); setActionError(''); setConflict(false); }}
+              />
+            </div>
+            {actionError && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {uiT(actionError)}{" "}
+                  {conflict && (
+                    <Button type="button" variant="outline" disabled={unfreezing} onClick={() => void reloadCurrent()}>
+                      {uiT("Reload credits")}
+                    </Button>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" disabled={unfreezing} onClick={() => backToOverview()}>
+                {uiT("Cancel")}
+              </Button>
+              <Button type="submit" disabled={unfreezing}>
+                {unfreezing ? uiT("Unfreezing…") : uiT("Confirm unfreeze")}
+              </Button>
+            </div>
+          </form>
         )}
       </DialogContent>
     </Dialog>

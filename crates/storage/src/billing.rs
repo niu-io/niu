@@ -28,6 +28,8 @@ pub(crate) struct PlatformCompanyRecord {
     pub name: String,
     pub account_kind: String,
     pub created_at: String,
+    pub deactivated_at: Option<String>,
+    pub deactivated_reason: Option<String>,
 }
 
 impl Store {
@@ -593,7 +595,8 @@ SELECT jsonb_build_object(
             None => (None, None),
         };
         let mut companies: Vec<PlatformCompanyRecord> = sqlx::query_as(
-            "SELECT o.id, o.name, o.slug, o.account_kind, to_jsonb(o.created_at) #>> '{}' AS created_at \
+            "SELECT o.id, o.name, o.slug, o.account_kind, to_jsonb(o.created_at) #>> '{}' AS created_at, \
+                    to_jsonb(o.deactivated_at) #>> '{}' AS deactivated_at, o.deactivated_reason \
              FROM organizations o \
              WHERE ($1::uuid IS NULL OR o.id > $1) \
                AND ($2::text IS NULL OR o.account_kind = $2) \
@@ -765,6 +768,8 @@ SELECT jsonb_build_object(
                     "account_kind": company.account_kind,
                     "slug": company.slug,
                     "created_at": company.created_at,
+                    "deactivated_at": company.deactivated_at,
+                    "deactivated_reason": company.deactivated_reason,
                     "owner": owners.remove(&company.id).unwrap_or(Value::Null),
                     "workspace_count": workspace_counts.get(&company.id).copied().unwrap_or(0),
                     "member_count": member_counts.get(&company.id).copied().unwrap_or(0),
@@ -786,8 +791,10 @@ SELECT jsonb_build_object(
     ) -> Result<Option<Value>, StoreError> {
         let reference = reference.to_string();
         let mut snapshot = self.begin_bounded_read_snapshot().await?;
-        let org: Option<(Uuid, String, String, String, String)> = sqlx::query_as(
-            "SELECT o.id, o.name, o.slug, o.account_kind, to_jsonb(o.created_at) #>> '{}' FROM organizations o
+        let org: Option<(Uuid, String, String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT o.id, o.name, o.slug, o.account_kind, to_jsonb(o.created_at) #>> '{}', \
+                    to_jsonb(o.deactivated_at) #>> '{}', o.deactivated_reason \
+             FROM organizations o
              WHERE o.id = $1 OR o.slug = $2 OR EXISTS (
                 SELECT 1 FROM organization_slug_aliases a WHERE a.organization_id = o.id AND a.slug = $2
              ) ORDER BY (o.id = $1) DESC NULLS LAST LIMIT 1",
@@ -796,7 +803,16 @@ SELECT jsonb_build_object(
         .bind(&reference)
         .fetch_optional(&mut *snapshot)
         .await?;
-        let Some((organization_id, organization_name, slug, account_kind, created_at)) = org else {
+        let Some((
+            organization_id,
+            organization_name,
+            slug,
+            account_kind,
+            created_at,
+            deactivated_at,
+            deactivated_reason,
+        )) = org
+        else {
             crate::commit_tx(snapshot).await?;
             return Ok(None);
         };
@@ -830,7 +846,9 @@ SELECT jsonb_build_object(
                 'id', p.id,
                 'name', p.name,
                 'slug', p.route_slug,
-                'created_at', to_jsonb(p.created_at) #>> '{}'
+                'created_at', to_jsonb(p.created_at) #>> '{}',
+                'deactivated_at', to_jsonb(p.deactivated_at) #>> '{}',
+                'deactivated_reason', p.deactivated_reason
              )
              FROM projects p
              WHERE p.organization_id = $1
@@ -877,7 +895,11 @@ SELECT jsonb_build_object(
         let recent_transactions: Vec<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
                 'id', e.id,
-                'kind', e.kind,
+                'kind', CASE
+                    WHEN EXISTS (SELECT 1 FROM customer_balance_grants g WHERE g.entry_id = e.id) THEN 'noncash_grant'
+                    WHEN EXISTS (SELECT 1 FROM customer_balance_grant_corrections c WHERE c.entry_id = e.id) THEN 'grant_correction'
+                    ELSE e.kind
+                END,
                 'currency', e.currency,
                 'amount_nanos', e.amount_nanos::text,
                 'created_at', to_jsonb(e.created_at) #>> '{}',
@@ -898,6 +920,8 @@ SELECT jsonb_build_object(
             "account_kind": account_kind,
             "slug": slug,
             "created_at": created_at,
+            "deactivated_at": deactivated_at,
+            "deactivated_reason": deactivated_reason,
             "owner": owner,
             "workspace_count": workspaces.len(),
             "member_count": members.len(),
@@ -1729,15 +1753,14 @@ impl Store {
                 },
                 |tier| tier.ordinary,
             );
+            let observed_cached_tokens: Option<i64> = row.get("cached_input_tokens");
+            let observed_reasoning_tokens: Option<i64> = row.get("reasoning_output_tokens");
+            let observed_written_tokens: Option<i64> = row.get("cache_write_input_tokens");
             let cached = match selected.map_or_else(
                 || row.get::<Option<i64>, _>("cached_prompt_rate"),
                 |tier| tier.cached_prompt,
             ) {
-                Some(rate) => Some((
-                    row.get::<Option<i64>, _>("cached_input_tokens")
-                        .ok_or(StoreError::Unresolved)?,
-                    rate,
-                )),
+                Some(rate) => Some((observed_cached_tokens.ok_or(StoreError::Unresolved)?, rate)),
                 None => None,
             };
             let reasoning = match selected.map_or_else(
@@ -1745,8 +1768,7 @@ impl Store {
                 |tier| tier.reasoning_completion,
             ) {
                 Some(rate) => Some((
-                    row.get::<Option<i64>, _>("reasoning_output_tokens")
-                        .ok_or(StoreError::Unresolved)?,
+                    observed_reasoning_tokens.ok_or(StoreError::Unresolved)?,
                     rate,
                 )),
                 None => None,
@@ -1755,18 +1777,23 @@ impl Store {
                 || row.get::<Option<i64>, _>("cache_write_prompt_rate"),
                 |tier| tier.cache_write_prompt,
             ) {
-                Some(rate) => Some((
-                    row.get::<Option<i64>, _>("cache_write_input_tokens")
-                        .ok_or(StoreError::Unresolved)?,
-                    rate,
-                )),
+                Some(rate) => Some((observed_written_tokens.ok_or(StoreError::Unresolved)?, rate)),
                 None => None,
             };
             let amount =
                 rates.charge_with_cache_write(prompt, completion, cached, written, reasoning)?;
-            let written_tokens = written.map(|(tokens, _)| tokens);
-            let cached_tokens = cached.map(|(tokens, _)| tokens);
-            let reasoning_tokens = reasoning.map(|(tokens, _)| tokens);
+            // Preserve actual observed prompt-cache / reasoning / cache-write quantities
+            // even when the tariff bills cached tokens at the base prompt rate.
+            let cached_tokens = cached
+                .map(|(tokens, _)| tokens)
+                .or_else(|| observed_cached_tokens.filter(|&q| q >= 0 && q <= prompt));
+            let reasoning_tokens = reasoning
+                .map(|(tokens, _)| tokens)
+                .or_else(|| observed_reasoning_tokens.filter(|&q| q >= 0 && q <= completion));
+            let written_tokens = written.map(|(tokens, _)| tokens).or_else(|| {
+                observed_written_tokens
+                    .filter(|&q| q >= 0 && q <= prompt.saturating_sub(cached_tokens.unwrap_or(0)))
+            });
             let amount = crate::pricing::customer_charge_with_fixed(
                 amount,
                 row.get("request_fee_nanos"),

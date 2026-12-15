@@ -23,6 +23,16 @@ async fn authorize(
     state.authorize_admin_headers(headers, permission).await
 }
 
+async fn authorize_invitation_manager(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AdminAuthorization, ApiError> {
+    if let Ok(auth) = state.authorize_platform_headers(headers).await {
+        return Ok(auth);
+    }
+    authorize(state, headers, AdminPermission::ManageOperators).await
+}
+
 fn audit_actor(authorization: AdminAuthorization) -> OperatorAuditActor {
     match authorization {
         AdminAuthorization::Installation => OperatorAuditActor::Installation,
@@ -124,12 +134,12 @@ pub async fn create_invitation(
     if organization_id.is_nil() {
         return Err(ApiError::invalid_request("Invalid organization reference"));
     }
-    let authorization = authorize(&state, &headers, AdminPermission::ManageOperators).await?;
+    let authorization = authorize_invitation_manager(&state, &headers).await?;
     let scope = OperatorScope {
         organization_id,
         project_id: input.project_id,
     };
-    if !authorization.permits_operator_scope(scope) {
+    if !authorization.can_manage_platform() && !authorization.permits_operator_scope(scope) {
         return Err(ApiError::not_found());
     }
     let mut created = state
@@ -216,12 +226,17 @@ pub async fn list_invitations(
     if organization_id.is_nil() {
         return Err(ApiError::invalid_request("Invalid organization reference"));
     }
-    let authorization = authorize(&state, &headers, AdminPermission::ManageOperators).await?;
-    if !authorization.permits_organization(organization_id) {
+    let authorization = authorize_invitation_manager(&state, &headers).await?;
+    if !authorization.can_manage_platform() && !authorization.permits_organization(organization_id)
+    {
         return Err(ApiError::not_found());
     }
     let scope = match authorization {
         AdminAuthorization::Installation => OperatorScope {
+            organization_id,
+            project_id: None,
+        },
+        AdminAuthorization::Operator(principal) if principal.platform_admin => OperatorScope {
             organization_id,
             project_id: None,
         },
@@ -373,14 +388,14 @@ pub async fn cancel_invitation(
     if invitation_id.is_nil() {
         return Err(ApiError::invalid_request("Invalid invitation reference"));
     }
-    let authorization = authorize(&state, &headers, AdminPermission::ManageOperators).await?;
+    let authorization = authorize_invitation_manager(&state, &headers).await?;
     let scope = state
         .store
         .member_invitation_scope(invitation_id)
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
-    if !authorization.permits_operator_scope(scope) {
+    if !authorization.can_manage_platform() && !authorization.permits_operator_scope(scope) {
         return Err(ApiError::not_found());
     }
     state

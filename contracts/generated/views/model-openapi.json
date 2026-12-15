@@ -33,7 +33,7 @@
     },
     {
       "name": "Structured decisions",
-      "description": "Explicit System 1 decisions validated against a closed caller schema. Separate from Chat generation and Auto path selection."
+      "description": "Explicit System 1 decisions and native TypeSafe System One structured judgments. Separate from Chat generation and Auto path selection."
     },
     {
       "name": "Responses",
@@ -9236,6 +9236,206 @@
         }
       }
     },
+    "/v1/systemone": {
+      "post": {
+        "operationId": "createSystemOne",
+        "summary": "Create a System One structured judgment response",
+        "description": "Native TypeSafe / Jev System One structured-judgment endpoint. Evaluates one or more named typed questions (`noul`, `choice`, `score`, `box`, or future native upstream question objects) against a shared `state` payload in a single upstream call so shared input tokens are billed once. Enforces workspace model and `pool/` authorization under the `decisions` protocol so structured payloads are never dispatched to ordinary chat sources. Obeys the Gateway Pass-Through Charter: every dispatched upstream response (including HTTP 451 region blocks and 2xx bodies with partial or missing usage metadata) is returned faithfully with its original status, unmodified body, and safe headers while missing billing evidence is marked for reconciliation rather than confiscating the result.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "TypeSafe-Danger-Zone-Images",
+            "in": "header",
+            "required": false,
+            "description": "Optional native TypeSafe opt-in header forwarded verbatim to enable image asset evaluation when supported by the upstream model.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "TypeSafe-Danger-Zone-Long-Context",
+            "in": "header",
+            "required": false,
+            "description": "Optional native TypeSafe opt-in header forwarded verbatim to allow extended context windows when supported by the upstream model.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "state",
+                  "questions"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Public model name or authorized `pool/<alias>` enabled for the `decisions` protocol (for example `typesafe/jev-1.14`)."
+                  },
+                  "state": {
+                    "description": "Shared input state evaluated across all questions (string, JSON object, or JSON array).",
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "array",
+                        "items": {}
+                      }
+                    ]
+                  },
+                  "questions": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "description": "Named map of typed question objects (`type`: `noul`, `choice`, `score`, `box`, or native upstream extension).",
+                    "additionalProperties": {
+                      "type": "object",
+                      "required": [
+                        "type"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string"
+                        },
+                        "instructions": {
+                          "type": "string"
+                        },
+                        "criteria": {
+                          "description": "For `choice`, a non-empty option map (1-255 entries). For `score`, a non-empty rubric array (1-10 levels)."
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "assets": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "description": "Optional named asset map keyed by placeholder referenced inside `state`.",
+                    "additionalProperties": true
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Faithful upstream System One structured judgment response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "answers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string"
+                          },
+                          "answer": {},
+                          "confidence": {
+                            "type": "number"
+                          },
+                          "reasoning": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "prompt_tokens": {
+                          "type": "integer"
+                        },
+                        "completion_tokens": {
+                          "type": "integer"
+                        },
+                        "total_tokens": {
+                          "type": "integer"
+                        },
+                        "input_tokens": {
+                          "type": "integer"
+                        },
+                        "output_tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid System One request payload or unsupported streaming flag"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "402": {
+            "description": "Insufficient balance, credit limit, or Credits units"
+          },
+          "403": {
+            "description": "Model, workspace, or decisions protocol not authorized"
+          },
+          "404": {
+            "description": "Model or pool not found"
+          },
+          "429": {
+            "description": "Rate limit or concurrency limit reached"
+          },
+          "451": {
+            "description": "Upstream region/legal restriction passed through verbatim"
+          },
+          "502": {
+            "description": "Upstream transport error before response"
+          },
+          "503": {
+            "description": "No qualified decisions upstream available"
+          }
+        },
+        "x-niu-implementation": "implemented",
+        "tags": [
+          "Structured decisions"
+        ],
+        "x-niu-authority": {
+          "audience": "model",
+          "principals": [
+            "workspace_api_key",
+            "console_key_selection"
+          ],
+          "required_capability": "inference",
+          "scope": "workspace"
+        }
+      }
+    },
     "/v1/embeddings": {
       "post": {
         "operationId": "createEmbedding",
@@ -17485,12 +17685,33 @@
             "type": "string",
             "pattern": "^[0-9]+$"
           },
+          "prompt_per_million": {
+            "type": "string",
+            "description": "Human-readable decimal price per million input tokens."
+          },
+          "completion_per_million": {
+            "type": "string",
+            "description": "Human-readable decimal price per million output tokens."
+          },
           "cached_prompt_rate": {
             "type": [
               "string",
               "null"
             ],
-            "pattern": "^[0-9]+$"
+            "pattern": "^[0-9]+$",
+            "description": "Raw stored rate in nanounits per million cached input tokens; null means no separate cached-input override is configured and settlement falls back to prompt_rate."
+          },
+          "cached_prompt_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million cached input tokens: explicit cached_prompt_rate when configured (including 0), or fallback prompt_rate when cached_prompt_rate is null."
+          },
+          "cached_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ],
+            "description": "Whether cached_prompt_per_million comes from an explicit cached_prompt_rate or inherits ordinary prompt_rate during settlement."
           },
           "reasoning_completion_rate": {
             "type": [
@@ -17498,7 +17719,19 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+            "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; null falls back to ordinary completion_rate."
+          },
+          "reasoning_completion_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million reasoning output tokens: explicit reasoning_completion_rate when configured (including 0), or fallback completion_rate when null."
+          },
+          "reasoning_completion_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_completion"
+            ],
+            "description": "Whether reasoning_completion_per_million comes from an explicit reasoning_completion_rate or inherits ordinary completion_rate during settlement."
           },
           "cache_write_prompt_rate": {
             "type": [
@@ -17506,7 +17739,27 @@
               "null"
             ],
             "pattern": "^[0-9]+$",
-            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; missing quantity remains unresolved."
+            "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured rate prices it separately; null falls back to ordinary prompt_rate."
+          },
+          "cache_write_prompt_per_million": {
+            "type": "string",
+            "description": "Effective decimal price per million cache-write input tokens: explicit cache_write_prompt_rate when configured (including 0), or fallback prompt_rate when null."
+          },
+          "cache_write_prompt_rate_source": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "inherits_prompt"
+            ],
+            "description": "Whether cache_write_prompt_per_million comes from an explicit cache_write_prompt_rate or inherits ordinary prompt_rate during settlement."
+          },
+          "minimum_charge": {
+            "type": "string",
+            "description": "Human-readable decimal minimum charge per completed request."
+          },
+          "request_fee": {
+            "type": "string",
+            "description": "Human-readable decimal fixed fee per completed request."
           },
           "context_tiers": {
             "type": "array",
@@ -17558,10 +17811,46 @@
                   ],
                   "pattern": "^[0-9]+$",
                   "description": "Integer currency nanounits per million tokens, at most 1000000000000000."
+                },
+                "prompt_per_million": {
+                  "type": "string"
+                },
+                "completion_per_million": {
+                  "type": "string"
+                },
+                "cached_prompt_per_million": {
+                  "type": "string"
+                },
+                "cached_prompt_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_prompt"
+                  ]
+                },
+                "cache_write_prompt_per_million": {
+                  "type": "string"
+                },
+                "cache_write_prompt_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_prompt"
+                  ]
+                },
+                "reasoning_completion_per_million": {
+                  "type": "string"
+                },
+                "reasoning_completion_rate_source": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "inherits_completion"
+                  ]
                 }
               }
             },
-            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule. Empty array clears tiers; omitting existing tiers conflicts."
+            "description": "Complete whole-request schedules; highest inclusive input threshold wins. Null category rates do not inherit the base schedule; instead they fall back to this tier's own prompt_rate or completion_rate during settlement. Empty array clears tiers; omitting existing tiers conflicts."
           },
           "pricing_source": {
             "type": "string",

@@ -325,22 +325,43 @@ export default function RegisterRoute() {
       <div className="dashboard-login-stage">
         <section
           className="dashboard-login-card sm:w-[400px]"
-          aria-label={isOpenMode ? t('Create an account', '创建账号') : t('Request Limited Preview access', '申请有限预览权限')}
+          aria-label={
+            !checking && !configFailed && !registrationEnabled
+              ? t('Registration closed', '自助注册已关闭')
+              : isOpenMode
+                ? t('Create an account', '创建账号')
+                : t('Request Limited Preview access', '申请有限预览权限')
+          }
         >
           <div className="dashboard-login-header space-y-2">
-            {!isOpenMode && <Badge variant="secondary">{t('Limited Preview', '有限预览')}</Badge>}
-            <h1>{isOpenMode ? t('Create an account', '创建账号') : t('Request an account', '申请注册账号')}</h1>
-            <p className="dashboard-login-intro">
-              {isOpenMode
-                ? t(
-                    'Create your workspace and start connecting coding agents right away.',
-                    '立即创建您的工作空间，快速接入 Coding Agent。',
-                  )
-                : t(
-                    'An administrator reviews each Limited Preview request before activating workspace access.',
-                    '有限预览期间，所有注册申请均需经管理员审批后方可启用工作空间权限。',
+            {!checking && !configFailed && !registrationEnabled ? (
+              <>
+                <Badge variant="outline">{t('Invite only', '仅限邀请')}</Badge>
+                <h1>{t('Registration closed', '自助注册已关闭')}</h1>
+                <p className="dashboard-login-intro">
+                  {t(
+                    'New accounts are currently created by invitation or an administrator.',
+                    '当前部署仅支持通过管理员或组织邀请开通账号。',
                   )}
-            </p>
+                </p>
+              </>
+            ) : (
+              <>
+                {!isOpenMode && !checking && <Badge variant="secondary">{t('Limited Preview', '有限预览')}</Badge>}
+                <h1>{isOpenMode ? t('Create an account', '创建账号') : t('Request an account', '申请注册账号')}</h1>
+                <p className="dashboard-login-intro">
+                  {isOpenMode
+                    ? t(
+                        'Create your workspace and start connecting coding agents right away.',
+                        '立即创建您的工作空间，快速接入 Coding Agent。',
+                      )
+                    : t(
+                        'An administrator reviews each Limited Preview request before activating workspace access.',
+                        '有限预览期间，所有注册申请均需经管理员审批后方可启用工作空间权限。',
+                      )}
+                </p>
+              </>
+            )}
           </div>
 
           {checking ? (

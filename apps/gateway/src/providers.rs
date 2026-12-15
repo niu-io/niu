@@ -1564,6 +1564,8 @@ pub struct Settlement {
     from_ms: Option<i64>,
     #[serde(default)]
     cutoff_ms: Option<i64>,
+    #[serde(default)]
+    amount_nanos: Option<String>,
 }
 /// ```openapi
 /// {
@@ -1665,6 +1667,11 @@ pub struct Settlement {
 ///                     "minimum": 0,
 ///                     "maximum": 253402300799999,
 ///                     "description": "Inclusive upper bound on earning creation time, Unix milliseconds."
+///                   },
+///                   "amount_nanos": {
+///                     "type": ["string", "null"],
+///                     "pattern": "^[1-9][0-9]*$",
+///                     "description": "Optional exact positive decimal integer nanos for a partial/split payment allocated FIFO through cutoff_ms without exceeding unpaid payables. Omit to settle the full unpaid amount through cutoff_ms."
 ///                   }
 ///                 }
 ///               }
@@ -1755,9 +1762,11 @@ pub async fn record_settlement(
         currency,
         from_ms,
         cutoff_ms,
+        amount_nanos,
     } = input;
     if let Some(attempts) = attempt_ids {
-        if currency.is_some() || from_ms.is_some() || cutoff_ms.is_some() {
+        if currency.is_some() || from_ms.is_some() || cutoff_ms.is_some() || amount_nanos.is_some()
+        {
             return Err(ApiError::invalid_request(
                 "Send either attempt_ids or currency and cutoff_ms, not both.",
             ));
@@ -1774,15 +1783,35 @@ pub async fn record_settlement(
             "Send either attempt_ids or currency and cutoff_ms.",
         ));
     };
+    let parsed_amount = match amount_nanos.as_deref() {
+        Some(raw) => {
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ApiError::invalid_request(
+                    "amount_nanos must be a positive decimal integer string.",
+                ));
+            }
+            let parsed = raw
+                .parse::<i64>()
+                .map_err(|_| ApiError::invalid_request("amount_nanos exceeds supported range."))?;
+            if parsed <= 0 {
+                return Err(ApiError::invalid_request(
+                    "amount_nanos must be greater than zero.",
+                ));
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
     let result = state
         .store
-        .record_provider_period_settlement(
+        .record_provider_period_settlement_with_amount(
             provider,
             idempotency_key,
             &payment_reference,
             &currency,
             from_ms,
             cutoff_ms,
+            parsed_amount,
         )
         .await
         .map_err(ApiError::from_store)?;

@@ -428,7 +428,7 @@ export function ProviderPolicyDialogs({
             <DialogTitle>{uiT('Media rate history', '视频与媒体费率历史')}</DialogTitle>
             <DialogDescription>{uiT('Published media purchase rates for this Provider.')}</DialogDescription>
           </DialogHeader>
-          <MediaRateHistory token={token} supplier={providerId} showConfiguredModels refreshSignal={revision} />
+          <MediaRateHistory withinDialog onBackToModels={() => setActiveModal('browser')} token={token} supplier={providerId} showConfiguredModels refreshSignal={revision} />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setActiveModal('browser')}>
               ← {uiT('Back to models', '返回模型浏览')}

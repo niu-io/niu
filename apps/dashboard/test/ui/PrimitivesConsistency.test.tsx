@@ -330,11 +330,12 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(retailPage).not.toMatch(/<\/DialogHeader>\s*<Button[^>]*>[^<]*Refresh history/);
   });
 
-  it('enforces the two-tab Provider detail (Configuration | Analytics), default-collapsed model policy, and zero Provider member UI', () => {
+  it('enforces the three-tab Provider detail (Keys | Terms | Usage & settlements), default-collapsed model policy, and zero Provider member UI', () => {
     const shellSections = readFileSync(join(appDir, 'shell/ShellSections.tsx'), 'utf8');
     expect(shellSections).not.toMatch(/\['members',\s*t\(/);
-    expect(shellSections).toContain("['config', t('Configuration', '配置')]");
-    expect(shellSections).toContain("['usage', t('Analytics', '统计')]");
+    expect(shellSections).toContain("['config', t('Keys', '密钥')]");
+    expect(shellSections).toContain("['models', t('Terms', '采购约定')]");
+    expect(shellSections).toContain("['usage', t('Usage & settlements', '用量与结算')]");
     const providerSettings = readFileSync(join(appDir, 'features/provider-business/ProviderSettings.tsx'), 'utf8');
     expect(providerSettings).not.toContain('../members');
     expect(providerSettings).not.toContain('Provider members');
@@ -843,4 +844,21 @@ it('keeps wide tables inside the dialog grid on mobile', () => {
     const page = readFileSync(resolve(process.cwd(), 'app/features', file), 'utf8');
     expect(page).not.toMatch(/type="file"[^>]*className="sr-only"/);
   }
+});
+
+it('enforces Niu brand mark in admin rail, narrow 2x3 six-tab layout, canonical supplier routes, and local-time defaults', () => {
+  const shellNav = readFileSync(resolve(process.cwd(), 'app/shell/ShellNavigation.tsx'), 'utf8');
+  expect(shellNav).not.toContain('IconShieldLock');
+  const surfaces = readFileSync(resolve(process.cwd(), 'app/styles/surfaces.css'), 'utf8');
+  expect(surfaces).toContain('.app-shell.is-admin-shell');
+  expect(surfaces).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
+  const providerDir = readFileSync(resolve(process.cwd(), 'app/shell/useProviderDirectory.ts'), 'utf8');
+  expect(providerDir).toContain("'consumption'");
+  expect(providerDir).toContain("'offers'");
+  const grants = readFileSync(resolve(process.cwd(), 'app/features/customers/grants.tsx'), 'utf8');
+  expect(grants).not.toContain("timeZone: 'UTC'");
+  const rejectDialog = readFileSync(resolve(process.cwd(), 'app/features/platform-settings/registration-dialogs.tsx'), 'utf8');
+  expect(rejectDialog).toContain('if (!trimmedNote)');
+  const agreements = readFileSync(resolve(process.cwd(), 'app/features/provider-business/ProviderProcurementAgreements.tsx'), 'utf8');
+  expect(agreements).not.toContain('/connections`');
 });

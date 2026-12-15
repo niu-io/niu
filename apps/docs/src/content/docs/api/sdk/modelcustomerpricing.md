@@ -18,11 +18,21 @@ export type ModelCustomerPricing = {
     context_tiers?: ContextPriceTier[];
     prompt_rate?: string;
     completion_rate?: string;
+    prompt_per_million?: string;
+    completion_per_million?: string;
     cached_prompt_rate?: string | null;
+    cached_prompt_per_million?: string;
+    cached_prompt_rate_source?: 'explicit' | 'inherits_prompt';
     reasoning_completion_rate?: string | null;
+    reasoning_completion_per_million?: string;
+    reasoning_completion_rate_source?: 'explicit' | 'inherits_completion';
     cache_write_prompt_rate?: string | null;
+    cache_write_prompt_per_million?: string;
+    cache_write_prompt_rate_source?: 'explicit' | 'inherits_prompt';
     minimum_charge_nanos?: string;
+    minimum_charge?: string;
     request_fee_nanos?: string;
+    request_fee?: string;
     [key: string]: unknown;
 };
 ```

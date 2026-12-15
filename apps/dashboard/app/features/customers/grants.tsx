@@ -14,7 +14,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { IssuedGiftHistory } from './gift-corrections';
 import { ProviderRequestError, request } from '@/features/providers/api';
+import { blockInputEnterSubmit } from '@/features/retail-pricing/text-diff';
 import { amountFromNanos, amountToNanos, money } from '@/lib/money';
+import { notifyFundingChanged } from '@/shell/payment-readiness';
 import type { CustomerBalanceGrantInput, PreparedCustomerBalanceGrant, IssuedCustomerBalanceGrant } from '@niu-io/sdk/admin';
 import type { Editor } from './page';
 
@@ -38,7 +40,9 @@ function checkedResult(value: Result | null | undefined, intent: Intent): Result
 const inputOf = (value: Intent): CustomerBalanceGrantInput => ({ amount_nanos: value.amount_nanos, reason: value.reason, application_policy: value.application_policy, idempotency_key: value.idempotency_key });
 function createdAt(value: string) {
   const date = new Date(value);
-  return Number.isFinite(date.valueOf()) ? new Intl.DateTimeFormat(readLocale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC', hourCycle: 'h23' }).format(date) : translateUI('Date unavailable');
+  return Number.isFinite(date.valueOf())
+    ? new Intl.DateTimeFormat(readLocale(), { dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' }).format(date)
+    : translateUI('Date unavailable');
 }
 
 /**
@@ -66,7 +70,7 @@ export function GrantEditor({ token, editor, onClose, onIssued }: { token: strin
     try {
       const result = await request<{ data: Intent }>(token, endpoint + '/prepared/' + encodeURIComponent(input.idempotency_key), 'GET');
       const value = checkedIntent(result.data, input, currency); setSaved(value);
-      if (value.status === 'issued' && value.result) { setError(''); onIssued(); return 'issued'; }
+      if (value.status === 'issued' && value.result) { setError(''); notifyFundingChanged(editor.company.organization_id); onIssued(); return 'issued'; }
       return 'prepared';
     } catch (failure) { return failure instanceof ProviderRequestError && failure.status === 404 ? 'missing' : 'unread'; }
   }
@@ -85,9 +89,9 @@ export function GrantEditor({ token, editor, onClose, onIssued }: { token: strin
     try {
       const prepared = await request<{ data: Intent }>(token, endpoint + '/prepare', 'POST', input);
       const intent = checkedIntent(prepared.data, input, currency); setSaved(intent);
-      if (intent.status === 'issued') { onIssued(); return; }
+      if (intent.status === 'issued') { notifyFundingChanged(editor.company.organization_id); onIssued(); return; }
       const published = await request<{ data: Result }>(token, endpoint, 'POST', inputOf(intent));
-      setSaved({ ...intent, status: 'issued', result: checkedResult(published.data, intent) }); onIssued();
+      setSaved({ ...intent, status: 'issued', result: checkedResult(published.data, intent) }); notifyFundingChanged(editor.company.organization_id); onIssued();
     } catch (failure) {
       const recovery = await reconcile(input);
       if (recovery === 'issued') return;
@@ -104,15 +108,25 @@ export function GrantEditor({ token, editor, onClose, onIssued }: { token: strin
   return <Dialog open onOpenChange={open => { if (!open && !pending) onClose(); }}><DialogContent><DialogHeader><DialogTitle>{uiT("Grant noncash balance")}</DialogTitle><DialogDescription>{editor.company.organization_name || uiT("Unnamed company")} · {currency}{uiT(". This is a gift, not a cash receipt. Consumed gifts reduce revenue; issuance alone recognizes no income.")}</DialogDescription></DialogHeader>
     {issued ? <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-lg font-medium">{money(issued.amount_nanos, issued.currency)}</p><Badge variant="outline">{uiT("Issued")}</Badge></div>
-      <p className="break-words">{issued.reason}</p><p className="text-sm text-muted-foreground">{uiT(policyLabel(issued.application_policy))}{" "}{uiT("· Prepared")}{" "}{createdAt(issued.created_at)} UTC</p>
+      <p className="break-words">{issued.reason}</p><p className="text-sm text-muted-foreground">{uiT(policyLabel(issued.application_policy))}{" "}{uiT("· Prepared")}{" "}{createdAt(issued.created_at)}</p>
       <div className="space-y-2"><p>{uiT("Noncash grant issued.")}</p><p className="text-sm">{uiT("Applied to credit:")}{" "}{money(issued.result!.applied_to_credit_nanos, issued.currency)}</p><p className="text-sm">{uiT("Original future allocation:")}{" "}{money(issued.result!.retained_for_future_consumption_nanos, issued.currency)}</p><p className="text-sm text-muted-foreground">{uiT("This is the original allocation, not current spendable balance or received cash.")}</p></div>
       <div className="flex justify-end"><Button variant="outline" onClick={onClose}>{uiT("Close")}</Button></div>
-    </div> : <form className="space-y-4" onSubmit={event => void submit(event)}>
+    </div> : <form className="space-y-4" onKeyDown={blockInputEnterSubmit} onSubmit={event => void submit(event)}>
       <div className="grid grid-cols-2 gap-4 border-b pb-4"><div><p className="text-sm text-muted-foreground">{uiT("Posted balance")}</p><p className="font-medium">{editor.account ? money(editor.account.balance_nanos, currency) : uiT("No currency account")}</p></div><div><p className="text-sm text-muted-foreground">{uiT("Estimated after grant")}</p><p className="font-medium">{preview ?? uiT("Enter an amount")}</p></div></div>
       <div className="space-y-2"><Label htmlFor="grant-amount">{uiT("Gift amount in")}{" "}{currency}</Label><Input id="grant-amount" inputMode="decimal" value={amount} disabled={locked} onChange={event => { setAmount(event.target.value); setError(''); }} /></div>
       <div className="space-y-2"><Label htmlFor="grant-reason">{uiT("Reason")}</Label><Input id="grant-reason" maxLength={500} value={reason} disabled={locked} onChange={event => { setReason(event.target.value); setError(''); }} /><p className="text-sm text-muted-foreground">{uiT("A single-line administration note.")}</p></div>
       <div className="space-y-2"><Label>{uiT("Application policy")}</Label><DropdownMenu><DropdownMenuTrigger asChild><Button type="button" variant="outline" disabled={locked} aria-label={uiT("Gift application policy")}>{uiT(policyLabel(policy))}<IconChevronDown size={16} /></Button></DropdownMenuTrigger><DropdownMenuContent align="start"><DropdownMenuRadioGroup value={policy} onValueChange={value => setPolicy(value as Intent['application_policy'])}><DropdownMenuRadioItem value="future_only">{uiT("Future consumption only")}</DropdownMenuRadioItem><DropdownMenuRadioItem value="unpaid_credit_first">{uiT("Unpaid credit first")}</DropdownMenuRadioItem></DropdownMenuRadioGroup></DropdownMenuContent></DropdownMenu></div>
-      <p className="text-sm text-muted-foreground">{uiT("Unpaid credit first applies to known debt, with the remainder available for future consumption. Unknown debt sources prevent issuance. Issuance adds no funds.")}</p>
+      <p className="text-sm text-muted-foreground">
+        {policy === 'future_only'
+          ? uiT(
+              'Future consumption only reserves the full gift for new model usage charges. It never offsets existing debt or arrears, and issuance adds no cash.',
+              '仅用于未来消费：全部赠金仅抵扣后续新的模型调用费用，不冲抵已有欠款；发放赠金不产生现金收款。',
+            )
+          : uiT(
+              'Unpaid credit first applies to known debt, with the remainder available for future consumption. Unknown debt sources prevent issuance. Issuance adds no cash.',
+              '优先抵扣欠款：先冲抵已核实的欠款，剩余部分用于后续调用。若存在未核实欠款来源将阻止发放；发放赠金不产生现金收款。',
+            )}
+      </p>
       {saved?.status === 'prepared' && <p className="text-sm text-muted-foreground">{uiT("This grant is saved but not issued. Retry issuance with its original key.")}</p>}
       {error && <Alert variant="destructive"><AlertDescription>{uiT(error)}</AlertDescription></Alert>}
       <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" disabled={pending} onClick={onClose}>{uiT("Cancel")}</Button><Button type="submit" disabled={pending}>{pending ? uiT("Issuing…") : uiT("Issue grant")}</Button></div>
@@ -145,7 +159,7 @@ export function GrantHistory({ token, editor, onClose, onOpen, onCorrect }: { to
     {error && <Alert variant="destructive"><AlertDescription>{uiT(error)} <Button variant="outline" disabled={loading} onClick={() => void load(failedCursor)}>{uiT("Retry")}</Button></AlertDescription></Alert>}
     {!!rows.length && <section className="space-y-3" aria-label={uiT("Awaiting issuance")}>
       <div><p className="text-sm font-medium">{uiT("Awaiting issuance")}</p><p className="text-sm text-muted-foreground">{uiT("A saved grant is waiting to be issued. Resume it to finish with its original key.")}</p></div>
-      <Table aria-label={uiT("Awaiting issuance")}><TableHeader><TableRow>{[uiT('Prepared (UTC)'), uiT('Reason'), uiT('Gift amount'), uiT('Application policy'), uiT('Actions')].map((label, index) => <TableHead key={label} className={`whitespace-nowrap${index === 2 || index === 4 ? ' text-right' : ''}`}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(row => <TableRow key={row.id}><TableCell className="whitespace-nowrap">{createdAt(row.created_at)}</TableCell><TableCell className="min-w-44 max-w-64 whitespace-normal break-words">{row.reason}</TableCell><TableCell className="whitespace-nowrap text-right tabular-nums">{money(row.amount_nanos, row.currency)}</TableCell><TableCell className="whitespace-nowrap">{uiT(policyLabel(row.application_policy))}</TableCell><TableCell className="text-right"><Button variant="outline" disabled={loading || !!error} onClick={() => onOpen(row)}>{uiT("Resume grant")}</Button></TableCell></TableRow>)}</TableBody></Table>
+      <Table aria-label={uiT("Awaiting issuance")}><TableHeader><TableRow>{[uiT('Prepared', '创建时间'), uiT('Reason'), uiT('Gift amount'), uiT('Application policy'), uiT('Actions')].map((label, index) => <TableHead key={label} className={`whitespace-nowrap${index === 2 || index === 4 ? ' text-right' : ''}`}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map(row => <TableRow key={row.id}><TableCell className="whitespace-nowrap">{createdAt(row.created_at)}</TableCell><TableCell className="min-w-44 max-w-64 whitespace-normal break-words">{row.reason}</TableCell><TableCell className="whitespace-nowrap text-right tabular-nums">{money(row.amount_nanos, row.currency)}</TableCell><TableCell className="whitespace-nowrap">{uiT(policyLabel(row.application_policy))}</TableCell><TableCell className="text-right"><Button variant="outline" disabled={loading || !!error} onClick={() => onOpen(row)}>{uiT("Resume grant")}</Button></TableCell></TableRow>)}</TableBody></Table>
       {cursor && <Button variant="outline" disabled={loading} onClick={() => void load(cursor)}>{loading ? uiT("Loading…") : uiT("More awaiting grants")}</Button>}
     </section>}
     <IssuedGiftHistory token={token} organization={editor.company.organization_id} currency={currency} onCorrect={onCorrect}/>

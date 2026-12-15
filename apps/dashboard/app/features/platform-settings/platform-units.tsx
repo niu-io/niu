@@ -218,6 +218,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
         idempotency_key: crypto.randomUUID(),
       });
       setDefOpen(false);
+      setSavedPreview(null);
       setNotice(`Published branded unit definition "${trimmed}" (${precision} decimal places).`);
       reloadPlatformCurrency();
       await loadAll(targetMode, true);
@@ -254,6 +255,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
         idempotency_key: crypto.randomUUID(),
       });
       setRuleOpen(false);
+      setSavedPreview(null);
       setNotice(`Published ${currencyCode} purchase conversion rule for ${config.definition.name}.`);
       reloadPlatformCurrency();
       await loadAll(targetMode, true);
@@ -314,6 +316,26 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
 
   const defName = config?.definition?.name ?? uiT("Credits");
   const defPrecision = config?.definition?.display_precision ?? 2;
+  const hasMatchingPurchaseRule = Boolean(
+    config?.definition &&
+      config.purchase_rules.some(
+        rule =>
+          rule.definition_revision === config.definition?.revision &&
+          (!platformCurrency || rule.payment_currency === platformCurrency),
+      ),
+  );
+  const savedPreviewExpired = Boolean(
+    savedPreview &&
+      Number.isFinite(Date.parse(savedPreview.expires_at)) &&
+      Date.now() >= Date.parse(savedPreview.expires_at),
+  );
+  const savedPreviewValid = Boolean(
+    config &&
+      savedPreview &&
+      !savedPreviewExpired &&
+      savedPreview.target_mode === targetMode &&
+      savedPreview.expected_revision === config.revision,
+  );
 
   return (
     <section className="space-y-6" aria-label={uiT("Branded Credits and billing mode")}>
@@ -343,6 +365,31 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
         </Alert>
       )}
       {loading && !config && <FormSectionSkeleton fields={2} label={uiT("Loading branded unit configuration…")} />}
+
+      {config && (
+        <div className="space-y-2 rounded-[var(--radius-panel)] bg-muted/35 p-4 text-xs" aria-label={uiT("Branded Credits initialization progress", "品牌额度初始化进度")}>
+          <p className="font-medium text-foreground">
+            {uiT("Initialization & switch checklist", "初始化与模式切换进度")}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Badge variant={config.definition ? 'secondary' : 'outline'}>
+              1. {config.definition ? uiT("Unit defined", "已定义单位") : uiT("Define unit", "待定义单位")}
+            </Badge>
+            <Badge variant={hasMatchingPurchaseRule ? 'secondary' : 'outline'}>
+              2. {hasMatchingPurchaseRule
+                ? uiT("Conversion rule ready", "已发布兑换规则")
+                : uiT("Publish conversion rule", "待发布兑换规则")}
+            </Badge>
+            <Badge variant={config.billing_mode === 'credits' || preview?.blockers_empty ? 'secondary' : 'outline'}>
+              3. {config.billing_mode === 'credits'
+                ? uiT("Branded Credits active", "品牌额度已生效")
+                : preview?.blockers_empty
+                  ? uiT("Ready to switch", "已就绪可切换")
+                  : uiT("Resolve blockers & switch", "待清理阻塞项后切换")}
+            </Badge>
+          </div>
+        </div>
+      )}
 
       {config && (
         <div className="grid gap-6 lg:grid-cols-2">
@@ -694,7 +741,7 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
                 <p className="text-sm text-muted-foreground">
                   {uiT("This billing mode is already active for the installation.", "当前实例已使用此计费模式。")}
                 </p>
-              ) : savedPreview && savedPreview.target_mode === targetMode && savedPreview.expected_revision === config.revision ? (
+              ) : savedPreviewValid && savedPreview ? (
                 <div className="space-y-2 rounded-lg border bg-muted/30 p-3 text-sm">
                   <p className="font-medium">
                     {savedPreview.source_mode === 'credits' ? uiT("Branded Credits") : uiT("Settlement Currency")} → {savedPreview.target_mode === 'credits' ? uiT("Branded Credits") : uiT("Settlement Currency")}
@@ -709,7 +756,9 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/40 p-3 text-sm">
                   <span className="text-muted-foreground">
-                    {uiT("Create a fresh compatibility snapshot before confirming the switch.", "确认切换前，请先生成最新的兼容性快照。")}
+                    {savedPreviewExpired
+                      ? uiT("The saved compatibility snapshot expired. Generate a fresh snapshot before confirming the switch.", "先前生成的兼容性快照已过期，请重新生成最新快照后再确认切换。")
+                      : uiT("Create a fresh compatibility snapshot before confirming the switch.", "确认切换前，请先生成最新的兼容性快照。")}
                   </span>
                   <Button
                     type="button"
@@ -735,9 +784,8 @@ export function PlatformUnitsSetting({ token }: { token: string }) {
                   disabled={
                     publishingMode ||
                     preparingMode ||
+                    !savedPreviewValid ||
                     !savedPreview ||
-                    savedPreview.target_mode !== targetMode ||
-                    savedPreview.expected_revision !== config.revision ||
                     !savedPreview.snapshot.blockers_empty ||
                     !savedPreview.snapshot.change_required
                   }

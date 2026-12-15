@@ -139,6 +139,14 @@ Location: **path**. **Required.**
           "minimum": 0,
           "maximum": 253402300799999,
           "description": "Inclusive upper bound on earning creation time, Unix milliseconds."
+        },
+        "amount_nanos": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[1-9][0-9]*$",
+          "description": "Optional exact positive decimal integer nanos for a partial/split payment allocated FIFO through cutoff_ms without exceeding unpaid payables. Omit to settle the full unpaid amount through cutoff_ms."
         }
       }
     }

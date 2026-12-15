@@ -109,6 +109,8 @@ Content type: `application/json`.
           "currency",
           "revision",
           "limit_nanos",
+          "monthly_limit_nanos",
+          "monthly_timezone",
           "recorded_at",
           "source",
           "actor_kind",
@@ -124,9 +126,23 @@ Content type: `application/json`.
             "description": "Exact nonnegative decimal integer, within signed 64-bit range."
           },
           "limit_nanos": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[0-9]+$",
-            "description": "Exact nonnegative decimal integer, within signed 64-bit range."
+            "description": "Cumulative cap at this revision, or null."
+          },
+          "monthly_limit_nanos": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]+$",
+            "description": "Monthly cap at this revision, or null."
+          },
+          "monthly_timezone": {
+            "type": "string"
           },
           "recorded_at": {
             "type": [

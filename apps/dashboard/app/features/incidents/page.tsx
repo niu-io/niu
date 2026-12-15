@@ -27,7 +27,7 @@ function notificationLabel(t: (english: string, chinese?: string) => string, val
 }
 
 function IncidentList({ token, status }: { token: string; status: 'active' | 'resolved' }) {
-  const { t } = useLocale();
+  const { t, format } = useLocale();
   const [rows, setRows] = useState<PlatformConnectionIncident[]>([]);
   const [cursor, setCursor] = useState<string>();
   const [next, setNext] = useState<string | null>(null);
@@ -40,16 +40,47 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
     void loadIncidents(token, status, controller.signal, cursor)
       .then(page => {
         if (controller.signal.aborted) return;
-        setRows(previous => cursor ? [...previous, ...page.data] : page.data);
+        setRows(previous => {
+          const combined = cursor ? [...previous, ...page.data] : page.data;
+          // Deduplicate by durable incident reference.
+          const seen = new Set<string>();
+          return combined.filter(item => {
+            if (seen.has(item.reference)) return false;
+            seen.add(item.reference);
+            return true;
+          });
+        });
         setNext(page.next_before);
       })
       .catch(() => { if (!controller.signal.aborted) setError(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [token, status, cursor, retry]);
+  useEffect(() => {
+    if (!error) return;
+    const wake = () => {
+      if (document.visibilityState !== 'hidden') setRetry(value => value + 1);
+    };
+    const timer = window.setTimeout(wake, 5_000);
+    window.addEventListener('online', wake);
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [error]);
+  const uniqueModelCount = new Set(rows.map(item => item.model)).size;
   const date = (value: string) => new Intl.DateTimeFormat(readLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
   return <section className="space-y-4" aria-label={status === 'active' ? t('Active incidents', '待处理事故') : t('Resolved incidents', '已恢复事故')}>
-    {error && <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><p>{t('Could not load connection incidents. The current state is unknown.', '无法读取连接事故，当前状态未知。')}</p><Button variant="outline" onClick={() => setRetry(value => value + 1)}>{t('Try again', '重试')}</Button></AlertDescription></Alert>}
+    {error && <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center justify-between gap-3"><p>{t('Could not load connection incidents. The current state is unknown.', '无法读取连接事故，当前状态未知，正在自动重试。')}</p><Button variant="outline" onClick={() => setRetry(value => value + 1)}>{t('Try again', '重试')}</Button></AlertDescription></Alert>}
+    {!loading && status === 'active' && rows.length > 0 && (
+      <p className="text-sm text-muted-foreground" role="status">
+        {format('{0} affected model(s) across {1} active connection incident(s). Each model is counted once.', [uniqueModelCount, rows.length])}
+      </p>
+    )}
     {loading && !rows.length ? <TableSkeleton label={t('Loading incidents…', '正在加载事故…')} rows={4} columns={4} /> : rows.length ? <Table className="block sm:table">
       <TableHeader className="hidden sm:table-header-group"><TableRow><TableHead>{t('Connection and model', '连接与模型')}</TableHead><TableHead>{t('Issue', '问题')}</TableHead><TableHead>{t('Status', '状态')}</TableHead><TableHead>{t('Observed', '观察时间')}</TableHead><TableHead className="text-right">{t('Recorded failures', '记录的失败次数')}</TableHead><TableHead>{t('Notifications', '通知')}</TableHead><TableHead>{t('Action', '操作')}</TableHead></TableRow></TableHeader>
       <TableBody className="block sm:table-row-group">{rows.map(incident => <TableRow className="block py-3 sm:table-row sm:py-0" key={incident.reference}>
@@ -57,7 +88,7 @@ function IncidentList({ token, status }: { token: string; status: 'active' | 're
         <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{incident.cause === 'account_restricted' ? t('Upstream account restricted', '上游账户受限') : incident.cause === 'authentication_rejected' ? t('Upstream authentication rejected', '上游认证被拒绝') : t('Repeated upstream failures', '上游连续故障')}</p><p className="mt-1 text-sm text-muted-foreground">{incident.status === 'resolved' ? t('A later successful request verified the connection and model mapping at that time.', '后续成功请求验证了当时的连接与模型映射。') : incident.cause === 'account_restricted' ? t('Contact the Provider to restore access.', '请联系供应商恢复访问。') : incident.cause === 'authentication_rejected' ? t('Replace or reauthorize the API key.', '请更换 密钥或重新授权。') : t('Check the Provider service and connection. A new authorized request can verify recovery and may incur charges; inspect earlier requests before retrying.', '请检查供应商服务与连接。新的授权请求可验证恢复，但可能产生费用；重试前请检查先前的请求。')}</p></TableCell><TableCell className="block align-top sm:table-cell"><Badge variant={incident.status === 'active' ? 'destructive' : 'secondary'}>{incident.status === 'active' ? t('Needs attention', '需要处理') : t('Recovered', '已恢复')}</Badge></TableCell>
         <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{date(incident.recovered_at ?? incident.last_observed_at)}</p><p className="mt-1 text-xs text-muted-foreground">{t('First observed', '首次观察')}{' '}{date(incident.first_observed_at)}</p></TableCell><TableCell className="block text-right tabular-nums align-top sm:table-cell"><span className="sm:hidden">{t('Recorded failures', '记录的失败次数')}: </span>{BigInt(incident.observations).toLocaleString(readLocale())}</TableCell>
         <TableCell className="block whitespace-normal align-top sm:table-cell"><p>{notificationLabel(t, incident.notifications)}</p><p className="mt-1 text-xs text-muted-foreground">{incident.notifications.workspaces === 1 ? t('1 affected workspace', '1 个受影响工作空间') : `${incident.notifications.workspaces} ${t('affected workspaces', '个受影响工作空间')}`}</p></TableCell>
-        <TableCell className="block align-top sm:table-cell"><Button asChild variant="outline" size="sm"><Link to={incident.provider ? `/admin/providers/${encodeURIComponent(incident.provider.slug)}` : `/admin/incidents?connection=${encodeURIComponent(incident.reference)}`}>{t('Manage connection', '管理连接')}</Link></Button></TableCell>
+        <TableCell className="block align-top sm:table-cell"><Button asChild variant="outline" size="sm"><Link to={incident.provider ? `/admin/providers/${encodeURIComponent(incident.provider.slug)}/keys?incident=${encodeURIComponent(incident.reference)}` : `/admin/incidents?connection=${encodeURIComponent(incident.reference)}`}>{t('Manage connection', '管理连接')}</Link></Button></TableCell>
       </TableRow>)}</TableBody>
     </Table> : !error && <Empty className="min-h-48"><EmptyHeader><EmptyMedia variant="icon"><IconAlertTriangle size={20} aria-hidden="true" /></EmptyMedia><EmptyTitle>{status === 'active' ? t('No active incidents recorded', '暂无待处理事故记录') : t('No recovered incidents recorded', '暂无已恢复事故记录')}</EmptyTitle><EmptyDescription>{t('This view covers recognized account restrictions, authentication refusals and repeated upstream failures. Other failures remain in request logs.', '此处显示已识别的账户限制、认证拒绝及上游连续故障，其他失败请查看请求日志。')}</EmptyDescription></EmptyHeader></Empty>}
     {next && !error && <div className="flex justify-end"><Button variant="outline" disabled={loading} onClick={() => setCursor(next)}>{loading ? t('Loading…', '加载中…') : t('Load more', '加载更多')}</Button></div>}
@@ -85,7 +116,7 @@ export default function ConnectionIncidents() {
         }
         action={<Button variant="outline" onClick={() => setRefresh(value => value + 1)}><IconRefresh size={16} />{t('Refresh', '刷新')}</Button>}
       />
-      <p className="text-sm text-muted-foreground">{t('Incidents and recovery are based on actual Provider requests. Idle connections are not probed.', '仅根据实际请求判断故障和恢复状态，空闲连接不会主动探测。')}</p>
+      <p className="text-sm text-muted-foreground">{t('Detection uses requests actually sent to Providers. No proactive upstream probe is configured, so an idle connection can be unhealthy without an incident here.', '仅根据实际发往供应商的请求判断故障，未配置主动探测，因此空闲连接异常不会在此自动出现。')}</p>
       <TabsContent value="active"><IncidentList key={`${identity}:active:${refresh}`} token={context.token} status="active" /></TabsContent>
       <TabsContent value="resolved"><IncidentList key={`${identity}:resolved:${refresh}`} token={context.token} status="resolved" /></TabsContent>
     </Tabs>

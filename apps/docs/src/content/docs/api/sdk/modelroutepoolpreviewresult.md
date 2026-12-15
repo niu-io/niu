@@ -12,6 +12,9 @@ export type ModelRoutePoolPreviewResult = {
     pool_alias: string;
     pool_slug: string;
     billing_mode: ModelRoutePoolBillingMode;
+    pricing_ready?: boolean;
+    blocking_reason?: string | null;
+    routable?: boolean;
     matched_rule: {
         id: string;
         name: string;

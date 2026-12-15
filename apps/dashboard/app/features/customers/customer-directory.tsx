@@ -543,7 +543,7 @@ export function Customers({
                       )
                     : uiT(
                         "Online checkout is not enabled, and these customer accounts have no balance, noncash grant, or approved credit limit yet. Arrange funding on each blocked account or configure online payments.",
-                        "当前未启用在线充值，且以下客户账号尚未入账、未发放赠金也未设置信用额度，发起模型调用会直接报 503。请为受阻客户入账/授信，或配置在线支付渠道。",
+                        "当前未启用在线充值，且以下客户账号尚未入账、未发放赠金也未设置信用额度，发起模型调用会返回 402。请为受阻客户入账/授信，或配置在线支付渠道。",
                       )}
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -691,7 +691,12 @@ export function Customers({
                           <Badge variant="outline" className="px-1.5 py-0 text-[11px] font-normal text-muted-foreground">
                             {personalAccount ? uiT("Personal", "个人") : uiT("Organization", "组织")}
                           </Badge>
-                          {company.service_readiness?.ready === false && (
+                          {company.deactivated_at && (
+                            <Badge variant="destructive" className="px-1.5 py-0 text-[11px] font-medium">
+                              {uiT("Suspended", "已暂停")}
+                            </Badge>
+                          )}
+                          {!company.deactivated_at && company.service_readiness?.ready === false && (
                             <Badge variant="destructive" className="px-1.5 py-0 text-[11px] font-medium">
                               {company.service_readiness.reason === 'currency_required'
                                 ? uiT("Blocked · Currency not set", "无法调用 · 未设币种")
@@ -700,6 +705,17 @@ export function Customers({
                           )}
                         </div>
                         {renderOwnerSubtitle(company)}
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground sm:hidden">
+                          <span>{(company.custom_price_count ?? 0) > 0 ? uiF("{0} custom prices", [company.custom_price_count ?? 0]) : uiT("Standard", "标准价")}</span>
+                          {company.workspace_count !== undefined && (
+                            <span>· {company.workspace_count === 1 ? uiT("1 workspace") : uiF("{0} workspaces", [company.workspace_count])}</span>
+                          )}
+                          {company.service_readiness?.ready === false && !company.deactivated_at && (
+                            <span className="font-medium text-destructive">
+                              · {uiT("Action: funding needed", "待办：需入账/授信")}
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap align-middle">
                         {renderBalanceCell(company, account)}

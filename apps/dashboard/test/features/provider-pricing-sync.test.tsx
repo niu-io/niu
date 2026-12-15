@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { extractUpstreamStandardPrices } from '@/features/provider-business/upstream-pricing';
+import {
+  extractUpstreamStandardPrices,
+  formatDiscountBadge,
+  inferDiscountPercent,
+} from '@/features/provider-business/upstream-pricing';
 import {
   buildResolvedModelRow,
   buildStandardAndPurchaseSchedules,
@@ -194,5 +198,141 @@ describe('Provider standard pricing alignment & below_cost prevention', () => {
     );
     expect(screen.queryByText(/Below purchase cost|低于采购成本/)).toBeNull();
     expect(screen.getByText(/No active purchase quote|暂无生效采购报价/)).toBeTruthy();
+  });
+
+  it('distinguishes backend-verified official_list from channel_advertised and never inherits GA prices onto preview/exp models', async () => {
+    const channelMap = extractUpstreamStandardPrices({
+      data: {
+        status: 'available',
+        basis: 'advertised',
+        prices: [
+          {
+            model: 'google/gemini-2.5-flash',
+            rates: [
+              { meter: 'input_tokens', amount: '0.30', currency: 'USD', per_units: 1_000_000 },
+              { meter: 'output_tokens', amount: '2.50', currency: 'USD', per_units: 1_000_000 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(channelMap.get('google/gemini-2.5-flash')?.source).toBe('channel_advertised');
+
+    const officialMap = extractUpstreamStandardPrices({
+      data: {
+        status: 'available',
+        basis: 'official_list',
+        prices: [
+          {
+            model: 'gemini-2.5-flash',
+            rates: [
+              { meter: 'input_tokens', amount: '0.30', currency: 'USD', per_units: 1_000_000, condition: 'paid_standard' },
+              { meter: 'output_tokens', amount: '2.50', currency: 'USD', per_units: 1_000_000, condition: 'paid_standard' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(officialMap.get('gemini-2.5-flash')?.source).toBe('official');
+
+    const { OFFICIAL_PROVIDER_CATALOGS, matchOfficialReferencePrice } = await import(
+      '@/features/provider-business/official-reference-prices'
+    );
+    expect(
+      matchOfficialReferencePrice({
+        catalog: OFFICIAL_PROVIDER_CATALOGS.google,
+        alias: 'google/gemini-2.5-flash',
+        upstreamModel: 'gemini-2.5-flash',
+        platformCurrency: 'USD',
+      }),
+    ).not.toBeNull();
+    expect(
+      matchOfficialReferencePrice({
+        catalog: OFFICIAL_PROVIDER_CATALOGS.google,
+        alias: 'google/gemini-2.5-flash-preview-09-2025',
+        upstreamModel: 'gemini-2.5-flash-preview-09-2025',
+        platformCurrency: 'USD',
+      }),
+    ).toBeNull();
+    expect(
+      matchOfficialReferencePrice({
+        catalog: OFFICIAL_PROVIDER_CATALOGS.google,
+        alias: 'google/gemini-2.5-flash-latest',
+        upstreamModel: 'gemini-2.5-flash-latest',
+        platformCurrency: 'USD',
+      }),
+    ).toBeNull();
+  });
+
+  it('never renders a positive non-zero procurement price as 0% or 0 折', () => {
+    const tiny = inferDiscountPercent('100000', '1000000000'); // 0.01%
+    expect(tiny).not.toBeNull();
+    expect(tiny!).toBeGreaterThan(0);
+    expect(formatDiscountBadge(tiny, true)).not.toContain('0 折');
+    expect(formatDiscountBadge(tiny, true)).not.toContain('(0%)');
+    expect(formatDiscountBadge(tiny, false)).toContain('<0.1%');
+
+    const trueFree = inferDiscountPercent('0', '1000000000');
+    expect(trueFree).toBe(0);
+    expect(formatDiscountBadge(trueFree, true)).toBe('免费 (0%)');
+    expect(formatDiscountBadge(trueFree, false)).toBe('Free (0%)');
+  });
+
+  it('merges multi-source cost comparisons into one unified table without internal route suffixes and preserves pending-pricing keys', () => {
+    const { container } = render(
+      <PriceComparison
+        currency="USD"
+        sellingLabel="Standard price"
+        modelAlias="gemini-2.5-flash"
+        health={{
+          advisory: true,
+          supply_status: 'active',
+          active_supply_routes: 2,
+          active_providers: ['Google AI Studio', 'OpenRouter'],
+          checks: [
+            {
+              route: 'gemini-2.5-flash--internal-vendor-1',
+              provider: 'Google AI Studio',
+              key_short_label: 'K-01',
+              key_last4: '1111',
+              status: 'no_lower_unit_rates',
+              dimensions: [],
+              rates: [
+                { dimension: 'Input', minimum_input_tokens: '0', selling: '500000000', purchase: '300000000' },
+              ],
+            },
+            {
+              route: 'gemini-2.5-flash--internal-vendor-2',
+              provider: 'OpenRouter',
+              key_short_label: 'K-02',
+              key_last4: '2222',
+              status: 'no_lower_unit_rates',
+              dimensions: [],
+              rates: [
+                { dimension: 'Input', minimum_input_tokens: '0', selling: '500000000', purchase: '350000000' },
+              ],
+            },
+          ],
+          pending_sources: [
+            {
+              provider: 'Google AI Studio',
+              key_short_label: 'K-03',
+              key_last4: '1111',
+              same_last4_disambiguator: 2,
+              pricing_wait_status: 'awaiting_official_reference',
+            },
+          ],
+        }}
+      />,
+    );
+    // Single unified table instead of duplicate stacked tables per route!
+    expect(container.querySelectorAll('table')).toHaveLength(1);
+    expect(screen.getByText('Google AI Studio · K-01 ••••1111')).toBeTruthy();
+    expect(screen.getByText('OpenRouter · K-02 ••••2222')).toBeTruthy();
+    expect(screen.getByText('Google AI Studio · K-03 ••••1111 #2')).toBeTruthy();
+    expect(screen.getByText('Awaiting official pricing')).toBeTruthy();
+    // Internal route suffixes MUST NOT be exposed!
+    expect(container.textContent).not.toContain('internal-vendor-1');
+    expect(container.textContent).not.toContain('internal-vendor-2');
   });
 });

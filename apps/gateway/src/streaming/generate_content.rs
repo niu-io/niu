@@ -27,6 +27,7 @@ pub struct GenerateContentOutputValidator {
 pub(crate) struct UsageSnapshot {
     pub usage: Option<(u64, u64)>,
     pub token_categories: Option<niu_storage::RequestTokenCategories>,
+    pub modality_details: Vec<niu_storage::ModalityTokenDetail>,
 }
 
 fn token_u64(usage: &Value, key: &str) -> Option<u64> {
@@ -68,10 +69,75 @@ pub(crate) fn parse_usage_metadata(usage_meta: &Value, _streaming: bool) -> Usag
         })
     });
 
+    let modality_details = parse_modality_details(usage_meta);
+
     UsageSnapshot {
         usage,
         token_categories,
+        modality_details,
     }
+}
+
+/// Extract per-modality token counts from Gemini `usageMetadata.promptTokensDetails`,
+/// `cacheTokensDetails`, and `candidatesTokensDetails` so TEXT/IMAGE/VIDEO vs AUDIO
+/// rates and distinct cached-read rates are never collapsed into a single summary count.
+fn parse_modality_details(usage_meta: &Value) -> Vec<niu_storage::ModalityTokenDetail> {
+    let mut by_modality: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+    let normalize_modality = |raw: &str| -> String {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "TEXT" => "TEXT".to_owned(),
+            "IMAGE" => "IMAGE".to_owned(),
+            "VIDEO" => "VIDEO".to_owned(),
+            "AUDIO" => "AUDIO".to_owned(),
+            "DOCUMENT" => "DOCUMENT".to_owned(),
+            _ => "OTHER".to_owned(),
+        }
+    };
+    let read_array = |field: &str, slot: usize, map: &mut BTreeMap<String, (i64, i64, i64)>| {
+        let Some(items) = usage_meta.get(field).and_then(Value::as_array) else {
+            return;
+        };
+        for item in items {
+            let Some(raw_mod) = item.get("modality").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(count) = item
+                .get("tokenCount")
+                .and_then(Value::as_u64)
+                .filter(|v| *v <= MAX_TOKEN_VALUE)
+                .and_then(|v| i64::try_from(v).ok())
+            else {
+                continue;
+            };
+            let entry = map.entry(normalize_modality(raw_mod)).or_insert((0, 0, 0));
+            match slot {
+                0 => entry.0 = entry.0.saturating_add(count),
+                1 => entry.1 = entry.1.saturating_add(count),
+                2 => entry.2 = entry.2.saturating_add(count),
+                _ => {}
+            }
+        }
+    };
+    read_array("promptTokensDetails", 0, &mut by_modality);
+    read_array("cacheTokensDetails", 1, &mut by_modality);
+    read_array("candidatesTokensDetails", 2, &mut by_modality);
+
+    by_modality
+        .into_iter()
+        .filter_map(|(modality, (input, cached, output))| {
+            // If cached exceeds reported prompt modality tokens (e.g. only cacheTokensDetails present),
+            // clamp input to at least cached so the subset invariant holds cleanly.
+            let effective_input = input.max(cached);
+            (effective_input > 0 || cached > 0 || output > 0).then_some(
+                niu_storage::ModalityTokenDetail {
+                    modality,
+                    input_tokens: effective_input,
+                    cached_input_tokens: cached,
+                    output_tokens: output,
+                },
+            )
+        })
+        .collect()
 }
 
 fn candidate_has_function_call(candidate: &Value) -> bool {
@@ -116,6 +182,7 @@ pub(crate) struct BufferedProjection {
     pub sanitized: Value,
     pub usage: Option<(u64, u64)>,
     pub token_categories: Option<niu_storage::RequestTokenCategories>,
+    pub modality_details: Vec<niu_storage::ModalityTokenDetail>,
     pub provider_model: Option<String>,
     pub finish_reasons: Option<Vec<niu_storage::RequestChoiceFinish>>,
 }
@@ -172,6 +239,7 @@ pub(crate) fn sanitize_buffered_response(
             sanitized,
             usage: usage_snapshot.usage,
             token_categories: usage_snapshot.token_categories,
+            modality_details: usage_snapshot.modality_details,
             provider_model,
             finish_reasons,
         },
@@ -180,6 +248,7 @@ pub(crate) fn sanitize_buffered_response(
             sanitized: Value::Null,
             usage: usage_snapshot.usage,
             token_categories: usage_snapshot.token_categories,
+            modality_details: usage_snapshot.modality_details,
             provider_model,
             finish_reasons: None,
         },
@@ -433,6 +502,7 @@ struct GenerateContentStreamState {
     finish_reason: Option<niu_storage::RequestFinishReason>,
     usage: Option<(u64, u64)>,
     token_categories: Option<niu_storage::RequestTokenCategories>,
+    modality_details: Vec<niu_storage::ModalityTokenDetail>,
     provider_model: Option<String>,
     has_output: bool,
     buffered_chunks: Option<Vec<Value>>,
@@ -452,6 +522,7 @@ impl GenerateContentStreamState {
             finish_reason: None,
             usage: None,
             token_categories: None,
+            modality_details: Vec::new(),
             provider_model: None,
             has_output: false,
             buffered_chunks: buffer_for_policy.then(Vec::new),
@@ -500,6 +571,9 @@ impl GenerateContentStreamState {
             if snapshot.usage.is_some() {
                 self.usage = snapshot.usage;
                 self.token_categories = snapshot.token_categories;
+                if !snapshot.modality_details.is_empty() {
+                    self.modality_details = snapshot.modality_details;
+                }
             }
         }
 
@@ -635,6 +709,7 @@ impl GenerateContentStreamState {
             usage: self.usage,
             provider_model: self.provider_model.clone(),
             token_categories: self.token_categories,
+            modality_details: self.modality_details.clone(),
             finish_reasons: self
                 .finish_reason
                 .map(|reason| vec![niu_storage::RequestChoiceFinish { index: 0, reason }]),
@@ -982,5 +1057,51 @@ mod tests {
             parsed[0]["candidates"][0]["finishReason"],
             "MALFORMED_FUNCTION_CALL"
         );
+    }
+
+    #[test]
+    fn streaming_extracts_lossless_modality_prompt_and_cache_token_details() {
+        let mut state =
+            GenerateContentStreamState::new("gemini-2.5-flash-lite".into(), true, false);
+        let chunk = json!({
+            "candidates": [{
+                "index": 0,
+                "content": {"role": "model", "parts": [{"text": "ok"}]},
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 920,
+                "cachedContentTokenCount": 240,
+                "candidatesTokenCount": 25,
+                "totalTokenCount": 945,
+                "promptTokensDetails": [
+                    {"modality": "TEXT", "tokenCount": 120},
+                    {"modality": "AUDIO", "tokenCount": 800}
+                ],
+                "cacheTokensDetails": [
+                    {"modality": "TEXT", "tokenCount": 40},
+                    {"modality": "AUDIO", "tokenCount": 200}
+                ],
+                "candidatesTokensDetails": [
+                    {"modality": "TEXT", "tokenCount": 25}
+                ]
+            },
+            "modelVersion": "gemini-2.5-flash-lite-001"
+        });
+        let wire = format!("data: {chunk}\n\n");
+        let _ = state.feed(wire.as_bytes()).unwrap();
+        let _ = state.finish_eof().unwrap();
+        let completion = state.completion(false);
+        assert_eq!(completion.usage, Some((920, 25)));
+        let modalities = completion.modality_details;
+        assert_eq!(modalities.len(), 2);
+        assert_eq!(modalities[0].modality, "AUDIO");
+        assert_eq!(modalities[0].input_tokens, 800);
+        assert_eq!(modalities[0].cached_input_tokens, 200);
+        assert_eq!(modalities[0].output_tokens, 0);
+        assert_eq!(modalities[1].modality, "TEXT");
+        assert_eq!(modalities[1].input_tokens, 120);
+        assert_eq!(modalities[1].cached_input_tokens, 40);
+        assert_eq!(modalities[1].output_tokens, 25);
     }
 }

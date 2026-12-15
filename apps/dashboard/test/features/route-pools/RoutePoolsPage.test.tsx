@@ -82,9 +82,8 @@ describe('RoutePoolsPage', () => {
     // Must never expose raw organization UUIDs in product UI
     expect(container.textContent).not.toContain('11111111-1111-4111-8111-111111111111');
 
-    // Secondary search popover filter
-    await user.click(screen.getByRole('button', { name: 'Filter custom models' }));
-    const searchInput = await screen.findByRole('searchbox', { name: 'Filter custom models' });
+    // Inline search filter
+    const searchInput = screen.getByRole('searchbox', { name: 'Filter custom models' });
     await user.type(searchInput, 'claude-sonnet-4');
     expect(screen.queryByText('acme-private-sonnet')).toBeNull();
     expect(within(screen.getByRole('table', { name: 'Custom models' })).getByText('claude-sonnet-4')).toBeTruthy();
@@ -432,5 +431,70 @@ describe('RoutePoolsPage', () => {
     await user.click(within(previewDialog).getByRole('button', { name: 'Run preview' }));
     expect(await within(previewDialog).findByText(/Matched rule: Vision split/i)).toBeTruthy();
     expect(within(previewDialog).getByText('vision-pro')).toBeTruthy();
+  });
+
+  it('shows Missing selling price and blocks preview when unified-price custom model lacks a selling price', async () => {
+    const user = userEvent.setup();
+    vi.mocked(request).mockImplementation(async (_token, path, method = 'GET') => {
+      if (path.startsWith('/api/v1/admin/routing/index')) {
+        return {
+          data: [
+            {
+              alias: 'unpriced-unified-model',
+              organization_id: null,
+              enabled: true,
+              revision: 1,
+              billing_mode: 'pool_tariff',
+              selling_price_ready: false,
+              callable_status: 'missing_selling_price',
+              candidates: [{ alias: 'google/gemini-2.5-flash', priority: 100, weight: 1000, enabled: true }],
+            },
+          ],
+          has_more: false,
+          next_after: null,
+        };
+      }
+      if (path.endsWith('/preview') && method === 'POST') {
+        return {
+          data: {
+            pool_alias: 'unpriced-unified-model',
+            pool_slug: 'unpriced-unified-model',
+            billing_mode: 'pool_tariff',
+            pricing_ready: false,
+            blocking_reason: 'missing_selling_price',
+            routable: false,
+            matched_rule: null,
+            used_default_action: null,
+            eligible_candidates: [
+              {
+                alias: 'google/gemini-2.5-flash',
+                priority: 100,
+                weight: 1000,
+                winning_tier: true,
+                traffic_share_percent: 100,
+              },
+            ],
+            ineligible_candidates: [],
+          },
+        };
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+
+    render(
+      <MemoryRouter>
+        <RoutePoolsPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('unpriced-unified-model')).toBeTruthy();
+    expect(screen.getAllByText('Missing selling price').length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: 'Publish selling price' }).getAttribute('href')).toBe('/admin/pricing');
+
+    await user.click(screen.getByRole('button', { name: 'Preview unpriced-unified-model' }));
+    const previewDialog = await screen.findByRole('dialog');
+    await user.click(within(previewDialog).getByRole('button', { name: 'Run preview' }));
+    expect(await within(previewDialog).findByText('Blocked · Missing selling price')).toBeTruthy();
+    expect(within(previewDialog).getByText(/does not have an active selling price yet/i)).toBeTruthy();
   });
 });

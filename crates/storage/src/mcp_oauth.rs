@@ -476,6 +476,20 @@ impl Store {
             organization_id: organization.ok_or(StoreError::Unauthorized)?,
             project_id: project.ok_or(StoreError::Unauthorized)?,
         };
+        let scope_active: Option<bool> = sqlx::query_scalar(
+            "SELECT (o.deactivated_at IS NULL AND p.deactivated_at IS NULL) \
+             FROM organizations o \
+             JOIN projects p ON p.organization_id = o.id AND p.id = $2 \
+             WHERE o.id = $1 \
+             FOR SHARE OF o, p",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if scope_active != Some(true) {
+            return Err(StoreError::Unauthorized);
+        }
         if !valid_invocation_protocols(&protocols) {
             return Err(StoreError::InvalidKey);
         }

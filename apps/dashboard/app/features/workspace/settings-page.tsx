@@ -7,8 +7,13 @@ import {
   useSearchParams,
   type ActionFunctionArgs,
 } from 'react-router';
+import { NiuAdminClient } from '@niu-io/sdk/admin';
+import { IconAlertTriangle } from '@tabler/icons-react';
 import { settingsHref } from '@/features/account/settings-routes';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { ApiRequestError } from '@/lib/api-client';
+import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -103,10 +108,16 @@ export default function WorkspaceSettings() {
   const workspace = context.workspace;
   const nameInputRef = useRef<HTMLInputElement>(null);
   const renameButtonRef = useRef<HTMLButtonElement>(null);
+  const suspendButtonRef = useRef<HTMLButtonElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const fetcher = useFetcher<WorkspaceSettingsActionData>();
   const [name, setName] = useState(workspace ? workspaceDisplayName(workspace.name) : '');
   const [renameOpen, setRenameOpen] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
+  const [suspendReason, setSuspendReason] = useState('');
+  const [suspendBusy, setSuspendBusy] = useState(false);
+  const [suspendError, setSuspendError] = useState('');
+  const [suspendNotice, setSuspendNotice] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [renameOutcome, setRenameOutcome] = useState<RenameOutcome | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -118,6 +129,11 @@ export default function WorkspaceSettings() {
   useLayoutEffect(() => {
     operationScope.current += 1;
     setRenameOpen(false);
+    setSuspendOpen(false);
+    setSuspendReason('');
+    setSuspendBusy(false);
+    setSuspendError('');
+    setSuspendNotice('');
     setDeleteBusy(false);
     setRenameOutcome(null);
     setConfirming(false);
@@ -134,7 +150,7 @@ export default function WorkspaceSettings() {
 
   const submittedWorkspaceId = fetcher.formData ? String(fetcher.formData.get('workspaceId') ?? '') : '';
   const renaming = fetcher.state !== 'idle' && submittedWorkspaceId === workspace?.id;
-  const busy = renaming || deleteBusy;
+  const busy = renaming || suspendBusy || deleteBusy;
 
   useEffect(() => {
     const data = fetcher.data;
@@ -169,8 +185,12 @@ export default function WorkspaceSettings() {
   const canEdit = Boolean(context.session?.permissions.write);
   const canDelete = Boolean(
     context.session?.permissions.manage_operators &&
-      (context.session.kind === 'installation' || context.session.operator?.project_id === null),
+      (context.session.kind === 'installation' ||
+        context.session.permissions.platform_admin ||
+        context.session.operator?.project_id === null),
   );
+  const canToggleStatus = canDelete;
+  const isSuspended = Boolean(workspace.deactivated_at);
   const canConfigureSpending = Boolean(
     context.session?.permissions.write &&
       (context.session?.kind === 'installation' ||
@@ -250,8 +270,65 @@ export default function WorkspaceSettings() {
     }
   }
 
+  async function toggleWorkspaceStatus() {
+    if (!workspace || !context.token || busy) return;
+    setSuspendBusy(true);
+    setSuspendError('');
+    setSuspendNotice('');
+    const scope = operationScope.current;
+    const nextActive = isSuspended;
+    try {
+      const client = new NiuAdminClient({
+        fetch,
+        adminToken: context.token,
+        baseURL: new URL('/api/v1', window.location.origin).href,
+      });
+      const res = await client.setWorkspaceStatus(workspace.slug || workspace.route_slug || workspace.id, {
+        active: nextActive,
+        reason: nextActive ? null : suspendReason.trim() || null,
+      });
+      if (scope === operationScope.current) {
+        setSuspendOpen(false);
+        const pendingCount = (res.data.in_flight_reservations ?? 0) + (res.data.unsettled_attempts ?? 0);
+        setSuspendNotice(
+          nextActive
+            ? t('Workspace reactivated.', '工作空间已恢复。')
+            : pendingCount > 0
+              ? uiF('New calls stopped. {0} in-flight/unsettled items remain for settlement.', [pendingCount])
+              : t('New calls stopped.', '已停止新调用。'),
+        );
+      }
+      await context.reloadWorkspaces();
+    } catch (cause) {
+      if (scope === operationScope.current) {
+        setSuspendError(
+          cause instanceof Error
+            ? cause.message
+            : t('Could not update workspace status.', '无法更新工作空间状态。'),
+        );
+      }
+    } finally {
+      if (scope === operationScope.current) setSuspendBusy(false);
+    }
+  }
+
   return (
     <div className="w-full min-w-0 divide-y divide-border/60 rounded-[var(--radius-panel)] bg-card px-5">
+      {isSuspended && (
+        <div className="py-5">
+          <Alert variant="destructive" data-testid="workspace-suspended-alert">
+            <IconAlertTriangle size={16} aria-hidden="true" />
+            <AlertTitle>{t('This workspace is suspended', '该工作空间已停用')}</AlertTitle>
+            <AlertDescription>
+              {t(
+                'New calls and delegated agent dispatches are blocked for this workspace. Sibling workspaces stay active, in-flight settlements complete normally, and historical records remain readable.',
+                '该工作空间的新调用与委托 Agent 已停止；同组织下的其他工作空间不受影响，在途结算正常完成，历史记录保留只读可查。',
+              )}
+              {workspace.deactivated_reason ? ` (${workspace.deactivated_reason})` : ''}
+            </AlertDescription>
+          </Alert>
+        </div>
+      )}
       <section aria-labelledby="workspace-general-title" className="space-y-4 py-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="workspace-general-title" className="text-base font-semibold">
@@ -288,6 +365,14 @@ export default function WorkspaceSettings() {
               </dd>
             </div>
           ) : null}
+          <div className="min-w-0">
+            <dt className="text-xs text-muted-foreground">{t('Status', '状态')}</dt>
+            <dd className="mt-1">
+              <Badge variant={isSuspended ? 'destructive' : 'secondary'} className="font-normal">
+                {isSuspended ? t('Suspended', '已停用') : t('Active', '可用')}
+              </Badge>
+            </dd>
+          </div>
         </dl>
         {visibleOutcome?.kind === 'success' && (
           <p role="status" className="text-sm text-muted-foreground">
@@ -320,6 +405,44 @@ export default function WorkspaceSettings() {
               </Link>
             </Button>
           </div>
+        </section>
+      )}
+      {canToggleStatus && (
+        <section aria-labelledby="workspace-status-title" className="space-y-3 py-5">
+          <h2 id="workspace-status-title" className="text-base font-semibold">
+            {isSuspended ? t('Reactivate workspace', '恢复工作空间') : t('Suspend workspace', '停用工作空间')}
+          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <p className="text-sm text-muted-foreground">
+              {isSuspended
+                ? t(
+                    'Restore new API calls and delegated agent access for this workspace.',
+                    '恢复该工作空间的新调用和委托 Agent 访问。',
+                  )
+                : t(
+                    'Block new calls for this workspace while preserving in-flight settlements, historical records, and sibling workspaces.',
+                    '阻止新调用，保留在途结算和历史凭证；同组织下的其他工作空间不受影响。',
+                  )}
+            </p>
+            <Button
+              ref={suspendButtonRef}
+              type="button"
+              variant={isSuspended ? 'default' : 'outline'}
+              disabled={busy}
+              onClick={() => {
+                setSuspendReason(workspace.deactivated_reason ?? '');
+                setSuspendError('');
+                setSuspendOpen(true);
+              }}
+            >
+              {isSuspended ? t('Reactivate workspace', '恢复工作空间') : t('Suspend workspace', '停用工作空间')}
+            </Button>
+          </div>
+          {suspendNotice && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {suspendNotice}
+            </p>
+          )}
         </section>
       )}
       {canDelete && !workspace.is_default && (
@@ -425,6 +548,84 @@ export default function WorkspaceSettings() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={suspendOpen}
+        onOpenChange={open => {
+          if (!suspendBusy) {
+            setSuspendOpen(open);
+            if (!open) setSuspendError('');
+          }
+        }}
+      >
+        <DialogContent
+          onCloseAutoFocus={event => {
+            if (suspendButtonRef.current?.isConnected) {
+              event.preventDefault();
+              suspendButtonRef.current.focus();
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {isSuspended ? t('Reactivate workspace', '恢复工作空间') : t('Suspend workspace', '停用工作空间')}
+            </DialogTitle>
+            <DialogDescription>
+              {isSuspended
+                ? t(
+                    'Restores new calls and delegated agent access for this workspace.',
+                    '恢复该工作空间的新调用和委托 Agent 权限，其他工作空间不受影响。',
+                  )
+                : t(
+                    'Blocks new calls, keeps in-flight settlements and historical records intact, and leaves sibling workspaces active.',
+                    '阻止新调用，保留在途结算和历史凭证。',
+                  )}
+            </DialogDescription>
+          </DialogHeader>
+          {!isSuspended && (
+            <div className="grid gap-2">
+              <Label htmlFor="workspace-settings-suspend-reason">{t('Reason (optional)', '停用原因（选填）')}</Label>
+              <Input
+                id="workspace-settings-suspend-reason"
+                maxLength={500}
+                value={suspendReason}
+                disabled={suspendBusy}
+                placeholder={t('e.g. R&D environment paused', '例如：研发空间暂时停用')}
+                onChange={event => setSuspendReason(event.target.value)}
+              />
+            </div>
+          )}
+          {suspendError && (
+            <p role="alert" className="text-sm text-destructive">
+              {suspendError}
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={suspendBusy}
+              onClick={() => {
+                setSuspendOpen(false);
+                setSuspendError('');
+              }}
+            >
+              {t('Cancel', '取消')}
+            </Button>
+            <Button
+              type="button"
+              variant={isSuspended ? 'default' : 'destructive'}
+              disabled={suspendBusy}
+              onClick={() => void toggleWorkspaceStatus()}
+            >
+              {suspendBusy
+                ? t('Updating…', '更新中…')
+                : isSuspended
+                  ? t('Confirm reactivation', '确认恢复')
+                  : t('Confirm suspension', '确认停用')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
       <Dialog

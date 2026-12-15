@@ -124,6 +124,8 @@ pub struct ModelConfig {
     #[serde(default)]
     pub supports_generate_content_streaming: bool,
     #[serde(default)]
+    pub supports_decisions: bool,
+    #[serde(default)]
     pub api_base: Option<String>,
     #[serde(default)]
     pub pricing: Option<RoutePricing>,
@@ -167,11 +169,19 @@ pub(crate) struct ModelRequirements {
     pub embedding_base64: bool,
     pub vision: bool,
     pub reasoning: bool,
+    pub decisions: bool,
     pub estimated_input_tokens: Option<u64>,
     pub requested_output_tokens: Option<u64>,
 }
 
 impl ModelRequirements {
+    pub fn without_reasoning(&self) -> Self {
+        Self {
+            reasoning: false,
+            ..self.clone()
+        }
+    }
+
     pub fn allows(&self, model: &ModelConfig) -> bool {
         (!self.streaming || model.protocol().supports_streaming())
             && (!self.messages_streaming || model.supports_messages_streaming)
@@ -183,14 +193,25 @@ impl ModelRequirements {
             && (!self.structured_output || model.supports_structured_output)
             && (!self.embedding_dimensions || model.supports_embedding_dimensions)
             && (!self.embedding_base64 || model.supports_embedding_base64)
-            // Missing declarations are not evidence of optional modality support.
-            && (!self.vision || model.catalog.input_modalities.iter().any(|mode| mode == "image"))
+            // Gateway pass-through charter: undeclared/unknown optional capabilities
+            // (empty input_modalities or empty supported_parameters) default-allow
+            // so upstream models decide rather than Niu blocking unknown metadata.
+            // Explicit non-empty declarations that omit a capability are still honored.
+            && (!self.vision
+                || model.catalog.input_modalities.is_empty()
+                || model
+                    .catalog
+                    .input_modalities
+                    .iter()
+                    .any(|mode| mode == "image"))
             && (!self.reasoning
+                || model.catalog.supported_parameters.is_empty()
                 || model.catalog.supported_parameters.iter().any(|parameter| {
                     parameter.eq_ignore_ascii_case("reasoning")
                         || parameter.eq_ignore_ascii_case("include_reasoning")
                         || parameter.eq_ignore_ascii_case("reasoning_effort")
                 }))
+            && (!self.decisions || model.supports_decisions)
             && self.estimated_input_tokens.is_none_or(|tokens| model.allows_input_tokens(tokens))
             && self.requested_output_tokens.is_none_or(|tokens| model.allows_output_tokens(tokens))
             // Context capacity includes both input and the requested output budget.
@@ -251,6 +272,7 @@ impl ModelConfig {
             "openai" => Some("https://api.openai.com/v1"),
             "openrouter" => Some("https://openrouter.ai/api/v1"),
             "gemini" => Some("https://generativelanguage.googleapis.com/v1beta"),
+            "typesafe" => Some("https://api.typesafe.ai/v1"),
             _ => None,
         })
     }
@@ -436,10 +458,13 @@ impl AppConfig {
                 )));
             }
             if model.supports_messages
-                && !matches!(model.provider.as_str(), "openrouter" | "anthropic")
+                && !matches!(
+                    model.provider.as_str(),
+                    "openrouter" | "anthropic" | "openai"
+                )
             {
                 return Err(ConfigError::Invalid(format!(
-                    "Messages capability on route {name} requires an openrouter or anthropic adapter"
+                    "Messages capability on route {name} requires an openrouter, anthropic, or openai adapter"
                 )));
             }
             if model.supports_embeddings && !model.protocol().is_openai_compatible() {
@@ -707,10 +732,26 @@ mod tests {
                 supports_streaming_tool_calls = true
                 supports_structured_output = true
                 supports_responses = true
+                supports_messages = true
+                supports_messages_streaming = true
+                supports_messages_tools = true
+                supports_messages_streaming_tools = true
             "#,
         )
         .expect("configuration shape should parse");
         assert!(config.validate().is_ok());
+
+        let invalid_messages: AppConfig = toml::from_str(
+            r#"
+                [models.bad]
+                provider = "gemini"
+                upstream_model = "gemini-2.5-flash"
+                api_key_env = "PROVIDER_KEY"
+                supports_messages = true
+            "#,
+        )
+        .expect("configuration shape should parse");
+        assert!(invalid_messages.validate().is_err());
     }
     #[test]
     fn image_detector_configuration_is_separate_and_validated() {
@@ -819,7 +860,7 @@ mod routing_requirements_tests {
     }
 
     #[test]
-    fn routing_requires_declared_vision_and_reasoning() {
+    fn routing_allows_unknown_vision_and_reasoning_and_honors_explicit_declarations() {
         let mut model = model();
         let vision = ModelRequirements {
             vision: true,
@@ -829,16 +870,27 @@ mod routing_requirements_tests {
             reasoning: true,
             ..Default::default()
         };
+        // Explicit positive declarations match.
         assert!(vision.allows(&model));
         assert!(reasoning.allows(&model));
+        // Explicit non-empty declarations that omit the optional capability are excluded.
         model.catalog.input_modalities = vec!["text".into()];
         model.catalog.supported_parameters = vec!["tools".into()];
         assert!(!vision.allows(&model));
         assert!(!reasoning.allows(&model));
+        // Undeclared/empty catalog metadata defaults to pass-through so upstream decides.
         model.catalog = Default::default();
-        assert!(!vision.allows(&model));
-        assert!(!reasoning.allows(&model));
+        assert!(vision.allows(&model));
+        assert!(reasoning.allows(&model));
         assert!(ModelRequirements::default().allows(&model));
+        // Hard protocol/capability flags (e.g. decisions) remain strictly enforced.
+        assert!(
+            !ModelRequirements {
+                decisions: true,
+                ..Default::default()
+            }
+            .allows(&model)
+        );
     }
 
     #[test]

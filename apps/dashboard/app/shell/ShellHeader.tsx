@@ -117,6 +117,7 @@ export default function ShellHeader({
   selectWorkspace,
   adminSupplierId,
   adminSupplierName,
+  providerDirectoryLoading = false,
   platform,
   modelsHref,
   title,
@@ -144,6 +145,7 @@ export default function ShellHeader({
   scopedNavigation: NavItem[];
   adminSupplierId: string;
   adminSupplierName: string;
+  providerDirectoryLoading?: boolean;
   platform: boolean;
   modelsHref: string;
   title: string;
@@ -162,8 +164,10 @@ export default function ShellHeader({
   const isProviderTabSurface = Boolean(
     isProviderOverview ||
     (adminSupplierId && (
+      trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/models` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/usage` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/settlements` ||
+      trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/models` ||
       trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/usage` ||
       trimmedPath === `/admin/suppliers/${encodeURIComponent(adminSupplierId)}/settlements`
     )),
@@ -355,11 +359,17 @@ export default function ShellHeader({
           <BreadcrumbList className="flex-nowrap gap-1.5 sm:gap-2.5">
             <BreadcrumbItem className="hidden sm:inline-flex">
               <BreadcrumbLink asChild>
-                <ProductRailLink to="/admin/providers">{t('Providers', '模型供应商')}</ProductRailLink>
+                <ProductRailLink to="/admin/providers">{t('Providers', '供应商')}</ProductRailLink>
               </BreadcrumbLink>
             </BreadcrumbItem>
             <BreadcrumbSeparator className="hidden sm:block" />
-            {isProviderTabSurface ? (
+            {!adminSupplierName && !providerDirectoryLoading ? (
+              <BreadcrumbItem className="min-w-0">
+                <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
+                  {title}
+                </h1>
+              </BreadcrumbItem>
+            ) : isProviderTabSurface ? (
               <BreadcrumbItem className="min-w-0">
                 <h1 key={location.pathname} className="dashboard-route-title truncate" aria-current="page">
                   {adminSupplierName || t('Loading Provider…', '正在加载供应商…')}

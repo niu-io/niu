@@ -83,11 +83,9 @@ export function scaleTextScheduleByRate(
   };
 }
 
-export function defaultSuggestedExchangeRate(fromCurrency: string, toCurrency: string): string {
-  const from = fromCurrency.toUpperCase();
-  const to = toCurrency.toUpperCase();
-  if (from === 'USD' && to === 'CNY') return '7.0';
-  if (from === 'CNY' && to === 'USD') return '0.14';
+export function defaultSuggestedExchangeRate(_fromCurrency: string, _toCurrency: string): string {
+  // Never prefill an unattributed hardcoded FX rate; require the operator to
+  // supply their explicit accounting conversion rate.
   return '';
 }
 

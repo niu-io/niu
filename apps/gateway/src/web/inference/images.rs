@@ -464,7 +464,7 @@ pub(in crate::web) async fn images(
         let managed_health_target = resolved
             .managed_route
             .as_ref()
-            .map(|route| (route.vendor_id, route.model_alias.clone()));
+            .map(|route| (route.vendor_id, route.vendor_revision, route.model_alias.clone()));
         let execution = ImageExecution {
             public_model: &public_model,
             model,
@@ -492,10 +492,15 @@ pub(in crate::web) async fn images(
             .copied();
         record_per_model_health_outcome(
             &state,
-            managed_health_target.as_ref().map(|(vendor_id, _)| *vendor_id),
             managed_health_target
                 .as_ref()
-                .map(|(_, alias)| alias.as_str()),
+                .map(|(vendor_id, _, _)| *vendor_id),
+            managed_health_target
+                .as_ref()
+                .map(|(_, vendor_revision, _)| *vendor_revision),
+            managed_health_target
+                .as_ref()
+                .map(|(_, _, alias)| alias.as_str()),
             response.status().is_success(),
             failure,
         )

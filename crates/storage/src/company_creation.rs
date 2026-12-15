@@ -11,6 +11,9 @@ pub struct CustomerOwnerOnboarding<'a> {
     pub name: &'a str,
     pub email: &'a str,
     pub password_hash: &'a str,
+    /// When true, atomically mint a one-time self-set-password token inside the
+    /// same transaction so administrators never handle or share a plaintext password.
+    pub issue_password_setup_link: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -27,6 +30,10 @@ pub struct OnboardedPlatformCustomer {
     pub owner_name: Option<String>,
     pub owner_email: Option<String>,
     pub trial_credit_nanos: Option<String>,
+    /// Returned at most once on initial creation when self-set-password onboarding
+    /// is used; always `None` on idempotency replays.
+    pub password_setup_path: Option<String>,
+    pub password_setup_expires_at_unix: Option<i64>,
 }
 
 impl Store {
@@ -148,7 +155,12 @@ impl Store {
                 if !crate::passwords::supported_password_hash(item.password_hash) {
                     return Err(StoreError::InvalidOperator);
                 }
-                Some((owner_name.to_owned(), normalized_email, item.password_hash))
+                Some((
+                    owner_name.to_owned(),
+                    normalized_email,
+                    item.password_hash,
+                    item.issue_password_setup_link,
+                ))
             }
             None => None,
         };
@@ -162,7 +174,7 @@ impl Store {
             "account_kind": account_kind,
             "currency": currency,
             "create_default_workspace": create_default_workspace,
-            "owner": validated_owner.as_ref().map(|(n, e, _)| serde_json::json!({"name": n, "email": e})),
+            "owner": validated_owner.as_ref().map(|(n, e, _, setup)| serde_json::json!({"name": n, "email": e, "setup_link": setup})),
             "trial_credit_nanos": trial_credit_nanos,
         });
         let request_sha256 =
@@ -232,6 +244,8 @@ impl Store {
                     owner_name: owner_row.as_ref().map(|r| r.1.clone()),
                     owner_email: owner_row.and_then(|r| r.2),
                     trial_credit_nanos: grant_row.map(|n| n.to_string()),
+                    password_setup_path: None,
+                    password_setup_expires_at_unix: None,
                 });
             }
         }
@@ -246,7 +260,7 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
 
-        if let Some((_, ref email, _)) = validated_owner {
+        if let Some((_, ref email, _, _)) = validated_owner {
             sqlx::query(
                 "SELECT pg_advisory_xact_lock(hashtextextended('niu-registration-email:' || $1, 0))",
             )
@@ -296,9 +310,13 @@ impl Store {
             (None, None, None)
         };
 
-        let (owner_id, owner_name, owner_email) = if let Some((owner_name, email, password_hash)) =
-            validated_owner
-        {
+        let (
+            owner_id,
+            owner_name,
+            owner_email,
+            password_setup_path,
+            password_setup_expires_at_unix,
+        ) = if let Some((owner_name, email, password_hash, issue_setup_link)) = validated_owner {
             let operator_id = Uuid::new_v4();
             sqlx::query(
                 "INSERT INTO admin_operators(id, name, role, organization_id, project_id) \
@@ -347,18 +365,56 @@ impl Store {
                 scope,
             )
             .await?;
-            insert_operator_audit_event(
-                &mut tx,
-                actor,
-                "password_changed",
-                operator_id,
-                None,
-                scope,
+            let (setup_path, setup_expires) = if issue_setup_link {
+                let setup_token = format!(
+                    "niu_reset_{}{}",
+                    Uuid::new_v4().simple(),
+                    Uuid::new_v4().simple()
+                );
+                let digest: [u8; 32] = Sha256::digest(setup_token.as_bytes()).into();
+                // Initial onboarding self-set-password invite link valid for 24 hours, single-use.
+                let expires_at_unix: i64 = sqlx::query_scalar(
+                        "INSERT INTO member_password_reset_tokens (token_hash, operator_id, expires_at_unix) \
+                         VALUES ($1, $2, extract(epoch FROM now())::bigint + 86400) RETURNING expires_at_unix",
+                    )
+                    .bind(digest.as_slice())
+                    .bind(operator_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                insert_operator_audit_event(
+                    &mut tx,
+                    actor,
+                    "password_reset_issued",
+                    operator_id,
+                    None,
+                    scope,
+                )
+                .await?;
+                (
+                    Some(format!("/reset-password#token={setup_token}")),
+                    Some(expires_at_unix),
+                )
+            } else {
+                insert_operator_audit_event(
+                    &mut tx,
+                    actor,
+                    "password_changed",
+                    operator_id,
+                    None,
+                    scope,
+                )
+                .await?;
+                (None, None)
+            };
+            (
+                Some(operator_id),
+                Some(owner_name),
+                Some(email),
+                setup_path,
+                setup_expires,
             )
-            .await?;
-            (Some(operator_id), Some(owner_name), Some(email))
         } else {
-            (None, None, None)
+            (None, None, None, None, None)
         };
 
         if let Some(amount_nanos) = trial_credit_nanos {
@@ -451,6 +507,259 @@ impl Store {
             owner_name,
             owner_email,
             trial_credit_nanos: trial_credit_nanos.map(|n| n.to_string()),
+            password_setup_path,
+            password_setup_expires_at_unix,
         })
+    }
+
+    /// Check whether a sign-in email is currently available (not already bound to a
+    /// password credential). Platform-administration only; final uniqueness is still
+    /// enforced atomically inside `onboard_platform_customer`.
+    pub async fn customer_email_available(&self, raw_email: &str) -> Result<bool, StoreError> {
+        let normalized = email_address(raw_email).ok_or(StoreError::InvalidOperator)?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM member_password_credentials WHERE email = $1)",
+        )
+        .bind(normalized)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(!exists)
+    }
+
+    /// Suspend or reactivate a customer organization. Suspension immediately blocks
+    /// new inference dispatches via both auth lookup and DB trigger while preserving
+    /// in-flight settlements and read-only financial history.
+    pub async fn set_organization_active(
+        &self,
+        reference: &str,
+        active: bool,
+        reason: Option<&str>,
+        actor: OperatorAuditActor,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let trimmed_reason = reason.map(str::trim).filter(|r| !r.is_empty());
+        if let Some(r) = trimmed_reason
+            && (r.chars().count() > 500 || r.chars().any(char::is_control))
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        let mut tx = self.begin_bounded_recording().await?;
+        let org: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT o.id, o.slug, o.name, to_jsonb(o.deactivated_at) #>> '{}' \
+             FROM organizations o \
+             WHERE o.id = $1 OR o.slug = $2 OR EXISTS ( \
+                 SELECT 1 FROM organization_slug_aliases a WHERE a.organization_id = o.id AND a.slug = $2 \
+             ) ORDER BY (o.id = $1) DESC NULLS LAST LIMIT 1 FOR UPDATE",
+        )
+        .bind(Uuid::parse_str(reference).ok())
+        .bind(reference)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((org_id, slug, name, prev_deactivated_at)) = org else {
+            crate::commit_tx(tx).await?;
+            return Ok(None);
+        };
+
+        let was_active = prev_deactivated_at.is_none();
+        let (deactivated_at, deactivated_reason): (Option<String>, Option<String>) = if active {
+            sqlx::query(
+                "UPDATE organizations SET deactivated_at = NULL, deactivated_reason = NULL WHERE id = $1",
+            )
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await?;
+            (None, None)
+        } else {
+            sqlx::query_as(
+                "UPDATE organizations \
+                 SET deactivated_at = COALESCE(deactivated_at, clock_timestamp()), \
+                     deactivated_reason = $2 \
+                 WHERE id = $1 \
+                 RETURNING to_jsonb(deactivated_at) #>> '{}', deactivated_reason",
+            )
+            .bind(org_id)
+            .bind(trimmed_reason)
+            .fetch_one(&mut *tx)
+            .await?
+        };
+
+        if was_active != active {
+            let (actor_kind, actor_id) = actor.kind_and_id();
+            sqlx::query(
+                "INSERT INTO organization_lifecycle_events \
+                 (id, organization_id, action, reason, actor_kind, actor_operator_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(org_id)
+            .bind(if active { "reactivated" } else { "deactivated" })
+            .bind(trimmed_reason)
+            .bind(actor_kind)
+            .bind(actor_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let in_flight_reservations: i64 = sqlx::query_scalar(
+            "SELECT ( \
+                (SELECT COUNT(*)::bigint FROM cost_reservations WHERE organization_id = $1 AND state = 'held') \
+                + (SELECT COUNT(*)::bigint FROM customer_balance_reservations WHERE organization_id = $1 AND released_at IS NULL) \
+                + (SELECT COUNT(*)::bigint FROM customer_unit_reservations r \
+                   WHERE r.organization_id = $1 \
+                     AND NOT EXISTS (SELECT 1 FROM customer_unit_resolutions res WHERE res.attempt_id = r.attempt_id)) \
+             )",
+        )
+        .bind(org_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let unsettled_attempts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM attempts WHERE organization_id = $1 AND settlement IN ('unresolved', 'reconciliation_required')",
+        )
+        .bind(org_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        crate::commit_tx(tx).await?;
+        self.hot_cache.invalidate_auth_organization(org_id);
+        self.hot_cache.invalidate_guardrail_organization(org_id);
+        self.hot_cache.invalidate_org_funding(org_id);
+        Ok(Some(serde_json::json!({
+            "organization_id": org_id,
+            "slug": slug,
+            "name": name,
+            "active": active,
+            "deactivated_at": deactivated_at,
+            "deactivated_reason": deactivated_reason,
+            "in_flight_reservations": in_flight_reservations,
+            "unsettled_attempts": unsettled_attempts,
+        })))
+    }
+
+    /// Suspend or reactivate a single workspace independently without affecting
+    /// sibling workspaces in the same organization. Locks `organizations FOR SHARE`
+    /// then `projects FOR UPDATE` in canonical lock order to serialize cleanly
+    /// against concurrent dispatch/reservation transactions without deadlocks.
+    pub async fn set_project_active(
+        &self,
+        scope: crate::TenantScope,
+        active: bool,
+        reason: Option<&str>,
+        actor: OperatorAuditActor,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let trimmed_reason = reason.map(str::trim).filter(|r| !r.is_empty());
+        if let Some(r) = trimmed_reason
+            && (r.chars().count() > 500 || r.chars().any(char::is_control))
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        let mut tx = self.begin_bounded_recording().await?;
+        // Canonical lock order: organizations FOR SHARE -> projects FOR UPDATE.
+        let org_exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM organizations WHERE id = $1 FOR SHARE")
+                .bind(scope.organization_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if org_exists.is_none() {
+            crate::commit_tx(tx).await?;
+            return Ok(None);
+        }
+        let proj: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT route_slug, name, to_jsonb(deactivated_at) #>> '{}' \
+             FROM projects \
+             WHERE organization_id = $1 AND id = $2 \
+             FOR UPDATE",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((slug, name, prev_deactivated_at)) = proj else {
+            crate::commit_tx(tx).await?;
+            return Ok(None);
+        };
+
+        let was_active = prev_deactivated_at.is_none();
+        let (deactivated_at, deactivated_reason): (Option<String>, Option<String>) = if active {
+            sqlx::query(
+                "UPDATE projects SET deactivated_at = NULL, deactivated_reason = NULL \
+                 WHERE organization_id = $1 AND id = $2",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .execute(&mut *tx)
+            .await?;
+            (None, None)
+        } else {
+            sqlx::query_as(
+                "UPDATE projects \
+                 SET deactivated_at = COALESCE(deactivated_at, clock_timestamp()), \
+                     deactivated_reason = $3 \
+                 WHERE organization_id = $1 AND id = $2 \
+                 RETURNING to_jsonb(deactivated_at) #>> '{}', deactivated_reason",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(trimmed_reason)
+            .fetch_one(&mut *tx)
+            .await?
+        };
+
+        if was_active != active {
+            let (actor_kind, actor_id) = actor.kind_and_id();
+            sqlx::query(
+                "INSERT INTO project_lifecycle_events \
+                 (id, organization_id, project_id, action, reason, actor_kind, actor_operator_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(scope.organization_id)
+            .bind(scope.project_id)
+            .bind(if active { "reactivated" } else { "deactivated" })
+            .bind(trimmed_reason)
+            .bind(actor_kind)
+            .bind(actor_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let in_flight_reservations: i64 = sqlx::query_scalar(
+            "SELECT ( \
+                (SELECT COUNT(*)::bigint FROM cost_reservations WHERE organization_id = $1 AND project_id = $2 AND state = 'held') \
+                + (SELECT COUNT(*)::bigint FROM customer_balance_reservations r \
+                   JOIN customer_attempt_balance_accounts b ON b.attempt_id = r.attempt_id \
+                   WHERE b.organization_id = $1 AND b.project_id = $2 AND r.released_at IS NULL) \
+                + (SELECT COUNT(*)::bigint FROM customer_unit_reservations r \
+                   WHERE r.organization_id = $1 AND r.project_id = $2 \
+                     AND NOT EXISTS (SELECT 1 FROM customer_unit_resolutions res WHERE res.attempt_id = r.attempt_id)) \
+             )",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let unsettled_attempts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM attempts \
+             WHERE organization_id = $1 AND project_id = $2 \
+               AND settlement IN ('unresolved', 'reconciliation_required')",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        crate::commit_tx(tx).await?;
+        // Evict only this workspace's auth & guardrail caches; sibling workspaces remain hot and unaffected.
+        self.hot_cache.invalidate_auth_scope(scope);
+        self.hot_cache.invalidate_guardrail_scope(scope);
+        Ok(Some(serde_json::json!({
+            "organization_id": scope.organization_id,
+            "project_id": scope.project_id,
+            "slug": slug,
+            "name": name,
+            "active": active,
+            "deactivated_at": deactivated_at,
+            "deactivated_reason": deactivated_reason,
+            "in_flight_reservations": in_flight_reservations,
+            "unsettled_attempts": unsettled_attempts,
+        })))
     }
 }

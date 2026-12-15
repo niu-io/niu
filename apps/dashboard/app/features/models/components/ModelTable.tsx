@@ -400,13 +400,23 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
             .toLowerCase()
             .includes(value)),
     );
+    const searchMatchRank = (model: Model): number => {
+      if (!value) return 0;
+      const id = model.id.toLowerCase();
+      const upstream = (model.upstream_model ?? '').toLowerCase();
+      const name = (model.catalog?.name ?? '').toLowerCase();
+      if (id === value || upstream === value || name === value) return 0;
+      if (id.startsWith(value) || upstream.startsWith(value) || name.startsWith(value)) return 1;
+      if (id.includes(value) || upstream.includes(value) || name.includes(value)) return 2;
+      return 3;
+    };
     if (sort === 'name') {
-      return [...matches].sort((a, b) => (a.catalog?.name || a.id).localeCompare(b.catalog?.name || b.id, 'en', {numeric:true,sensitivity:'base'}) || a.id.localeCompare(b.id));
+      return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || (a.catalog?.name || a.id).localeCompare(b.catalog?.name || b.id, 'en', {numeric:true,sensitivity:'base'}) || a.id.localeCompare(b.id));
     }
     if (sort === 'context') {
-      return [...matches].sort((a, b) => (b.catalog?.context_length ?? -1) - (a.catalog?.context_length ?? -1) || (a.catalog?.name || a.id).localeCompare(b.catalog?.name || b.id, 'en', {numeric:true,sensitivity:'base'}));
+      return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || (b.catalog?.context_length ?? -1) - (a.catalog?.context_length ?? -1) || (a.catalog?.name || a.id).localeCompare(b.catalog?.name || b.id, 'en', {numeric:true,sensitivity:'base'}));
     }
-    return [...matches].sort((a, b) => catalogTier(a) - catalogTier(b));
+    return [...matches].sort((a, b) => searchMatchRank(a) - searchMatchRank(b) || catalogTier(a) - catalogTier(b));
   }, [popularModels, query, providersSelected, capabilities, sort]);
   const visible = filtered.slice(0, limit);
   const DetailHeading = publicMode ? 'h1' : 'h2';

@@ -60,7 +60,38 @@ impl Store {
         vendor: Uuid,
         cooldown_seconds: i64,
     ) -> Result<(), StoreError> {
+        self.record_vendor_retry_after_cooldown_for_revision(vendor, None, cooldown_seconds)
+            .await
+    }
+
+    /// Generation-isolated Retry-After cooldown: when `expected_revision` is
+    /// provided, ignores stale rejections from an older rotated-out credential
+    /// generation so they never cool down the newly active key.
+    pub async fn record_vendor_retry_after_cooldown_for_revision(
+        &self,
+        vendor: Uuid,
+        expected_revision: Option<i64>,
+        cooldown_seconds: i64,
+    ) -> Result<(), StoreError> {
         let clamped = cooldown_seconds.clamp(5, 300);
+        if let Some(revision) = expected_revision {
+            sqlx::query(
+                "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until) \
+                 SELECT v.id, clock_timestamp() + make_interval(secs => $3::double precision) \
+                 FROM vendors v \
+                 WHERE v.id = $1 AND v.revision = $2 \
+                 ON CONFLICT(vendor_id) DO UPDATE SET cooldown_until = GREATEST(\
+                     COALESCE(vendor_cooldowns.cooldown_until, clock_timestamp()), \
+                     EXCLUDED.cooldown_until\
+                 )",
+            )
+            .bind(vendor)
+            .bind(revision)
+            .bind(clamped)
+            .execute(&self.pool)
+            .await?;
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until) \
              VALUES($1, clock_timestamp() + make_interval(secs => $2::double precision)) \
@@ -112,6 +143,29 @@ impl Store {
         http_status: Option<i32>,
         base_ttl_seconds: i64,
     ) -> Result<(), StoreError> {
+        self.record_vendor_model_unhealthy_for_revision(
+            vendor_id,
+            None,
+            model_alias,
+            status,
+            http_status,
+            base_ttl_seconds,
+        )
+        .await
+    }
+
+    /// Generation-isolated per-model unhealthy recording: when `expected_revision`
+    /// is provided, ignores stale rejections from an older rotated-out credential
+    /// generation so they never taint the newly rotated key.
+    pub async fn record_vendor_model_unhealthy_for_revision(
+        &self,
+        vendor_id: Uuid,
+        expected_revision: Option<i64>,
+        model_alias: &str,
+        status: &str,
+        http_status: Option<i32>,
+        base_ttl_seconds: i64,
+    ) -> Result<(), StoreError> {
         if !matches!(status, "refused" | "not_found" | "region_unavailable")
             || model_alias.is_empty()
             || model_alias.len() > 200
@@ -120,6 +174,30 @@ impl Store {
         }
         let base_secs = base_ttl_seconds.clamp(60, 604_800);
         let max_secs = base_secs.saturating_mul(4).min(604_800);
+        if let Some(revision) = expected_revision {
+            sqlx::query(
+                "INSERT INTO vendor_model_health(vendor_id, model_alias, status, http_status, consecutive_failures, last_checked_at, unhealthy_until) \
+                 SELECT v.id, $3, $4, $5, 1, clock_timestamp(), clock_timestamp() + make_interval(secs => $6::double precision) \
+                 FROM vendors v \
+                 WHERE v.id = $1 AND v.revision = $2 \
+                 ON CONFLICT (vendor_id, model_alias) DO UPDATE SET \
+                     status = EXCLUDED.status, \
+                     http_status = EXCLUDED.http_status, \
+                     consecutive_failures = LEAST(vendor_model_health.consecutive_failures + 1, 10), \
+                     last_checked_at = clock_timestamp(), \
+                     unhealthy_until = clock_timestamp() + make_interval(secs => LEAST($7::bigint, $6::bigint * (1::bigint << LEAST(vendor_model_health.consecutive_failures, 2)))::double precision)",
+            )
+            .bind(vendor_id)
+            .bind(revision)
+            .bind(model_alias)
+            .bind(status)
+            .bind(http_status)
+            .bind(base_secs)
+            .bind(max_secs)
+            .execute(&self.pool)
+            .await?;
+            return Ok(());
+        }
         sqlx::query(
             "INSERT INTO vendor_model_health(vendor_id, model_alias, status, http_status, consecutive_failures, last_checked_at, unhealthy_until) \
              VALUES($1, $2, $3, $4, 1, clock_timestamp(), clock_timestamp() + make_interval(secs => $5::double precision)) \

@@ -33,6 +33,7 @@ pub(super) struct Capabilities {
     supports_messages_streaming_tools: Option<bool>,
     supports_generate_content: bool,
     supports_generate_content_streaming: bool,
+    supports_decisions: Option<bool>,
 }
 
 /// Explicit protocol capability, not asset readiness or Provider qualification.
@@ -165,6 +166,65 @@ pub(crate) async fn resolve_scoped_model_excluding(
         .await;
     }
     let allow_internal = state.operating_mode == crate::state::OperatingMode::Internal;
+    // Canonical cross-provider multi-source selection:
+    // Inspect all enabled commercial routes sharing this exact alias OR canonical public_model_id,
+    // ranked by offer readiness and lowest effective agreement-adjusted cost, filtering by live
+    // health, exclusions, protocol compatibility, and request capability requirements.
+    if !allow_internal {
+        let canonical_aliases = state
+            .store
+            .list_canonical_commercial_aliases(alias)
+            .await
+            .map_err(ApiError::from_store)?;
+        if canonical_aliases.len() > 1
+            || (canonical_aliases.len() == 1 && canonical_aliases[0] != alias)
+        {
+            let allow_chat_reasoning_passthrough = protocol
+                == crate::guardrails::input::Protocol::Chat
+                && requirements.is_some_and(|req| req.reasoning);
+            let relaxed_requirements = allow_chat_reasoning_passthrough
+                .then(|| requirements.map(crate::config::ModelRequirements::without_reasoning))
+                .flatten();
+            let mut last_err: Option<ApiError> = None;
+            let mut reasoning_fallback: Option<ResolvedModel> = None;
+            for candidate_alias in &canonical_aliases {
+                let Some(selection) = state
+                    .store
+                    .resolve_pooled_vendor_route(candidate_alias, excluded_vendors)
+                    .await
+                    .map_err(ApiError::from_store)?
+                else {
+                    continue;
+                };
+                match finish_commercial_pooled_selection(state, selection).await {
+                    Ok(resolved) => {
+                        if !supports_protocol(&resolved.model, &protocol) {
+                            continue;
+                        }
+                        if requirements.is_none_or(|req| req.allows(&resolved.model)) {
+                            return Ok(resolved);
+                        }
+                        if reasoning_fallback.is_none()
+                            && relaxed_requirements
+                                .as_ref()
+                                .is_some_and(|relaxed| relaxed.allows(&resolved.model))
+                        {
+                            reasoning_fallback = Some(resolved);
+                        }
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                    }
+                }
+            }
+            if let Some(resolved) = reasoning_fallback {
+                return Ok(resolved);
+            }
+            if let Some(err) = last_err {
+                return Err(err);
+            }
+        }
+    }
     if let Some(selection) = state
         .store
         .resolve_pooled_vendor_route(alias, excluded_vendors)
@@ -350,6 +410,13 @@ async fn resolve_pool(
         .await
         .map_err(ApiError::from_store)?;
     let mut eligible = Vec::new();
+    let mut reasoning_passthrough_fallback = Vec::new();
+    let allow_chat_reasoning_passthrough = pool.provider_managed
+        && protocol == Some(&crate::guardrails::input::Protocol::Chat)
+        && requirements.is_some_and(|required| required.reasoning);
+    let relaxed_requirements = allow_chat_reasoning_passthrough
+        .then(|| requirements.map(crate::config::ModelRequirements::without_reasoning))
+        .flatten();
     for route in state
         .store
         .eligible_pool_routes_excluding(
@@ -377,13 +444,27 @@ async fn resolve_pool(
         if let Some(protocol) = protocol {
             let model = stored_model(&route)?;
             let supported = supports_protocol(&model, protocol);
-            if !supported || requirements.is_some_and(|required| !required.allows(&model)) {
+            if !supported {
+                continue;
+            }
+            if requirements.is_some_and(|required| !required.allows(&model)) {
+                if relaxed_requirements
+                    .as_ref()
+                    .is_some_and(|relaxed| relaxed.allows(&model))
+                {
+                    reasoning_passthrough_fallback.push((candidate, route));
+                }
                 continue;
             }
         }
         eligible.push((candidate, route));
     }
-    let route = select_candidate(eligible).ok_or_else(ApiError::route_pool_unavailable)?;
+    let chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty() {
+        reasoning_passthrough_fallback
+    } else {
+        eligible
+    };
+    let route = select_candidate(chosen_candidates).ok_or_else(ApiError::route_pool_unavailable)?;
     let cipher = state
         .vendor_cipher
         .as_ref()
@@ -521,24 +602,40 @@ pub(super) fn make_model(
         && (caps.catalog.output_modalities.is_empty()
             || caps.catalog.output_modalities.iter().any(|m| m == "text"));
     let default_openrouter_chat = adapter == "openrouter" && default_openai_chat;
-    let supports_tool_calls = caps.supports_tool_calls.unwrap_or(default_openai_chat);
+    let default_anthropic_messages = adapter == "anthropic"
+        && caps.video_schema.is_none()
+        && !caps.supports_embeddings
+        && !niu_media::has_non_chat_modality_token(upstream_model);
+    let supports_tool_calls = caps
+        .supports_tool_calls
+        .unwrap_or(default_openai_chat || default_anthropic_messages);
     let supports_streaming_tool_calls = caps
         .supports_streaming_tool_calls
-        .unwrap_or(supports_tool_calls && default_openai_chat);
+        .unwrap_or(supports_tool_calls && (default_openai_chat || default_anthropic_messages));
     let supports_structured_output = caps
         .supports_structured_output
-        .unwrap_or(default_openai_chat);
+        .unwrap_or(default_openai_chat || default_anthropic_messages);
     let supports_responses = caps.supports_responses.unwrap_or(default_openrouter_chat);
-    let supports_messages = caps.supports_messages.unwrap_or(default_openrouter_chat);
+    let supports_messages = caps
+        .supports_messages
+        .unwrap_or(default_openrouter_chat || default_anthropic_messages);
+    // Once a route declares `supports_messages` (e.g. direct Anthropic, OpenRouter,
+    // or a multi-protocol OpenAI-compatible gateway), do not block Messages streaming
+    // or Messages tools behind an OpenRouter-only chat flag.
     let supports_messages_streaming = caps
         .supports_messages_streaming
-        .unwrap_or(supports_messages && default_openrouter_chat);
+        .unwrap_or(supports_messages);
     let supports_messages_tools = caps
         .supports_messages_tools
-        .unwrap_or(supports_messages && supports_tool_calls && default_openrouter_chat);
-    let supports_messages_streaming_tools = caps.supports_messages_streaming_tools.unwrap_or(
-        supports_messages_streaming && supports_messages_tools && default_openrouter_chat,
-    );
+        .unwrap_or(supports_messages && supports_tool_calls);
+    let supports_messages_streaming_tools = caps
+        .supports_messages_streaming_tools
+        .unwrap_or(supports_messages_streaming && supports_messages_tools);
+    let is_typesafe_route = adapter == "typesafe"
+        || (adapter == "openai"
+            && (api_base.to_ascii_lowercase().contains("typesafe.ai")
+                || upstream_model.to_ascii_lowercase().starts_with("jev-")));
+    let supports_decisions = caps.supports_decisions.unwrap_or(is_typesafe_route);
     Ok(ModelConfig {
         catalog: caps.catalog,
         provider: adapter.to_owned(),
@@ -560,6 +657,7 @@ pub(super) fn make_model(
         supports_messages_streaming_tools,
         supports_generate_content: caps.supports_generate_content,
         supports_generate_content_streaming: caps.supports_generate_content_streaming,
+        supports_decisions,
     })
 }
 
@@ -1038,9 +1136,14 @@ pub(crate) fn supports_protocol(
             model.protocol().is_openai_compatible() && model.supports_embeddings
         }
         Protocol::Messages => {
-            model.supports_messages && matches!(model.provider.as_str(), "openrouter" | "anthropic")
+            model.supports_messages
+                && matches!(
+                    model.provider.as_str(),
+                    "openrouter" | "anthropic" | "openai"
+                )
         }
         Protocol::GenerateContent => model.supports_generate_content && model.provider == "gemini",
+        Protocol::Decisions => model.supports_decisions,
         Protocol::VideoText => false,
     }
 }
@@ -1074,40 +1177,119 @@ async fn resolve_published(
             .route_registry_live_eligibility()
             .await
             .map_err(ApiError::from_store)?;
-        let eligible = active_candidates
-            .iter()
-            .filter_map(|candidate| {
-                let route = registry.routes.get(&candidate.alias)?;
-                let metadata = &route.metadata;
-                (candidate.enabled
-                    && metadata.model.enabled
-                    && (!pool.provider_managed || metadata.model.public_catalog)
-                    && super::catalog_compiler::route_has_healthy_vendor(
-                        metadata,
-                        &registry.pooled_vendors,
-                        &eligibility.cooling_down,
-                        &eligibility.unhealthy_models,
-                        excluded_vendors,
-                    )
-                    && metadata.model.capabilities.get("video_schema").is_none()
-                    && (metadata.personal_organization_id == pool.organization_id
-                        || (allow_internal
-                            && pool.organization_id.is_some()
-                            && metadata.is_internal_shared()))
-                    && (pool.organization_id.is_some()
-                        || ((route.model.pricing.is_some()
-                            || registry.offers.get(&candidate.alias).is_some_and(|offer| {
-                                offer.active && offer.rate_kind.as_deref() != Some("media")
-                            }))
-                            && !eligibility.unavailable.contains(&candidate.alias)))
-                    && protocol.is_none_or(|protocol| supports_protocol(&route.model, protocol))
-                    && requirements.is_none_or(|required| required.allows(&route.model)))
-                .then_some((candidate, route))
-            })
-            .collect();
-        Some(select_candidate(eligible).ok_or_else(ApiError::route_pool_unavailable)?)
+        let allow_chat_reasoning_passthrough = pool.provider_managed
+            && protocol == Some(&crate::guardrails::input::Protocol::Chat)
+            && requirements.is_some_and(|required| required.reasoning);
+        let relaxed_requirements = allow_chat_reasoning_passthrough
+            .then(|| requirements.map(crate::config::ModelRequirements::without_reasoning))
+            .flatten();
+        let mut eligible = Vec::new();
+        let mut reasoning_passthrough_fallback = Vec::new();
+        for candidate in active_candidates {
+            let Some(route) = registry.routes.get(&candidate.alias) else {
+                continue;
+            };
+            let metadata = &route.metadata;
+            let base_ok = candidate.enabled
+                && metadata.model.enabled
+                && (!pool.provider_managed || metadata.model.public_catalog)
+                && super::catalog_compiler::route_has_healthy_vendor(
+                    metadata,
+                    &registry.pooled_vendors,
+                    &eligibility.cooling_down,
+                    &eligibility.unhealthy_models,
+                    excluded_vendors,
+                )
+                && metadata.model.capabilities.get("video_schema").is_none()
+                && (metadata.personal_organization_id == pool.organization_id
+                    || (allow_internal
+                        && pool.organization_id.is_some()
+                        && metadata.is_internal_shared()))
+                && (pool.organization_id.is_some()
+                    || ((route.model.pricing.is_some()
+                        || registry.offers.get(&candidate.alias).is_some_and(|offer| {
+                            offer.active && offer.rate_kind.as_deref() != Some("media")
+                        }))
+                        && !eligibility.unavailable.contains(&candidate.alias)))
+                && protocol.is_none_or(|protocol| supports_protocol(&route.model, protocol));
+            if !base_ok {
+                continue;
+            }
+            if requirements.is_none_or(|required| required.allows(&route.model)) {
+                eligible.push((candidate, route));
+            } else if relaxed_requirements
+                .as_ref()
+                .is_some_and(|relaxed| relaxed.allows(&route.model))
+            {
+                reasoning_passthrough_fallback.push((candidate, route));
+            }
+        }
+        let chosen_candidates = if eligible.is_empty() && !reasoning_passthrough_fallback.is_empty()
+        {
+            reasoning_passthrough_fallback
+        } else {
+            eligible
+        };
+        Some(select_candidate(chosen_candidates).ok_or_else(ApiError::route_pool_unavailable)?)
     } else {
-        registry.routes.get(alias)
+        // Direct lookup in published registry, with canonical cross-provider multi-source
+        // fallback when multiple providers offer the same canonical model ID (or when the
+        // primary source is disabled/excluded/cooling-down/lacks required protocol capabilities).
+        let direct = registry.routes.get(alias);
+        let direct_usable = direct.is_some_and(|route| {
+            let m = &route.metadata;
+            m.model.enabled
+                && super::catalog_compiler::route_has_enabled_vendor(m, &registry.pooled_vendors)
+                && !excluded_vendors.contains(&m.vendor.id)
+                && protocol.is_none_or(|p| supports_protocol(&route.model, p))
+                && requirements.is_none_or(|req| req.allows(&route.model))
+        });
+        if direct_usable {
+            direct
+        } else if !allow_internal {
+            let canonical_aliases = state
+                .store
+                .list_canonical_commercial_aliases(alias)
+                .await
+                .map_err(ApiError::from_store)?;
+            let allow_chat_reasoning_passthrough = protocol
+                == Some(&crate::guardrails::input::Protocol::Chat)
+                && requirements.is_some_and(|req| req.reasoning);
+            let relaxed_requirements = allow_chat_reasoning_passthrough
+                .then(|| requirements.map(crate::config::ModelRequirements::without_reasoning))
+                .flatten();
+            let mut chosen = None;
+            let mut reasoning_fallback = None;
+            for cand_alias in &canonical_aliases {
+                if let Some(route) = registry.routes.get(cand_alias) {
+                    let m = &route.metadata;
+                    if m.model.enabled
+                        && m.personal_organization_id.is_none()
+                        && super::catalog_compiler::route_has_enabled_vendor(
+                            m,
+                            &registry.pooled_vendors,
+                        )
+                        && !excluded_vendors.contains(&m.vendor.id)
+                        && protocol.is_none_or(|p| supports_protocol(&route.model, p))
+                    {
+                        if requirements.is_none_or(|req| req.allows(&route.model)) {
+                            chosen = Some(route);
+                            break;
+                        }
+                        if reasoning_fallback.is_none()
+                            && relaxed_requirements
+                                .as_ref()
+                                .is_some_and(|relaxed| relaxed.allows(&route.model))
+                        {
+                            reasoning_fallback = Some(route);
+                        }
+                    }
+                }
+            }
+            chosen.or(reasoning_fallback).or(direct)
+        } else {
+            direct
+        }
     };
     let Some(selected) = selected else {
         if !excluded_vendors.is_empty() {

@@ -40,6 +40,7 @@ export function ProviderModelsInlineView({
   onChangeConnection,
   onCloseEditor,
   onSaveManualModel,
+  onProtocolsQualified,
 }: {
   token: string;
   providerId: string;
@@ -69,6 +70,7 @@ export function ProviderModelsInlineView({
   onChangeConnection: (connectionId: string) => void;
   onCloseEditor: () => void;
   onSaveManualModel: (input: ModelWrite) => Promise<void>;
+  onProtocolsQualified?: () => void;
 }) {
   const { t: uiT } = useUILocale();
   return (
@@ -144,6 +146,7 @@ export function ProviderModelsInlineView({
           onChangeConnection={onChangeConnection}
           onClose={onCloseEditor}
           onSave={onSaveManualModel}
+          onProtocolsQualified={onProtocolsQualified}
         />
       )}
     </div>

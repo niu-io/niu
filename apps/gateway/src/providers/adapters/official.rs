@@ -47,15 +47,6 @@ const CAPS: &[&str] = &[
     "no_machine_readable_prices",
 ];
 
-pub static GOOGLE: Official = Official {
-    id: "google",
-    name: "Google AI Studio",
-    protocol: "gemini",
-    api_base: "https://generativelanguage.googleapis.com/v1beta",
-    website: "https://aistudio.google.com/apikey",
-    price_source: "https://ai.google.dev/gemini-api/docs/pricing",
-    capabilities: CAPS,
-};
 pub static OPENAI: Official = Official {
     id: "openai",
     name: "OpenAI",
@@ -131,7 +122,6 @@ mod tests {
     #[test]
     fn official_endpoints_never_infer_prices() {
         for adapter in [
-            &GOOGLE,
             &OPENAI,
             &ANTHROPIC,
             &QWEN,
@@ -156,7 +146,6 @@ mod tests {
             assert_eq!(quote.recovery, Some("qualify_monetary_basis"));
             assert!(quote.prices.is_empty());
         }
-        assert_eq!(GOOGLE.descriptor().protocol, "gemini");
         assert_eq!(ANTHROPIC.descriptor().protocol, "anthropic");
         assert_eq!(VOLCENGINE.descriptor().protocol, "ark");
     }

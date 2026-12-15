@@ -567,10 +567,12 @@ pub(crate) async fn gate(
         .to_owned();
     // Directory and creation handlers enforce their own scope and write access.
     let directory = path == "/api/v1/workspaces";
-    let workspace_management = matches!(
+    let workspace_management = (matches!(
         *request.method(),
         axum::http::Method::PATCH | axum::http::Method::DELETE
-    ) && path == "/api/v1/workspaces/{workspace}";
+    ) && path == "/api/v1/workspaces/{workspace}")
+        || (*request.method() == axum::http::Method::PUT
+            && path == "/api/v1/workspaces/{workspace}/status");
     let lookup =
         path == "/api/v1/workspaces/{workspace}" && request.method() == axum::http::Method::GET;
     if customer_feature(&path)

@@ -87,6 +87,11 @@ pub struct SummaryQuery {
 ///                 "external_invoice_receipts_nanos",
 ///                 "cash_receipt_reference_conflicts",
 ///                 "recorded_funding_reversals_nanos",
+///                 "verified_external_cash_refunds_nanos",
+///                 "pending_external_refund_freezes_nanos",
+///                 "unfrozen_failed_refund_requests_nanos",
+///                 "unfrozen_failed_refund_count",
+///                 "simulated_credit_withdrawals_nanos",
 ///                 "issued_gifts_nanos",
 ///                 "corrected_unused_gifts_nanos",
 ///                 "recognized_revenue_nanos",
@@ -202,7 +207,32 @@ pub struct SummaryQuery {
 ///                 "recorded_funding_reversals_nanos": {
 ///                   "type": "string",
 ///                   "pattern": "^-?[0-9]+$",
-///                   "description": "Ledger reversals of verified funding; not proof of an external refund transfer."
+///                   "description": "Verified cash funding reversals and confirmed external cash refunds; excludes unverified pending refund freezes."
+///                 },
+///                 "verified_external_cash_refunds_nanos": {
+///                   "type": "string",
+///                   "pattern": "^[0-9]+$",
+///                   "description": "Cryptographically verified confirmed external cash refunds in this interval."
+///                 },
+///                 "pending_external_refund_freezes_nanos": {
+///                   "type": "string",
+///                   "pattern": "^[0-9]+$",
+///                   "description": "Frozen purchased credit value awaiting external payment-channel refund verification; excluded from confirmed refunds."
+///                 },
+///                 "unfrozen_failed_refund_requests_nanos": {
+///                   "type": "string",
+///                   "pattern": "^[0-9]+$",
+///                   "description": "Refund request freezes restored after confirmed non-executing external refund failure."
+///                 },
+///                 "unfrozen_failed_refund_count": {
+///                   "type": "string",
+///                   "pattern": "^[0-9]+$",
+///                   "description": "Count of unfrozen failed external refund requests."
+///                 },
+///                 "simulated_credit_withdrawals_nanos": {
+///                   "type": "string",
+///                   "pattern": "^[0-9]+$",
+///                   "description": "Non-cash withdrawals of simulated or zero-cash-backed credit lots."
 ///                 },
 ///                 "corrected_unused_gifts_nanos": {
 ///                   "type": "string",
