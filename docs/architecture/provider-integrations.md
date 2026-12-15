@@ -22,19 +22,17 @@ its revision to prevent a stale editor from resurrecting an old selection.
 
 The JavaScript administration client exposes `getProviderIntegration`,
 `setProviderIntegration`, `getConnectionIntegration` and
-`setConnectionIntegration`. A default change affects inheriting connections;
-explicit overrides remain unchanged. The source and effective identity must be
-shown together in the configuration UI. Provider Settings owns the default;
-API-key details own the connection override. Each save has independent conflict
-and uncertain-result recovery.
+`setConnectionIntegration`. A default change affects inheriting connections.
+Explicit overrides remain unchanged. Keep technical overrides in the custom
+configuration path. Presets resolve their service identity automatically.
+Changing a secret must leave protocol and endpoint configuration untouched.
 
 ## Discovery and review requirements
 
-Discovery uses the saved credential and existing bounded, redirect-rejecting
-catalog transport. Endpoint suggestions are editable, explicit configuration
-choices. Selecting an integration must not make network requests or import models
-without a user action. Unknown endpoints and unsupported versions retain manual
-configuration.
+Opening Settings has no side effects. Confirmation authorizes bounded,
+redirect-rejecting credential checks and discovery within existing authority.
+A preset supplies its own endpoint. Only a genuinely custom service may need
+an address the system cannot derive.
 
 Returned model inventory and credential authorization are distinct evidence.
 For example, OpenRouter documents separate
@@ -47,7 +45,8 @@ at `GET /key`. An actual invalid-bearer request returned public inventory from
 `/models/user`; therefore that endpoint alone does not prove credential identity.
 The identity response is bounded to 64 KiB and discarded after validating its
 shape. Its key label, account identifiers, budgets and usage never enter the
-catalog response. Unsupported identity endpoints retain explicit manual setup. The endpoint
+catalog response. When an identity endpoint is unavailable, retain an unverified
+state until other authorized evidence establishes access. The model catalog
 defaults to text-output models, so omitting the modality parameter would silently
 exclude other supported inventory. A successful filtered listing establishes
 only the result of that credential-scoped read; it does not establish successful
@@ -65,12 +64,12 @@ assumed to authorize management APIs. Capability reporting must distinguish what
 the selected integration supports, what the configured instance exposes and what
 the supplied credential actually permitted during the latest read.
 
-Imports require a review of selected model identities, metadata and changes to
-existing mappings. Reuse the existing revision-checked model publication path.
-Discovery does not enable unverified inference capabilities merely because a
-model advertises text output. Public catalog prices are descriptive upstream
-information; agreed purchase rates and customer selling prices remain separate
-explicit publications. Discovery must not change either price schedule.
+For presets, reconcile discovered model identities automatically with the
+revision-checked publication path. Never overwrite an existing binding or
+inherit authorization from an ambiguous alias. Preserve explicit import APIs
+for compatibility without making import a step in setup. Catalog prices do
+not change an agreed purchase schedule or a published customer price.
+See [Provider onboarding](../product/provider-onboarding.md).
 
 ## Verification boundary
 
