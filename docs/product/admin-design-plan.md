@@ -1,6 +1,6 @@
 # Niu administration design plan
 
-**0 of 30 complete · Next 01 · Final design review pending · Implementation on hold**
+**1 of 30 complete · Current 02 · Final design review pending · Implementation on hold**
 
 Read this plan before resuming. Work only on the first unchecked step. Existing drafts, code and historical reviews are research inputs. They confer no approval.
 
@@ -11,7 +11,8 @@ Read this plan before resuming. Work only on the first unchecked step. Existing 
 
 ## 1. Understand the product
 
-- [ ] **01 Product definition** — Identify the audience, problem, value over direct access and observable outcome.
+- [x] **01 Product definition** — Identify the audience, problem, value over direct access and observable outcome.
+  - 2026-12-15 · [Product definition](product-focus.md#administration-product-definition) · e0971244 · **Approved**. Reviewed ownership, direct access, single-source delegation, changes in supply and disputed bills. Included failed and abandoned tasks in the comparison. Measured benefits remain unproven. Next 02.
 - [ ] **02 Current experience** — Operate every real administration route, subpage, dialog and critical state. Document actual behavior, failure causes and impact.
 - [ ] **03 Industry research** — Examine first-party, aggregator and cloud operating models. Retain sources, dates, applicability, tradeoffs and counterexamples.
 - [ ] **04 User research** — Establish goals, authority, knowledge, frequency and difficulties by role. Distinguish facts from hypotheses.
