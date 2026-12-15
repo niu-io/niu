@@ -135,7 +135,7 @@ pub struct ProviderBusinessCreate {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplierProfileUpdate {
-    pub name: String,
+    pub name: Option<String>,
     pub description: Option<String>,
     pub website_url: Option<String>,
     pub logo_url: Option<String>,
@@ -633,6 +633,7 @@ impl Store {
             normalized.dedup();
             Ok(normalized)
         }
+        let name = input.name.as_deref().map(str::trim);
         let description = input.description.as_deref().map(str::trim);
         let website = input.website_url.as_deref().map(str::trim);
         let logo = input.logo_url.as_deref().map(str::trim);
@@ -647,7 +648,15 @@ impl Store {
             .as_deref()
             .map(normalize_model_list)
             .transpose()?;
-        if !valid_profile_fields(&input.name, description, website, logo)
+        if !name.is_none_or(|value| valid_text(value, 100))
+            || !description.is_none_or(|value| {
+                value.chars().count() <= 2000
+                    && !value
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            })
+            || !website.is_none_or(valid_profile_url)
+            || !logo.is_none_or(valid_profile_url)
             || input.expected_revision.is_some_and(|v| v < 1)
             || access_mode.is_some_and(|mode| !matches!(mode, "all" | "allowlist" | "blocklist"))
             || input
@@ -657,11 +666,27 @@ impl Store {
             return Err(StoreError::InvalidAccount);
         }
         let mut tx = self.begin_bounded_recording().await?;
-        let profile = sqlx::query_as("UPDATE provider_businesses SET name=$2,description=COALESCE($3,description),website_url=COALESCE($4,website_url),logo_url=COALESCE($5,logo_url),model_access_mode=COALESCE($6,model_access_mode),default_discount_bps=COALESCE($7,default_discount_bps),allowlisted_models=COALESCE($8,allowlisted_models),blocklisted_models=COALESCE($9,blocklisted_models),profile_revision=profile_revision+1 WHERE id=$1 AND deleted_at IS NULL AND ($10::bigint IS NULL OR profile_revision=$10) RETURNING id,slug,name,description,website_url,logo_url,model_access_mode,default_discount_bps,allowlisted_models,blocklisted_models,profile_revision AS revision")
-            .bind(provider).bind(input.name.trim()).bind(description).bind(website).bind(logo).bind(access_mode).bind(input.default_discount_bps).bind(allowlisted).bind(blocklisted).bind(input.expected_revision)
+        let (existing_slug, existing_name): (String, String) = sqlx::query_as(
+            "SELECT slug, name FROM provider_businesses WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(provider)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::Conflict)?;
+        // BJ1 (416–417): Prevent a custom provider's display nickname from impersonating
+        // a verified built-in official brand while preserving official presets themselves.
+        if let Some(next_name) = name
+            && !is_builtin_provider_slug(&existing_slug)
+            && is_reserved_builtin_brand_name(next_name)
+        {
+            return Err(StoreError::InvalidAccount);
+        }
+        let audit_label = name.unwrap_or(existing_name.as_str());
+        let profile = sqlx::query_as("UPDATE provider_businesses SET name=COALESCE($2,name),description=COALESCE($3,description),website_url=COALESCE($4,website_url),logo_url=COALESCE($5,logo_url),model_access_mode=COALESCE($6,model_access_mode),default_discount_bps=COALESCE($7,default_discount_bps),allowlisted_models=COALESCE($8,allowlisted_models),blocklisted_models=COALESCE($9,blocklisted_models),profile_revision=profile_revision+1 WHERE id=$1 AND deleted_at IS NULL AND ($10::bigint IS NULL OR profile_revision=$10) RETURNING id,slug,name,description,website_url,logo_url,model_access_mode,default_discount_bps,allowlisted_models,blocklisted_models,profile_revision AS revision")
+            .bind(provider).bind(name).bind(description).bind(website).bind(logo).bind(access_mode).bind(input.default_discount_bps).bind(allowlisted).bind(blocklisted).bind(input.expected_revision)
             .fetch_optional(&mut *tx).await?.ok_or(StoreError::Conflict)?;
         let (actor_kind, actor_id) = actor.map_or(("unknown", None), |value| value.kind_and_id());
-        sqlx::query("INSERT INTO provider_audit_events(provider_id,action,resource_id,actor_kind,actor_operator_id,provider_label) VALUES($1,'supplier_profile_updated',$1,$2,$3,$4)").bind(provider).bind(actor_kind).bind(actor_id).bind(input.name.trim()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO provider_audit_events(provider_id,action,resource_id,actor_kind,actor_operator_id,provider_label) VALUES($1,'supplier_profile_updated',$1,$2,$3,$4)").bind(provider).bind(actor_kind).bind(actor_id).bind(audit_label).execute(&mut *tx).await?;
         crate::commit_tx(tx).await?;
         Ok(profile)
     }
@@ -2184,5 +2209,105 @@ impl Store {
             obj.insert("earnings".to_owned(), json!(earnings));
         }
         Ok(response)
+    }
+}
+
+pub(crate) fn is_builtin_provider_slug(slug: &str) -> bool {
+    let normalized = slug.trim().to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "openai"
+            | "anthropic"
+            | "google"
+            | "google-ai-studio"
+            | "gemini"
+            | "deepseek"
+            | "openrouter"
+            | "qwen"
+            | "dashscope"
+            | "alibaba-qwen"
+            | "glm"
+            | "zhipu"
+            | "zhipu-glm"
+            | "volcengine"
+            | "volcengine-ark"
+            | "doubao"
+            | "minimax"
+            | "minimax-cn"
+            | "qiniu"
+            | "typesafe"
+            | "fastrouter"
+            | "babelark"
+    )
+}
+
+fn normalize_brand_comparison(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '-' | '_' | '.' | '·' | '/'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub(crate) fn is_reserved_builtin_brand_name(name: &str) -> bool {
+    let norm = normalize_brand_comparison(name);
+    matches!(
+        norm.as_str(),
+        "openai"
+            | "anthropic"
+            | "claude"
+            | "google"
+            | "googleaistudio"
+            | "googleai"
+            | "googlegemini"
+            | "gemini"
+            | "deepseek"
+            | "openrouter"
+            | "qwen"
+            | "alibabacloud"
+            | "dashscope"
+            | "glm"
+            | "zhipu"
+            | "zhipuai"
+            | "volcengine"
+            | "volcengineark"
+            | "minimax"
+            | "minimaxio"
+            | "minimaxcn"
+            | "qiniu"
+            | "typesafe"
+            | "typesafeai"
+            | "fastrouter"
+            | "babelark"
+            | "谷歌"
+            | "谷歌ai"
+            | "谷歌aistudio"
+            | "深度求索"
+            | "通义千问"
+            | "智谱"
+            | "智谱ai"
+            | "火山引擎"
+            | "火山方舟"
+            | "七牛云"
+    )
+}
+
+#[cfg(test)]
+mod provider_identity_tests {
+    use super::{is_builtin_provider_slug, is_reserved_builtin_brand_name};
+
+    #[test]
+    fn blocks_impersonation_of_official_builtin_brands_without_blocking_custom_names() {
+        assert!(is_builtin_provider_slug("google-ai-studio"));
+        assert!(is_builtin_provider_slug("openai"));
+        assert!(!is_builtin_provider_slug("star-river-cloud"));
+
+        assert!(is_reserved_builtin_brand_name("Google AI Studio"));
+        assert!(is_reserved_builtin_brand_name("  open-ai "));
+        assert!(is_reserved_builtin_brand_name("谷歌 AI"));
+        assert!(!is_reserved_builtin_brand_name("星河云"));
+        assert!(!is_reserved_builtin_brand_name("星河云 · 海外"));
+        assert!(!is_reserved_builtin_brand_name("My Local Gateway"));
     }
 }

@@ -1126,7 +1126,7 @@ async fn provider_model_policy_defaults_validation_and_discovery_filtering(pool:
             .update_supplier_profile(
                 supplier,
                 &niu_storage::SupplierProfileUpdate {
-                    name: profile.name.clone(),
+                    name: Some(profile.name.clone()),
                     model_access_mode: Some("invalid-mode".into()),
                     ..Default::default()
                 },
@@ -1139,7 +1139,7 @@ async fn provider_model_policy_defaults_validation_and_discovery_filtering(pool:
             .update_supplier_profile(
                 supplier,
                 &niu_storage::SupplierProfileUpdate {
-                    name: profile.name.clone(),
+                    name: Some(profile.name.clone()),
                     default_discount_bps: Some(0),
                     ..Default::default()
                 },
@@ -1152,7 +1152,7 @@ async fn provider_model_policy_defaults_validation_and_discovery_filtering(pool:
         .update_supplier_profile(
             supplier,
             &niu_storage::SupplierProfileUpdate {
-                name: profile.name.clone(),
+                name: Some(profile.name.clone()),
                 model_access_mode: Some("blocklist".into()),
                 default_discount_bps: Some(8500),
                 allowlisted_models: Some(vec![
@@ -1478,4 +1478,117 @@ async fn refresh_vendor_catalog_preserves_active_commercial_offers(pool: PgPool)
         refreshed_models[0].capabilities["catalog"]["name"],
         json!("Updated Qwen3 Coder")
     );
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn bj1_bm1_narrow_profile_patches_and_brand_impersonation_guard(pool: PgPool) {
+    MIGRATOR.run(&pool).await.unwrap();
+    let store = Store::from_pool(pool);
+    let provider_id = store
+        .create_provider_business(&format!("星河云-{}", Uuid::new_v4().simple()))
+        .await
+        .unwrap();
+    let seeded = store.supplier_profile(provider_id).await.unwrap().unwrap();
+    let initial = store
+        .update_supplier_profile(
+            provider_id,
+            &niu_storage::SupplierProfileUpdate {
+                description: Some("初始说明".into()),
+                website_url: Some("https://star.example".into()),
+                logo_url: Some("https://star.example/logo.png".into()),
+                expected_revision: Some(seeded.revision),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1. Narrow rename preserves metadata & slug and increments revision
+    let renamed = store
+        .update_supplier_profile(
+            provider_id,
+            &niu_storage::SupplierProfileUpdate {
+                name: Some("星河专线".into()),
+                expected_revision: Some(initial.revision),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "星河专线");
+    assert_eq!(renamed.slug, initial.slug);
+    assert_eq!(renamed.description, "初始说明");
+    assert_eq!(renamed.website_url, "https://star.example");
+    assert_eq!(renamed.logo_url, "https://star.example/logo.png");
+    assert_eq!(renamed.revision, initial.revision + 1);
+
+    // 2. Stale revision fails with Conflict
+    assert!(matches!(
+        store
+            .update_supplier_profile(
+                provider_id,
+                &niu_storage::SupplierProfileUpdate {
+                    name: Some("星河冲突".into()),
+                    expected_revision: Some(initial.revision),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(StoreError::Conflict)
+    ));
+
+    // 3. Narrow metadata-only patch (name omitted) preserves display name & clears logo_url
+    let metadata_only = store
+        .update_supplier_profile(
+            provider_id,
+            &niu_storage::SupplierProfileUpdate {
+                website_url: Some("https://example.org".into()),
+                logo_url: Some(String::new()),
+                expected_revision: Some(renamed.revision),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(metadata_only.name, "星河专线");
+    assert_eq!(metadata_only.slug, initial.slug);
+    assert_eq!(metadata_only.description, "初始说明");
+    assert_eq!(metadata_only.website_url, "https://example.org");
+    assert_eq!(metadata_only.logo_url, "");
+    assert_eq!(metadata_only.revision, renamed.revision + 1);
+
+    // 4. Custom provider cannot impersonate a verified official brand
+    assert!(matches!(
+        store
+            .update_supplier_profile(
+                provider_id,
+                &niu_storage::SupplierProfileUpdate {
+                    name: Some("Google AI Studio".into()),
+                    expected_revision: Some(metadata_only.revision),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(StoreError::InvalidAccount)
+    ));
+    assert!(matches!(
+        store
+            .update_supplier_profile(
+                provider_id,
+                &niu_storage::SupplierProfileUpdate {
+                    name: Some("谷歌 AI".into()),
+                    expected_revision: Some(metadata_only.revision),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(StoreError::InvalidAccount)
+    ));
+
+    // 5. Latest settled billing events query executes cleanly with key_ordinal & attempt_reference
+    let _events = store
+        .latest_settled_billing_events_by_provider()
+        .await
+        .unwrap();
 }

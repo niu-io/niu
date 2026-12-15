@@ -427,7 +427,7 @@ export type ProviderProfile = {
 };
 export type SupplierProfile = ProviderProfile;
 export type ProviderProfileUpdate = {
-  name: string; description?: string | null; website_url?: string | null;
+  name?: string | null; description?: string | null; website_url?: string | null;
   logo_url?: string | null;
   model_access_mode?: ProviderModelAccessMode | null;
   default_discount_bps?: number | null;

@@ -482,3 +482,53 @@ export function providerPreset(descriptor: ProviderServiceDescriptor): ProviderP
     ...brands[descriptor.id],
   };
 }
+
+/**
+ * BJ1 (416–417): Reject custom provider display nicknames that impersonate
+ * a verified built-in official brand while allowing official presets themselves.
+ */
+export function isReservedBuiltinBrandName(name: string): boolean {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_.·/]+/g, '');
+  if (!normalized) return false;
+  return new Set([
+    'openai',
+    'anthropic',
+    'claude',
+    'google',
+    'googleaistudio',
+    'googleai',
+    'googlegemini',
+    'gemini',
+    'deepseek',
+    'openrouter',
+    'qwen',
+    'alibabacloud',
+    'dashscope',
+    'glm',
+    'zhipu',
+    'zhipuai',
+    'volcengine',
+    'volcengineark',
+    'minimax',
+    'minimaxio',
+    'minimaxcn',
+    'qiniu',
+    'typesafe',
+    'typesafeai',
+    'fastrouter',
+    'babelark',
+    '谷歌',
+    '谷歌ai',
+    '谷歌aistudio',
+    '深度求索',
+    '通义千问',
+    '智谱',
+    '智谱ai',
+    '火山引擎',
+    '火山方舟',
+    '七牛云',
+  ]).has(normalized);
+}

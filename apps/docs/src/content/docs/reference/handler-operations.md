@@ -28366,13 +28366,13 @@ Content type: `application/json`.
 {
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "name"
-  ],
   "properties": {
     "name": {
-      "type": "string",
-      "description": "Nonblank, at most 100 UTF-8 bytes, with no control characters."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Optional display name update; null/omitted preserves saved name. When provided, must be nonblank, at most 100 UTF-8 bytes, with no control characters."
     },
     "description": {
       "type": [

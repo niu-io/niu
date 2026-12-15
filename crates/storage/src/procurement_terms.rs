@@ -1609,6 +1609,8 @@ impl Store {
             SELECT DISTINCT ON (pao.provider_id)
                 pao.provider_id,
                 mar.vendor_id,
+                v.key_ordinal AS key_ordinal,
+                a.public_reference AS attempt_reference,
                 pr.name AS workspace_name,
                 to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
                 COALESCE(
@@ -1654,6 +1656,8 @@ impl Store {
         for row in rows {
             let pid: Uuid = row.get("provider_id");
             let vendor_id: Option<Uuid> = row.get("vendor_id");
+            let key_ordinal: Option<i32> = row.get("key_ordinal");
+            let attempt_reference: Option<String> = row.get("attempt_reference");
             let workspace_name: String = row.get("workspace_name");
             let occurred_at: String = row.get("occurred_at");
             let model_id: String = row.get("model_id");
@@ -1668,6 +1672,8 @@ impl Store {
                 pid,
                 json!({
                     "vendor_id": vendor_id,
+                    "key_ordinal": key_ordinal,
+                    "attempt_reference": attempt_reference,
                     "workspace_name": workspace_name,
                     "occurred_at": occurred_at,
                     "model_id": model_id,

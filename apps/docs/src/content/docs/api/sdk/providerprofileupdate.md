@@ -9,7 +9,7 @@ description: "Generated TypeScript declaration for ProviderProfileUpdate"
 
 ```typescript
 export type ProviderProfileUpdate = {
-    name: string;
+    name?: string | null;
     description?: string | null;
     website_url?: string | null;
     logo_url?: string | null;

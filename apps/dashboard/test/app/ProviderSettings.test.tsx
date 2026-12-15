@@ -111,8 +111,9 @@ it('persists each preset, restores it after reload, and can return to the defaul
   view.unmount(); view = mount();
   await screen.findByText('Provider');
   await user.click(screen.getByRole('button', { name: 'Edit profile' }));
-  expect(screen.getByRole('button', { name: 'Google Cloud', exact: true })).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Google Cloud', exact: true }));
+  const lastPreset = supplierLogoPresets[supplierLogoPresets.length - 1]!;
+  expect(screen.getByRole('button', { name: lastPreset.name, exact: true })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: lastPreset.name, exact: true }));
   await user.click(screen.getByRole('menuitemradio', { name: 'Default logo' }));
   await user.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

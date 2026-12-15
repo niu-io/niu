@@ -13,6 +13,8 @@ import { formatDiscoveryTimestamp } from './ProviderDiscoveryDialog';
 
 export type SettledBillingEventSummary = {
   vendor_id?: string | null;
+  key_ordinal?: number | null;
+  attempt_reference?: string | null;
   workspace_name?: string | null;
   occurred_at: string;
   model_id: string;

@@ -495,9 +495,9 @@ describe('BI1 .146: canonical URL transition, reload survival, itemized receipt,
     expect(await screen.findByText('正在恢复这次会话')).toBeTruthy();
     expect(screen.getByText('连接中断，恢复后会自动显示原来的回答。')).toBeTruthy();
     expect(screen.getByText('无需重新发送。')).toBeTruthy();
-    // 411: Header must show 会话 (never 新建生成) while recovering a persisted conversation
+    // 411 + .146 polish: Header never shows 新建生成 or a duplicate 会话 heading next to the history button
     expect(screen.queryByRole('heading', { name: '新建生成' })).toBeNull();
-    expect(screen.getByRole('heading', { name: '会话' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '会话' })).toBeNull();
 
     window.dispatchEvent(new Event('online'));
     expect(await screen.findByText('18353')).toBeTruthy();

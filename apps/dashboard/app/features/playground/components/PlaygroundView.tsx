@@ -2605,7 +2605,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
 
   return <div className="playground-view">
     <div className="playground-chat-layout">
-      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : (restoringPersistedConversation || Boolean(requestedSession)) ? uiT("Conversation", "会话") : explicitModelParam ? uiT("New chat", "新对话") : uiT("New generation")} hideToolbarTitle={Boolean(isFirstRunEmpty && explicitModelParam)} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
+      <GenerationSessionBindings trigger={historyToggleRef} title={activeComparison ? sessionTitle(activeComparison) : (restoringPersistedConversation || Boolean(requestedSession)) ? uiT("Conversation", "会话") : explicitModelParam ? uiT("New chat", "新对话") : uiT("New generation")} hideToolbarTitle={Boolean((isFirstRunEmpty && explicitModelParam) || (!activeComparison && (restoringPersistedConversation || Boolean(requestedSession))))} contextPanel={contextPanelData} actions={usingWorkspaceSession && keyChoices.length === 0 ? undefined : <div className="playground-toolbar-actions">
             <GenerationKeyPicker
               triggerRef={apiKeyTriggerRef}
               open={apiSettingsOpen}

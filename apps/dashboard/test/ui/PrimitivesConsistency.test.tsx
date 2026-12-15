@@ -342,7 +342,12 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(providerAdmin).not.toContain('No Provider members');
     expect(providerAdmin).toContain('Usage & settlement');
     const providerConfig = readFileSync(join(appDir, 'features/provider-business/ProviderConfigurationPage.tsx'), 'utf8');
-    expect(providerConfig).toContain('<ProviderSettings');
+    expect(providerConfig).toContain('<ProviderConnectionDetailsDialog');
+    expect(providerConfig).toContain('<ProviderRenameDialog');
+    expect(providerConfig).toContain('<ProviderOptionalMetadataDialog');
+    expect(providerConfig).not.toContain('/settings');
+    expect(providerConfig).not.toContain('<IntegrationSettings');
+    expect(providerSettings).not.toContain('<IntegrationSettings');
     expect(providerConfig).toContain('<ProvidersView');
     expect(providerConfig).not.toContain('<ProviderModelPolicySection');
     expect(providerConfig).toContain('Usage & settlement');

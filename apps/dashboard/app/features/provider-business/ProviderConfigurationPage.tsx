@@ -1,30 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconShieldCheck as ShieldCheck } from '@tabler/icons-react';
+import { IconDots, IconShieldCheck as ShieldCheck } from '@tabler/icons-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import PageHeader, { PageHeaderTabsTargetContext } from '@/components/PageHeader';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import ConnectGate from '@/shell/ConnectGate';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { providerPathSegment, resolveProvider, useProviderParams } from '@/shell/provider-route';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
-import { cachedGet, peekCachedGet, type ProviderConnection } from '@/features/providers/api';
+import { cachedGet, isBuiltinPresetConnection, peekCachedGet, resolveBuiltinBrandSlug, type ProviderConnection } from '@/features/providers/api';
 import ProviderDiscoveryDialog, {
+  formatShortDiscoveryTime,
   resolveProviderDiscoveryPresentation,
   type ProviderDiscoverySummary,
 } from '@/features/providers/components/ProviderDiscoveryDialog';
 import LatestBillingEventDialog, {
   type SettledBillingEventSummary,
 } from '@/features/providers/components/LatestBillingEventDialog';
+import ProviderConnectionDetailsDialog, {
+  findActiveRefreshFailureReceipt,
+} from '@/features/providers/components/ProviderConnectionDetailsDialog';
+import ProviderOptionalMetadataDialog from '@/features/providers/components/ProviderOptionalMetadataDialog';
+import ProviderRenameDialog from '@/features/providers/components/ProviderRenameDialog';
 import { isScheduledTimeDue, useScheduledDueRefresh } from '@/features/providers/useScheduledDueRefresh';
 import ProvidersView from '@/features/providers/components/ProvidersView';
-import ProviderSettings from './ProviderSettings';
 
 type DirectoryProviderSummary = {
   id: string;
   slug?: string;
   name: string;
+  integration_type?: string | null;
   ready_models?: number;
   ready_offers?: number;
   recovering_models?: number;
@@ -60,6 +72,13 @@ export default function ProviderConfigurationPage({
   const discoveryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [billingEventOpen, setBillingEventOpen] = useState(false);
   const billingTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [connectionDetailsOpen, setConnectionDetailsOpen] = useState(false);
+  const connectionDetailsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
+  const renameTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
+  const moreMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [renameNotice, setRenameNotice] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
 
   const [summary, setSummary] = useState<DirectoryProviderSummary | null>(() => {
@@ -147,6 +166,16 @@ export default function ProviderConfigurationPage({
   }
 
   const displayName = summary?.name || resolvedProvider?.name || uiT('Providers');
+  const isBuiltinPreset = Boolean(
+    resolveBuiltinBrandSlug(summary?.slug || activeSlug) ||
+      resolveBuiltinBrandSlug(summary?.integration_type) ||
+      (summary?.keys ?? []).some(k => isBuiltinPresetConnection(k, summary?.slug || activeSlug)),
+  );
+  const readyModelsCount = summary?.discovery?.ready_models ?? summary?.ready_models ?? summary?.ready_offers ?? 0;
+  const refreshFailureReceipt = findActiveRefreshFailureReceipt(summary?.discovery);
+  const refreshRetryClock = refreshFailureReceipt
+    ? formatShortDiscoveryTime(refreshFailureReceipt.next_check_at, locale)
+    : null;
   const presentation = resolveProviderDiscoveryPresentation({
     providerSlugOrId: navSegment || canonicalId,
     discovery: summary?.discovery,
@@ -204,6 +233,77 @@ export default function ProviderConfigurationPage({
         }}
       />
 
+      <ProviderConnectionDetailsDialog
+        open={connectionDetailsOpen}
+        providerName={displayName}
+        keys={summary?.keys ?? []}
+        discovery={summary?.discovery}
+        readyModelsFallback={readyModelsCount}
+        latestBillingEvent={summary?.latest_settled_billing_event ?? null}
+        onClose={() => setConnectionDetailsOpen(false)}
+        onCloseAutoFocus={event => {
+          if (!connectionDetailsTriggerRef.current?.isConnected) return;
+          event.preventDefault();
+          connectionDetailsTriggerRef.current.focus();
+        }}
+        onInspectBillingEvent={
+          summary?.latest_settled_billing_event
+            ? () => {
+                setConnectionDetailsOpen(false);
+                billingTriggerRef.current = connectionDetailsTriggerRef.current;
+                setBillingEventOpen(true);
+              }
+            : undefined
+        }
+      />
+
+      {!isBuiltinPreset && (
+        <>
+          <ProviderRenameDialog
+            open={renameDialogOpen}
+            token={context.token}
+            providerId={canonicalId}
+            initialName={displayName}
+            onClose={() => setRenameDialogOpen(false)}
+            onCloseAutoFocus={event => {
+              if (!renameTriggerRef.current?.isConnected) return;
+              event.preventDefault();
+              renameTriggerRef.current.focus();
+            }}
+            onRenamed={nextName => {
+              setSummary(current => (current ? { ...current, name: nextName } : current));
+              setRenameNotice(uiT('Display name updated.', '显示名称已更新。'));
+              setReloadTick(v => v + 1);
+            }}
+            onKeepCurrent={currentName => {
+              setSummary(current => (current ? { ...current, name: currentName } : current));
+              setRenameNotice('');
+              setReloadTick(v => v + 1);
+            }}
+          />
+          <ProviderOptionalMetadataDialog
+            open={metadataDialogOpen}
+            token={context.token}
+            providerId={canonicalId}
+            onClose={() => setMetadataDialogOpen(false)}
+            onCloseAutoFocus={event => {
+              if (!moreMenuTriggerRef.current?.isConnected) return;
+              event.preventDefault();
+              moreMenuTriggerRef.current.focus();
+            }}
+            onSaved={() => {
+              setRenameNotice(uiT('Profile updated.', '资料已更新。'));
+              setReloadTick(v => v + 1);
+            }}
+            onKeepCurrent={latestProfile => {
+              setSummary(current => (current ? { ...current, name: latestProfile.name } : current));
+              setRenameNotice('');
+              setReloadTick(v => v + 1);
+            }}
+          />
+        </>
+      )}
+
       <Tabs
         value="keys"
         onValueChange={next => {
@@ -225,13 +325,14 @@ export default function ProviderConfigurationPage({
       </Tabs>
 
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-0.5">
-          <h1 className="text-lg font-semibold leading-snug text-foreground break-words">
+        <div className="min-w-0 space-y-1">
+          {/* BJ1 (412): Display the provider name once per screen (shell header owns <960px; body owns >=960px where breadcrumbs collapse for tabs). */}
+          <h1 className="hidden min-[960px]:block text-2xl font-semibold tracking-tight leading-snug text-foreground break-words">
             {displayName}
           </h1>
           <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
             <span>{presentation.subtitle}</span>
-            {(summary?.discovery?.ready_models ?? summary?.ready_models ?? 0) > 0 &&
+            {readyModelsCount > 0 &&
               summary?.latest_settled_billing_event && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -270,6 +371,23 @@ export default function ProviderConfigurationPage({
           </Button>
         )}
       </div>
+
+      {isolatedKeys.length === 0 && refreshFailureReceipt && readyModelsCount > 0 && (
+        <section
+          role="status"
+          aria-label={uiT('Model list refresh status', '模型列表更新状态')}
+          className="rounded-xl border border-border bg-card px-4 py-3.5 text-sm space-y-1"
+        >
+          <p className="font-medium text-foreground">
+            {uiT('Unable to refresh model list right now', '暂时无法更新模型列表')}
+          </p>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {refreshRetryClock
+              ? uiF('Existing models remain available. Automatic retry at {0}.', [refreshRetryClock])
+              : uiT('Existing models remain available. Will retry automatically.', '原有模型可用，将自动重试。')}
+          </p>
+        </section>
+      )}
 
       {isolatedKeys.length > 0 && (
         <section
@@ -328,12 +446,63 @@ export default function ProviderConfigurationPage({
           }
         </ConnectGate>
 
-        <details className="space-y-3">
-          <summary className="cursor-pointer text-sm font-medium text-muted-foreground hover:text-foreground">
-            {uiT('Profile and integration')}
-          </summary>
-          <ProviderSettings key={`profile:${canonicalId}`} />
-        </details>
+        {/* BJ1 (412–417): On-demand verified outcomes & single-field custom rename; zero technical integration selector or manual mapping guidance. */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            ref={connectionDetailsTriggerRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setConnectionDetailsOpen(true)}
+          >
+            {uiT('Connection details', '接入详情')}
+          </Button>
+          {!isBuiltinPreset && (
+            <Button
+              ref={renameTriggerRef}
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setRenameNotice('');
+                setRenameDialogOpen(true);
+              }}
+            >
+              {uiT('Rename display name', '修改显示名称')}
+            </Button>
+          )}
+          {!isBuiltinPreset && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  ref={moreMenuTriggerRef}
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground"
+                  aria-label={uiT('More actions', '更多操作')}
+                >
+                  <IconDots size={16} aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setRenameNotice('');
+                    setMetadataDialogOpen(true);
+                  }}
+                >
+                  {uiT('Edit profile', '编辑资料')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+        {renameNotice && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {renameNotice}
+          </p>
+        )}
       </PageHeaderTabsTargetContext.Provider>
     </div>
   );
