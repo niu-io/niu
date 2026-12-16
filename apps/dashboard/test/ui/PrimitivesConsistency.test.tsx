@@ -946,6 +946,8 @@ describe('Model onboarding decisions', () => {
     expect(page).toContain('<RoutePoolsView');
     const directory = feature('provider-business/ModelDirectory.tsx');
     expect(directory).toContain('callable_ready');
+    expect(directory).toContain('m.callable === true');
+    expect(directory).toContain('workspaceModelsHref(workspace, workspaces)');
     expect(directory).toContain('upstream_model');
     expect(directory).toContain('search.set(\'key\'');
   });

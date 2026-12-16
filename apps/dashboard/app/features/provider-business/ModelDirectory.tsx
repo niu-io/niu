@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { IconPlus, IconRefresh } from '@tabler/icons-react';
+import { loadPublicCatalogModels } from '@/features/models/public-catalog';
+import { workspaceModelsHref } from '@/shell/workspace-route';
 import PageHeader from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,6 +15,8 @@ import { inventory, type Inventory } from '@/features/providers/model-inventory'
 export default function ModelDirectory() {
   const {
     token,
+    workspace,
+    workspaces,
     providerDirectory,
     providerDirectoryLoading,
     providerDirectoryError,
@@ -24,6 +28,22 @@ export default function ModelDirectory() {
   const query = q.trim().toLowerCase();
   const [requestState, setRequestState] = useState({ discover: false });
   const { discover } = requestState;
+  const [publicIds, setPublicIds] = useState<string[] | null>();
+  const [showAllPublic, setShowAllPublic] = useState(false);
+  useEffect(() => {
+    if (requestState.discover) return;
+    const controller = new AbortController();
+    setPublicIds(undefined);
+    loadPublicCatalogModels({ signal: controller.signal, force: true })
+      .then(({ models }) => {
+        if (!controller.signal.aborted)
+          setPublicIds(models.filter((m) => m.callable === true).map((m) => m.id));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPublicIds(null);
+      });
+    return () => controller.abort();
+  }, [requestState]);
   const [filter, setFilter] = useState<'all' | 'ready' | 'review' | 'paused'>('all');
   const [limit, setLimit] = useState(40);
   const [data, setData] = useState<Inventory[]>([]);
@@ -84,6 +104,7 @@ export default function ModelDirectory() {
     items.filter((i) => i.model && (which === 'all' || group(i) === which)).length;
   const configured = items.filter((i) => i.model).length;
   const configuredNames = new Set(items.filter((i) => i.model).map((i) => i.name));
+  const callable = publicIds?.filter((id) => matches(id) || configuredNames.has(id)) ?? [];
   const unavailable = data
     .filter((item) => item.failed)
     .map((item) => (item.connection.provider ?? item.connection.supplier)?.name)
@@ -141,6 +162,46 @@ export default function ModelDirectory() {
           <IconRefresh size={16} />
         </Button>
       </div>
+      {!discover && (!query || callable.length > 0) && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">
+            {publicIds === undefined
+              ? t('Checking public catalog…', '正在核对公开目录…')
+              : publicIds === null
+                ? t('Catalog unavailable. Refresh to retry.', '未能读取公开目录，请刷新重试。')
+                : t(`Callable models (${callable.length})`, `可调用模型（${callable.length}）`)}
+          </h2>
+          {callable.length > 0 && (
+            <div className="divide-y border-y">
+              {callable.slice(0, showAllPublic ? undefined : 4).map((id) => (
+                <div key={id} className="flex items-center justify-between gap-3 py-2">
+                  <span className="break-all text-sm">{id}</span>
+                  <Button asChild size="sm" variant="outline">
+                    <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(id)}`}>
+                      {t('Try in workspace', '在工作空间试用')}
+                    </Link>
+                  </Button>
+                </div>
+              ))}
+              {callable.length > 4 && (
+                <Button variant="link" size="sm" onClick={() => setShowAllPublic(!showAllPublic)}>
+                  {showAllPublic
+                    ? t('Collapse', '收起')
+                    : t('View all callable models', '查看全部可调用模型')}
+                </Button>
+              )}
+            </div>
+          )}
+          {callable.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'Available through at least one source. Workspace permissions still apply.',
+                '公开目录中至少有一条可用渠道。试用受工作空间权限限制。',
+              )}
+            </p>
+          )}
+        </section>
+      )}
       <div role="status" className="text-sm text-muted-foreground">
         {loading || providerDirectoryLoading
           ? discover
@@ -170,7 +231,7 @@ export default function ModelDirectory() {
               {which === 'all'
                 ? t('All', '全部')
                 : which === 'ready'
-                  ? t('Verified', '已验证可用')
+                  ? t('Verified routes', '已验证渠道')
                   : which === 'review'
                     ? t('Needs attention', '待处理')
                     : t('Paused', '已停用')}{' '}
@@ -183,8 +244,8 @@ export default function ModelDirectory() {
         <p className="text-sm">
           {filter === 'ready'
             ? t(
-                'No verified models here. Check a connection under Needs attention.',
-                '暂无已验证可用的模型。可在「待处理」中检查连接，或添加新模型。',
+                'No individually verified sources here. Check a connection under Needs attention.',
+                '暂无单独验证通过的渠道。可在「待处理」中检查连接。',
               )
             : t('No sources in this group.', '此分类下暂无渠道。')}
         </p>
@@ -198,7 +259,7 @@ export default function ModelDirectory() {
           {[...new Set(unavailable)].join(' / ')}
         </p>
       )}
-      {!loading && (discover ? !visible.length : !configured) && (
+      {!loading && (discover ? !visible.length : !configured && !callable.length) && (
         <div className="space-y-3 rounded-xl border p-6 text-sm">
           <p>
             {failed
@@ -251,7 +312,7 @@ export default function ModelDirectory() {
                   : !c.enabled || c.identity?.paused_at || !(model.configured_enabled ?? model.enabled)
                     ? t('Disabled', '已停用')
                     : record?.callable_ready
-                      ? t('Verified', '已验证可用')
+                      ? t('Verified routes', '已验证渠道')
                       : model.upstream_isolated || record?.health_isolated
                         ? t('Upstream unavailable', '上游暂不可用')
                         : record

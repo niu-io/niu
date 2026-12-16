@@ -894,7 +894,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     ? t(`All (${rows.length})`, `全部 (${rows.length})`)
                     : v === 'review'
                       ? t(`Needs attention (${rows.length - ready})`, `待处理 (${rows.length - ready})`)
-                      : t(`Verified (${ready})`, `已验证 (${ready})`)}
+                      : t(`Verified (${ready})`, `已验证渠道 (${ready})`)}
                 </Button>
               ))}
             </div>
