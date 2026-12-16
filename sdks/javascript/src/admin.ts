@@ -250,7 +250,7 @@ export type ProviderPriceEvidence = {
   normalization_version: number; source_digest: string | null; source_version: string | null; conditions: Array<{id:string;description:string}>;
   observed_at_ms: number | null;
   status: 'available' | 'partial' | 'unavailable'; source: string;
-  basis: 'advertised' | 'native_ratios_not_money'; reason: string | null;
+  basis: 'advertised' | 'official_list' | 'native_ratios_not_money'; reason: string | null;
   prices: Array<{model: string; source_rules: unknown | null; rates: Array<{meter: string; amount: string; currency: string; per_units: number; unit: string; condition: string | null}>; unsupported_dimensions: string[]}>;
   group_multipliers: Record<string,string>;
   native_ratios: Array<{model: string; eligible_groups: string[]; input_ratio: string | null; output_ratio: string | null; cached_input_ratio: string | null; request_price: string | null; quota_type: number | null; tiered_ratios: unknown | null}>;
@@ -734,6 +734,8 @@ export type ProviderCatalogMetadata = {
 };
 export type SupplierCatalogMetadata = ProviderCatalogMetadata;
 export type ProviderCatalogModel = {
+  /** Public text rates before agreements, in nanounits per million tokens. */
+  public_text_price?: { source: string; currency: string; bands: ContextPriceTier[]; effective_until_epoch?: number | null; write_ceiling: boolean };
   id: string; name: string; context_length: number | null; catalog: ProviderCatalogMetadata;
 };
 export type ProviderDiscovery = {

@@ -38,6 +38,25 @@ pub(super) fn direct(host: &str) -> bool {
 // Region-specific rates never cross hosts. Keep duration-dependent writes distinct.
 pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
     let (source, input, output, read, write, long) = match (host, id) {
+        ("generativelanguage.googleapis.com", "gemini-3.6-flash" | "gemini-3.8-flash") => (
+            "https://aistudio.google.com/docs/pricing.md",
+            "0.75",
+            "3.75",
+            Some("0.075"),
+            None,
+            None,
+        ),
+        (
+            "generativelanguage.googleapis.com",
+            "gemini-3.1-pro-preview" | "gemini-3.1-pro-preview-customtools",
+        ) => (
+            "https://aistudio.google.com/docs/pricing.md",
+            "2",
+            "12",
+            Some("0.20"),
+            None,
+            Some((200001, "4", "18", Some("0.40"))),
+        ),
         ("api.openai.com", "gpt-5.4") => (
             "https://developers.openai.com/api/docs/models/gpt-5.4",
             "2.5",
@@ -168,9 +187,21 @@ pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
         None
     };
     let tiers=long.map(|(start,i,o,c)|json!({"min_prompt_tokens":start,"prompt":i,"completion":o,"input_cache_read":c,"input_cache_write":tier_write})).into_iter().collect::<Vec<_>>();
-    Some(
-        json!({"rates":rates,"source_rules":{"source":source,"snapshot_date":"2026-12-16","model":id,"write_ceiling":write.is_some() && host=="api.anthropic.com","tiers":tiers}}),
-    )
+    let mut rules = json!({"source":source,"snapshot_date":"2026-12-16","model":id,"write_ceiling":write.is_some() && host=="api.anthropic.com","tiers":tiers});
+    if host == "generativelanguage.googleapis.com" && id.ends_with("-flash") {
+        // The introductory Standard rate ends after December 31, 2026.
+        // Later reads must resolve the current document again.
+        let until = "2027-01-01T00:00:00Z";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        if now >= super::parse_iso_utc_date_to_epoch(until)? as u64 {
+            return None;
+        }
+        rules["next_rate_change_at"] = json!(until);
+    }
+    Some(json!({"rates":rates,"source_rules":rules}))
 }
 
 pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
