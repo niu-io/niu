@@ -320,3 +320,5 @@ For a preset, the API key is the only required visible input. State the verifica
 Match the exact model, endpoint region, unit, currency and context band. For direct endpoints use the verified provider schedule. A lower marketplace reference cannot authorize a direct route. Preserve existing selling prices. When no trustworthy cost exists, request only the missing model's rates. Show cache read, cache write, reasoning and context bands when applicable. Show the discount basis and resulting rates before confirmation. Repeated discounts use the original comparable public or agreed schedule. Recheck the selling price and promotions on the server before applying a cost increase.
 
 See [Provider price references](../reference/provider-price-references.md) for the comparison and its scope.
+
+The provider's model list includes configured commercial routes that predate automated discovery. Match a route by both credential and model alias. Keep existing offers editable, exclude personal routes, and distinguish connected routes from verified callable models. A missing discovery record alone cannot establish either an empty inventory or a successful live check.
