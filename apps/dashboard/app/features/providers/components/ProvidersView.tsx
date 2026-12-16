@@ -233,7 +233,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   refreshWorkspace: () => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const [search] = useSearchParams();
   const { providerId: routeProviderId, supplierId: routeSupplierId } = useProviderParams();
   const routeScopedId = routeProviderId ?? routeSupplierId;
@@ -284,6 +283,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const authController = useRef<AbortController | null>(null);
+  const activeConnection = connections.find(connection => connection.id === activeConnectionId) ?? connections[0] ?? null;
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget((resumeTarget ?? reconnectingConnection ?? (addingConnection ? connections[0] : activeConnection))?.api_base);
   const authGeneration = useRef(0);
   useEffect(() => {
     if (!editMode && !addingConnection && !resumeTarget && !reconnectingConnection) resetBudget();
@@ -292,7 +293,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const currentScope = useRef({ activeConnectionId, token, canManage });
   currentScope.current = { activeConnectionId, token, canManage };
 
-  const activeConnection = connections.find(connection => connection.id === activeConnectionId) ?? connections[0] ?? null;
   const editingConnection = editMode !== null;
 
   function openRenameKeyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
@@ -1513,6 +1513,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               onChanged={() => void reloadConnections(undefined, true)}
             />
             <ConnectionModelHealth
+              apiBase={rateLimitTarget.api_base}
               key={`${token}:${rateLimitTarget.id}:health`}
               token={token}
               vendorId={rateLimitTarget.id}

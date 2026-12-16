@@ -174,6 +174,7 @@ function entryDetailLine(
 }
 
 export default function ConnectionModelHealth({
+  apiBase,
   token,
   vendorId,
   expectedRevision,
@@ -181,11 +182,12 @@ export default function ConnectionModelHealth({
 }: {
   token: string;
   vendorId: string;
+  apiBase?: string;
   expectedRevision?: number;
   onChanged?: () => void;
 }) {
   const { t: uiT, format: uiF, locale } = useUILocale();
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(apiBase);
   const isZh = locale === 'zh-CN';
   const endpoint = `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/health`;
   const [entries, setEntries] = useState<VendorModelHealthEntry[]>([]);

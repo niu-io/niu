@@ -65,12 +65,12 @@ export default function ProviderConnectDialog({
   onSaved: () => void;
 }) {
   const { t, format } = useLocale();
-  const { probeCurrency, capLabel, budgetFields } = useProbeBudget();
 
   const { token, organization, refreshWorkspace, refreshModels } = useDashboardContext();
   const [name, setName] = useState(preset?.name ?? initialResult?.provider_name ?? '');
   const [keyAlias, setKeyAlias] = useState('');
   const [base, setBase] = useState(preset?.apiBase ?? '');
+  const { probeCurrency, currencyNotice, capLabel, budgetFields } = useProbeBudget(base);
   const [key, setKey] = useState('');
   const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
@@ -308,6 +308,7 @@ export default function ProviderConnectDialog({
                 <p>
                   {format('Platform pays verification cost, up to {0} this run.', [capDisplay])}
                 </p>
+                {currencyNotice && <p>{currencyNotice}</p>}
                 <p>
                   {t(
                     'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Existing prices and access stay unchanged. Review models without a reliable quote separately.',

@@ -50,7 +50,6 @@ function sortPresetsGoogleFirst(items: ProviderPreset[]): ProviderPreset[] {
 
 export default function ProviderList() {
   const { t: uiT, format: uiF } = useUILocale();
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const { token } = useDashboardContext();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -73,6 +72,7 @@ export default function ProviderList() {
   const [name, setName] = useState('');
   const [customAdapter, setCustomAdapter] = useState<ProviderAdapter>('openai');
   const [customApiBase, setCustomApiBase] = useState('');
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(customApiBase);
   const [customApiKey, setCustomApiKey] = useState('');
   const [customProbeAuthorized, setCustomProbeAuthorized] = useState(true);
   const [customPublishAtCost, setCustomPublishAtCost] = useState(true);
