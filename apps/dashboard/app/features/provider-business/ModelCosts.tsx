@@ -57,6 +57,7 @@ type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & 
 };
 type Candidate = {
   configuredOnly?: boolean;
+  unpricedImport?: boolean;
   vendor_id: string;
   vendor_revision: number;
   short_label?: string;
@@ -655,9 +656,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             const offer = offers.get(m.alias);
             const enabled = c.enabled && c.has_credential && !c.identity?.paused_at;
             const isolated = !!m.upstream_isolated || !!offer?.upstream_isolated;
+            // Imports start with routing disabled until their first price is confirmed.
+            // Never infer a pause from a disabled mapping with no offer or readiness row.
+            const unpricedImport =
+              enabled && !isolated && !offer && !m.has_text_offer && !m.owner_funded && !m.capabilities.video_schema;
             next.push({
               model: {
                 configuredOnly: true,
+                unpricedImport,
                 vendor_id: c.id,
                 vendor_revision: c.revision,
                 short_label: c.identity?.short_label,
@@ -669,7 +675,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 callable_ready: !!offer?.active && offer.route_ready && publishedRoute(c, m, published),
                 pricing_details: null,
                 health_isolated: isolated,
-                operator_disabled: !(m.configured_enabled ?? m.enabled),
+                operator_disabled: !unpricedImport && !(m.configured_enabled ?? m.enabled),
                 vendor_enabled: enabled,
               },
               offer,
@@ -1053,13 +1059,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 !offer &&
                 rates.length === 1 &&
                 (!q?.agreement_id || row.editableRevision != null);
-              const needsReview = !!blocked && !manual;
+              const needsReview = !!blocked && !manual && blocked !== 'vendor_paused_or_retired';
               const canEdit = offer?.rate_kind !== 'media' && !!offer && offer.active && !!cost;
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
               const state = m.callable_ready
                 ? m.configuredOnly
                   ? t('Callable model', '模型可调用')
                   : t('Ready', '可用')
+                : m.unpricedImport
+                  ? t('Imported · needs pricing', '已导入，待核价')
                 : paused
                   ? t('Disabled', '已停用')
                   : m.health_isolated
@@ -1151,9 +1159,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </>
                     ) : (
                       <p className="text-xs text-muted-foreground">
-                        {m.configuredOnly
-                          ? t('Waiting for pricing details.', '等待报价信息，暂未确认成本。')
-                          : t('Enter your provider’s price.', '请按渠道报价填写成本。')}
+                        {m.unpricedImport
+                          ? t('Check the upstream price or enter your contracted rates.', '可查找上游报价，也可填写协议成本。')
+                          : m.configuredOnly
+                            ? t('No confirmed purchase price.', '暂未确认成本。')
+                            : t('Enter your provider’s price.', '请按渠道报价填写成本。')}
                       </p>
                     )}
                     {m.selling_price?.prompt_rate && m.selling_price.completion_rate && (
@@ -1227,6 +1237,20 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {t('Edit model', '编辑模型')}
                       </Button>
                     )}
+                    {m.unpricedImport && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!job}
+                        onClick={() => {
+                          resetBudget();
+                          setVerify(m);
+                          setError('');
+                        }}
+                      >
+                        {t('Look up rates', '查找报价')}
+                      </Button>
+                    )}
                     {canEdit && (
                       <Button variant="outline" size="sm" onClick={() => setEdit(row)}>
                         {t('Adjust cost', '调整成本')}
@@ -1250,7 +1274,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           <Link to={`${path}/keys`}>{t('Check connection', '检查连接')}</Link>
                         </Button>
                       ) : canCorrect ? (
-                        <Button size="sm" onClick={() => setEdit(row)}>
+                        <Button size="sm" disabled={!!job} onClick={() => setEdit(row)}>
                           {t('Review meters', '核对计费项')}
                         </Button>
                       ) : offer?.rate_kind === 'media' || needsReview ? (
@@ -1262,7 +1286,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           </Link>
                         </Button>
                       ) : !cost ? (
-                        <Button size="sm" onClick={() => setEdit(row)}>
+                        <Button size="sm" disabled={!!job} onClick={() => setEdit(row)}>
                           {t('Enter cost', '填写成本')}
                         </Button>
                       ) : (
@@ -1463,6 +1487,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               </DialogDescription>
             </DialogHeader>
             <p className="text-sm break-all">{verify.upstream_model}</p>
+            {verify.unpricedImport && (
+              <p className="text-sm">
+                {t(
+                  'If no reliable quote is found, enter your cost before verification. The model stays off until confirmed.',
+                  '找不到可靠报价时，模型保持未启用，待你填写成本后再验证。',
+                )}
+              </p>
+            )}
             {budgetFields(busy)}
             {verify.pricing_details?.currency && (
               <p className="text-sm">

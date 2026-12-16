@@ -1127,6 +1127,25 @@ impl Store {
             return Err(StoreError::Conflict);
         }
 
+        // Activation requires a locked identity. Resolve it before any paid
+        // work so a missing legacy row cannot turn a successful probe into a hold.
+        let isolated: Option<bool> = sqlx::query_scalar(
+            "SELECT paused_at IS NOT NULL OR retired_at IS NOT NULL
+             FROM vendor_credential_metadata WHERE vendor_id=$1 FOR UPDATE",
+        )
+        .bind(input.vendor_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match isolated {
+            Some(true) => return Err(StoreError::Conflict),
+            None => {
+                Self::ensure_key_identity(&mut tx, input.vendor_id, None)
+                    .await?
+                    .ok_or(StoreError::Conflict)?;
+            }
+            Some(false) => {}
+        }
+
         // Supersede any stale `waiting_pricing` / `waiting_verification` jobs for this
         // credential so a 15-minute background retry NEVER re-runs after an explicit verification.
         sqlx::query(
@@ -4073,6 +4092,18 @@ impl Store {
         }
 
         let mut tx = self.begin_bounded_recording().await?;
+        let identity = Self::ensure_key_identity(&mut tx, vendor_id, Some(trimmed)).await?;
+        crate::commit_tx(tx).await?;
+        Ok(identity)
+    }
+
+    // Keys created through the original import API may predate the identity row.
+    // Preserve the existing credential generation and never lift an isolation here.
+    async fn ensure_key_identity(
+        tx: &mut Transaction<'_, Postgres>,
+        vendor_id: Uuid,
+        new_alias: Option<&str>,
+    ) -> Result<Option<VendorCredentialIdentity>, StoreError> {
         type VendorMetaSeed = (
             Uuid,
             Option<Uuid>,
@@ -4096,10 +4127,10 @@ impl Store {
              LEFT JOIN vendor_supplier_ownership vso ON vso.vendor_id = v.id
              LEFT JOIN personal_vendor_ownership pvo ON pvo.vendor_id = v.id
              WHERE v.id = $1
-             FOR SHARE OF v",
+             FOR UPDATE OF v",
         )
         .bind(vendor_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
 
         let Some((vid, provider_id, adapter, api_base, enabled, revision, has_cred, personal_org)) =
@@ -4110,7 +4141,7 @@ impl Store {
 
         let updated_query = format!(
             "UPDATE vendor_credential_metadata
-             SET key_alias = $2,
+             SET key_alias = COALESCE($2, key_alias),
                  updated_at = clock_timestamp()
              WHERE vendor_id = $1
              RETURNING {IDENTITY_COLS}"
@@ -4118,8 +4149,8 @@ impl Store {
         let identity = if let Some(existing) =
             sqlx::query_as::<_, VendorCredentialIdentity>(&updated_query)
                 .bind(vid)
-                .bind(trimmed)
-                .fetch_optional(&mut *tx)
+                .bind(new_alias)
+                .fetch_optional(&mut **tx)
                 .await?
         {
             existing
@@ -4130,16 +4161,7 @@ impl Store {
             };
             let normalized_base = normalize_api_base(&api_base);
             let adapter_lower = adapter.trim().to_ascii_lowercase();
-            let existing_count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM vendor_credential_metadata
-                 WHERE ($1::uuid IS NOT NULL AND provider_id = $1)
-                    OR ($1::uuid IS NULL AND vendor_id = $2)",
-            )
-            .bind(provider_id)
-            .bind(vid)
-            .fetch_one(&mut *tx)
-            .await?;
-            let short_label = format!("K-{:02}", existing_count + 1);
+            let short_label = allocate_next_short_label(tx, provider_id).await?;
             let insert_query = format!(
                 "INSERT INTO vendor_credential_metadata (
                     vendor_id, provider_id, short_label, key_alias,
@@ -4157,18 +4179,17 @@ impl Store {
                 .bind(vid)
                 .bind(provider_id)
                 .bind(&short_label)
-                .bind(trimmed)
+                .bind(new_alias)
                 .bind(&domain)
                 .bind(&adapter_lower)
                 .bind(&normalized_base)
                 .bind(enabled)
                 .bind(has_cred)
                 .bind(revision)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?
         };
 
-        crate::commit_tx(tx).await?;
         Ok(Some(identity))
     }
 
