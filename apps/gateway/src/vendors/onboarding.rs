@@ -2720,7 +2720,8 @@ fn missing_price_meters(
                     niu_storage::RequestTokenCategories::from_openai_usage(usage, totals)
                 });
             (
-                reported.is_some_and(|v| v.cached_input_tokens.is_some()),
+                usage["prompt_cache_hit_tokens"].as_u64().is_some()
+                    || reported.is_some_and(|v| v.cached_input_tokens.is_some()),
                 reported.is_some_and(|v| v.cache_write_input_tokens.is_some()),
                 reported.is_some_and(|v| v.reasoning_output_tokens.is_some()),
             )
@@ -4056,6 +4057,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
 
     let mut priced_count = 0i32;
     let mut verified_count = 0i32;
+    let mut skipped_limit = None;
     let mut ready_count = 0i32;
     let mut missing_pricing_count = 0i32;
 
@@ -4289,9 +4291,28 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             && hard_cap.is_none()
             && let Some(obj) = pricing_details.as_object_mut()
         {
+            if entry.supports_generate
+                && job.probe_budget_authorized
+                && verified_rates
+                    .as_ref()
+                    .is_some_and(|r| r.currency != job.probe_budget_currency)
+            {
+                skipped_limit = Some((
+                    "verification_currency_mismatch",
+                    "probe_uncertain",
+                    "Verification currency differs from the purchase currency. Select the quote currency and retry.",
+                ));
+            }
             obj.insert(
                 "probe_skip_reason".to_owned(),
-                json!("unverifiable_upstream_output_cap_or_currency"),
+                json!(if verified_rates
+                    .as_ref()
+                    .is_some_and(|r| r.currency != job.probe_budget_currency)
+                {
+                    "verification_currency_mismatch"
+                } else {
+                    "unverifiable_upstream_output_cap_or_currency"
+                }),
             );
         }
 
@@ -4495,6 +4516,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             (st, None, None, http_status, 0)
                         }
                         Ok(niu_storage::ProbeDispatchDecision::BudgetExhausted) => {
+                            skipped_limit = Some((
+                                "verification_budget_exhausted",
+                                "probe_uncertain",
+                                "The verification limit is insufficient. Review the total limit and retry.",
+                            ));
                             ("skipped_no_budget", None, None, None, 0)
                         }
                         Err(niu_storage::StoreError::Conflict) => return, // Lease fenced/expired — abort worker!
@@ -4821,6 +4847,8 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 "No discovered models have verified applicable pricing or agreements yet. Credential remains paused until pricing is confirmed.",
                 "waiting_pricing",
             )
+        } else if let Some((code, cat, msg)) = skipped_limit.filter(|_| verified_count == 0) {
+            (code, cat, msg, "failed")
         } else if saw_model_missing {
             (
                 "candidate_model_missing",
@@ -4989,11 +5017,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     "No discovered models on the candidate key have verified applicable pricing for bounded live verification. Current active key remains in service.",
                 )
             } else {
-                (
+                skipped_limit.unwrap_or((
                     "candidate_probe_failed",
                     "probe_uncertain",
                     "Candidate API key did not pass a verified execution probe. Current active key remains in service.",
-                )
+                ))
             };
             let _ = state
                 .store

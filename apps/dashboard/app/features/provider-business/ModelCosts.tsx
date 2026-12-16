@@ -1,4 +1,4 @@
-import { useProbeBudget } from '@/features/providers/use-probe-budget';
+import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { AddChannelModels } from './AddChannelModels';
@@ -83,7 +83,6 @@ type Agreement = {
 type Row = { model: Candidate; offer?: ProviderOffer; editableRevision?: number };
 type Props = { token: string; providerId: string; path: string; catalog: string };
 const api = '/api/v1/admin/providers';
-const cap = 2_000_000;
 const exact = (raw: string) => {
   if (!/^\d{1,10}(\.\d{1,9})?$/.test(raw.trim())) return null;
   const [a, b = ''] = raw.trim().split('.');
@@ -486,7 +485,7 @@ async function configuredModels(token: string, providerId: string, signal: Abort
 }
 
 export default function ModelCosts({ token, providerId, path, catalog }: Props) {
-  const { probeCurrency, capLabel } = useProbeBudget();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const focusKey = params.get('key');
@@ -719,7 +718,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       window.clearTimeout(timer);
     };
   }, [job, token, t, saved]);
-  async function start(key: string, rev: number, models: string[], publish = true) {
+  async function start(
+    key: string,
+    rev: number,
+    models: string[],
+    publish = true,
+    limit: ProbeLimit = { probeCurrency, capNanos },
+  ) {
     const { data } = await request<{ data: VendorOnboardingJob }>(
       token,
       `${api}/connections/${key}/verify`,
@@ -728,8 +733,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         expected_revision: rev,
         upstream_models: models,
         probe_budget_authorized: true,
-        probe_budget_currency: probeCurrency,
-        probe_budget_cap_nanos: cap,
+        probe_budget_currency: limit.probeCurrency,
+        probe_budget_cap_nanos: limit.capNanos,
         auto_publish_standard_price: publish,
         retail_publication_consent: publish,
         idempotency_key: crypto.randomUUID(),
@@ -948,7 +953,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 !offer &&
                 rates.length === 1 &&
                 (!q?.agreement_id || row.editableRevision != null);
-              const needsReview = (!!blocked && !manual) || !!q?.probe_skip_reason;
+              const needsReview = !!blocked && !manual;
               const canEdit = offer?.rate_kind !== 'media' && !!offer && offer.active && !!cost;
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
               const state = m.callable_ready
@@ -974,21 +979,25 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                             .join(' / ')
                         : blocked === 'below_cost_retail_conflict'
                           ? t('Selling price below cost', '售价低于成本')
-                          : q?.probe_skip_reason
-                            ? t('Check verification limit or currency', '需核对验证限额或币种')
-                            : needsReview
-                              ? t('Check selling currency and price', '核对售价与币种')
-                              : !cost
-                                ? ref
-                                  ? t('Confirm the direct rate', '待确认直连报价')
-                                  : t('No confirmed price', '缺少可靠报价')
-                                : manual
-                                  ? t('Verified · no selling price', '验证通过，待发布售价')
-                                  : pending
-                                    ? t('Verifying…', '验证中…')
-                                    : m.probe_status === 'capability_unconfirmed'
-                                      ? t('Cost saved. No usable reply.', '成本已确认，未收到有效回答')
-                                      : t('Cost saved. Verification needed.', '成本已确认，待验证');
+                          : q?.probe_skip_reason === 'verification_currency_mismatch'
+                            ? t('Use the quoted currency for verification', '请按采购币种验证')
+                            : m.probe_status === 'skipped_no_budget'
+                              ? t('Check verification limit or currency', '需核对验证限额或币种')
+                              : q?.probe_skip_reason
+                                ? t('Cannot verify the upstream spending limit', '无法确认上游费用上限')
+                                : needsReview
+                                  ? t('Check selling currency and price', '核对售价与币种')
+                                  : !cost
+                                    ? ref
+                                      ? t('Confirm the direct rate', '待确认直连报价')
+                                      : t('No confirmed price', '缺少可靠报价')
+                                    : manual
+                                      ? t('Verified · no selling price', '验证通过，待发布售价')
+                                      : pending
+                                        ? t('Verifying…', '验证中…')
+                                        : m.probe_status === 'capability_unconfirmed'
+                                          ? t('Cost saved. No usable reply.', '成本已确认，未收到有效回答')
+                                          : t('Cost saved. Verification needed.', '成本已确认，待验证');
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
@@ -1150,6 +1159,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           size="sm"
                           disabled={pending || !!job}
                           onClick={() => {
+                            resetBudget(currency);
                             setVerify(m);
                             setError('');
                           }}
@@ -1209,7 +1219,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           existing={(rows ?? []).map((r) => r.model)}
           onClose={closeAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
-          onAdd={(c, models, publish) => start(c.id, c.revision, models, publish)}
+          onAdd={(c, models, publish, limit) => start(c.id, c.revision, models, publish, limit)}
         />
       )}
       {editor && (
@@ -1342,6 +1352,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               </DialogDescription>
             </DialogHeader>
             <p className="text-sm break-all">{verify.upstream_model}</p>
+            {budgetFields(busy)}
+            {verify.pricing_details?.currency && (
+              <p className="text-sm">
+                {t(
+                  'Match the quoted currency. No currency conversion is applied.',
+                  '请选择与采购报价一致的币种，系统不会自动换汇。',
+                )}{' '}
+                {verify.pricing_details.currency}
+              </p>
+            )}
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}

@@ -1300,6 +1300,13 @@ impl Store {
             .checked_add(1)
             .ok_or(StoreError::Conflict)?;
         let (actor_kind, actor_op) = input.actor.kind_and_id();
+        // Revision N+1 is scratch space until cutover. Never inherit a cancelled
+        // candidate's model list, prices or evidence. Job probe history is separate.
+        sqlx::query("DELETE FROM vendor_model_readiness WHERE vendor_id=$1 AND vendor_revision=$2")
+            .bind(input.vendor_id)
+            .bind(candidate_revision)
+            .execute(&mut *tx)
+            .await?;
         let trimmed_candidate_scope = input
             .candidate_account_scope_key
             .map(str::trim)
@@ -1885,6 +1892,11 @@ impl Store {
         input: UpsertModelReadinessInput<'_>,
     ) -> Result<(), StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
+        // Serialize readiness writes with cancellation and revision reuse.
+        sqlx::query("SELECT id FROM vendor_onboarding_jobs WHERE id=$1 FOR SHARE")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
         assert_active_job_lease(&mut tx, job_id, lease_owner, claim_generation).await?;
         sqlx::query(
             "INSERT INTO vendor_model_readiness (
@@ -3946,6 +3958,13 @@ impl Store {
         paused: bool,
     ) -> Result<VendorView, StoreError> {
         let mut tx = self.begin_route_write().await?;
+        // A pause supersedes pending replacements. Fence the worker before
+        // reusing the next revision for the original secret.
+        sqlx::query("UPDATE vendor_onboarding_jobs SET status='cancelled',candidate_ciphertext=NULL,
+                 lease_expires_at=NULL,next_retry_at=NULL,completed_at=clock_timestamp(),updated_at=clock_timestamp()
+                 WHERE vendor_id=$1 AND expected_vendor_revision=$2 AND job_kind='rotate_candidate'
+                   AND status IN ('queued','running','waiting_pricing','waiting_confirmation')")
+            .bind(vendor_id).bind(expected_revision).execute(&mut *tx).await?;
         let update_query = format!(
             "UPDATE vendors
              SET enabled = $1,
@@ -3989,6 +4008,11 @@ impl Store {
         .execute(&mut *tx)
         .await?;
 
+        sqlx::query("DELETE FROM vendor_model_readiness WHERE vendor_id=$1 AND vendor_revision=$2")
+            .bind(vendor.id)
+            .bind(vendor.revision)
+            .execute(&mut *tx)
+            .await?;
         // The optimistic revision changes, but this is still the same secret.
         // Preserve isolation and evidence. Resuming requires a fresh live probe.
         for statement in [

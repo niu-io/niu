@@ -14,7 +14,6 @@ import { request } from '../api';
 
 export type { VendorModelHealthEntry };
 
-const DEFAULT_HEALTH_PROBE_CAP_NANOS = 2_000_000; // $0.002 USD single-run cap
 
 function formatDurationCompact(totalSeconds: number, isZh: boolean): string {
   const secs = Math.max(1, Math.ceil(totalSeconds));
@@ -186,7 +185,7 @@ export default function ConnectionModelHealth({
   onChanged?: () => void;
 }) {
   const { t: uiT, format: uiF, locale } = useUILocale();
-  const { probeCurrency, capLabel } = useProbeBudget();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const isZh = locale === 'zh-CN';
   const endpoint = `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/health`;
   const [entries, setEntries] = useState<VendorModelHealthEntry[]>([]);
@@ -253,7 +252,7 @@ export default function ConnectionModelHealth({
       const payload: ProbeVendorModelHealthInput = {
         probe_budget_authorized: true,
         probe_budget_currency: probeCurrency,
-        probe_budget_cap_nanos: DEFAULT_HEALTH_PROBE_CAP_NANOS,
+        probe_budget_cap_nanos: capNanos,
         idempotency_key: generateIdempotencyKey(),
         ...(typeof expectedRevision === 'number' ? { expected_revision: expectedRevision } : {}),
       };
@@ -316,7 +315,7 @@ export default function ConnectionModelHealth({
             disabled={loading || probing || allIsolatedBlockedByRetryAfter}
             onClick={() => {
               setError('');
-              setConfirmingProbe(prev => !prev);
+              resetBudget(); setConfirmingProbe(prev => !prev);
             }}
           >
             <IconRefresh size={14} className={probing ? 'animate-spin' : undefined} aria-hidden="true" />
@@ -343,6 +342,7 @@ export default function ConnectionModelHealth({
           className="mt-3 rounded-lg border border-border/70 bg-background/85 p-3 text-xs space-y-2"
           data-testid="health-probe-confirm"
         >
+          {budgetFields(probing,'protocol')}
           <p className="text-foreground">
             {uiT(
               `Platform pays for this single verification run (up to ${capLabel} for this credential version only). Models still inside an upstream Retry-After window are skipped automatically. Manual clearing without execution evidence is not allowed.`,

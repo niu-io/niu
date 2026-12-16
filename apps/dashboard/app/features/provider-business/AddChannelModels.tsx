@@ -1,4 +1,4 @@
-import { useProbeBudget } from '@/features/providers/use-probe-budget';
+import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { useEffect, useState } from 'react';
 import { IconChevronDown, IconRefresh } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
@@ -36,7 +36,12 @@ type Props = {
   existing: { vendor_id: string; upstream_model: string }[];
   onManual: (id: string) => void;
   onClose: () => void;
-  onAdd: (connection: ProviderConnection, models: string[], publish: boolean) => Promise<void>;
+  onAdd: (
+    connection: ProviderConnection,
+    models: string[],
+    publish: boolean,
+    limit: ProbeLimit,
+  ) => Promise<void>;
 };
 
 export function AddChannelModels({
@@ -50,7 +55,7 @@ export function AddChannelModels({
   onAdd,
 }: Props) {
   const { t } = useLocale();
-  const { capLabel } = useProbeBudget();
+  const { capLabel, budgetFields, probeCurrency, capNanos } = useProbeBudget();
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
@@ -108,7 +113,7 @@ export function AddChannelModels({
     setBusy(true);
     setError('');
     try {
-      await onAdd(connection, selected, publish);
+      await onAdd(connection, selected, publish, { probeCurrency, capNanos });
     } catch (e) {
       setError(
         e instanceof VendorRequestError
@@ -265,6 +270,7 @@ export function AddChannelModels({
               `平台承担验证费用，本次最多 ${capLabel}。`,
             )}
           </p>
+          {budgetFields(busy)}
           {selected.length > 1 && (
             <p>
               {t(

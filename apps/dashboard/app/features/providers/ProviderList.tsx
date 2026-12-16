@@ -29,7 +29,6 @@ import { prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, 
 
 type ProviderSummary = ProviderSetup & { id: string; slug?: string; name: string; logo_url?: string; api_keys?: number; models?: number; members?: number };
 const PROVIDERS_PATH = '/api/v1/admin/providers';
-const CUSTOM_PROBE_CAP_NANOS = 2_000_000; // $0.002 USD default single-run verification cap
 
 const PRESET_PRIORITY: Record<string, number> = {
   google: 0,
@@ -51,7 +50,7 @@ function sortPresetsGoogleFirst(items: ProviderPreset[]): ProviderPreset[] {
 
 export default function ProviderList() {
   const { t: uiT, format: uiF } = useUILocale();
-  const { probeCurrency, capLabel } = useProbeBudget();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const { token } = useDashboardContext();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -141,7 +140,7 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
-    setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
+    resetBudget(); setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
 
@@ -164,7 +163,7 @@ export default function ProviderList() {
             api_key: customApiKey.trim(),
             probe_budget_authorized: customProbeAuthorized,
             probe_budget_currency: probeCurrency,
-            probe_budget_cap_nanos: customProbeAuthorized ? CUSTOM_PROBE_CAP_NANOS : 0,
+            probe_budget_cap_nanos: customProbeAuthorized ? capNanos : 0,
             auto_publish_standard_price: autoPublish,
             retail_publication_consent: autoPublish,
           },
@@ -572,6 +571,7 @@ export default function ProviderList() {
                         )}
                       </Label>
                     </div>
+                    {customProbeAuthorized && budgetFields(busy)}
                     {customProbeAuthorized && (
                       <div className="flex items-start gap-2.5 border-t border-border/60 pt-2.5">
                         <Checkbox

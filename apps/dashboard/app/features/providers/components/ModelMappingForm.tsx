@@ -1,4 +1,4 @@
-import { useProbeBudget } from '@/features/providers/use-probe-budget';
+import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { alternateSources, inventory } from '../model-inventory';
 import { DialogFooter } from '@/components/ui/dialog';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
@@ -89,7 +89,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
   onSubViewChange?: (active: boolean) => void;
   onCancel: () => void;
   onRetryCatalog?: () => void;
-  onQualifyProtocols?: () => Promise<NativeProtocolQualificationResponse>;
+  onQualifyProtocols?: (limit:ProbeLimit) => Promise<NativeProtocolQualificationResponse>;
   onSave: (input: ModelWrite) => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
@@ -123,7 +123,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
-  const { capLabel } = useProbeBudget();
+  const { capLabel,budgetFields,probeCurrency,capNanos } = useProbeBudget();
   const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
   const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
   const [protocolError, setProtocolError] = useState('');
@@ -149,7 +149,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
     setQualifyingProtocols(true);
     setProtocolError('');
     try {
-      const outcome = await onQualifyProtocols();
+      const outcome = await onQualifyProtocols({probeCurrency,capNanos});
       setProtocolResult(outcome);
       if (outcome.capabilities) {
         setCapabilities(current => ({ ...current, ...outcome.capabilities }));
@@ -351,6 +351,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
+              {budgetFields(qualifyingProtocols || !!disabled,'protocol')}
               <p className="text-xs text-muted-foreground">{uiT(`Platform pays up to ${capLabel} for this check. Existing prices and verified protocols stay unchanged.`, `由平台支付本次验证费用，最多 ${capLabel}。已有报价和已验证协议不变。`)}</p>
             </div>
             <Button

@@ -63,7 +63,7 @@ export default function ProviderConnectDialog({
   onSaved: () => void;
 }) {
   const { t, format } = useLocale();
-  const { probeCurrency, capLabel } = useProbeBudget();
+  const { probeCurrency, capLabel, budgetFields } = useProbeBudget();
   const navigate = useNavigate();
   const { token, organization, refreshWorkspace } = useDashboardContext();
   const [name, setName] = useState(preset.name);
@@ -326,6 +326,7 @@ export default function ProviderConnectDialog({
                     </li>
                   </ul>
                   <div className="space-y-2">
+                    {budgetFields(busy,'currency')}
                     <Label htmlFor="preset-probe-cap">{t(`Verification cost cap (${probeCurrency}, max 0.10)`, `本次验证上限（${probeCurrency}，最高 0.10）`)}</Label>
                     <Input
                       id="preset-probe-cap"

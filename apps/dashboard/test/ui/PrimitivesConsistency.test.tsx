@@ -991,7 +991,7 @@ it('keeps model costs structured, percentage-paid and scoped to a single verific
   expect(costs).not.toContain('/agreements/parse');
   expect(costs).toContain('verify_model: true');
   expect(costs).toContain('resumed_verification_jobs');
-  expect(costs).toContain('probe_budget_currency: probeCurrency');
+  expect(costs).toContain('probe_budget_currency: limit.probeCurrency');
   expect(costs).not.toContain('!cost && !m.configuredOnly');
   expect(costs).not.toContain('setTimeout(() => void load()');
   expect(costs).toContain('model.probe_status === \'verified\'');
@@ -1003,4 +1003,14 @@ it('keeps the payment preview and submission on the same amount', () => {
   expect(page).toContain('paymentNanos.toString()');
   expect(page).not.toContain('<ProviderModels');
   expect(page).not.toContain('administration?days=90');
+});
+
+it('uses the reviewed single-run limit for provider operations', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('probe_budget_cap_nanos: limit.capNanos');
+  expect(costs).toContain('resetBudget(currency)');
+  expect(costs).toContain('budgetFields(busy)');
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  expect(keys).not.toContain('DEFAULT_PROBE_CAP_NANOS');
+  expect(keys).toContain('probe_budget_cap_nanos: capNanos');
 });

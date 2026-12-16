@@ -40,7 +40,6 @@ import CredentialRequestLimit from './CredentialRequestLimit';
 import CredentialCooldown from './CredentialCooldown';
 import ConnectionModelHealth from './ConnectionModelHealth';
 
-const DEFAULT_PROBE_CAP_NANOS = 2_000_000; // $0.002 USD default single-run verification cap
 
 function isRetailPendingJob(job: VendorOnboardingJob): boolean {
   const cat = job.error_category ?? '';
@@ -75,6 +74,8 @@ function describeJobFailure(
 ): string {
   const cat = job.error_category ?? '';
   const code = job.error_code ?? '';
+  if (code === 'verification_currency_mismatch') return uiT('The verification currency differs from the purchase price. Choose the quoted currency and retry.', '验证币种与采购报价不一致。请改为报价币种，再次验证。');
+  if (code === 'verification_budget_exhausted') return uiT('The verification limit was insufficient. Check the total limit before retrying.', '本次验证额度不足。请核对总上限后重试。');
   const msg = job.error_message ?? '';
   const isAuth = cat === 'auth' || code.includes('auth') || /401|403/i.test(msg);
   const is451 = cat === 'region_451' || code.includes('451') || /451/i.test(msg);
@@ -231,7 +232,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   refreshWorkspace: () => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
-  const { probeCurrency, capLabel } = useProbeBudget();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const [search] = useSearchParams();
   const { providerId: routeProviderId, supplierId: routeSupplierId } = useProviderParams();
   const routeScopedId = routeProviderId ?? routeSupplierId;
@@ -282,6 +283,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [error, setError] = useState('');
   const authController = useRef<AbortController | null>(null);
   const authGeneration = useRef(0);
+  useEffect(() => {
+    if (!editMode && !addingConnection && !resumeTarget && !reconnectingConnection) resetBudget();
+  }, [editMode, addingConnection, resumeTarget, reconnectingConnection, resetBudget]);
   const busyRef = useRef(false);
   const currentScope = useRef({ activeConnectionId, token, canManage });
   currentScope.current = { activeConnectionId, token, canManage };
@@ -472,7 +476,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         provider_id: providerId ?? input.supplier_id, name:input.name, key_alias:input.name,
         adapter:input.adapter, api_base:input.api_base, api_key:input.api_key,
         access_scope:input.access_scope,personal_organization_id:input.personal_organization_id,
-        probe_budget_authorized:true,probe_budget_currency:probeCurrency,probe_budget_cap_nanos:DEFAULT_PROBE_CAP_NANOS,
+        probe_budget_authorized:true,probe_budget_currency:probeCurrency,probe_budget_cap_nanos:capNanos,
         auto_publish_standard_price:false,retail_publication_consent:false,idempotency_key:quickAddIdemRef.current
       },signal);
       if(signal.aborted || generation!==authGeneration.current)return;
@@ -734,7 +738,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           expected_revision: connection.revision,
           probe_budget_authorized: true,
           probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: publishAtCost,
           retail_publication_consent: publishAtCost,
         },
@@ -823,7 +827,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           expected_revision: currentConn.revision,
           probe_budget_authorized: true,
           probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_cap_nanos: capNanos,
         },
         signal,
       );
@@ -930,7 +934,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           key_alias: quickAddAlias.trim() || null,
           probe_budget_authorized: true,
           probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: false,
           retail_publication_consent: false,
           idempotency_key: quickAddIdemRef.current,
@@ -981,7 +985,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         {
           expected_revision: connection.revision,
           probe_budget_currency: probeCurrency,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: authorizeRetailPublish,
           retail_publication_consent: authorizeRetailPublish,
           idempotency_key: crypto.randomUUID(),
@@ -1579,6 +1583,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={event => void submitReconnect(event)} className="space-y-4">
+              {budgetFields(busy)}
           <div className="space-y-2">
             <Label htmlFor="reconnect-api-key">{uiT("Provider API key")}</Label>
             <Input
@@ -1678,7 +1683,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   placeholder={uiT("Leave blank to keep the current credential")}
                   disabled={busy}
                 />
-                <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
+                    <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
                 {editKeySecret.trim().length > 0 && (
                   <p className="text-xs text-muted-foreground">
                     {uiT(
@@ -1770,6 +1775,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         {addingConnection ? (
           providerId && !quickAddCustomMode && (resolvedBrand || connections.length > 0) ? (
             <form onSubmit={event => void submitQuickAddKey(event)} className="space-y-4">
+              {budgetFields(busy)}
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-key">{uiT("API key", "密钥")}</Label>
                 <Input
@@ -1843,11 +1849,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         </DialogHeader>
         {resumeTarget && (
           <p className="text-sm font-medium">
-            {resumeTarget.identity?.short_label ? `${resumeTarget.identity.short_label} · ` : ''}
+            {resumeTarget.identity?.short_label && !resumeTarget.name.endsWith(resumeTarget.identity.short_label) ? `${resumeTarget.identity.short_label} · ` : ''}
             {resumeTarget.name}
             {resumeTarget.identity?.key_last4 ? ` (••••${resumeTarget.identity.key_last4})` : ''}
           </p>
         )}
+        {(!resumeJob || resumeJob.status === 'failed' || resumeJob.status === 'waiting_pricing') && budgetFields(busy)}
         {(!resumeJob || (resumeJob.status === 'failed' && isRetailPendingJob(resumeJob))) && (
           <div className="space-y-2 rounded-[var(--radius-panel)] border border-border/70 p-3.5 text-sm">
             <div className="flex items-start gap-2.5">
@@ -1974,6 +1981,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             {!verifyJob ? (
               <div className="space-y-4">
                 <div className="space-y-1.5 rounded-[var(--radius-panel)] border border-border/70 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
+                  {budgetFields(busy)}
                   <p>{uiT(`Platform pays verification cost, up to ${capLabel} this run.`, `由平台支付验证费用，本次最多 ${capLabel}。`)}</p>
                   <p>
                     {uiT(
@@ -2088,6 +2096,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onChange={event => setEditKeySecret(event.target.value)}
                       placeholder={uiT("Paste the replacement API key", "粘贴替换用的新 API 密钥")}
                     />
+                    {budgetFields(busy)}
                     <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {uiT(
@@ -2215,6 +2224,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               : uiT("This is the last enabled key for this endpoint. Models using it will stop receiving new requests until another key is enabled. The stored API key is kept and can be re-enabled anytime.", "这是此接口地址的最后一个已启用密钥。停用后相关模型将暂停接收新请求，密钥会保留并可随时重新启用。")}
           </DialogDescription>
         </DialogHeader>
+        {disableTarget?.rotation_pending && <p className="text-sm">{uiT('Pausing also cancels the pending key replacement.', '暂停也会取消待处理的密钥替换。')}</p>}
         {pauseImpactLoading && (
           <p className="text-xs text-muted-foreground" role="status">{uiT("Checking affected models…", "正在核对受影响模型…")}</p>
         )}
