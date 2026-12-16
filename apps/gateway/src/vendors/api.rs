@@ -1821,6 +1821,79 @@ pub async fn list_models(
 ///         "catalog"
 ///       ],
 ///       "properties": {
+///         "public_text_price": {
+///           "type": "object",
+///           "description": "Direct Provider public synchronous text rates in nanounits per million tokens, before agreements. The first band starts at zero. Preview only.",
+///           "required": [
+///             "source",
+///             "currency",
+///             "bands",
+///             "write_ceiling"
+///           ],
+///           "properties": {
+///             "source": {
+///               "type": "string",
+///               "format": "uri"
+///             },
+///             "currency": {
+///               "type": "string"
+///             },
+///             "effective_until_epoch": {
+///               "type": ["integer", "null"],
+///               "description": "Exclusive end of this price in Unix seconds, if scheduled."
+///             },
+///             "write_ceiling": {
+///               "type": "boolean"
+///             },
+///             "bands": {
+///               "type": "array",
+///               "minItems": 1,
+///               "items": {
+///                 "type": "object",
+///                 "required": [
+///                   "minimum_input_tokens",
+///                   "prompt_rate",
+///                   "completion_rate"
+///                 ],
+///                 "properties": {
+///                   "cached_prompt_rate": {
+///                     "type": [
+///                       "string",
+///                       "null"
+///                     ],
+///                     "pattern": "^[0-9]+$"
+///                   },
+///                   "cache_write_prompt_rate": {
+///                     "type": [
+///                       "string",
+///                       "null"
+///                     ],
+///                     "pattern": "^[0-9]+$"
+///                   },
+///                   "reasoning_completion_rate": {
+///                     "type": [
+///                       "string",
+///                       "null"
+///                     ],
+///                     "pattern": "^[0-9]+$"
+///                   },
+///                   "minimum_input_tokens": {
+///                     "type": "string",
+///                     "pattern": "^[0-9]+$"
+///                   },
+///                   "prompt_rate": {
+///                     "type": "string",
+///                     "pattern": "^[0-9]+$"
+///                   },
+///                   "completion_rate": {
+///                     "type": "string",
+///                     "pattern": "^[0-9]+$"
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         },
 ///         "catalog": {
 ///           "$ref": "#/components/schemas/CatalogMetadata"
 ///         },
@@ -1853,7 +1926,8 @@ pub async fn catalog(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, result) = read_catalog(&state, id, &headers).await?;
+    installation(&state, &headers).await?;
+    let (_, result) = read_inventory(&state, id, true).await?;
     Ok(Json(result))
 }
 
@@ -1873,6 +1947,14 @@ async fn read_catalog(
 pub(crate) async fn read_vendor_catalog_internal(
     state: &AppState,
     id: Uuid,
+) -> Result<(i64, Value), ApiError> {
+    read_inventory(state, id, false).await
+}
+
+async fn read_inventory(
+    state: &AppState,
+    id: Uuid,
+    preview: bool,
 ) -> Result<(i64, Value), ApiError> {
     let vendor = state
         .store
@@ -2123,21 +2205,22 @@ pub(crate) async fn read_vendor_catalog_internal(
             }))
         })
         .collect::<Vec<_>>();
-    Ok((
-        vendor.revision,
-        json!({
-            "data": data,
-            "pricing": pricing,
-            "discovery": {
-                "integration": integration,
-                "inventory_scope": if credential_filtered { "credential_filtered" } else { "instance_reported" },
-                "credential_access": "catalog_read_succeeded",
-                "inference_verified": false,
-                "management_access": "not_checked",
-                "prices": "advertised_only",
-            }
-        }),
-    ))
+    let mut result = json!({
+        "data": data,
+        "pricing": pricing,
+        "discovery": {
+            "integration": integration,
+            "inventory_scope": if credential_filtered { "credential_filtered" } else { "instance_reported" },
+            "credential_access": "catalog_read_succeeded",
+            "inference_verified": false,
+            "management_access": "not_checked",
+            "prices": "advertised_only",
+        }
+    });
+    if preview {
+        super::onboarding::preview_public_rates(state, &vendor.api_base, &mut result).await;
+    }
+    Ok((vendor.revision, result))
 }
 
 #[derive(Deserialize)]

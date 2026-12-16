@@ -6,12 +6,55 @@ import {
   lookupUpstreamPrice,
   type UpstreamStandardPrice,
 } from './upstream-pricing';
-import type { SingleModelPricingSubmit } from './ModelDiscountDialog';
-import type { ModelRowEntry, ResolvedModelRow } from './ProviderModelsTable';
 import {
   floorSellingScheduleToPurchase,
   type ComparableTextSchedule,
 } from '@/features/retail-pricing/schedule-floor';
+
+export type ModelRowEntry = { connection: ProviderConnection; model: ProviderModel };
+
+export type ResolvedModelRow = {
+  alias: string;
+  /** Unified calling and retail identity (canonical or provider-managed pool alias when present, else route alias). */
+  publicId: string;
+  /** True when this route is backed by a shared canonical or provider-managed unified identity. */
+  isSharedIdentity: boolean;
+  routes: ModelRowEntry[];
+  primary: ModelRowEntry | undefined;
+  offer: ProviderOffer | null;
+  retail: RetailPriceRecord | null;
+  upstream: UpstreamStandardPrice | null;
+  stdInputNanos: string | null;
+  stdOutputNanos: string | null;
+  stdCachedNanos: string | null;
+  stdCacheWriteNanos?: string | null;
+  stdReasoningOutputNanos?: string | null;
+  stdContextTiers?: NonNullable<ProviderOffer['context_tiers']>;
+  discountPercent: number | null;
+  /** Currently callable (enabled, priced, qualified, and healthy). */
+  isActive: boolean;
+  /** Configured enabled with pricing/offer active (may still be temporarily isolated by upstream health). */
+  isConfiguredEnabled: boolean;
+  /** Upstream health or credential cooldown is currently isolating this enabled route. */
+  isUpstreamIsolated: boolean;
+  healthIssue: string | null;
+  offerActiveButMissingRetail: boolean;
+};
+
+export type SingleModelPricingSubmit = {
+  standardInputNanos: string;
+  standardOutputNanos: string;
+  standardCachedInputNanos: string | null;
+  standardCacheWriteNanos?: string | null;
+  standardReasoningOutputNanos?: string | null;
+  discountPercent: number;
+  purchaseInputNanos: string;
+  purchaseOutputNanos: string;
+  purchaseCachedInputNanos: string | null;
+  purchaseCacheWriteNanos?: string | null;
+  purchaseReasoningOutputNanos?: string | null;
+  updateCustomerPrice: boolean;
+};
 
 export function normalizeApiBase(apiBase: string): string {
   return apiBase.trim().replace(/\/+$/, '');

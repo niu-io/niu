@@ -127,6 +127,40 @@ export function AddChannelModels({
       .join(' ')
       .trim();
   function quote(id: string) {
+    const list = available.find((m) => m.id === id)?.public_text_price;
+    if (list?.bands.length) {
+      const amount = (n: string) => {
+        const v = n.padStart(10, '0');
+        return `${v.slice(0, -9)}.${v.slice(-9)}`.replace(/0+$/, '').replace(/\.$/, '');
+      };
+      return (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p>
+            <a href={list.source} target="_blank" rel="noopener noreferrer" className="underline">
+              {t('Official text rates', '官方文本报价')}
+            </a>
+            {' · '}{list.currency} / {t('1M tokens before discounts', '百万 Token，折扣前')}
+          </p>
+          {list.effective_until_epoch != null && (
+            <p>
+              {t('Scheduled price change on ', '预计调价日期 ')}
+              {new Date(list.effective_until_epoch * 1000).toISOString().slice(0, 10)} UTC
+            </p>
+          )}
+          {list.bands.map((band) => (
+            <p className="font-medium text-foreground" key={band.minimum_input_tokens}>
+              {band.minimum_input_tokens !== '0' && (
+                <>{t('Input tokens ≥ ', '输入 Token ≥ ')}{band.minimum_input_tokens} · </>
+              )}
+              {t('Input', '输入')} {amount(band.prompt_rate)} · {t('Output', '输出')} {amount(band.completion_rate)}
+              {band.cached_prompt_rate != null && ` · ${t('Cache read', '缓存读')} ${amount(band.cached_prompt_rate)}`}
+              {band.cache_write_prompt_rate != null && ` · ${list.write_ceiling ? t('Cache write up to', '缓存写最高') : t('Cache write', '缓存写')} ${amount(band.cache_write_prompt_rate)}`}
+              {band.reasoning_completion_rate != null && ` · ${t('Reasoning', '推理输出')} ${amount(band.reasoning_completion_rate)}`}
+            </p>
+          ))}
+        </div>
+      );
+    }
     const p = prices.get(id);
     const priceFor = (meter: string) =>
       perMillion(

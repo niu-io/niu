@@ -28,11 +28,11 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(sidebar).toContain('inert={state === "collapsed" && collapsible === "offcanvas" || undefined}');
   });
 
-  it('adapts Provider model rows to their container and groups discount with secondary actions', () => {
-    const table = readFileSync(resolve('app/features/provider-business/ProviderModelsTable.tsx'), 'utf8');
-    const css = readFileSync(resolve('app/styles/operations.css'), 'utf8');
-    expect(css).toContain('@container provider-models');
-    expect(table).toMatch(/DropdownMenuItem[^>]*onSelect=\{\(\) => onOpenDiscount/);
+  it('keeps a single provider pricing flow without static browser price snapshots', () => {
+    const files = readdirSync(resolve('app/features/provider-business'));
+    for (const obsolete of ['ProviderModels.tsx', 'ProviderModelsTable.tsx', 'BatchOfficialPricingDialog.tsx', 'ModelDiscountDialog.tsx', 'official-reference-prices.ts']) {
+      expect(files).not.toContain(obsolete);
+    }
   });
 
   const appDir = resolve(process.cwd(), 'app');
@@ -360,8 +360,6 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(providerSetup).toContain("label: 'Pending setup'");
     expect(providerSetup).toContain("detail: 'API key not configured.'");
     expect(providerSetup).not.toContain('No API key connected.');
-    const providerModels = readFileSync(join(appDir, 'features/provider-business/ProviderModels.tsx'), 'utf8');
-    expect(providerModels).toContain('connection.has_credential');
     const policySection = readFileSync(join(appDir, 'features/provider-business/ModelCosts.tsx'), 'utf8');
     expect(policySection).toContain('c.has_credential');
   });
@@ -952,7 +950,7 @@ describe('Model onboarding decisions', () => {
     expect(directory).toContain('workspaceModelsHref(workspace, workspaces)');
     expect(directory).toContain('upstream_model');
     expect(directory).toContain('record?.operator_disabled ??');
-    for (const file of ['ModelCosts', 'BatchOfficialPricingDialog', 'ModelDiscountDialog', 'MediaRatePublisher']) {
+    for (const file of ['ModelCosts', 'MediaRatePublisher']) {
       expect(feature(`provider-business/${file}.tsx`)).toContain('<PricingCurrencyNotice');
     }
     expect(directory).toContain('search.set(\'key\'');
@@ -961,20 +959,13 @@ describe('Model onboarding decisions', () => {
     const picker = feature('provider-business/AddChannelModels.tsx');
     expect(picker).toContain('requestedModel ? [requestedModel] : []');
     expect(picker).toMatch(/exact\s*\? m.id === exact/);
-    for (const path of ['ProviderModels.tsx', 'BatchOfficialPricingDialog.tsx']) {
-      expect(feature(`provider-business/${path}`)).toContain('needsInitialPrice(row, connections)');
-    }
-    expect(feature('provider-business/BatchOfficialPricingDialog.tsx')).toContain('unpriced.has(d.alias)');
+    expect(picker).toContain('list.bands.map');
+    expect(picker).toContain('list.effective_until_epoch');
+    expect(picker).toContain('list.write_ceiling');
+    expect(picker).toContain('selected.some((id) => !available.some');
+    expect(picker).toContain('disabled={changed || !connection || busy || !catalog || !selected.length}');
+    expect(picker).toContain('onAdd(connection, selected, publish, { probeCurrency, capNanos })');
     expect(feature('providers/ProviderList.tsx')).not.toContain('models active');
-  });
-  it('preserves explicit selection through price changes and requires review', () => {
-    const batch = feature('provider-business/BatchOfficialPricingDialog.tsx');
-    expect(batch).not.toMatch(/selected:\s*Boolean\(/);
-    expect(batch).toMatch(/const selected = drafts\.filter/);
-    expect(batch).toMatch(/publishing \|\| !review \|\| missing/);
-    expect(batch).toContain('updateCustomerPrice: false');
-    expect(batch).toContain('aria-expanded={details}');
-    expect(batch).toContain('draft.selected && (needsRates || manual)');
     expect(feature('customers/customer-pricing.tsx')).not.toMatch(/selectedIds\.size\s*>\s*0\s*\?\s*visibleRows/);
   });
   it('limits a model-specific trial to the requested model and time', () => {

@@ -1981,6 +1981,86 @@ async fn fetch_paginated_catalog(
 #[path = "public_rates.rs"]
 mod public_rates;
 
+// Protocol compatibility alone never establishes who bills the account.
+fn official_service(host: &str) -> Option<&'static str> {
+    match host {
+        "generativelanguage.googleapis.com" => Some("google"),
+        "api.deepseek.com" => Some("deepseek"),
+        "api.typesafe.ai" => Some("typesafe"),
+        _ => None,
+    }
+}
+
+fn published_text_rates(
+    entry: Option<&Value>,
+    reviewed: Option<&Value>,
+) -> Option<VerifiedProbeRates> {
+    entry
+        .and_then(VerifiedProbeRates::from_official_price_entry)
+        .or_else(|| reviewed.and_then(|p| public_rates::parse(p, 1_000_000)))
+}
+
+// Only enrich an explicit administrator catalog read. A price-source failure
+// must not block discovery or turn an unmatched model into a free model.
+pub(super) async fn preview_public_rates(state: &AppState, base: &str, result: &mut Value) {
+    let host = public_rates::host(base);
+    if !public_rates::direct(&host) {
+        return;
+    }
+    let doc = if let Some(service) = official_service(&host) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::providers::adapters::pricing(state, service),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .filter(|p| p.basis == "official_list")
+        .and_then(|p| serde_json::to_value(p).ok())
+    } else {
+        None
+    };
+    let Some(rows) = result["data"].as_array_mut() else {
+        return;
+    };
+    for row in rows {
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let entry = doc
+            .as_ref()
+            .and_then(|d| find_official_model_price_json(d, id));
+        let reviewed = doc
+            .is_none()
+            .then(|| public_rates::reviewed(&host, id))
+            .flatten();
+        let Some(r) = published_text_rates(entry.as_ref(), reviewed.as_ref()) else {
+            continue;
+        };
+        let source = reviewed
+            .as_ref()
+            .map(|p| &p["source_rules"]["source"])
+            .or_else(|| doc.as_ref().map(|p| &p["source"]));
+        let Some(source) = source.and_then(Value::as_str) else {
+            continue;
+        };
+        let mut bands = vec![json!({
+            "minimum_input_tokens":"0",
+            "prompt_rate":r.prompt_rate_per_1m_nanos.to_string(),
+            "completion_rate":r.completion_rate_per_1m_nanos.to_string(),
+            "cached_prompt_rate":r.cached_prompt_rate_per_1m_nanos.map(|v|v.to_string()),
+            "cache_write_prompt_rate":r.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].as_i64().map(|v|v.to_string()),
+            "reasoning_completion_rate":r.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].as_i64().map(|v|v.to_string()),
+        })];
+        bands.extend(r.context_tiers.iter().map(|t| json!(t)));
+        row["public_text_price"] = json!({
+            "source":source,"currency":r.currency,"bands":bands,
+            "effective_until_epoch": r.effective_until_epoch,
+            "write_ceiling":r.rate_snapshot["source_rules"]["write_ceiling"] == true,
+        });
+    }
+}
+
 /// Exact official model-price lookup:
 /// Matches ONLY when the official pricing document EXPLICITLY declares the exact
 /// upstream model ID (`entry["model"]` or `entry["source_rules"]["explicit_model_ids"]`,
@@ -3747,20 +3827,13 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
     } else {
         None
     };
-    let effective_adapter_id = integration_id.as_deref().or_else(|| {
-        let base_lower = vendor.api_base.to_ascii_lowercase();
-        if vendor.adapter == "gemini" || base_lower.contains("generativelanguage.googleapis.com") {
-            Some("google")
-        } else if base_lower.contains("typesafe.ai") {
-            Some("typesafe")
-        } else if base_lower.contains("deepseek.com") {
-            Some("deepseek")
-        } else if vendor.adapter == "openrouter" || base_lower.contains("openrouter.ai") {
-            Some("openrouter")
-        } else {
-            None
-        }
-    });
+    let upstream_host = public_rates::host(&vendor.api_base);
+    let effective_adapter_id = official_service(&upstream_host)
+        .or(integration_id.as_deref())
+        .or_else(|| {
+            (vendor.adapter == "openrouter" || upstream_host == "openrouter.ai")
+                .then_some("openrouter")
+        });
 
     let official_pricing_doc: Option<Value> = match effective_adapter_id {
         Some(adapter_id) => match crate::providers::adapters::pricing(state, adapter_id).await {
@@ -3800,6 +3873,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
     // versioned ID to pass its own live System One probe before becoming verified.
     if selected.is_none()
         && !configured_only
+        && upstream_host == "api.typesafe.ai"
         && effective_adapter_id == Some("typesafe")
         && !discovered.is_empty()
         && let Some(prices) = official_pricing_doc
@@ -3836,7 +3910,8 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
     let pricing_source_digest = official_pricing_doc
         .as_ref()
         .and_then(|v| v.get("source_digest").and_then(Value::as_str));
-    let is_official_list = pricing_basis == Some("official_list");
+    let is_official_list = pricing_basis == Some("official_list")
+        && effective_adapter_id.is_some_and(|id| Some(id) == official_service(&upstream_host));
 
     let prefix = effective_adapter_id.unwrap_or(vendor.adapter.as_str());
     let mut alias_by_upstream: BTreeMap<String, String> = BTreeMap::new();
@@ -4080,7 +4155,6 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         .map(|m| m.alias.clone())
         .collect();
 
-    let upstream_host = public_rates::host(&vendor.api_base);
     let direct = public_rates::direct(&upstream_host);
     // One public read per discovery, independent of the customer's key.
     let router = if effective_adapter_id == Some("openrouter") {
@@ -4148,19 +4222,15 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             .as_ref()
             .and_then(|doc| public_rates::reference(doc, &entry.upstream_id))
             .and_then(|p| public_rates::parse(&p, 1));
-        let reviewed = public_rates::reviewed(&upstream_host, &entry.upstream_id);
-        let published = if is_official_list {
-            matched_official
-                .as_ref()
-                .and_then(VerifiedProbeRates::from_official_price_entry)
-        } else {
-            None
-        }
-        .or_else(|| {
-            reviewed
-                .as_ref()
-                .and_then(|p| public_rates::parse(p, 1_000_000))
-        });
+        let reviewed = (!is_official_list)
+            .then(|| public_rates::reviewed(&upstream_host, &entry.upstream_id))
+            .flatten();
+        let published = published_text_rates(
+            is_official_list
+                .then_some(matched_official.as_ref())
+                .flatten(),
+            reviewed.as_ref(),
+        );
         let use_router = published.is_none() && !direct;
         let reference_snapshot = reference.as_ref().map(|p| p.rate_snapshot.clone());
         let official_verified_rates = if use_router { reference } else { published };
@@ -6255,6 +6325,19 @@ pub(crate) fn spawn_due_rechecks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seller_and_public_bands_require_exact_matches() {
+        assert!(official_service("api.deepseek.com.example.org").is_none());
+        assert!(official_service("example.com").is_none());
+        let host = "generativelanguage.googleapis.com";
+        assert!(public_rates::reviewed(host, "gemini-3.1-pro-preview-latest").is_none());
+        let snapshot = public_rates::reviewed(host, "gemini-3.1-pro-preview").unwrap();
+        let rate = published_text_rates(None, Some(&snapshot)).unwrap();
+        assert_eq!(rate.prompt_rate_per_1m_nanos, 2_000_000_000);
+        assert_eq!(rate.context_tiers[0].minimum_input_tokens, "200001");
+        assert_eq!(rate.context_tiers[0].completion_rate, "18000000000");
+    }
 
     #[test]
     fn snapshot_resolution_is_exact_and_calendar_checked() {

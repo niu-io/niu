@@ -13,7 +13,6 @@ import {
   shouldAutoSyncCustomerPrice,
   syncProviderPolicyModels,
 } from '@/features/provider-business/provider-model-actions';
-import { ProviderModelsTable } from '@/features/provider-business/ProviderModelsTable';
 import { PriceComparison } from '@/features/retail-pricing/pricing-health';
 import type { ProviderConnection } from '@/features/providers/api';
 import type { ProviderOffer, RetailPriceRecord } from '@niu-io/sdk/admin';
@@ -208,7 +207,7 @@ describe('Provider standard pricing alignment & below_cost prevention', () => {
     expect(screen.getByText(/No active purchase quote|暂无生效采购报价/)).toBeTruthy();
   });
 
-  it('distinguishes backend-verified official_list from channel_advertised and never inherits GA prices onto preview/exp models', async () => {
+  it('distinguishes backend-verified official_list from channel_advertised', () => {
     const channelMap = extractUpstreamStandardPrices({
       data: {
         status: 'available',
@@ -243,33 +242,6 @@ describe('Provider standard pricing alignment & below_cost prevention', () => {
     });
     expect(officialMap.get('gemini-2.5-flash')?.source).toBe('official');
 
-    const { OFFICIAL_PROVIDER_CATALOGS, matchOfficialReferencePrice } = await import(
-      '@/features/provider-business/official-reference-prices'
-    );
-    expect(
-      matchOfficialReferencePrice({
-        catalog: OFFICIAL_PROVIDER_CATALOGS.google,
-        alias: 'google/gemini-2.5-flash',
-        upstreamModel: 'gemini-2.5-flash',
-        platformCurrency: 'USD',
-      }),
-    ).not.toBeNull();
-    expect(
-      matchOfficialReferencePrice({
-        catalog: OFFICIAL_PROVIDER_CATALOGS.google,
-        alias: 'google/gemini-2.5-flash-preview-09-2025',
-        upstreamModel: 'gemini-2.5-flash-preview-09-2025',
-        platformCurrency: 'USD',
-      }),
-    ).toBeNull();
-    expect(
-      matchOfficialReferencePrice({
-        catalog: OFFICIAL_PROVIDER_CATALOGS.google,
-        alias: 'google/gemini-2.5-flash-latest',
-        upstreamModel: 'gemini-2.5-flash-latest',
-        platformCurrency: 'USD',
-      }),
-    ).toBeNull();
   });
 
   it('never renders a positive non-zero procurement price as 0% or 0 折', () => {
@@ -425,37 +397,6 @@ describe('Provider standard pricing alignment & below_cost prevention', () => {
     expect(row.retail?.model_alias).toBe('openai/qwen2.5-0.5b-instruct');
     expect(row.isActive).toBe(true);
     expect(row.offerActiveButMissingRetail).toBe(false);
-
-    // Table must render the unified calling name, Enabled status, and Disable action — never internal alias or Needs selling price.
-    const { container } = render(
-      <ProviderModelsTable
-        rows={[row]}
-        commercialEnabled
-        platformCurrency="USD"
-        canManage
-        busy={false}
-        rowBusy=""
-        hasEnabledKey
-        hasConnections
-        selectedAliases={new Set()}
-        allVisibleSelected={false}
-        checks={{}}
-        onToggleAll={() => {}}
-        onToggleRow={() => {}}
-        onEnable={() => {}}
-        onDisable={() => {}}
-        onOpenDiscount={() => {}}
-        onCheck={() => {}}
-        onEditRoute={() => {}}
-        onAddRoute={() => {}}
-        onMediaRates={() => {}}
-      />,
-    );
-    expect(screen.getByText('openai/qwen2.5-0.5b-instruct')).toBeTruthy();
-    expect(screen.getByText('Enabled')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
-    expect(container.textContent).not.toContain('magnolia-local/qwen2.5-0.5b-instruct');
-    expect(container.textContent).not.toContain('Needs selling price');
 
     // Batch policy sync must recognize the row is already active and issue zero HTTP calls.
     const fetchSpy = vi.fn<typeof fetch>();

@@ -9,6 +9,14 @@ description: "Generated TypeScript declaration for ProviderCatalogModel"
 
 ```typescript
 export type ProviderCatalogModel = {
+    /** Public text rates before agreements, in nanounits per million tokens. */
+    public_text_price?: {
+        source: string;
+        currency: string;
+        bands: ContextPriceTier[];
+        effective_until_epoch?: number | null;
+        write_ceiling: boolean;
+    };
     id: string;
     name: string;
     context_length: number | null;
