@@ -345,6 +345,8 @@ A model awaiting a first quote belongs to pending work unless explicitly disable
 
 For Provider verification, suggest the known endpoint currency before consent, prefer an explicit quote or administrator choice, and disclose when automatic selling price publication cannot cross currencies. Never convert a limit or reuse a previous authorization.
 
+When moving from a key to its model list during discovery, resume the current server job and reload prices when it stops. Never treat a pending import as a disabled model or require manual refresh to reach cost entry.
+
 For Provider onboarding, show discovery, verification and callable availability separately. A saved cost does not imply publication. Configured models with no quote must offer cost entry. Keep the upstream selection, currency and total verification budget visible before dispatch. Check the specific job until it finishes, then refresh the inventory. An idle list must not repeatedly load every key, offer and model. Use the percentage paid throughout purchasing. A value of 90 means 90% of the stated basis for every applicable tier and meter. Send exact structured prices directly. A key replacement must distinguish missing models from incomplete verification and identify any private prices that would be deactivated before accepting approval.
 
 Provider detail has four sections. Keep Models and costs, API keys and health, Usage and settlements, and Settings reachable by stable links. Pending key replacements must survive reload and list affected offers before switching. A usage filter scopes the exported usage. Outstanding balances span all periods. Show the entered payment and resulting outstanding amount together before submitting a partial payment.
