@@ -929,8 +929,11 @@ it('keeps existing provider model selection scoped and route edits faithful', ()
   expect(costs).toContain('upstream_models: models');
   expect(costs).toContain('model: mapping.m');
   expect(picker).toContain('m.vendor_id === key');
-  expect(picker).toContain('onAdd(connection, selected)');
+  expect(picker).toContain('onAdd(connection, selected, publish)');
   expect(picker).toContain('setSelected([])');
+  expect(picker).toContain('Choose other models');
+  expect(costs).toContain('retail_publication_consent: publish');
+  expect(costs).toContain('recent.models.includes(m.upstream_model)');
   expect(mapping).toContain('setCapabilities(model?.capabilities ?? defaultCapabilitiesForAdapter(adapter))');
   expect(mapping).not.toContain('...emptyCapabilities()');
 });
@@ -943,13 +946,19 @@ describe('Model onboarding decisions', () => {
     expect(page).toContain('<RoutePoolsView');
     const directory = feature('provider-business/ModelDirectory.tsx');
     expect(directory).toContain('callable_ready');
+    expect(directory).toContain('m.callable === true');
+    expect(directory).toContain('workspaceModelsHref(workspace, workspaces)');
     expect(directory).toContain('upstream_model');
+    expect(directory).toContain('record?.operator_disabled ??');
+    for (const file of ['ModelCosts', 'BatchOfficialPricingDialog', 'ModelDiscountDialog', 'MediaRatePublisher']) {
+      expect(feature(`provider-business/${file}.tsx`)).toContain('<PricingCurrencyNotice');
+    }
     expect(directory).toContain('search.set(\'key\'');
   });
   it('keeps the requested upstream ID and initial pricing scope across screens', () => {
     const picker = feature('provider-business/AddChannelModels.tsx');
     expect(picker).toContain('requestedModel ? [requestedModel] : []');
-    expect(picker).toContain('exact ? m.id === exact');
+    expect(picker).toMatch(/exact\s*\? m.id === exact/);
     for (const path of ['ProviderModels.tsx', 'useProviderModelPolicy.ts', 'BatchOfficialPricingDialog.tsx']) {
       expect(feature(`provider-business/${path}`)).toContain('needsInitialPrice(row, connections)');
     }
@@ -962,6 +971,8 @@ describe('Model onboarding decisions', () => {
     expect(batch).toMatch(/const selected = drafts\.filter/);
     expect(batch).toMatch(/publishing \|\| !review \|\| missing/);
     expect(batch).toContain('updateCustomerPrice: false');
+    expect(batch).toContain('aria-expanded={details}');
+    expect(batch).toContain('draft.selected && (needsRates || manual)');
     expect(feature('customers/customer-pricing.tsx')).not.toMatch(/selectedIds\.size\s*>\s*0\s*\?\s*visibleRows/);
   });
   it('limits a model-specific trial to the requested model and time', () => {

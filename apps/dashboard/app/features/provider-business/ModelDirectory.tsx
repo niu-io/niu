@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { IconPlus, IconRefresh } from '@tabler/icons-react';
+import { loadPublicCatalogModels } from '@/features/models/public-catalog';
+import { workspaceModelsHref } from '@/shell/workspace-route';
 import PageHeader from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,6 +15,8 @@ import { inventory, type Inventory } from '@/features/providers/model-inventory'
 export default function ModelDirectory() {
   const {
     token,
+    workspace,
+    workspaces,
     providerDirectory,
     providerDirectoryLoading,
     providerDirectoryError,
@@ -24,6 +28,23 @@ export default function ModelDirectory() {
   const query = q.trim().toLowerCase();
   const [requestState, setRequestState] = useState({ discover: false });
   const { discover } = requestState;
+  const [publicIds, setPublicIds] = useState<string[] | null>();
+  const [showAllPublic, setShowAllPublic] = useState(false);
+  useEffect(() => {
+    if (requestState.discover) return;
+    const controller = new AbortController();
+    setPublicIds(undefined);
+    loadPublicCatalogModels({ signal: controller.signal, force: true })
+      .then(({ models }) => {
+        if (!controller.signal.aborted)
+          setPublicIds(models.filter((m) => m.callable === true).map((m) => m.id));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPublicIds(null);
+      });
+    return () => controller.abort();
+  }, [requestState]);
+  const [filter, setFilter] = useState<'all' | 'ready' | 'review' | 'paused'>('all');
   const [limit, setLimit] = useState(40);
   const [data, setData] = useState<Inventory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,8 +52,9 @@ export default function ModelDirectory() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setData([]);
     setError(false);
-    inventory(token, requestState.discover, controller.signal)
+    inventory(token, requestState.discover, controller.signal, setData)
       .then((rows) => {
         if (!controller.signal.aborted) setData(rows);
       })
@@ -68,9 +90,26 @@ export default function ModelDirectory() {
       return { ...item, path, c, provider, record: record?.upstream_model === item.id ? record : undefined };
     });
   });
-  items.sort((a, b) => a.name.localeCompare(b.name) || Number(!a.model) - Number(!b.model));
+  function group({ model, record, c }: (typeof items)[number]) {
+    if (!model) return 'new';
+    if (
+      !c.enabled ||
+      c.identity?.paused_at ||
+      (record?.operator_disabled ?? !(model.configured_enabled ?? model.enabled))
+    )
+      return 'paused';
+    return record?.callable_ready ? 'ready' : 'review';
+  }
+  const rank = { new: 0, ready: 1, review: 2, paused: 3 };
+  items.sort((a, b) => rank[group(a)] - rank[group(b)] || a.name.localeCompare(b.name));
+  const visible = items.filter((item) =>
+    discover ? !item.model : item.model && (filter === 'all' || group(item) === filter),
+  );
+  const counts = (which: typeof filter) =>
+    items.filter((i) => i.model && (which === 'all' || group(i) === which)).length;
   const configured = items.filter((i) => i.model).length;
   const configuredNames = new Set(items.filter((i) => i.model).map((i) => i.name));
+  const callable = publicIds?.filter((id) => matches(id) || configuredNames.has(id)) ?? [];
   const unavailable = data
     .filter((item) => item.failed)
     .map((item) => (item.connection.provider ?? item.connection.supplier)?.name)
@@ -99,6 +138,7 @@ export default function ModelDirectory() {
           placeholder={t('Model name, ID or provider', '搜索模型名称、ID 或供应商')}
           onChange={(e) => {
             setLimit(40);
+            setFilter('all');
             setParams(e.target.value ? { q: e.target.value } : {}, { replace: true });
           }}
         />
@@ -106,6 +146,7 @@ export default function ModelDirectory() {
           variant={discover ? 'secondary' : 'default'}
           disabled={loading || !data.length}
           onClick={() => {
+            setFilter('all');
             setRequestState({ discover: !discover });
             setLimit(40);
           }}
@@ -126,9 +167,51 @@ export default function ModelDirectory() {
           <IconRefresh size={16} />
         </Button>
       </div>
+      {!discover && (!query || callable.length > 0) && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">
+            {publicIds === undefined
+              ? t('Checking public catalog…', '正在核对公开目录…')
+              : publicIds === null
+                ? t('Catalog unavailable. Refresh to retry.', '未能读取公开目录，请刷新重试。')
+                : t(`Callable models (${callable.length})`, `可调用模型（${callable.length}）`)}
+          </h2>
+          {callable.length > 0 && (
+            <div className="divide-y border-y">
+              {callable.slice(0, showAllPublic ? undefined : 4).map((id) => (
+                <div key={id} className="flex items-center justify-between gap-3 py-2">
+                  <span className="break-all text-sm">{id}</span>
+                  <Button asChild size="sm" variant="outline">
+                    <Link to={`${workspaceModelsHref(workspace, workspaces)}?q=${encodeURIComponent(id)}`}>
+                      {t('Try in workspace', '在工作空间试用')}
+                    </Link>
+                  </Button>
+                </div>
+              ))}
+              {callable.length > 4 && (
+                <Button variant="link" size="sm" onClick={() => setShowAllPublic(!showAllPublic)}>
+                  {showAllPublic
+                    ? t('Collapse', '收起')
+                    : t('View all callable models', '查看全部可调用模型')}
+                </Button>
+              )}
+            </div>
+          )}
+          {callable.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'Available through at least one source. Workspace permissions still apply.',
+                '公开目录中至少有一条可用渠道。试用受工作空间权限限制。',
+              )}
+            </p>
+          )}
+        </section>
+      )}
       <div role="status" className="text-sm text-muted-foreground">
         {loading || providerDirectoryLoading
-          ? t('Reading model lists…', '正在读取模型列表…')
+          ? discover
+            ? t('Finding new models…', '正在查询已接入供应商的新模型…')
+            : t('Reading models and checking availability…', '正在读取模型并核对可用状态…')
           : t(
               `${configuredNames.size} models · ${configured} sources`,
               `${configuredNames.size} 个模型 · ${configured} 条渠道`,
@@ -137,6 +220,41 @@ export default function ModelDirectory() {
           discover &&
           t(` · ${items.length - configured} available to add`, ` · 可添加 ${items.length - configured} 条`)}
       </div>
+      {!loading && !discover && configured > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {(['all', 'ready', 'review', 'paused'] as const).map((which) => (
+            <Button
+              key={which}
+              size="sm"
+              variant={filter === which ? 'secondary' : 'ghost'}
+              aria-pressed={filter === which}
+              onClick={() => {
+                setFilter(which);
+                setLimit(40);
+              }}
+            >
+              {which === 'all'
+                ? t('All', '全部')
+                : which === 'ready'
+                  ? t('Verified routes', '已验证渠道')
+                  : which === 'review'
+                    ? t('Needs attention', '待处理')
+                    : t('Paused', '已停用')}{' '}
+              ({counts(which)})
+            </Button>
+          ))}
+        </div>
+      )}
+      {!loading && !discover && filter !== 'all' && !visible.length && configured > 0 && (
+        <p className="text-sm">
+          {filter === 'ready'
+            ? t(
+                'No individually verified sources here. Check a connection under Needs attention.',
+                '暂无单独验证通过的渠道。可在「待处理」中检查连接。',
+              )
+            : t('No sources in this group.', '此分类下暂无渠道。')}
+        </p>
+      )}
       {failed && (
         <p role="alert" className="text-sm text-destructive">
           {t(
@@ -146,7 +264,7 @@ export default function ModelDirectory() {
           {[...new Set(unavailable)].join(' / ')}
         </p>
       )}
-      {!loading && !items.length && (
+      {!loading && (discover ? !visible.length : !configured && !callable.length) && (
         <div className="space-y-3 rounded-xl border p-6 text-sm">
           <p>
             {failed
@@ -175,7 +293,9 @@ export default function ModelDirectory() {
         </div>
       )}
       <div className="divide-y">
-        {items.slice(0, limit).map(({ id, name, c, provider, path, model, record }) => {
+        {visible.slice(0, limit).map((item) => {
+          const { id, name, c, provider, path, model, record } = item;
+          const paused = group(item) === 'paused';
           const key = c.identity?.short_label;
           const search = new URLSearchParams({ q: model?.alias || id });
           if (!model) search.set('add', '1');
@@ -196,20 +316,32 @@ export default function ModelDirectory() {
               <Badge variant="secondary">
                 {!model
                   ? t('Available to add', '可添加')
-                  : record?.callable_ready
-                    ? t('Verified', '已验证可用')
-                    : model.upstream_isolated || record?.health_isolated
-                      ? t('Upstream unavailable', '上游暂不可用')
-                      : !(model.configured_enabled ?? model.enabled)
-                        ? t('Disabled', '已停用')
-                        : record
-                          ? t('Check cost or verification', '待核价或验证')
-                          : t('Configured', '已添加')}
+                  : paused
+                    ? t('Disabled', '已停用')
+                    : record?.callable_ready
+                      ? t('Verified routes', '已验证渠道')
+                      : model.upstream_isolated || record?.health_isolated
+                        ? t('Upstream unavailable', '上游暂不可用')
+                        : record?.pricing_status === 'missing_agreement'
+                          ? t('Needs a cost', '待填写成本')
+                          : record
+                            ? t('Check cost or verification', '待核价或验证')
+                            : loading
+                              ? t('Checking status…', '正在核对状态…')
+                              : t('Configured', '已添加')}
               </Badge>
               {path && (
                 <Button asChild size="sm" variant={model ? 'outline' : 'default'}>
                   <Link to={`${path}?${search}`}>
-                    {model ? t('Manage and check cost', '管理与核价') : t('Add model', '添加模型')}
+                    {!model
+                      ? t('Add model', '添加模型')
+                      : paused
+                        ? t('Manage model', '管理模型')
+                        : record?.callable_ready
+                          ? t('Cost and trial', '查看成本与试用')
+                          : model.upstream_isolated || record?.health_isolated
+                            ? t('Review connection', '查看连接')
+                            : t('Review cost and verify', '核价与验证')}
                   </Link>
                 </Button>
               )}
@@ -217,7 +349,7 @@ export default function ModelDirectory() {
           );
         })}
       </div>
-      {items.length > limit && (
+      {visible.length > limit && (
         <Button variant="outline" onClick={() => setLimit((n) => n + 40)}>
           {t('Show more', '显示更多')}
         </Button>

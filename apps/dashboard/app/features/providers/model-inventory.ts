@@ -16,7 +16,12 @@ export type Inventory = {
 };
 
 // A catalog read is explicit. Never send the operator's search text to upstreams.
-export async function inventory(token: string, discover: boolean, signal: AbortSignal) {
+export async function inventory(
+  token: string,
+  discover: boolean,
+  signal: AbortSignal,
+  onProgress?: (items: Inventory[]) => void,
+) {
   const { data } = await request<{ data: ProviderConnection[] }>(token, base, 'GET', undefined, signal);
   const keys = data.filter(
     (c) =>
@@ -38,6 +43,7 @@ export async function inventory(token: string, discover: boolean, signal: AbortS
           item.models = (
             await request<{ data: ProviderModel[] }>(token, `${path}/models`, 'GET', undefined, signal)
           ).data.filter((m) => m.vendor_id === connection.id && !m.owner_funded);
+          if (!signal.aborted) onProgress?.(results.map((row) => ({ ...row })));
           if (item.models.length) {
             try {
               item.readiness = (
@@ -72,6 +78,7 @@ export async function inventory(token: string, discover: boolean, signal: AbortS
         } catch {
           item.failed = true;
         }
+        if (!signal.aborted) onProgress?.(results.map((row) => ({ ...row })));
       }
     }),
   );
