@@ -687,6 +687,11 @@ pub async fn upsert(
                         provider_id,
                         record.vendor_id,
                         record.account_scope_key.as_deref(),
+                        if record.scope_kind == "model" {
+                            &record.model_aliases
+                        } else {
+                            &[]
+                        },
                         actor,
                     )
                     .await

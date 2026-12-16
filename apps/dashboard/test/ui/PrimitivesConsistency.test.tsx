@@ -921,3 +921,16 @@ it('includes configured commercial models without equating a saved quote with ve
   expect(costs).toContain('discovered.has(JSON.stringify([c.id, m.alias]))');
   expect(costs).toContain('callable_ready: false');
 });
+
+it('keeps existing provider model selection scoped and route edits faithful', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  const picker = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
+  const mapping = readFileSync(resolve('app/features/providers/components/ModelMappingForm.tsx'), 'utf8');
+  expect(costs).toContain('upstream_models: models');
+  expect(costs).toContain('model: mapping.m');
+  expect(picker).toContain('m.vendor_id === key');
+  expect(picker).toContain('onAdd(connection, selected)');
+  expect(picker).toContain('setSelected([])');
+  expect(mapping).toContain('setCapabilities(model?.capabilities ?? defaultCapabilitiesForAdapter(adapter))');
+  expect(mapping).not.toContain('...emptyCapabilities()');
+});

@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import ProviderLogo from '@/components/ProviderLogo';
 import { modelIdentity } from '@/lib/providers';
-import { defaultCapabilitiesForAdapter, emptyCapabilities, type ModelCapabilities, type ModelWrite, type ProviderAdapter, type ProviderCatalogModel, type VendorModel } from '../api';
+import { defaultCapabilitiesForAdapter, type ModelCapabilities, type ModelWrite, type ProviderAdapter, type ProviderCatalogModel, type VendorModel } from '../api';
 
 type CapabilityKey = Exclude<keyof ModelCapabilities, 'catalog' | 'video_schema'>;
 
@@ -100,9 +100,9 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   const [alias, setAlias] = useState(model?.alias ?? initialAlias);
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
-  const [enabled, setEnabled] = useState(model?.enabled ?? true);
+  const [enabled, setEnabled] = useState(model?.configured_enabled ?? model?.enabled ?? true);
   const [capabilities, setCapabilities] = useState<ModelCapabilities>(() =>
-    model ? { ...emptyCapabilities(), ...model.capabilities } : defaultCapabilitiesForAdapter(adapter),
+    model?.capabilities ?? defaultCapabilitiesForAdapter(adapter),
   );
   const [catalogQuery, setCatalogQuery] = useState('');
   const [catalogOpen, setCatalogOpen] = useState(false);
@@ -130,11 +130,9 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     setAlias(model?.alias ?? initialAlias);
     setUpstreamModel(model?.upstream_model ?? '');
     setPublicCatalog(model?.public_catalog ?? internalShared);
-    setEnabled(model?.enabled ?? true);
-    setCapabilities({
-      ...(model?.capabilities ? emptyCapabilities() : defaultCapabilitiesForAdapter(adapter)),
-      ...model?.capabilities,
-    });
+    setEnabled(model?.configured_enabled ?? model?.enabled ?? true);
+    // Adding absent capability flags changes qualification even on a route-only edit.
+    setCapabilities(model?.capabilities ?? defaultCapabilitiesForAdapter(adapter));
     setCatalogQuery('');
     setCatalogOpen(false);
     setProtocolResult(null);

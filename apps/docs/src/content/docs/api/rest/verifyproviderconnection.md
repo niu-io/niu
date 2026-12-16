@@ -63,6 +63,18 @@ Location: **path**. **Required.**
     "expected_revision"
   ],
   "properties": {
+    "upstream_models": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": "Exact upstream IDs from this key’s catalog. Import and verify only this selection. Omit for full discovery. Up to three live checks per job within the authorized budget."
+    },
     "expected_revision": {
       "type": "integer",
       "minimum": 1

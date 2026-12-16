@@ -1,12 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
+import { AddChannelModels } from './AddChannelModels';
+import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
 import { Link } from 'react-router';
-import { IconCheck, IconRefresh } from '@tabler/icons-react';
+import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
 import type { ProviderOffer } from '@niu-io/sdk/admin';
 import {
   request,
   VendorRequestError,
   type ProviderConnection,
   type ProviderModel,
+  type ModelWrite,
+  type ProviderCredentialOnboardingState,
+  type VendorOnboardingJob,
 } from '@/features/providers/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -395,8 +400,8 @@ function EditCost({
         {!editing && (
           <p className="text-xs text-muted-foreground">
             {t(
-              'Checks eligible models on this key with a platform budget of up to $0.002. Does not publish a selling price.',
-              '保存后验证这把密钥上符合条件的模型，平台最多支付 $0.002。不会发布售价。',
+              'Checks this model with a platform budget of up to $0.002. Does not publish a selling price.',
+              '保存后验证此模型，平台最多支付 $0.002。不会发布售价。',
             )}
           </p>
         )}
@@ -458,11 +463,17 @@ async function configuredModels(token: string, providerId: string, signal: Abort
       return response.data.filter((m) => m.vendor_id === c.id && !m.owner_funded).map((m) => ({ c, m }));
     }),
   );
-  return groups.flat();
+  return { keys: scoped, entries: groups.flat() };
 }
 
 export default function ModelCosts({ token, providerId, path, catalog }: Props) {
   const { t } = useLocale();
+  const [keys, setKeys] = useState<ProviderConnection[]>([]);
+  const [entries, setEntries] = useState<{ c: ProviderConnection; m: ProviderModel }[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [editor, setEditor] = useState<ModelEditorTarget | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const [job, setJob] = useState<{ id: string; key: string; models: string[] } | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [query, setQuery] = useState('');
   const [edit, setEdit] = useState<Row | null>(null);
@@ -485,7 +496,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     const controller = new AbortController();
     let timer: number | undefined;
     let rounds = 0;
-    let configured: ReturnType<typeof configuredModels> | undefined;
+
     const get = <T,>(suffix: string) =>
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
@@ -519,9 +530,13 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         }));
         const discovered = new Set(next.map(({ model }) => JSON.stringify([model.vendor_id, model.model_alias])));
         let inventoryError = false;
-        configured ??= configuredModels(token, providerId, controller.signal);
+
         try {
-          for (const { c, m } of await configured) {
+          const inventory = await configuredModels(token, providerId, controller.signal);
+          if (controller.signal.aborted) return;
+          setKeys(inventory.keys);
+          setEntries(inventory.entries);
+          for (const { c, m } of inventory.entries) {
             if (discovered.has(JSON.stringify([c.id, m.alias]))) continue;
             const offer = offers.get(m.alias);
             const enabled = c.enabled && c.has_credential && !c.identity?.paused_at;
@@ -548,7 +563,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           }
         } catch {
           inventoryError = true;
-          configured = undefined;
         }
         if (controller.signal.aborted) return;
         next.sort(
@@ -564,7 +578,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             : '',
         );
         const pending = next.some(({ model }) => ['queued', 'running', 'pending'].includes(model.probe_status));
-        const repeat = rounds++ < (pending || !discovered.size ? 12 : revision ? 5 : 1);
+        const repeat = rounds++ < (pending || !next.length ? 12 : revision ? 5 : 1);
         setChecking(repeat && (pending || !next.length));
         if (repeat) timer = window.setTimeout(() => void load(), 1800);
       } catch {
@@ -580,28 +594,115 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       window.clearTimeout(timer);
     };
   }, [token, providerId, revision, t]);
-  function saved(text: string) {
-    invalidateForMutation(token, api, 'POST');
-    window.dispatchEvent(new Event('niu:provider-connections-updated'));
-    setEdit(null);
+  const saved = useCallback(
+    (text: string) => {
+      invalidateForMutation(token, api, 'POST');
+      window.dispatchEvent(new Event('niu:provider-connections-updated'));
+      setEdit(null);
+      setVerify(null);
+      setNotice(text);
+      setRevision((n) => n + 1);
+    },
+    [token],
+  );
+  const eligible = keys.filter((c) => c.enabled && c.has_credential && !c.identity?.paused_at);
+  useEffect(() => {
+    if (!job) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let attempts = 0;
+    async function poll() {
+      if (!job) return;
+      try {
+        const { data } = await request<{ data: ProviderCredentialOnboardingState }>(
+          token,
+          `${api}/connections/${job.key}/onboarding`,
+          'GET',
+          undefined,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
+        if (state && !['running', 'queued'].includes(state.status)) {
+          setJob(null);
+          saved(
+            state.status === 'failed' || state.status === 'cancelled'
+              ? t(
+                  'Verification did not finish. Refresh the catalog or check the key.',
+                  '验证未完成，请刷新上游目录或检查密钥。',
+                )
+              : t(
+                  `${state.discovered_count} selected · ${state.ready_count} ready. Check remaining prices or verification below.`,
+                  `已处理 ${state.discovered_count} 个模型，${state.ready_count} 个可用。其余模型可在下方确认报价或验证。`,
+                ),
+          );
+          return;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      if (++attempts >= 60) {
+        setJob(null);
+        saved(
+          t('Verification may still be running. Refresh to check progress.', '验证可能仍在进行，请刷新查看进度。'),
+        );
+        return;
+      }
+      timer = window.setTimeout(() => void poll(), 1600);
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [job, token, t, saved]);
+  async function start(key: string, rev: number, models: string[]) {
+    const { data } = await request<{ data: VendorOnboardingJob }>(
+      token,
+      `${api}/connections/${key}/verify`,
+      'POST',
+      {
+        expected_revision: rev,
+        upstream_models: models,
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: cap,
+        auto_publish_standard_price: true,
+        retail_publication_consent: true,
+        idempotency_key: crypto.randomUUID(),
+      },
+    );
+    setAdding(false);
     setVerify(null);
-    setNotice(text);
-    reload();
+    setError('');
+    setNotice('');
+    setQuery('');
+    setExpanded(true);
+    setJob({ key, id: data.id, models });
+  }
+  function openEditor(target: ModelEditorTarget) {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setAdding(false);
+    setEditor(target);
+  }
+  async function saveMapping(input: ModelWrite) {
+    if (!editor || busy) return;
+    setBusy(true);
+    try {
+      await request(token, `${api}/connections/${editor.connectionId}/models`, 'POST', input);
+      setEditor(null);
+      setQuery('');
+      setExpanded(true);
+      saved(t('Model saved.', '模型已保存。'));
+    } finally {
+      setBusy(false);
+    }
   }
   async function run() {
     if (!verify || busy) return;
     setBusy(true);
     setError('');
     try {
-      await request(token, `${api}/connections/${verify.vendor_id}/verify`, 'POST', {
-        expected_revision: verify.vendor_revision,
-        probe_budget_authorized: true,
-        probe_budget_cap_nanos: cap,
-        auto_publish_standard_price: true,
-        retail_publication_consent: true,
-        idempotency_key: crypto.randomUUID(),
-      });
-      saved(t('Verification started. Only working models will be published.', '验证已开始，通过后自动发布。'));
+      await start(verify.vendor_id, verify.vendor_revision, [verify.upstream_model]);
     } catch (e) {
       setError(
         e instanceof VendorRequestError
@@ -619,7 +720,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       v?.toLowerCase().includes(query.trim().toLowerCase()),
     ),
   );
-  const sameKey = rows?.filter((r) => r.model.vendor_id === verify?.vendor_id) ?? [];
+
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -650,13 +751,24 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <Button asChild size="sm" variant="outline">
             <Link to={`${path}?manage=keys`}>{t('Manage keys', '管理密钥')}</Link>
           </Button>
+          {eligible.length > 0 && (
+            <Button size="sm" disabled={!!job} onClick={() => setAdding(true)}>
+              <IconPlus size={16} />
+              {t('Add models', '添加模型')}
+            </Button>
+          )}
           {ready > 0 && (
-            <Button asChild size="sm">
+            <Button asChild size="sm" variant="outline">
               <Link to={catalog}>{t('Use a model', '使用模型')}</Link>
             </Button>
           )}
         </div>
       </div>
+      {job && (
+        <p role="status" className="text-sm break-all">
+          {t('Checking selected models…', '正在验证所选模型…')} {job.models.slice(0, 3).join(', ')}
+        </p>
+      )}
       {error && !verify && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -693,6 +805,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <div className="divide-y border-y">
             {filtered.slice(0, expanded ? undefined : 50).map((row) => {
               const { model: m, offer } = row;
+              const mapping = entries.find((e) => e.c.id === m.vendor_id && e.m.alias === m.model_alias);
               const rates = schedule(row);
               const cost = rates[0];
               const q = m.pricing_details;
@@ -832,19 +945,30 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 md:justify-end">
+                    {mapping && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!!job}
+                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m })}
+                      >
+                        {t('Edit model', '编辑模型')}
+                      </Button>
+                    )}
                     {canEdit && (
                       <Button variant="outline" size="sm" onClick={() => setEdit(row)}>
                         {t('Adjust cost', '调整成本')}
                       </Button>
                     )}
                     {!m.callable_ready &&
-                      (paused || m.health_isolated ? (
+                      (!m.operator_disabled || (offer && !offer.active)) &&
+                      (offer && !offer.active ? (
+                        <Button size="sm" variant="outline" asChild>
+                          <Link to={`${path}/models`}>{t('Review paused offer', '核对已停用的报价')}</Link>
+                        </Button>
+                      ) : paused || m.health_isolated ? (
                         <Button size="sm" variant="outline" asChild>
                           <Link to={`${path}?manage=keys`}>{t('Check connection', '检查连接')}</Link>
-                        </Button>
-                      ) : m.configuredOnly ? (
-                        <Button size="sm" variant="outline" asChild>
-                          <Link to={`${path}/models`}>{t('Review model', '核对模型')}</Link>
                         </Button>
                       ) : canCorrect ? (
                         <Button size="sm" onClick={() => setEdit(row)}>
@@ -854,14 +978,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         <Button size="sm" variant="outline" asChild>
                           <Link to={`${path}/models`}>{t('Review rates', '核对价格')}</Link>
                         </Button>
-                      ) : !cost ? (
+                      ) : !cost && !m.configuredOnly ? (
                         <Button size="sm" onClick={() => setEdit(row)}>
                           {t('Enter cost', '填写成本')}
                         </Button>
                       ) : (
                         <Button
                           size="sm"
-                          disabled={pending}
+                          disabled={pending || !!job}
                           onClick={() => {
                             setVerify(m);
                             setError('');
@@ -893,6 +1017,30 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <Link to={`${path}/models`}>{t('Manage agreements and model rules', '管理采购约定与模型规则')}</Link>
         </Button>
       </div>
+      {adding && (
+        <AddChannelModels
+          token={token}
+          connections={eligible}
+          existing={(rows ?? []).map((r) => r.model)}
+          onClose={() => setAdding(false)}
+          onManual={(id) => openEditor({ connectionId: id, model: null })}
+          onAdd={(c, models) => start(c.id, c.revision, models)}
+        />
+      )}
+      {editor && (
+        <ProviderModelEditorDialog
+          token={token}
+          canManage
+          busy={busy}
+          connections={keys}
+          editor={editor}
+          openerRef={opener}
+          onClose={() => setEditor(null)}
+          onChangeConnection={(id) => setEditor({ connectionId: id, model: null })}
+          onSave={saveMapping}
+          onProtocolsQualified={reload}
+        />
+      )}
       {edit && (
         <EditCost
           row={edit}
@@ -923,18 +1071,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               <DialogTitle>{t('Verify and publish at cost', '验证并按成本价发布')}</DialogTitle>
               <DialogDescription>
                 {t(
-                  'Check all models on this key for up to $0.002. Set missing selling prices to the verified cost. Existing prices and access stay unchanged.',
-                  '验证这把密钥下的所有模型，平台最多支付 $0.002。仅为通过验证且没有售价的模型按成本发布，不改已有售价和客户权限。',
+                  'Check only this model for up to $0.002. Publish a missing price at verified cost. Existing prices and customer access stay unchanged.',
+                  '仅验证此模型，平台最多支付 $0.002。没有售价时按验证后的成本发布，不改变已有售价和客户权限。',
                 )}
               </DialogDescription>
             </DialogHeader>
-            <div className="max-h-56 overflow-auto divide-y">
-              {sameKey.map((r) => (
-                <p key={r.model.model_alias} className="py-2 text-sm break-all">
-                  {r.model.upstream_model}
-                </p>
-              ))}
-            </div>
+            <p className="text-sm break-all">{verify.upstream_model}</p>
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}

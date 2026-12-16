@@ -614,6 +614,7 @@ export type OnboardProviderCredentialInput = {
   access_scope?: 'commercial' | 'personal' | 'internal';
 };
 export type VerifyProviderCredentialInput = {
+  upstream_models?: string[];
   expected_revision: number;
   probe_budget_authorized?: boolean;
   probe_budget_cap_nanos?: number;

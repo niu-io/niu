@@ -323,3 +323,5 @@ Match the exact model, endpoint region, unit, currency and context band. For dir
 See [Provider price references](../reference/provider-price-references.md) for the comparison and its scope.
 
 The provider's model list includes configured commercial routes that predate automated discovery. Match a route by both credential and model alias. Keep existing offers editable, exclude personal routes, and distinguish connected routes from verified callable models. A missing discovery record alone cannot establish either an empty inventory or a successful live check.
+
+Operators must be able to add and edit models directly from Models and costs on an existing provider. Discover upstream IDs with the selected saved key and exclude only models already mapped on that key. Clear selections when changing keys. Import and verify only the explicit selection and disclose probe and publication limits before submission. A route or visibility toggle must preserve the original capability data and purchase qualification. Show separate actions for an inactive offer and a disabled route.
