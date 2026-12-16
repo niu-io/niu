@@ -956,6 +956,8 @@ describe('Model onboarding decisions', () => {
   });
   it('continues key discovery after navigating to the scoped model list', () => {
     const costs = feature('provider-business/ModelCosts.tsx');
+    expect(costs).toContain('readOnboarding(token, target.id, controller.signal)');
+    expect(costs).toContain('readOnboarding(token, job.key, controller.signal)');
     expect(costs).toContain('resumedKey.current !== target.id');
     expect(costs).toContain('setJob({ key: target.id, id: latest.id, models: [] })');
     expect(costs).toContain('setRecent(job.models.length ?');

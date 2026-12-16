@@ -463,6 +463,16 @@ function EditCost({
   );
 }
 
+function readOnboarding(token: string, key: string, signal: AbortSignal) {
+  return request<{ data: ProviderCredentialOnboardingState }>(
+    token,
+    `${api}/connections/${encodeURIComponent(key)}/onboarding`,
+    'GET',
+    undefined,
+    signal,
+  );
+}
+
 // Configured routes can predate key discovery. Keep their quotes visible
 // without turning configuration or a price alone into proof of availability.
 async function configuredModels(token: string, providerId: string, signal: AbortSignal) {
@@ -587,9 +597,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const target = scopedKey && inventory?.keys.find((c) => c.identity?.short_label === scopedKey);
         if (!target) resumedKey.current = null;
         if (target && resumedKey.current !== target.id) {
-          const progress = await get<{ data: ProviderCredentialOnboardingState }>(
-            `/connections/${encodeURIComponent(target.id)}/onboarding`,
-          );
+          const progress = await readOnboarding(token, target.id, controller.signal);
           if (controller.signal.aborted) return;
           resumedKey.current = target.id;
           const latest = progress.data.latest_job;
@@ -743,13 +751,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     async function poll() {
       if (!job) return;
       try {
-        const { data } = await request<{ data: ProviderCredentialOnboardingState }>(
-          token,
-          `${api}/connections/${job.key}/onboarding`,
-          'GET',
-          undefined,
-          controller.signal,
-        );
+        const { data } = await readOnboarding(token, job.key, controller.signal);
         if (controller.signal.aborted) return;
         const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
         if (state && !['running', 'queued'].includes(state.status)) {
