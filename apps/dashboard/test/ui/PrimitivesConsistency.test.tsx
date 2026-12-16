@@ -951,7 +951,7 @@ describe('Model onboarding decisions', () => {
     expect(picker).toContain('requestedModel ? [requestedModel] : []');
     expect(picker).toContain('exact ? m.id === exact');
     for (const path of ['ProviderModels.tsx', 'useProviderModelPolicy.ts', 'BatchOfficialPricingDialog.tsx']) {
-      expect(feature('provider-business/' + path)).toContain('needsInitialPrice(row, connections)');
+      expect(feature(`provider-business/${path}`)).toContain('needsInitialPrice(row, connections)');
     }
     expect(feature('provider-business/BatchOfficialPricingDialog.tsx')).toContain('unpriced.has(d.alias)');
     expect(feature('providers/ProviderList.tsx')).not.toContain('models active');
