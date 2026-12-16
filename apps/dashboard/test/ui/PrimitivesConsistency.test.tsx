@@ -454,10 +454,12 @@ describe('Shared UI primitives layout safeguards', () => {
     const surfaces = readFileSync(resolve(process.cwd(), 'app/styles/surfaces.css'), 'utf8');
     const shell = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
     const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
-    expect(surfaces).toContain('--page-gutter: 32px');
+    expect(surfaces).toContain('--page-gutter: clamp(24px, 4vw, 64px)');
     expect(surfaces).toContain('padding-inline: var(--page-gutter)');
-    expect(surfaces).toContain('@media (max-width: 1100px) { .app-shell { --page-gutter: 24px; } }');
-    expect(surfaces).toContain('@media (max-width: 580px) { .app-shell { --page-gutter: 16px; } }');
+    expect(surfaces).toContain('@media (max-width: 1080px)');
+    expect(surfaces).toContain('--page-gutter: 24px');
+    expect(surfaces).toContain('@media (max-width: 767px)');
+    expect(surfaces).toContain('--page-gutter: 18px');
     expect(surfaces).toContain('@media (max-width: 959px)');
     expect(surfaces).toContain('.dashboard-page-header:has(.dashboard-page-tabs:not(:empty)) .dashboard-page-tabs { order: 10; flex: 1 0 100%;');
     expect(shell).toContain('.page-content { width: 100%; max-width: none; flex: 1 0 auto; margin: 0; padding-block: 24px 72px; }');
@@ -852,8 +854,28 @@ it('enforces Niu brand mark in admin rail, narrow 2x3 six-tab layout, canonical 
   const shellNav = readFileSync(resolve(process.cwd(), 'app/shell/ShellNavigation.tsx'), 'utf8');
   expect(shellNav).not.toContain('IconShieldLock');
   const surfaces = readFileSync(resolve(process.cwd(), 'app/styles/surfaces.css'), 'utf8');
-  expect(surfaces).toContain('.app-shell.is-admin-shell');
+  expect(surfaces).toContain('.app-shell .main-panel');
+  expect(surfaces).toContain('border-radius: 20px');
+  expect(surfaces).toContain('.app-shell .main-panel::-webkit-scrollbar');
+  expect(surfaces).toContain('margin-block: 20px');
+  expect(surfaces).toContain('background-clip: padding-box');
+  expect(surfaces).toContain('@supports (-moz-appearance: none)');
   expect(surfaces).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
+  const modelsCss = readFileSync(resolve(process.cwd(), 'app/features/models/models.css'), 'utf8');
+  expect(modelsCss).toContain('.public-models-main');
+  expect(modelsCss).toContain('border-radius: 20px');
+  const shellCss = readFileSync(resolve(process.cwd(), 'app/styles/shell.css'), 'utf8');
+  expect(shellCss).toContain('.dashboard-login-card');
+  expect(shellCss).not.toContain('radial-gradient');
+  for (const file of [
+    'overview/page.tsx',
+    'billing/page.tsx',
+    'keys/components/KeyDetailView.tsx',
+    'workspace/settings-page.tsx',
+  ]) {
+    const src = readFileSync(resolve(process.cwd(), 'app/features', file), 'utf8');
+    expect(src).not.toContain('bg-card');
+  }
   const providerDir = readFileSync(resolve(process.cwd(), 'app/shell/useProviderDirectory.ts'), 'utf8');
   expect(providerDir).toContain("'consumption'");
   expect(providerDir).toContain("'offers'");

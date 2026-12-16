@@ -74,6 +74,7 @@
   [data-slot="sidebar-wrapper"],
   [data-slot="sidebar-inset"],
   .main-panel,
+  .public-models-main,
   .page-content,
   .commercial-statement {
     display: block !important;
@@ -85,6 +86,8 @@
     overflow: visible !important;
     padding: 0 !important;
     margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
     background: #ffffff !important;
     color: #0f172a !important;
     -webkit-print-color-adjust: exact !important;

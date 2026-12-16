@@ -12,21 +12,22 @@ import { WorkspaceFundingBanner } from '@/components/WorkspaceFundingBanner';
 import OverviewQuickStart from './components/OverviewQuickStart';
 import AgentConnection from '@/shell/AgentConnection';
 import { authenticatedFetch as fetch } from '@/lib/authenticated-fetch';
-import { money } from '@/lib/money';
+import { formatBalanceMoney, money } from '@/lib/money';
 import { fetchQuery, peekQuery } from '@/lib/query-cache';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { usePaymentReadiness } from '@/shell/payment-readiness';
 import { usePlatformCurrency } from '@/shell/platform-currency';
+import { organizationDisplayName } from '@/shell/workspace-route';
+import {
+  deriveCreditsAccountState,
+  selectCreditsAccounts,
+  type CreditsLedgerAccount,
+} from '@/features/billing/CreditsAccountSummary';
 import type { RouteHandle } from '@/shell/router-context';
 import { useLocale } from '@/shell/ui-locale';
 
-type OverviewOrgAccount = {
-  currency: string;
-  available_nanos: string;
-  balance_nanos?: string;
-  unlimited_credit?: boolean;
-};
+type OverviewOrgAccount = CreditsLedgerAccount;
 
 export const handle: RouteHandle = {
   destination: 'Workspace',
@@ -49,7 +50,7 @@ export default function OverviewRoute() {
   useOptionalRouteLoaderData();
   const { t } = useLocale();
   const navigate = useNavigate();
-  const { token, workspace, models, modelsLoading = false, session, rememberChatKey, reloadWorkspaces } = useDashboardContext();
+  const { token, workspace, organization, models, modelsLoading = false, session, rememberChatKey, reloadWorkspaces } = useDashboardContext();
   const { currency: platformCurrency } = usePlatformCurrency();
   const canManagePlatform = Boolean(session?.permissions?.platform_admin || (session?.kind === 'installation' && session?.permissions?.manage_operators !== false));
   const canWrite = session?.permissions.write === true;
@@ -112,16 +113,75 @@ export default function OverviewRoute() {
     return () => controller.abort();
   }, [token, balancePath, paymentReadiness.status]);
 
-  const primaryAccount = orgAccounts
-    ? (platformCurrency ? orgAccounts.find(account => account.currency === platformCurrency) : undefined) ?? orgAccounts[0] ?? null
-    : null;
-  const primaryBalanceLabel = primaryAccount
-    ? primaryAccount.unlimited_credit
-      ? t('Unlimited credit', '无限授信')
-      : money(primaryAccount.available_nanos, primaryAccount.currency)
-    : orgAccounts !== null
-      ? t('No balance yet', '暂无余额')
-      : null;
+  const creditsSelection = selectCreditsAccounts(orgAccounts, platformCurrency);
+  const primaryAccount = creditsSelection.platformAccount ?? creditsSelection.primary;
+  const primaryState = primaryAccount ? deriveCreditsAccountState(primaryAccount, platformCurrency) : null;
+  const billingOrgName =
+    organizationDisplayName(workspace?.organization_name) ||
+    organizationDisplayName(organization?.id === workspace?.organization_id ? organization?.name : '') ||
+    '';
+  const primaryBalanceLabel =
+    orgAccounts === null
+      ? null
+      : creditsSelection.currencyMismatch && platformCurrency
+        ? formatBalanceMoney('0', platformCurrency)
+        : primaryAccount && primaryState
+          ? primaryState.unlimited
+            ? t('Unlimited credit', '无限授信')
+            : formatBalanceMoney(primaryAccount.available_nanos, primaryAccount.currency)
+          : t('No balance yet', '暂无余额');
+  const primaryBalanceTitle =
+    orgAccounts === null
+      ? undefined
+      : creditsSelection.currencyMismatch && platformCurrency
+        ? money('0', platformCurrency)
+        : primaryAccount && primaryState
+          ? primaryState.unlimited
+            ? money(primaryAccount.balance_nanos, primaryAccount.currency)
+            : money(primaryAccount.available_nanos, primaryAccount.currency)
+          : undefined;
+  const balanceMetaLine = (() => {
+    if (orgAccounts === null) return null;
+    if (creditsSelection.currencyMismatch && platformCurrency) {
+      return t(
+        `Only ${creditsSelection.orderedAccounts.map(a => a.currency).join(', ')} on file · platform bills in ${platformCurrency}`,
+        `仅有 ${creditsSelection.orderedAccounts.map(a => a.currency).join('、')} 账本 · 平台按 ${platformCurrency} 计费`,
+      );
+    }
+    if (!primaryAccount || !primaryState) return null;
+    const parts: string[] = [];
+    parts.push(
+      t(
+        `Balance ${formatBalanceMoney(primaryAccount.balance_nanos, primaryAccount.currency)}`,
+        `账面 ${formatBalanceMoney(primaryAccount.balance_nanos, primaryAccount.currency)}`,
+      ),
+    );
+    if (!primaryState.unlimited && primaryState.creditLimitNanos > 0n) {
+      parts.push(
+        t(
+          `Credit ${formatBalanceMoney(primaryAccount.credit_limit_nanos ?? '0', primaryAccount.currency)}`,
+          `授信 ${formatBalanceMoney(primaryAccount.credit_limit_nanos ?? '0', primaryAccount.currency)}`,
+        ),
+      );
+    }
+    if (primaryState.reservedNanos > 0n) {
+      parts.push(
+        t(
+          `Reserved ${formatBalanceMoney(primaryAccount.reserved_nanos ?? '0', primaryAccount.currency)}`,
+          `预留 ${formatBalanceMoney(primaryAccount.reserved_nanos ?? '0', primaryAccount.currency)}`,
+        ),
+      );
+    }
+    if (creditsSelection.otherAccounts.length > 0) {
+      parts.push(
+        t(
+          `+${creditsSelection.otherAccounts.length} currency`,
+          `+${creditsSelection.otherAccounts.length} 个币种`,
+        ),
+      );
+    }
+    return parts.join(' · ');
+  })();
 
   async function handleQuickCreateAndOpen() {
     if (!token || !workspace) return;
@@ -168,7 +228,7 @@ export default function OverviewRoute() {
 
     {token && workspace && (
       <section aria-label={t('Workspace status', '工作空间状态')} className="mb-5 grid gap-3 sm:grid-cols-3">
-        <Link to={modelsHref} className="flex items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5 transition-colors hover:bg-accent/50">
+        <Link to={modelsHref} className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-4 py-3.5 transition-colors hover:bg-muted/80">
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">
               {fundingBlocked
@@ -181,22 +241,38 @@ export default function OverviewRoute() {
           </div>
           <span className="text-xs text-muted-foreground">{t('Browse', '查看')} →</span>
         </Link>
-        <Link to={`${workspaceRoot}/keys`} className="flex items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5 transition-colors hover:bg-accent/50">
+        <Link to={`${workspaceRoot}/keys`} className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-4 py-3.5 transition-colors hover:bg-muted/80">
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">{t('Active API keys', '有效 API 密钥')}</p>
             <p className="mt-1 text-lg font-semibold tabular-nums">{workspace.active_key_count ?? 0}</p>
           </div>
           <span className="text-xs text-muted-foreground">{t('Manage', '管理')} →</span>
         </Link>
-        <Link to={`${workspaceRoot}/billing`} className="flex items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-card px-4 py-3.5 transition-colors hover:bg-accent/50" data-testid="overview-balance-tile">
+        <Link to={`${workspaceRoot}/billing`} className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-4 py-3.5 transition-colors hover:bg-muted/80" data-testid="overview-balance-tile">
           <div className="min-w-0">
-            <p className="text-xs text-muted-foreground">{primaryBalanceLabel ? t('Available balance', '可用余额') : t('Credits & billing', '额度与账单')}</p>
+            <p className="truncate text-xs text-muted-foreground">
+              {primaryBalanceLabel
+                ? billingOrgName
+                  ? `${billingOrgName} · ${t('Available balance', '可用余额')}`
+                  : t('Available balance', '可用余额')
+                : t('Credits & billing', '额度与账单')}
+            </p>
             {primaryBalanceLabel ? (
-              <p className="mt-1 truncate text-lg font-semibold tabular-nums text-foreground" title={primaryBalanceLabel}>
+              <p className="mt-1 truncate text-lg font-semibold tabular-nums text-foreground" title={primaryBalanceTitle ?? primaryBalanceLabel}>
                 {primaryBalanceLabel}
               </p>
             ) : (
               <p className="mt-1 text-sm font-medium text-foreground">{t('Balance, top-ups & rates', '余额、充值与费率')}</p>
+            )}
+            {balanceMetaLine && (
+              <p
+                className={`mt-0.5 truncate text-[11px] tabular-nums ${
+                  creditsSelection.currencyMismatch ? 'text-destructive' : 'text-muted-foreground'
+                }`}
+                title={balanceMetaLine}
+              >
+                {balanceMetaLine}
+              </p>
             )}
           </div>
           <span className="shrink-0 text-xs text-muted-foreground">{t('Open', '查看')} →</span>

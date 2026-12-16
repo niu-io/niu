@@ -20,6 +20,7 @@ import { blockInputEnterSubmit } from '@/features/retail-pricing/text-diff';
 import { canManagePlatform, useDashboardContext } from '@/shell/dashboard-context';
 import { usePlatformCurrency } from '@/shell/platform-currency';
 import { translateUI, useLocale as useUILocale } from '@/shell/ui-locale';
+import { CurrencyAccountsTable, parseLedgerNanos } from '@/features/billing/CreditsAccountSummary';
 import { CustomerPricingPanel } from './customer-pricing';
 import { GiftCorrectionEditor } from './gift-corrections';
 import { GrantEditor, GrantHistory } from './grants';
@@ -168,8 +169,8 @@ export function CustomerDetail({
   }, [load]);
 
   const memberWorkspaceIds = useMemo(
-    () => new Set(dashboardContext.workspaces.map(w => w.id)),
-    [dashboardContext.workspaces],
+    () => new Set((dashboardContext?.workspaces ?? []).map(w => w.id)),
+    [dashboardContext?.workspaces],
   );
 
   const openWorkspaceLimitDialog = useCallback(
@@ -287,20 +288,23 @@ export function CustomerDetail({
   const currentCompany: Company = company;
 
   const companyName = customerDisplayName(currentCompany, uiT);
+  const platformAccount: CustomerBalance | null = platformCurrency
+    ? currentCompany.accounts.find(acc => acc.currency === platformCurrency) ?? null
+    : null;
   const primaryAccount: CustomerBalance | null =
-    currentCompany.accounts.find(acc => acc.currency === platformCurrency) ?? currentCompany.accounts[0] ?? null;
-  const canTransactPrimary = Boolean(platformCurrency && (!primaryAccount || primaryAccount.currency === platformCurrency));
+    platformAccount ?? currentCompany.accounts[0] ?? null;
+  const transactionAccount: CustomerBalance | null = platformCurrency ? platformAccount : primaryAccount;
+  const currencyMismatch = Boolean(platformCurrency && currentCompany.accounts.length > 0 && !platformAccount);
+  const canTransactPrimary = Boolean(platformCurrency);
   const workspaces: CompanyWorkspaceSummary[] = currentCompany.workspaces ?? [];
   const members: CompanyMemberSummary[] = currentCompany.members ?? [];
   const transactions = currentCompany.recent_transactions ?? [];
   const customPriceCount = currentCompany.custom_price_count ?? 0;
   const memberCount = currentCompany.member_count ?? members.length;
   const workspaceNameById = new Map(workspaces.map(ws => [ws.id, ws.name]));
-  const outstandingNanos =
-    primaryAccount && primaryAccount.outstanding_nanos !== null && primaryAccount.outstanding_nanos !== undefined
-      ? BigInt(primaryAccount.outstanding_nanos)
-      : 0n;
-  const balanceNanos = primaryAccount ? BigInt(primaryAccount.balance_nanos) : 0n;
+  const reservedNanos = parseLedgerNanos(primaryAccount?.reserved_nanos);
+  const outstandingNanos = parseLedgerNanos(primaryAccount?.outstanding_nanos);
+  const balanceNanos = parseLedgerNanos(primaryAccount?.balance_nanos);
 
   function openEditorFrom(kind: Editor['kind'], account: CustomerBalance | null, target: HTMLElement | null) {
     openerRef.current = target;
@@ -320,7 +324,7 @@ export function CustomerDetail({
               type="button"
               size="sm"
               disabled={!canTransactPrimary}
-              onClick={event => openEditorFrom('topup', primaryAccount, event.currentTarget)}
+              onClick={event => openEditorFrom('topup', transactionAccount, event.currentTarget)}
             >
               <IconPlus size={15} aria-hidden="true" />
               <span>{uiT('Top up', '充值')}</span>
@@ -331,7 +335,7 @@ export function CustomerDetail({
               size="sm"
               className="hidden sm:inline-flex"
               disabled={!canTransactPrimary}
-              onClick={event => openEditorFrom('credit', primaryAccount, event.currentTarget)}
+              onClick={event => openEditorFrom('credit', transactionAccount, event.currentTarget)}
             >
               <IconCreditCard size={15} aria-hidden="true" />
               <span>{uiT('Credit limit', '信用额度')}</span>
@@ -359,7 +363,7 @@ export function CustomerDetail({
                 <DropdownMenuItem
                   className="sm:hidden"
                   disabled={!canTransactPrimary}
-                  onSelect={() => openEditorFrom('credit', primaryAccount, openerRef.current)}
+                  onSelect={() => openEditorFrom('credit', transactionAccount, openerRef.current)}
                 >
                   {uiT('Credit limit', '信用额度')}
                 </DropdownMenuItem>
@@ -373,7 +377,7 @@ export function CustomerDetail({
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={!canTransactPrimary}
-                  onSelect={() => openEditorFrom('grant', primaryAccount, openerRef.current)}
+                  onSelect={() => openEditorFrom('grant', transactionAccount, openerRef.current)}
                 >
                   {uiT('Grant noncash balance')}
                 </DropdownMenuItem>
@@ -534,17 +538,40 @@ export function CustomerDetail({
         </div>
 
         <TabsContent value="overview" className="space-y-6 pt-2">
+          {currencyMismatch && platformCurrency && (
+            <Alert variant="destructive" data-testid="customer-currency-mismatch-alert">
+              <IconAlertTriangle size={16} aria-hidden="true" />
+              <AlertTitle>
+                {uiT(`No ${platformCurrency} account yet`, `该客户尚未开通 ${platformCurrency} 账本`)}
+              </AlertTitle>
+              <AlertDescription>
+                {uiT(
+                  `The platform currently bills in ${platformCurrency}, while this customer only has balances in ${currentCompany.accounts.map(a => a.currency).join(', ')}. Use Top up or Credit limit to initialize a ${platformCurrency} account so API calls succeed.`,
+                  `当前平台按 ${platformCurrency} 计费，而该客户仅存在 ${currentCompany.accounts.map(a => a.currency).join('、')} 账户。请点击「充值」或「信用额度」为其开通 ${platformCurrency} 账本，否则模型调用会返回 402。`,
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl bg-muted/45 p-4 space-y-1">
               <p className="text-xs text-muted-foreground">{uiT('Balance', '账户余额')}</p>
               <p className={`text-xl font-semibold tabular-nums ${!primaryAccount?.unlimited_credit && balanceNanos < 0n ? 'text-destructive' : ''}`}>
                 {primaryAccount ? formatRateMoney(primaryAccount.balance_nanos, primaryAccount.currency) : uiT('No balance yet', '暂无余额')}
               </p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground tabular-nums">
                 {primaryAccount
-                  ? outstandingNanos > 0n
-                    ? uiF('Pending settlement: {0}', [formatRateMoney(primaryAccount.outstanding_nanos ?? '0', primaryAccount.currency)])
-                    : primaryAccount.currency
+                  ? [
+                      primaryAccount.currency,
+                      uiT(
+                        `Reserved: ${formatRateMoney(primaryAccount.reserved_nanos ?? '0', primaryAccount.currency)}`,
+                        `请求预留：${formatRateMoney(primaryAccount.reserved_nanos ?? '0', primaryAccount.currency)}`,
+                      ),
+                      outstandingNanos > reservedNanos
+                        ? uiF('Pending settlement: {0}', [formatRateMoney(primaryAccount.outstanding_nanos ?? '0', primaryAccount.currency)])
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : uiT('Top up or set credit to initialize', '充值或设置信用额度后自动开户')}
               </p>
             </div>
@@ -698,29 +725,14 @@ export function CustomerDetail({
             )}
           </div>
 
-          {currentCompany.accounts.length > 1 && (
+          {(currentCompany.accounts.length > 1 || currencyMismatch) && (
             <div className="space-y-2">
               <h2 className="text-sm font-medium">{uiT('All currency accounts', '全部币种账户')}</h2>
-              <Table aria-label={uiT('Customer currency accounts', '客户币种账户')}>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{uiT('Currency')}</TableHead>
-                    <TableHead className="text-right">{uiT('Balance', '余额')}</TableHead>
-                    <TableHead className="text-right">{uiT('Credit limit', '信用额度')}</TableHead>
-                    <TableHead className="text-right">{uiT('Available to spend', '可用额度')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {currentCompany.accounts.map(acc => (
-                    <TableRow key={acc.currency}>
-                      <TableCell>{acc.currency}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formatRateMoney(acc.balance_nanos, acc.currency)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{acc.unlimited_credit ? uiT('Unlimited', '无限授信') : formatRateMoney(acc.credit_limit_nanos, acc.currency)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{acc.unlimited_credit ? uiT('Unlimited', '无限额度') : formatRateMoney(acc.available_nanos, acc.currency)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+              <CurrencyAccountsTable
+                accounts={currentCompany.accounts}
+                platformCurrency={platformCurrency}
+                ariaLabel={uiT('Customer currency accounts', '客户币种账户')}
+              />
             </div>
           )}
 
