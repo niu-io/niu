@@ -3397,6 +3397,18 @@ export class NiuAdminClient {
     return this.listProviderOfferHistory(supplierId, offerId, page, options);
   }
 
+  /** Platform-only usage and settlement summary without route qualification or request identities. */
+  getProviderUsageSummary(providerId: string, days: 7 | 30 | 90 = 30, options?: RequestOptions): Promise<{ data: {
+    id: string; name: string; days: number;
+    balances: Array<{ currency: string; earned_nanos: string; unpaid_nanos: string; paid_nanos: string }>;
+    consumption: Array<{ model_alias: string; currency: string; requests: string; prompt_tokens: string; completion_tokens: string; amount_nanos: string; unpaid_nanos: string }>;
+    media_consumption: Array<Record<string, unknown>>;
+    settlements: Array<{ id: string; currency: string; amount_nanos: string; payment_reference: string; created_at: string }>;
+  } }> {
+    if (![7, 30, 90].includes(days)) throw new TypeError('Choose 7, 30, or 90 days');
+    return this.request(`/admin/providers/${uuid(providerId)}/administration?days=${days}&usage_only=true`, undefined, options);
+  }
+
   /** Platform-only full earning history for settlement selection. IDs are never display labels. */
   listProviderEarnings(providerId: string, page: LedgerHistoryQuery = {}, options?: RequestOptions): Promise<ProviderEarningPage> {
     const query = ledgerHistoryQuery(page);

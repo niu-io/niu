@@ -2239,16 +2239,32 @@ pub async fn members(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdministrationPeriod {
+    #[serde(default = "default_days")]
+    days: i32,
+    #[serde(default)]
+    usage_only: bool,
+}
+
 pub async fn administration_dashboard(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(provider): Path<Uuid>,
-    Query(period): Query<Period>,
+    Query(period): Query<AdministrationPeriod>,
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
-    Ok(Json(
-        json!({"data":state.store.provider_dashboard(provider,period.days).await.map_err(ApiError::from_store)?}),
-    ))
+    let data = if period.usage_only {
+        state
+            .store
+            .provider_usage_summary(provider, period.days)
+            .await
+    } else {
+        state.store.provider_dashboard(provider, period.days).await
+    }
+    .map_err(ApiError::from_store)?;
+    Ok(Json(json!({"data": data})))
 }
 
 /// Procurement configuration belongs to platform administration, never company members.

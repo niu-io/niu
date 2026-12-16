@@ -23074,6 +23074,17 @@
       ],
       "get": {
         "operationId": "getProviderAdministrationDashboard",
+        "parameters": [
+          {
+            "name": "usage_only",
+            "in": "query",
+            "description": "Return only identity, period, all-time balances and settlements, and selected-period text and media consumption. Skip live offers, earnings, traffic and daily series.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
         "summary": "Explicit installation oversight of the Provider dashboard",
         "description": "Only an active Provider is readable. Soft-deleted and missing Providers return the existing unavailable-resource conflict; audit history is retained.",
         "responses": {
