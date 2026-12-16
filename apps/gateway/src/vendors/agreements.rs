@@ -38,6 +38,8 @@ pub struct UpsertAgreementInput {
     #[serde(default)]
     pub verify_model: bool,
     #[serde(default)]
+    pub publish_at_cost_consent: bool,
+    #[serde(default)]
     pub vendor_id: Option<Uuid>,
     #[serde(default)]
     pub vendor_revision: Option<i64>,
@@ -500,6 +502,7 @@ pub async fn list(
 ///               "status": { "type": "string", "enum": ["draft", "active", "scheduled"] },
 ///               "pricing_wait_status": { "type": "string" },
 ///               "expected_revision": { "type": ["integer", "null"] },
+///               "publish_at_cost_consent": {"type":"boolean","default":false,"description":"With verify_model, publish a missing standard price at verified cost for this model only. Preserves existing prices and customer access."},
 ///               "verify_model": {"type":"boolean","default":false,"description":"Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."},
 ///               "raw_expression": { "type": ["string", "null"] },
 ///               "terms": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
@@ -600,6 +603,11 @@ pub async fn upsert(
     if input.scope_kind == "model" && input.model_aliases.is_empty() {
         return Err(ApiError::invalid_request(
             "Model-scoped procurement agreements require at least one model alias",
+        ));
+    }
+    if input.publish_at_cost_consent && !input.verify_model {
+        return Err(ApiError::invalid_request(
+            "Publication at cost requires explicit single-model verification.",
         ));
     }
     if input.verify_model
@@ -704,7 +712,13 @@ pub async fn upsert(
                 && record.model_aliases == input.model_aliases
                 && record.provider_id == provider_id
             {
-                super::onboarding::trigger_reverify_for_agreement(&state, &record, actor).await
+                super::onboarding::trigger_reverify_for_agreement(
+                    &state,
+                    &record,
+                    actor,
+                    input.publish_at_cost_consent,
+                )
+                .await
             } else {
                 vec![]
             };

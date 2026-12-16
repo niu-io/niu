@@ -2246,6 +2246,7 @@ export type ProcurementAgreementRecord = {
 };
 export type UpsertProcurementAgreementInput = {
   verify_model?: boolean;
+  publish_at_cost_consent?: boolean;
   vendor_id?: string | null;
   vendor_revision?: number | null;
   account_scope_key?: string | null;

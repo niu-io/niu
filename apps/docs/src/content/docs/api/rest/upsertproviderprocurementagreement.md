@@ -142,6 +142,11 @@ Location: **path**. **Required.**
         "null"
       ]
     },
+    "publish_at_cost_consent": {
+      "type": "boolean",
+      "default": false,
+      "description": "With verify_model, publish a missing standard price at verified cost for this model only. Preserves existing prices and customer access."
+    },
     "verify_model": {
       "type": "boolean",
       "default": false,

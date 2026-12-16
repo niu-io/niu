@@ -1013,6 +1013,9 @@ it('keeps model costs structured, percentage-paid and scoped to a single verific
   expect(costs).toContain('BigInt(n) * BigInt(bps)');
   expect(costs).not.toContain('/agreements/parse');
   expect(costs).toContain('verify_model: true');
+  expect(costs).toContain('publish_at_cost_consent: publishAtCost');
+  expect(costs).toContain('onClick={() => void save(!editing)}');
+  expect(costs).toContain('onClick={() => void save()}');
   expect(costs).toContain('resumed_verification_jobs');
   expect(costs).toContain('probe_budget_currency: limit.probeCurrency');
   expect(costs).not.toContain('!cost && !m.configuredOnly');

@@ -190,7 +190,7 @@ function EditCost({
     return result;
   });
   const valid = !!currency && rates.every((r, i) => fields.every((k) => draft[i][k] == null || r[k] != null));
-  async function save() {
+  async function save(publishAtCost = false) {
     if (!valid || busy) return;
     const sale = m.selling_price;
     if (
@@ -259,6 +259,7 @@ function EditCost({
             pricing_wait_status: 'resolved',
             expected_revision: row.editableRevision ?? null,
             verify_model: true,
+            publish_at_cost_consent: publishAtCost,
             terms,
             idempotency_key: id,
           },
@@ -423,11 +424,11 @@ function EditCost({
             </div>
           ))}
         </div>
-        {!editing && (
-          <p className="text-xs text-muted-foreground">
+        {!editing && currency && (
+          <p className="text-sm text-muted-foreground">
             {t(
-              `Checks this model with a platform budget of up to ${currency} 0.002. Does not publish a selling price.`,
-              `保存后验证此模型，平台最多支付 ${currency} 0.002。不会发布售价。`,
+              `Verification costs the platform up to ${currency} 0.002. Publishing sets a missing selling price to the verified cost. Existing prices and customer access stay unchanged.`,
+              `平台最多支付 ${currency} 0.002 验证此模型。选择发布后，验证通过即按采购成本补齐缺失的标准售价。已有售价和客户权限不变。`,
             )}
           </p>
         )}
@@ -450,12 +451,17 @@ function EditCost({
           <Button variant="outline" onClick={onClose} disabled={busy}>
             {t('Cancel', '取消')}
           </Button>
-          <Button disabled={!valid || busy} onClick={() => void save()}>
+          {!editing && (
+            <Button variant="outline" disabled={!valid || busy} onClick={() => void save()}>
+              {t('Verify only', '仅验证')}
+            </Button>
+          )}
+          <Button disabled={!valid || busy} onClick={() => void save(!editing)}>
             {busy
               ? t('Saving…', '保存中…')
               : editing
                 ? t('Save cost', '保存成本')
-                : t('Confirm cost and verify', '确认成本并验证')}
+                : t('Verify and publish at cost', '验证并按成本价发布')}
           </Button>
         </DialogFooter>
       </DialogContent>
