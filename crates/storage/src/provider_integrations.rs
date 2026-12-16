@@ -93,6 +93,7 @@ impl Store {
                         | "openai"
                         | "anthropic"
                         | "qwen"
+                        | "qwen-intl"
                         | "glm"
                         | "volcengine"
                         | "minimax"

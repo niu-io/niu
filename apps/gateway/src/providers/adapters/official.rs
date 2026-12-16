@@ -65,15 +65,26 @@ pub static ANTHROPIC: Official = Official {
     price_source: "https://docs.anthropic.com/en/docs/about-claude/pricing",
     capabilities: CAPS,
 };
-/// Alibaba Cloud Model Studio (DashScope), China (Beijing) region OpenAI-compatible endpoint.
-/// International accounts replace the host with `dashscope-intl.aliyuncs.com`.
+/// Qianwen AI Platform (Alibaba Qwen), mainland China pay-as-you-go OpenAI-compatible endpoint.
+/// Existing Alibaba Cloud Model Studio (`dashscope.aliyuncs.com` / `*.maas.aliyuncs.com`)
+/// connections remain supported. Subscription Token Plan keys (`sk-sp-`) require their own endpoint.
 pub static QWEN: Official = Official {
     id: "qwen",
-    name: "Qwen (Alibaba Cloud Model Studio)",
+    name: "Qwen (Qianwen AI)",
     protocol: "openai",
-    api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    website: "https://bailian.console.aliyun.com/?tab=model#/api-key",
-    price_source: "https://help.aliyun.com/zh/model-studio/models",
+    api_base: "https://maas.qianwenaiapi.com/compatible-mode/v1",
+    website: "https://platform.qianwenai.com/api-key",
+    price_source: "https://www.qianwenai.com/pricing",
+    capabilities: CAPS,
+};
+/// QwenCloud (Alibaba Qwen), international pay-as-you-go OpenAI-compatible endpoint.
+pub static QWEN_INTL: Official = Official {
+    id: "qwen-intl",
+    name: "Qwen (QwenCloud)",
+    protocol: "openai",
+    api_base: "https://maas.qwencloudapi.com/compatible-mode/v1",
+    website: "https://www.qwencloud.com/api-key",
+    price_source: "https://www.qwencloud.com/pricing",
     capabilities: CAPS,
 };
 /// Zhipu AI (Z.ai) open platform, mainland endpoint. International accounts use `https://api.z.ai/api/paas/v4`.
@@ -125,6 +136,7 @@ mod tests {
             &OPENAI,
             &ANTHROPIC,
             &QWEN,
+            &QWEN_INTL,
             &GLM,
             &VOLCENGINE,
             &MINIMAX,

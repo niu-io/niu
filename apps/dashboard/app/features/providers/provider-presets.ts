@@ -24,7 +24,8 @@ const brands: Record<string, {logo?: string; monochrome?: boolean; searchAliases
   typesafe: {searchAliases: ['typesafe', 'jev', 'system one', 'systemone', '系统一', '判断']},
   openai: {logo: openai, monochrome: true, searchAliases: ['openai', 'gpt', 'chatgpt']},
   anthropic: {logo: anthropic, monochrome: true, searchAliases: ['anthropic', 'claude', '克劳德']},
-  qwen: {logo: qwen, searchAliases: ['qwen', '通义', '通义千问', '百炼', '阿里云', 'dashscope']},
+  qwen: {logo: qwen, searchAliases: ['qwen', 'qianwen', 'qianwenai', '千问', '千问平台', '千问ai平台', '通义', '通义千问', '百炼', '阿里云', 'dashscope', '国内']},
+  'qwen-intl': {logo: qwen, searchAliases: ['qwen', 'qwencloud', 'qianwen', '千问', '千问国际', '国际', '海外', 'alibaba', 'dashscope-intl']},
   glm: {logo: zai, monochrome: true, searchAliases: ['glm', '智谱', 'zhipu', 'bigmodel', 'z.ai']},
   volcengine: {logo: volcengine, searchAliases: ['volcengine', '火山', '火山引擎', '豆包', '方舟', 'ark', 'doubao']},
   minimax: {logo: minimax, searchAliases: ['minimax', '海螺']},
@@ -64,4 +65,38 @@ export function matchesProviderPresetQuery(preset: ProviderPreset, query: string
   if (preset.id.toLowerCase().includes(normalized)) return true;
   if (preset.adapter.toLowerCase().includes(normalized)) return true;
   return preset.searchAliases.some(alias => alias.toLowerCase().includes(normalized));
+}
+
+/** Detect Qwen Token Plan subscription keys (`sk-sp-`) pasted against a pay-as-you-go Qwen endpoint. */
+export function isQwenTokenPlanKeyMismatch(
+  apiKey: string,
+  apiBase?: string | null,
+  integrationOrPresetId?: string | null,
+): boolean {
+  const trimmed = apiKey.trim();
+  if (!trimmed.startsWith('sk-sp-')) return false;
+  const base = (apiBase ?? '').trim().toLowerCase();
+  const id = (integrationOrPresetId ?? '').trim().toLowerCase();
+  if (base.includes('token-plan.') || base.includes('coding.')) return false;
+  return (
+    id === 'qwen' ||
+    id === 'qwen-intl' ||
+    base.includes('qianwenaiapi.com') ||
+    base.includes('qwencloudapi.com') ||
+    base.includes('dashscope') ||
+    base.includes('maas.aliyuncs.com')
+  );
+}
+
+/** Return the matching Qwen Token Plan OpenAI-compatible endpoint for compliant self-use hints. */
+export function qwenTokenPlanEndpointFor(
+  apiBase?: string | null,
+  integrationOrPresetId?: string | null,
+): string {
+  const base = (apiBase ?? '').trim().toLowerCase();
+  const id = (integrationOrPresetId ?? '').trim().toLowerCase();
+  if (id === 'qwen-intl' || base.includes('qwencloudapi.com') || base.includes('dashscope-intl')) {
+    return 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1';
+  }
+  return 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1';
 }
