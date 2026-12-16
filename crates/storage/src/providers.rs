@@ -991,9 +991,64 @@ impl Store {
                 id
             }
         };
+        // Cost edits have the same floor as initial activation, including shared
+        // calling aliases, long contexts, cache meters and scheduled promotions.
+        let purchase = crate::vendor_credentials::EffectivePurchaseSchedule {
+            currency: input.currency.clone(),
+            prompt,
+            completion,
+            cached_prompt: cached,
+            cache_write_prompt: written,
+            reasoning_completion: reasoning,
+            tiers: tiers
+                .iter()
+                .map(crate::ContextPriceTier::rates)
+                .collect::<Result<_, _>>()?,
+        };
+        let heads:Vec<(Uuid,Uuid,String)>=sqlx::query_as(
+            "SELECT h.id,h.current_revision,h.currency FROM platform_retail_price_heads h
+             WHERE h.rate_kind='text' AND h.dimensions='{}'::jsonb AND h.meter=''
+               AND h.current_revision IS NOT NULL AND (h.model_alias=$1 OR EXISTS(
+                 SELECT 1 FROM model_route_pools p WHERE p.alias=h.model_alias AND p.provider_managed
+                 AND p.candidates @> jsonb_build_array(jsonb_build_object('alias',$1::text))))
+             ORDER BY h.id FOR UPDATE")
+            .bind(&input.model_alias).fetch_all(&mut *tx).await?;
+        for (head, revision, currency) in heads {
+            if currency != purchase.currency {
+                return Err(StoreError::PlatformCurrencyMismatch);
+            }
+            let schedules:Vec<Value>=sqlx::query_scalar(
+                "SELECT schedule FROM platform_retail_standard_revisions WHERE id=$1 AND head_id=$2
+                 UNION ALL SELECT p.schedule FROM platform_retail_promotions p
+                 LEFT JOIN platform_retail_promotion_retirements r ON r.promotion_id=p.id
+                 WHERE p.head_id=$2 AND LEAST(p.effective_until,COALESCE(r.effective_until,p.effective_until))>extract(epoch FROM now())")
+                .bind(revision).bind(head).fetch_all(&mut *tx).await?;
+            for value in schedules {
+                let crate::RetailSchedule::Text(schedule) =
+                    serde_json::from_value(value).map_err(|_| StoreError::InvalidPrice)?
+                else {
+                    return Err(StoreError::InvalidPrice);
+                };
+                if crate::vendor_credentials::text_retail_below_purchase_cost(
+                    &schedule.normalized_rates()?,
+                    &purchase,
+                ) {
+                    return Err(StoreError::PurchaseAboveRetail);
+                }
+            }
+        }
         let revision = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO provider_offer_revisions(id,offer_id,currency,prompt_rate,completion_rate,cached_prompt_rate,reasoning_completion_rate,cache_write_prompt_rate,context_tiers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            "INSERT INTO provider_offer_revisions(id,offer_id,currency,prompt_rate,completion_rate,cached_prompt_rate,reasoning_completion_rate,cache_write_prompt_rate,context_tiers,resolved_agreement_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,
+               COALESCE((SELECT resolved_agreement_id FROM provider_offer_revisions WHERE id=$10),
+                        (SELECT a.id FROM vendor_model_readiness h
+                         JOIN procurement_agreements a ON a.id::text=h.pricing_details->>'agreement_id'
+                         JOIN vendors v ON v.id=h.vendor_id AND v.revision=h.vendor_revision
+                         WHERE h.vendor_id=$11 AND h.model_alias=$12 AND a.provider_id=$13
+                           AND h.pricing_status='verified_contract' AND a.currency=$3
+                           AND a.status='active' AND a.effective_from <= now()
+                           AND (a.effective_until IS NULL OR now()<a.effective_until))))",
         )
         .bind(revision)
         .bind(offer)
@@ -1004,6 +1059,10 @@ impl Store {
         .bind(reasoning)
         .bind(written)
         .bind(sqlx::types::Json(&tiers))
+        .bind(input.expected_revision)
+        .bind(vendor)
+        .bind(&input.model_alias)
+        .bind(provider)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -1464,7 +1523,7 @@ impl Store {
             return Ok(());
         }
 
-        let row=sqlx::query("SELECT b.provider_id,b.revision_id,o.model_alias,r.currency,r.prompt_rate,r.completion_rate,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers,a.usage_confidence,a.prompt_tokens,a.completion_tokens,d.cached_input_tokens,d.reasoning_output_tokens,d.cache_write_input_tokens,pb.vendor_id AS pinned_vendor_id,pb.vendor_revision AS pinned_vendor_revision,pb.account_scope_key AS pinned_account_scope_key,pb.agreement_id AS pinned_agreement_id,pb.agreement_revision AS pinned_agreement_revision,COALESCE(pb.agreement_timezone,'UTC') AS pinned_timezone,COALESCE(pb.time_window_band,'standard') AS pinned_time_band,pb.reserved_provider_bound_nanos AS pinned_reserved_bound,COALESCE(pb.agreement_terms_json,'[]'::jsonb) AS pinned_terms_json,COALESCE(pb.modality_rates_json,'{}'::jsonb) AS pinned_modality_rates_json,extract(epoch from COALESCE(a.dispatched_at,pb.pinned_at,clock_timestamp()))::double precision AS billing_epoch FROM provider_attempt_offers b JOIN provider_offers o ON o.id=b.offer_id JOIN attempts a ON a.id=b.attempt_id LEFT JOIN request_token_categories d ON d.attempt_id=a.id LEFT JOIN provider_attempt_procurement_bindings pb ON pb.attempt_id=a.id JOIN provider_offer_revisions r ON r.id=b.revision_id WHERE a.id=$1 AND r.rate_kind='text' AND a.execution='confirmed_completed'")
+        let row=sqlx::query("SELECT b.provider_id,b.revision_id,r.resolved_agreement_id,o.model_alias,r.currency,r.prompt_rate,r.completion_rate,r.cached_prompt_rate,r.reasoning_completion_rate,r.cache_write_prompt_rate,r.context_tiers,a.usage_confidence,a.prompt_tokens,a.completion_tokens,d.cached_input_tokens,d.reasoning_output_tokens,d.cache_write_input_tokens,pb.vendor_id AS pinned_vendor_id,pb.vendor_revision AS pinned_vendor_revision,pb.account_scope_key AS pinned_account_scope_key,pb.agreement_id AS pinned_agreement_id,pb.agreement_revision AS pinned_agreement_revision,COALESCE(pb.agreement_timezone,'UTC') AS pinned_timezone,COALESCE(pb.time_window_band,'standard') AS pinned_time_band,pb.reserved_provider_bound_nanos AS pinned_reserved_bound,COALESCE(pb.agreement_terms_json,'[]'::jsonb) AS pinned_terms_json,COALESCE(pb.modality_rates_json,'{}'::jsonb) AS pinned_modality_rates_json,extract(epoch from COALESCE(a.dispatched_at,pb.pinned_at,clock_timestamp()))::double precision AS billing_epoch FROM provider_attempt_offers b JOIN provider_offers o ON o.id=b.offer_id JOIN attempts a ON a.id=b.attempt_id LEFT JOIN request_token_categories d ON d.attempt_id=a.id LEFT JOIN provider_attempt_procurement_bindings pb ON pb.attempt_id=a.id JOIN provider_offer_revisions r ON r.id=b.revision_id WHERE a.id=$1 AND r.rate_kind='text' AND a.execution='confirmed_completed'")
             .bind(attempt).fetch_optional(&mut **tx).await?;
         if let Some(row) = row {
             let provider_id: Uuid = row.get("provider_id");
@@ -1584,7 +1643,7 @@ impl Store {
             // Filter pinned agreement terms by half-open [effective_from, effective_until)
             // against the attempt's exact dispatch timestamp in PostgreSQL so multi-phase
             // agreements only apply the phase effective at dispatch!
-            let active_terms: Vec<crate::StructuredProcurementTerm> = if let Some(ag_id) =
+            let mut active_terms: Vec<crate::StructuredProcurementTerm> = if let Some(ag_id) =
                 pinned_agreement_id
             {
                 let has_normalized_terms: bool = sqlx::query_scalar(
@@ -1636,6 +1695,17 @@ impl Store {
                 vec![]
             };
 
+            // Net offer rates already include simple per-token terms of this exact
+            // agreement. Later agreements and other charges still apply at dispatch.
+            if pinned_agreement_id.is_some()
+                && row.get::<Option<Uuid>, _>("resolved_agreement_id") == pinned_agreement_id
+            {
+                active_terms.retain(|term| {
+                    !((term.term_kind == "fixed_fee"
+                        && term.metadata["rate_unit"] == "per_1m_tokens")
+                        || matches!(term.term_kind.as_str(), "multiplier" | "dimension_override"))
+                });
+            }
             let modality_rates_json: Value = row.get("pinned_modality_rates_json");
             let billing_epoch: f64 = row.get("billing_epoch");
             let scheduled_rate_expired = modality_rates_json

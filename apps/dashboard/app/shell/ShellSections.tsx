@@ -230,7 +230,7 @@ export function AdminProviderTabs({
       <div ref={supplierTabsRef} className="max-w-full overflow-x-auto overflow-y-hidden">
         <TabsList variant="line" aria-label={t('Provider sections', '供应商详情分区')}>
           {[
-            ['config', t('Keys', '密钥')],
+            ['config', t('Models and costs', '模型与成本')],
             ['models', t('Terms', '采购约定')],
             ['usage', t('Usage & settlements', '用量与结算')],
           ].map(([value, label]) => {

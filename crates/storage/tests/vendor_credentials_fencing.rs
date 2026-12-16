@@ -1366,6 +1366,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         .unwrap();
     let private_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
             claim_generation: claimed.claim_generation,
@@ -1378,6 +1379,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
             prompt_rate_nanos: 100_000_000,
             completion_rate_nanos: 400_000_000,
             cached_prompt_rate_nanos: Some(10_000_000),
+            cache_write_prompt_rate_nanos: None,
+            reasoning_completion_rate_nanos: None,
             context_tiers: &[],
             retail_idempotency_key: Uuid::new_v4(),
             effective_from_epoch: None,
@@ -1430,6 +1433,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         .unwrap();
     let inverted_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
             claim_generation: claimed.claim_generation,
@@ -1442,6 +1446,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
             prompt_rate_nanos: 1_250_000_000,
             completion_rate_nanos: 10_000_000_000,
             cached_prompt_rate_nanos: Some(125_000_000),
+            cache_write_prompt_rate_nanos: None,
+            reasoning_completion_rate_nanos: None,
             context_tiers: &[],
             retail_idempotency_key: Uuid::new_v4(),
             effective_from_epoch: None,
@@ -1472,6 +1478,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
     assert!(matches!(
         store
             .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+                resolved_agreement_id: None,
                 job_id,
                 lease_owner: "worker-atomic",
                 claim_generation: claimed.claim_generation + 99,
@@ -1484,6 +1491,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
                 prompt_rate_nanos: 300_000_000,
                 completion_rate_nanos: 2_500_000_000,
                 cached_prompt_rate_nanos: Some(30_000_000),
+                cache_write_prompt_rate_nanos: None,
+                reasoning_completion_rate_nanos: None,
                 context_tiers: &[],
                 retail_idempotency_key: Uuid::new_v4(),
                 effective_from_epoch: None,
@@ -1497,6 +1506,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
     // 4. Clean happy path on `clean_alias` atomically enables route + activates offer + publishes retail price!
     let clean_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
             claim_generation: claimed.claim_generation,
@@ -1509,6 +1519,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
             prompt_rate_nanos: 300_000_000,
             completion_rate_nanos: 2_500_000_000,
             cached_prompt_rate_nanos: Some(30_000_000),
+            cache_write_prompt_rate_nanos: None,
+            reasoning_completion_rate_nanos: None,
             context_tiers: &[],
             retail_idempotency_key: Uuid::new_v4(),
             effective_from_epoch: None,
@@ -1545,6 +1557,7 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
         .unwrap();
     let _paused_res = store
         .activate_verified_onboarding_model_fenced(ActivateOnboardingModelInput {
+            resolved_agreement_id: None,
             job_id,
             lease_owner: "worker-atomic",
             claim_generation: claimed.claim_generation,
@@ -1557,6 +1570,8 @@ async fn onboarding_activation_is_atomic_lease_fenced_and_blocks_pause_private_a
             prompt_rate_nanos: 300_000_000,
             completion_rate_nanos: 2_500_000_000,
             cached_prompt_rate_nanos: Some(30_000_000),
+            cache_write_prompt_rate_nanos: None,
+            reasoning_completion_rate_nanos: None,
             context_tiers: &[],
             retail_idempotency_key: Uuid::new_v4(),
             effective_from_epoch: None,

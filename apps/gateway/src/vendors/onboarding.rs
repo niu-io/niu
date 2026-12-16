@@ -1932,6 +1932,9 @@ async fn fetch_paginated_catalog(
     Ok((entries, complete))
 }
 
+#[path = "public_rates.rs"]
+mod public_rates;
+
 /// Exact official model-price lookup:
 /// Matches ONLY when the official pricing document EXPLICITLY declares the exact
 /// upstream model ID (`entry["model"]` or `entry["source_rules"]["explicit_model_ids"]`,
@@ -1985,37 +1988,28 @@ fn decimal_amount_to_nanos_per_1m(amount: &str, per_units: u64) -> Option<i64> {
     if whole_str.is_empty()
         || !whole_str.bytes().all(|b| b.is_ascii_digit())
         || !frac_str.bytes().all(|b| b.is_ascii_digit())
-        || frac_str.len() > 12
+        || frac_str.len() > 18
     {
         return None;
     }
-    let whole: i128 = whole_str.parse().ok()?;
-    // Convert decimal amount to exact nanounits (`* 1_000_000_000`).
-    let mut frac_nanos: i128 = 0;
-    let mut place: i128 = 100_000_000;
-    for byte in frac_str.bytes() {
-        let digit = i128::from(byte - b'0');
-        if place == 0 {
-            if digit != 0 {
-                // Sub-nano precision: refuse silent truncation!
-                return None;
-            }
-            continue;
-        }
-        frac_nanos = frac_nanos.checked_add(digit.checked_mul(place)?)?;
-        place /= 10;
-    }
-    let nanos_per_unit_block = whole.checked_mul(1_000_000_000)?.checked_add(frac_nanos)?;
-    if per_units == 1_000_000 {
-        i64::try_from(nanos_per_unit_block).ok()
+    // Scale first: a sub-nano per-token rate can be exact per million.
+    let scale = 10i128.checked_pow(frac_str.len() as u32)?;
+    let fraction = if frac_str.is_empty() {
+        0
     } else {
-        let scaled_num = nanos_per_unit_block.checked_mul(1_000_000)?;
-        let denom = i128::from(per_units);
-        if scaled_num % denom != 0 {
-            return None;
-        }
-        i64::try_from(scaled_num / denom).ok()
+        frac_str.parse::<i128>().ok()?
+    };
+    let amount = whole_str
+        .parse::<i128>()
+        .ok()?
+        .checked_mul(scale)?
+        .checked_add(fraction)?;
+    let numerator = amount.checked_mul(1_000_000_000_000_000)?;
+    let denominator = scale.checked_mul(i128::from(per_units))?;
+    if numerator % denominator != 0 {
+        return None;
     }
+    i64::try_from(numerator / denominator).ok()
 }
 
 fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
@@ -2129,6 +2123,18 @@ pub(crate) fn verifiable_probe_hard_cap(
     }
 
     match adapter {
+        "openai"
+            if public_rates::host(api_base) == "api.openai.com"
+                && matches!(lower.as_str(), "gpt-5.4" | "gpt-5.4-mini") =>
+        {
+            // max_completion_tokens bounds visible and hidden output together.
+            Some(ProbeHardCap {
+                max_prompt_tokens: 64,
+                max_output_tokens: 8,
+                max_thinking_tokens: 0,
+                gemini_disable_thinking: false,
+            })
+        }
         "anthropic" => {
             // Anthropic extended thinking is opt-in and NOT enabled on probes -> hard `max_tokens: 8`.
             Some(ProbeHardCap {
@@ -2198,6 +2204,8 @@ impl VerifiedProbeRates {
         let mut base_prompt: Option<i64> = None;
         let mut base_completion: Option<i64> = None;
         let mut base_cached: Option<i64> = None;
+        let mut cache_write = None;
+        let mut reasoning = None;
         let mut base_audio: Option<i64> = None;
         let mut base_cached_audio: Option<i64> = None;
         let mut over200k_prompt: Option<i64> = None;
@@ -2251,6 +2259,8 @@ impl VerifiedProbeRates {
                 (false, "input_tokens") => base_prompt = Some(nanos),
                 (false, "output_tokens") => base_completion = Some(nanos),
                 (false, "cached_input_tokens") => base_cached = Some(nanos),
+                (false, "cache_write_input_tokens") => cache_write = Some(nanos),
+                (false, "reasoning_output_tokens") => reasoning = Some(nanos),
                 (false, "audio_input_tokens") => base_audio = Some(nanos),
                 (false, "cached_audio_input_tokens") => base_cached_audio = Some(nanos),
                 (true, "input_tokens") => over200k_prompt = Some(nanos),
@@ -2298,6 +2308,8 @@ impl VerifiedProbeRates {
             "prompt_rate_per_1m_nanos": prompt_rate_per_1m_nanos,
             "completion_rate_per_1m_nanos": completion_rate_per_1m_nanos,
             "cached_prompt_rate_per_1m_nanos": base_cached,
+            "cache_write_prompt_rate_per_1m_nanos": cache_write,
+            "reasoning_completion_rate_per_1m_nanos": reasoning,
             "context_tiers": context_tiers,
             "effective_until_epoch": effective_until_epoch,
             "modality_rates": {
@@ -2329,6 +2341,8 @@ impl VerifiedProbeRates {
             "basis": "verified_contract",
             "offer_id": c.offer_id,
             "rate_revision": c.rate_revision,
+            "cache_write_prompt_rate_per_1m_nanos":c.cache_write_rate,
+            "reasoning_completion_rate_per_1m_nanos":c.reasoning_rate,
             "currency": c.currency,
             "prompt_rate_per_1m_nanos": c.prompt_rate_nanos,
             "completion_rate_per_1m_nanos": c.completion_rate_nanos,
@@ -2365,6 +2379,8 @@ impl VerifiedProbeRates {
                 "prompt_rate_per_1m_nanos": p,
                 "completion_rate_per_1m_nanos": c,
                 "cached_prompt_rate_per_1m_nanos": ag.cached_prompt_rate_per_1m_nanos,
+                "cache_write_prompt_rate_per_1m_nanos":ag.direct_meter_rate("cache_write_tokens"),
+                "reasoning_completion_rate_per_1m_nanos":ag.direct_meter_rate("reasoning_tokens"),
                 "effective_from_epoch": ag.effective_from_epoch,
                 "effective_until_epoch": ag.effective_until_epoch,
             });
@@ -2421,7 +2437,40 @@ impl VerifiedProbeRates {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        let mut tiers = base.context_tiers.clone();
+        let scale = |rate: &str, (n, d): (i64, i64)| {
+            niu_storage::apply_exact_rational_nanos(rate.parse().ok()?, n, d).map(|v| v.to_string())
+        };
+        for tier in &mut tiers {
+            tier.prompt_rate = scale(&tier.prompt_rate, (pn, pd))?;
+            tier.completion_rate = scale(&tier.completion_rate, (cn, cd))?;
+            for (slot, factor) in [
+                (&mut tier.cached_prompt_rate, (kn, kd)),
+                (
+                    &mut tier.cache_write_prompt_rate,
+                    mult_for("cache_write_tokens"),
+                ),
+                (
+                    &mut tier.reasoning_completion_rate,
+                    mult_for("reasoning_tokens"),
+                ),
+            ] {
+                if let Some(value) = slot {
+                    *value = scale(value, factor)?;
+                }
+            }
+        }
         let mut snap = base.rate_snapshot.clone();
+        snap["context_tiers"] = json!(tiers);
+        for (field, meter) in [
+            ("cache_write_prompt_rate_per_1m_nanos", "cache_write_tokens"),
+            ("reasoning_completion_rate_per_1m_nanos", "reasoning_tokens"),
+        ] {
+            if let Some(rate) = snap[field].as_i64() {
+                let (n, d) = mult_for(meter);
+                snap[field] = json!(niu_storage::apply_exact_rational_nanos(rate, n, d)?);
+            }
+        }
         if let Some(obj) = snap.as_object_mut() {
             obj.insert("basis".to_owned(), json!("verified_contract"));
             obj.insert("agreement_id".to_owned(), json!(ag.agreement_id));
@@ -2441,7 +2490,7 @@ impl VerifiedProbeRates {
             prompt_rate_per_1m_nanos: p,
             completion_rate_per_1m_nanos: c,
             cached_prompt_rate_per_1m_nanos: k,
-            context_tiers: base.context_tiers.clone(),
+            context_tiers: tiers,
             effective_from_epoch: ag.effective_from_epoch,
             effective_until_epoch: eff_until,
             rate_snapshot: snap,
@@ -2476,12 +2525,28 @@ impl VerifiedProbeRates {
     /// Exact conservative pre-dispatch upper bound in currency nanounits using
     /// ONLY a verified upstream `ProbeHardCap` (never a magic constant).
     pub(crate) fn conservative_probe_bound_nanos(&self, cap: &ProbeHardCap) -> Option<i64> {
-        let mut max_prompt = self.prompt_rate_per_1m_nanos;
-        let mut max_completion = self.completion_rate_per_1m_nanos;
+        let mut max_prompt = self
+            .prompt_rate_per_1m_nanos
+            .max(self.cached_prompt_rate_per_1m_nanos.unwrap_or(0))
+            .max(
+                self.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"]
+                    .as_i64()
+                    .unwrap_or(0),
+            );
+        let mut max_completion = self.completion_rate_per_1m_nanos.max(
+            self.rate_snapshot["reasoning_completion_rate_per_1m_nanos"]
+                .as_i64()
+                .unwrap_or(0),
+        );
         for tier in &self.context_tiers {
             let parsed = tier.rates().ok()?;
-            max_prompt = max_prompt.max(parsed.ordinary.prompt);
-            max_completion = max_completion.max(parsed.ordinary.completion);
+            max_prompt = max_prompt
+                .max(parsed.ordinary.prompt)
+                .max(parsed.cached_prompt.unwrap_or(0))
+                .max(parsed.cache_write_prompt.unwrap_or(0));
+            max_completion = max_completion
+                .max(parsed.ordinary.completion)
+                .max(parsed.reasoning_completion.unwrap_or(0));
         }
         let total_output_bound = cap.max_output_tokens.checked_add(cap.max_thinking_tokens)?;
         let num = i128::from(cap.max_prompt_tokens)
@@ -2534,6 +2599,69 @@ impl VerifiedProbeRates {
         let nanos = num.checked_add(999_999)? / 1_000_000;
         i64::try_from(nanos).ok()
     }
+}
+
+// A successful answer only qualifies a rate schedule when its required
+// usage subsets are observable by the billing parser. Absent is not zero.
+fn missing_price_meters(
+    adapter: &str,
+    usage: &Value,
+    rates: &VerifiedProbeRates,
+) -> Vec<&'static str> {
+    let (read, write, reasoning) = match adapter {
+        "anthropic" => (
+            usage["cache_read_input_tokens"].as_u64().is_some(),
+            usage["cache_creation_input_tokens"].as_u64().is_some(),
+            false,
+        ),
+        "gemini" => (
+            usage["cachedContentTokenCount"].as_u64().is_some(),
+            false,
+            usage["thoughtsTokenCount"].as_u64().is_some(),
+        ),
+        _ => {
+            let reported = usage["prompt_tokens"]
+                .as_u64()
+                .zip(usage["completion_tokens"].as_u64())
+                .and_then(|totals| {
+                    niu_storage::RequestTokenCategories::from_openai_usage(usage, totals)
+                });
+            (
+                reported.is_some_and(|v| v.cached_input_tokens.is_some()),
+                reported.is_some_and(|v| v.cache_write_input_tokens.is_some()),
+                reported.is_some_and(|v| v.reasoning_output_tokens.is_some()),
+            )
+        }
+    };
+    let mut missing = Vec::new();
+    if !read
+        && (rates.cached_prompt_rate_per_1m_nanos.is_some()
+            || rates
+                .context_tiers
+                .iter()
+                .any(|t| t.cached_prompt_rate.is_some()))
+    {
+        missing.push("cached_prompt_rate");
+    }
+    if !write
+        && (rates.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].is_i64()
+            || rates
+                .context_tiers
+                .iter()
+                .any(|t| t.cache_write_prompt_rate.is_some()))
+    {
+        missing.push("cache_write_prompt_rate");
+    }
+    if !reasoning
+        && (rates.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].is_i64()
+            || rates
+                .context_tiers
+                .iter()
+                .any(|t| t.reasoning_completion_rate.is_some()))
+    {
+        missing.push("reasoning_completion_rate");
+    }
+    missing
 }
 
 fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUsage> {
@@ -2932,10 +3060,14 @@ pub(crate) async fn run_single_bounded_probe(
                         "generationConfig": gen_cfg
                     }))
             }
+            "openai" if public_rates::host(api_base)=="api.openai.com" && matches!(upstream_model,"gpt-5.4"|"gpt-5.4-mini") => client.post(&endpoint).bearer_auth(api_key).json(&json!({
+                "model":upstream_model,"max_completion_tokens":cap.max_output_tokens,"reasoning_effort":"none",
+                "messages":[{"role":"user","content":"Reply with OK."}]
+            })),
             _ => client.post(&endpoint).bearer_auth(api_key).json(&json!({
                 "model": upstream_model,
                 "max_tokens": cap.max_output_tokens,
-                "messages": [{"role": "user", "content": "Reply with OK."}]
+                "messages": [{"role": "user", "content": if upstream_model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase().starts_with("qwen3") {"Reply with OK. /no_think"} else {"Reply with OK."}}]
             })),
         }
     };
@@ -3768,6 +3900,17 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         .map(|m| m.alias.clone())
         .collect();
 
+    let upstream_host = public_rates::host(&vendor.api_base);
+    let direct = public_rates::direct(&upstream_host);
+    // One public read per discovery, independent of the customer's key.
+    let router = if effective_adapter_id == Some("openrouter") {
+        official_pricing_doc.clone()
+    } else {
+        crate::providers::adapters::pricing(state, "openrouter")
+            .await
+            .ok()
+            .and_then(|p| serde_json::to_value(p).ok())
+    };
     let mut ordered_entries = discovered.clone();
     ordered_entries.sort_by_key(|entry| {
         let alias = alias_by_upstream
@@ -3815,12 +3958,48 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         let matched_official = official_pricing_doc
             .as_ref()
             .and_then(|doc| find_official_model_price_json(doc, &entry.upstream_id));
-        let official_verified_rates = if is_official_list {
+        let reference = router
+            .as_ref()
+            .and_then(|doc| public_rates::reference(doc, &entry.upstream_id))
+            .and_then(|p| public_rates::parse(&p, 1));
+        let reviewed = public_rates::reviewed(&upstream_host, &entry.upstream_id);
+        let published = if is_official_list {
             matched_official
                 .as_ref()
                 .and_then(VerifiedProbeRates::from_official_price_entry)
         } else {
             None
+        }
+        .or_else(|| {
+            reviewed
+                .as_ref()
+                .and_then(|p| public_rates::parse(p, 1_000_000))
+        });
+        let use_router = published.is_none() && !direct;
+        let reference_snapshot = reference.as_ref().map(|p| p.rate_snapshot.clone());
+        let official_verified_rates = if use_router { reference } else { published };
+        let baseline = official_verified_rates
+            .as_ref()
+            .map(|p| p.rate_snapshot.clone());
+        let pricing_source_url = if use_router {
+            router.as_ref().and_then(|p| p["source"].as_str())
+        } else {
+            reviewed
+                .as_ref()
+                .and_then(|p| p["source_rules"]["source"].as_str())
+                .or(pricing_source_url)
+        };
+        let pricing_source_digest = if use_router {
+            router.as_ref().and_then(|p| p["source_digest"].as_str())
+        } else {
+            pricing_source_digest
+        };
+        let pricing_basis = if use_router {
+            Some("openrouter_reference")
+        } else if reviewed.is_some() {
+            Some("official_list")
+        } else {
+            pricing_basis
         };
         let existing_contract = existing_contracts.get(&alias);
         let active_agreement = if let Some(pid) = job.provider_id {
@@ -3858,9 +4037,9 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         } else if let Some(vr) = agreement_verified_rates {
             priced_count += 1;
             ("verified_contract", vr.rate_snapshot.clone(), Some(vr))
-        } else if let (Some(mp), Some(vr)) = (matched_official.as_ref(), official_verified_rates) {
+        } else if let Some(vr) = official_verified_rates {
             priced_count += 1;
-            ("verified_official", mp.clone(), Some(vr))
+            ("verified_official", vr.rate_snapshot.clone(), Some(vr))
         } else if let Some(mp) = matched_official.as_ref() {
             // Channel-advertised or non-text/incomplete official entry: never counts as verified chat cost!
             missing_pricing_count += 1;
@@ -3873,6 +4052,12 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             ("missing_agreement", json!({}), None)
         };
 
+        if let Some(snapshot) = reference_snapshot {
+            pricing_details["openrouter"] = snapshot;
+        }
+        if let Some(snapshot) = baseline {
+            pricing_details["public_reference"] = snapshot;
+        }
         // Unknown price OR unverifiable upstream token/currency/unit cap NEVER dispatches a paid probe!
         let hard_cap = verified_rates.as_ref().and_then(|rates| {
             verifiable_probe_hard_cap(&vendor.adapter, &vendor.api_base, &entry.upstream_id, rates)
@@ -4117,6 +4302,23 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 ("not_run", None, None, None, 0)
             };
 
+        let probe_status = if probe_status == "verified"
+            && let Some(rates) = verified_rates.as_ref()
+            && let missing = missing_price_meters(
+                &vendor.adapter,
+                probe_usage.as_ref().unwrap_or(&Value::Null),
+                rates,
+            )
+            && !missing.is_empty()
+        {
+            pricing_details["activation_held_reason"] = json!("missing_usage_meters");
+            pricing_details["missing_meters"] = json!(missing);
+            verified_count -= 1;
+            verified_aliases.remove(&alias);
+            "capability_unconfirmed"
+        } else {
+            probe_status
+        };
         let scheduled_recheck_secs = verified_rates
             .as_ref()
             .and_then(|r| r.effective_until_epoch)
@@ -4167,10 +4369,17 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             model_revisions.get(&alias).copied()
                         },
                         pricing_status,
+                        resolved_agreement_id: rates.rate_snapshot["agreement_id"]
+                            .as_str()
+                            .and_then(|id| Uuid::parse_str(id).ok()),
                         currency: &rates.currency,
                         prompt_rate_nanos: rates.prompt_rate_per_1m_nanos,
                         completion_rate_nanos: rates.completion_rate_per_1m_nanos,
                         cached_prompt_rate_nanos: rates.cached_prompt_rate_per_1m_nanos,
+                        cache_write_prompt_rate_nanos:
+                            rates.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].as_i64(),
+                        reasoning_completion_rate_nanos:
+                            rates.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].as_i64(),
                         context_tiers: &rates.context_tiers,
                         retail_idempotency_key: retail_idem_key,
                         effective_from_epoch: rates.effective_from_epoch,

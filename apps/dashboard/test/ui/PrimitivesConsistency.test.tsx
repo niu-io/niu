@@ -875,3 +875,19 @@ it('enforces Niu brand mark in admin rail, narrow 2x3 six-tab layout, canonical 
     expect(src).toContain('hasControlCharacters');
   }
 });
+
+describe('Provider first connection', () => {
+  it('keeps presets key-first and separates reference, cost and retail', () => {
+    const dialog = readFileSync(resolve('app/features/providers/components/ProviderConnectDialog.tsx'), 'utf8');
+    const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+    expect(dialog.indexOf('id="preset-key"')).toBeGreaterThan(0);
+    expect(dialog.indexOf('<details')).toBeGreaterThan(dialog.indexOf('id="preset-key"'));
+    expect(dialog.indexOf('id="preset-base"')).toBeGreaterThan(dialog.indexOf('<details'));
+    for (const field of ['public_reference', 'openrouter', 'selling_price', 'context_tiers',
+      'cached_prompt_rate', 'cache_write_prompt_rate', 'reasoning_completion_rate']) {
+      expect(costs).toContain(field);
+    }
+    expect(costs).toContain('expected_revision: offer.revision');
+    expect(costs).not.toContain('localStorage');
+  });
+});

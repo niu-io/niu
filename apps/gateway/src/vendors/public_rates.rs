@@ -1,0 +1,245 @@
+//! Model prices are matched by service and exact ID. A wire protocol does not identify a seller.
+use super::{VerifiedProbeRates, decimal_amount_to_nanos_per_1m};
+use serde_json::{Value, json};
+
+pub(super) fn host(base: &str) -> String {
+    reqwest::Url::parse(base)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+pub(super) fn direct(host: &str) -> bool {
+    matches!(
+        host,
+        "api.openai.com"
+            | "api.anthropic.com"
+            | "generativelanguage.googleapis.com"
+            | "api.deepseek.com"
+            | "api.z.ai"
+            | "api.minimax.io"
+            | "api.minimax.chat"
+            | "api.minimaxi.com"
+            | "api.minimax.cn"
+            | "open.bigmodel.cn"
+            | "ark.cn-beijing.volces.com"
+            | "dashscope.aliyuncs.com"
+            | "dashscope-intl.aliyuncs.com"
+            | "dashscope-us.aliyuncs.com"
+            | "api.typesafe.ai"
+    )
+}
+
+// Reviewed standard synchronous USD prices per million tokens, 2026-12-16.
+// Region-specific rates never cross hosts. Keep duration-dependent writes distinct.
+pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
+    let (source, input, output, read, write, long) = match (host, id) {
+        ("api.openai.com", "gpt-5.4") => (
+            "https://developers.openai.com/api/docs/models/gpt-5.4",
+            "2.5",
+            "15",
+            Some("0.25"),
+            None,
+            Some((272001, "5", "22.5", Some("0.5"))),
+        ),
+        ("api.openai.com", "gpt-5.4-mini") => (
+            "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+            "0.75",
+            "4.5",
+            Some("0.075"),
+            None,
+            None,
+        ),
+        ("api.openai.com", "gpt-4.1") => (
+            "https://developers.openai.com/api/docs/models/gpt-4.1",
+            "2",
+            "8",
+            Some("0.5"),
+            None,
+            None,
+        ),
+        ("api.openai.com", "gpt-4o-mini") => (
+            "https://developers.openai.com/api/docs/models/gpt-4o-mini",
+            "0.15",
+            "0.6",
+            Some("0.075"),
+            None,
+            None,
+        ),
+        ("api.anthropic.com", model) => {
+            let (i, o, r, w) = match model {
+                "claude-sonnet-4-6" => ("3", "15", "0.30", "6"),
+                "claude-opus-4-6" => ("5", "25", "0.50", "10"),
+                "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => ("1", "5", "0.10", "2"),
+                _ => return None,
+            };
+            (
+                "https://platform.claude.com/docs/en/about-claude/pricing",
+                i,
+                o,
+                Some(r),
+                Some(w),
+                None,
+            )
+        }
+        ("dashscope-intl.aliyuncs.com", "qwen3.6-plus" | "qwen3.6-plus-2026-04-02") => (
+            "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+            "0.5",
+            "3",
+            None,
+            None,
+            Some((256001, "2", "6", None)),
+        ),
+        ("api.z.ai", "glm-5") => (
+            "https://docs.z.ai/guides/overview/pricing",
+            "1",
+            "3.2",
+            Some("0.2"),
+            None,
+            None,
+        ),
+        ("api.minimax.io", "MiniMax-M4") => (
+            "https://platform.minimax.io/docs/guides/pricing-paygo",
+            "0.8",
+            "3.1",
+            Some("0.05"),
+            None,
+            None,
+        ),
+        _ => return None,
+    };
+    let mut rates = vec![];
+    for (meter, amount) in [
+        ("input_tokens", Some(input)),
+        ("output_tokens", Some(output)),
+        ("cached_input_tokens", read),
+        ("cache_write_input_tokens", write),
+    ] {
+        if let Some(a) = amount {
+            rates.push(json!({"meter":meter,"amount":a,"currency":"USD","per_units":1000000}));
+        }
+    }
+    let tiers=long.map(|(start,i,o,c)|json!({"min_prompt_tokens":start,"prompt":i,"completion":o,"input_cache_read":c})).into_iter().collect::<Vec<_>>();
+    Some(
+        json!({"rates":rates,"source_rules":{"source":source,"snapshot_date":"2026-12-16","model":id,"write_ceiling":write.is_some(),"tiers":tiers}}),
+    )
+}
+
+pub(super) fn reference(doc: &Value, id: &str) -> Option<Value> {
+    let id = id.strip_prefix("models/").unwrap_or(id);
+    let canonical = match id {
+        "claude-sonnet-4-6" => "anthropic/claude-sonnet-4.6",
+        "claude-opus-4-6" => "anthropic/claude-opus-4.6",
+        "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => "anthropic/claude-haiku-4.5",
+        _ => id,
+    };
+    let mut matches = doc["prices"].as_array()?.iter().filter(|m| {
+        m["model"].as_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case(canonical)
+                || (!canonical.contains('/')
+                    && name
+                        .split_once('/')
+                        .is_some_and(|(_, s)| s.eq_ignore_ascii_case(canonical)))
+        })
+    });
+    let mut price = matches.next()?.clone();
+    if matches.next().is_some() || canonical.ends_with(":batch") || canonical.ends_with(":free") {
+        return None;
+    }
+    let tiers = price["source_rules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if price["unsupported_dimensions"]
+        .as_array()
+        .is_some_and(|dims| dims.iter().any(|d| d == "invalid_pricing_override"))
+    {
+        return None;
+    }
+    let mut hourly = None;
+    for r in price["rates"].as_array_mut()? {
+        if r["meter"] == "requests"
+            && decimal_amount_to_nanos_per_1m(r["amount"].as_str()?, 1)? != 0
+        {
+            return None;
+        }
+        if r["meter"] == "cache_write_tokens" {
+            if r["condition"] == "1h" {
+                hourly = Some(r["amount"].clone());
+            }
+            r["meter"] = json!("cache_write_input_tokens");
+        }
+    }
+    if let Some(amount) = &hourly {
+        price["rates"].as_array_mut()?.push(json!({"meter":"cache_write_input_tokens","currency":"USD","amount":amount,"per_units":1}));
+    }
+    price["source_rules"] = json!({"source":doc["source"],"model":price["model"],"tiers":tiers,"write_ceiling":hourly.is_some(),"observed_at_ms":doc["observed_at_ms"]});
+    Some(price)
+}
+
+pub(super) fn parse(price: &Value, units: u64) -> Option<VerifiedProbeRates> {
+    let mut rates = VerifiedProbeRates::from_official_price_entry(price)?;
+    for item in price["source_rules"]["tiers"].as_array()? {
+        let start = item["min_prompt_tokens"].as_u64().filter(|n| *n > 0)?;
+        if item.get("utc_start").is_some()
+            || item.get("utc_days").is_some()
+            || item.get("utc_end").is_some()
+        {
+            return None;
+        }
+        let value = |key: &str| {
+            decimal_amount_to_nanos_per_1m(item[key].as_str()?, units).map(|v| v.to_string())
+        };
+        let optional = |key: &str, base: &str| {
+            if item[key].is_null() {
+                Some(rates.rate_snapshot[base].as_i64().map(|n| n.to_string()))
+            } else {
+                value(key).map(Some)
+            }
+        };
+        rates.context_tiers.push(niu_storage::ContextPriceTier {
+            minimum_input_tokens: start.to_string(),
+            prompt_rate: value("prompt")?,
+            completion_rate: value("completion")?,
+            cached_prompt_rate: optional("input_cache_read", "cached_prompt_rate_per_1m_nanos")?,
+            cache_write_prompt_rate: optional(
+                if item.get("input_cache_write_1h").is_some() {
+                    "input_cache_write_1h"
+                } else {
+                    "input_cache_write"
+                },
+                "cache_write_prompt_rate_per_1m_nanos",
+            )?,
+            reasoning_completion_rate: None,
+        });
+    }
+    rates.rate_snapshot["context_tiers"] = json!(rates.context_tiers);
+    Some(rates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_quote_stays_in_its_region_and_band() {
+        let model = "qwen3.6-plus";
+        assert!(reviewed("dashscope.aliyuncs.com", model).is_none());
+        let quote = reviewed("dashscope-intl.aliyuncs.com", model).unwrap();
+        let price = parse(&quote, 1_000_000).unwrap();
+        assert_eq!(price.prompt_rate_per_1m_nanos, 500_000_000);
+        assert_eq!(price.context_tiers[0].minimum_input_tokens, "256001");
+        assert_eq!(price.context_tiers[0].completion_rate, "6000000000");
+    }
+
+    #[test]
+    fn exact_per_token_prices_and_ambiguous_names() {
+        assert_eq!(
+            decimal_amount_to_nanos_per_1m("0.00000050038", 1),
+            Some(500_380_000)
+        );
+        let doc = json!({"prices":[{"model":"a/shared"},{"model":"b/shared"}]});
+        assert!(reference(&doc, "shared").is_none());
+        assert!(reference(&doc, "shared-preview").is_none());
+    }
+}

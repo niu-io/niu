@@ -434,6 +434,8 @@ pub struct PlatformProbeExpenseRecord {
 pub struct ExistingVendorContractRate {
     pub offer_id: Uuid,
     pub rate_revision: Uuid,
+    pub cache_write_rate: Option<i64>,
+    pub reasoning_rate: Option<i64>,
     pub currency: String,
     pub prompt_rate_nanos: i64,
     pub completion_rate_nanos: i64,
@@ -453,11 +455,14 @@ pub struct ActivateOnboardingModelInput<'a> {
     /// this Provider's route row is `magnolia/qwen2.5-0.5b-instruct`).
     pub canonical_calling_alias: Option<&'a str>,
     pub expected_model_revision: Option<i64>,
+    pub resolved_agreement_id: Option<Uuid>,
     pub pricing_status: &'a str,
     pub currency: &'a str,
     pub prompt_rate_nanos: i64,
     pub completion_rate_nanos: i64,
     pub cached_prompt_rate_nanos: Option<i64>,
+    pub cache_write_prompt_rate_nanos: Option<i64>,
+    pub reasoning_completion_rate_nanos: Option<i64>,
     pub context_tiers: &'a [crate::ContextPriceTier],
     pub retail_idempotency_key: Uuid,
     pub effective_from_epoch: Option<i64>,
@@ -658,20 +663,20 @@ fn apply_margin_bps_ceil(cost_nanos: i64, margin_bps: i32) -> Result<i64, StoreE
 }
 
 #[derive(Clone, Debug)]
-struct EffectivePurchaseSchedule {
-    currency: String,
-    prompt: i64,
-    completion: i64,
-    cached_prompt: Option<i64>,
-    cache_write_prompt: Option<i64>,
-    reasoning_completion: Option<i64>,
-    tiers: Vec<crate::ContextTierRates>,
+pub(crate) struct EffectivePurchaseSchedule {
+    pub(crate) currency: String,
+    pub(crate) prompt: i64,
+    pub(crate) completion: i64,
+    pub(crate) cached_prompt: Option<i64>,
+    pub(crate) cache_write_prompt: Option<i64>,
+    pub(crate) reasoning_completion: Option<i64>,
+    pub(crate) tiers: Vec<crate::ContextTierRates>,
 }
 
 /// Compare every billing dimension (input, output, cached read, cache write, reasoning)
 /// across the union of all context-tier thresholds in both purchase and retail schedules.
 /// Returns `true` if ANY selling dimension is strictly below purchase cost ("倒挂").
-fn text_retail_below_purchase_cost(
+pub(crate) fn text_retail_below_purchase_cost(
     retail: &crate::NormalizedTextRetailRates,
     purchase: &EffectivePurchaseSchedule,
 ) -> bool {
@@ -2635,6 +2640,8 @@ impl Store {
         if input.prompt_rate_nanos < 0
             || input.completion_rate_nanos < 0
             || input.cached_prompt_rate_nanos.is_some_and(|v| v < 0)
+            || input.cache_write_prompt_rate_nanos.is_some_and(|v| v < 0)
+            || input.reasoning_completion_rate_nanos.is_some_and(|v| v < 0)
             || input.currency.len() != 3
             || !input.currency.bytes().all(|b| b.is_ascii_uppercase())
         {
@@ -3047,7 +3054,9 @@ impl Store {
                 if input.pricing_status == "verified_official"
                     && (cur_prompt != Some(input.prompt_rate_nanos)
                         || cur_completion != Some(input.completion_rate_nanos)
-                        || cur_cached != input.cached_prompt_rate_nanos)
+                        || cur_cached != input.cached_prompt_rate_nanos
+                        || cur_cache_write != input.cache_write_prompt_rate_nanos
+                        || cur_reasoning != input.reasoning_completion_rate_nanos)
                 {
                     return Ok(OnboardingActivationOutcome::Held {
                         reason: "official_rate_changed_requires_review",
@@ -3080,8 +3089,8 @@ impl Store {
                     prompt: input.prompt_rate_nanos,
                     completion: input.completion_rate_nanos,
                     cached_prompt: input.cached_prompt_rate_nanos,
-                    cache_write_prompt: None,
-                    reasoning_completion: None,
+                    cache_write_prompt: input.cache_write_prompt_rate_nanos,
+                    reasoning_completion: input.reasoning_completion_rate_nanos,
                     tiers: parsed_input_tiers,
                 },
             ),
@@ -3226,8 +3235,16 @@ impl Store {
                 prompt_rate: rp.to_string(),
                 completion_rate: rc.to_string(),
                 cached_prompt_rate: rcached.map(|v| v.to_string()),
-                cache_write_prompt_rate: None,
-                reasoning_completion_rate: None,
+                cache_write_prompt_rate: effective_purchase
+                    .cache_write_prompt
+                    .map(|v| apply_margin_bps_ceil(v, auto_publish_retail_margin_bps))
+                    .transpose()?
+                    .map(|v| v.to_string()),
+                reasoning_completion_rate: effective_purchase
+                    .reasoning_completion
+                    .map(|v| apply_margin_bps_ceil(v, auto_publish_retail_margin_bps))
+                    .transpose()?
+                    .map(|v| v.to_string()),
                 minimum_charge_nanos: "0".to_owned(),
                 request_fee_nanos: "0".to_owned(),
                 context_tiers: retail_tiers,
@@ -3341,8 +3358,8 @@ impl Store {
             sqlx::query(
                 "INSERT INTO provider_offer_revisions(
                     id, offer_id, currency, prompt_rate, completion_rate,
-                    cached_prompt_rate, reasoning_completion_rate, cache_write_prompt_rate, context_tiers
-                 ) VALUES($1, $2, $3, $4, $5, $6, NULL, NULL, $7)",
+                    cached_prompt_rate, reasoning_completion_rate, cache_write_prompt_rate, context_tiers, resolved_agreement_id
+                 ) VALUES($1, $2, $3, $4, $5, $6, $8, $9, $7, $10)",
             )
             .bind(rev_id)
             .bind(offer_id)
@@ -3351,6 +3368,9 @@ impl Store {
             .bind(effective_purchase.completion)
             .bind(effective_purchase.cached_prompt)
             .bind(sqlx::types::Json(&normalized_input_tiers))
+            .bind(effective_purchase.reasoning_completion)
+            .bind(effective_purchase.cache_write_prompt)
+            .bind(input.resolved_agreement_id)
             .execute(&mut *tx)
             .await?;
 
@@ -3709,13 +3729,15 @@ impl Store {
             i64,
             Option<i64>,
             Value,
+            Option<i64>,
+            Option<i64>,
             bool,
         );
         let rows: Vec<OfferRateRow> = sqlx::query_as(
             "SELECT o.model_alias, o.id, r.id, r.currency,
                     r.prompt_rate, r.completion_rate,
                     r.cached_prompt_rate, COALESCE(r.context_tiers, '[]'::jsonb),
-                    o.active
+                    r.cache_write_prompt_rate,r.reasoning_completion_rate,o.active
              FROM provider_offers o
              JOIN provider_offer_revisions r ON r.id = o.current_revision
              WHERE o.vendor_id = $1
@@ -3734,6 +3756,8 @@ impl Store {
             completion_rate_nanos,
             cached_prompt_rate_nanos,
             tiers_val,
+            cache_write_rate,
+            reasoning_rate,
             active,
         ) in rows
         {
@@ -3749,6 +3773,8 @@ impl Store {
                     completion_rate_nanos,
                     cached_prompt_rate_nanos,
                     context_tiers,
+                    cache_write_rate,
+                    reasoning_rate,
                     active,
                 },
             );
@@ -4205,6 +4231,14 @@ impl Store {
                 'pricing_status', r.pricing_status,
                 'pricing_basis', r.pricing_basis,
                 'pricing_details', r.pricing_details,
+                'selling_price', (
+                    SELECT rev.schedule || jsonb_build_object('currency',h.currency)
+                    FROM platform_retail_price_heads h
+                    JOIN platform_retail_standard_revisions rev ON rev.id=h.current_revision
+                    WHERE h.rate_kind='text' AND h.dimensions='{{}}'::jsonb AND h.meter=''
+                      AND h.model_alias=COALESCE(NULLIF(r.pricing_details->>'canonical_calling_alias',''),r.model_alias)
+                    LIMIT 1
+                ),
                 'probe_status', r.probe_status,
                 'callable_ready', r.callable_ready,
                 'operator_disabled', r.operator_disabled,

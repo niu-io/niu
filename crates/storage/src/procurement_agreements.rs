@@ -1618,6 +1618,7 @@ impl Store {
              FROM procurement_agreements
              WHERE provider_id = $1
                AND scope_kind = $2
+               AND ($2 <> 'model' OR model_aliases && $9::text[])
                AND status IN ('active', 'scheduled')
                AND (($3::uuid IS NOT NULL AND vendor_id = $3) OR ($3::uuid IS NULL AND vendor_id IS NULL))
                AND (
@@ -1647,6 +1648,7 @@ impl Store {
             .bind(input.effective_until)
             .bind(input.expected_revision)
             .bind(credential_secret_rev)
+            .bind(input.model_aliases)
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -2160,6 +2162,12 @@ pub struct ResolvedProcurementAgreementRates {
     pub effective_from_epoch: Option<i64>,
     pub effective_until_epoch: Option<i64>,
     pub terms: Vec<StructuredProcurementTerm>,
+}
+
+impl ResolvedProcurementAgreementRates {
+    pub fn direct_meter_rate(&self, dimension: &str) -> Option<i64> {
+        select_direct_unit_rate(&self.terms, dimension)
+    }
 }
 
 #[cfg(test)]

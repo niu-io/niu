@@ -72,7 +72,7 @@ export default function ProviderList() {
   const [customApiBase, setCustomApiBase] = useState('');
   const [customApiKey, setCustomApiKey] = useState('');
   const [customProbeAuthorized, setCustomProbeAuthorized] = useState(true);
-  const [customPublishAtCost, setCustomPublishAtCost] = useState(false);
+  const [customPublishAtCost, setCustomPublishAtCost] = useState(true);
   const [description, setDescription] = useState('');
   const [website, setWebsite] = useState('');
   const [logo, setLogo] = useState('');
@@ -139,7 +139,7 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
-    setCustomProbeAuthorized(true); setCustomPublishAtCost(false);
+    setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
 
@@ -156,7 +156,7 @@ export default function ProviderList() {
           '/api/v1/admin/providers/connections/onboard',
           'POST',
           {
-            name: name.trim(),
+            name: name.trim() || new URL(customApiBase.trim()).hostname,
             adapter: customAdapter,
             api_base: customApiBase.trim(),
             api_key: customApiKey.trim(),
@@ -487,8 +487,8 @@ export default function ProviderList() {
                   ? uiT('This Provider has API keys or models and cannot be deleted. Audit history is retained.')
                   : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')
                 : uiT(
-                    'Enter the provider name, API endpoint, and API key to connect in one step.',
-                    '填写供应商名称、接口地址与 API 密钥即可一步完成接入。',
+                    'Enter the endpoint and API key. The host name is used by default.',
+                    '填写接口地址和 API 密钥即可接入，默认使用主机名。',
                   )}
             </DialogDescription>
           </DialogHeader>
@@ -496,12 +496,11 @@ export default function ProviderList() {
             {dialog !== 'delete' && (
               <fieldset disabled={busy} className="space-y-4">
                 <div className="space-y-2">
-                  <Label htmlFor="supplier-name">{uiT('Provider name')}</Label>
+                  <Label htmlFor="supplier-name">{uiT('Provider name (optional)','供应商名称（可选）')}</Label>
                   <Input
                     id="supplier-name"
-                    autoFocus
                     maxLength={100}
-                    required
+                    required={!customApiKey.trim()}
                     value={name}
                     onChange={event => setName(event.target.value)}
                     placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
@@ -510,7 +509,7 @@ export default function ProviderList() {
                 <div className="space-y-2">
                   <Label htmlFor="custom-provider-base">{uiT('API base URL', 'API 接口地址')}</Label>
                   <Input
-                    id="custom-provider-base"
+                    id="custom-provider-base" autoFocus
                     type="url"
                     maxLength={2048}
                     value={customApiBase}
@@ -580,8 +579,8 @@ export default function ProviderList() {
                         />
                         <Label htmlFor="custom-retail-consent" className="cursor-pointer text-xs leading-snug">
                           {uiT(
-                            'Publish verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.',
-                            '为已验证且没有售价的模型按采购价发布，不改变已有售价或客户权限。',
+                            'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Preserve existing prices and access. Review missing quotes separately.',
+                            '直连按厂商报价，其他渠道参考 OpenRouter。初始售价等于成本。已有售价和权限不变，缺少报价时单独确认。',
                           )}
                         </Label>
                       </div>
@@ -616,7 +615,7 @@ export default function ProviderList() {
               <Button type="button" variant="outline" disabled={busy} onClick={() => setDialog('')}>{uiT('Cancel')}</Button>
               <Button
                 variant={dialog === 'delete' ? 'destructive' : 'default'}
-                disabled={busy || (dialog === 'delete' ? deletionBlocked : !name.trim() || (Boolean(customApiKey.trim()) !== Boolean(customApiBase.trim()) && Boolean(customApiKey.trim())))}
+                disabled={busy || (dialog === 'delete' ? deletionBlocked : customApiKey.trim() ? !customApiBase.trim() : !name.trim() || Boolean(customApiBase.trim()))}
               >
                 {busy
                   ? dialog === 'delete'
@@ -625,7 +624,7 @@ export default function ProviderList() {
                   : dialog === 'delete'
                     ? uiT('Delete Provider')
                     : customApiBase.trim() && customApiKey.trim()
-                      ? uiT('Connect Provider', '接入供应商')
+                      ? customProbeAuthorized && customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect Provider', '接入供应商')
                       : uiT('Add Provider')}
               </Button>
             </DialogFooter>
