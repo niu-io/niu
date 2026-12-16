@@ -12,6 +12,7 @@ The small FastRouter and BabelArk PNG marks identify the corresponding integrati
 
 - `fastrouter.png`: https://fastrouter.wecitytech.com/favicon.ico (official service; its public `/api/status` identifies FastRouter and links its documentation).
 - `babelark.png`: https://api.babelark.ai/babelark-square.ico (official API origin supplied by the product owner; `/api/status` identifies Babelark).
+- `typesafe.svg`: https://typesafe.ai/ (inline official vector mark, matching the monochrome light/dark favicons on https://docs.typesafe.ai/, retrieved 2026-12-16 and centered in a 24×24 viewBox without redrawing the path). TypeSafe retains ownership of its trademark and artwork.
 
 These files are distinct from the MIT-licensed Lobe Icons assets described above; no license over a third-party trademark is implied.
 

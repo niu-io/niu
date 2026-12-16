@@ -8,6 +8,7 @@ import {
 
 const official = [
   ['google', 'Google AI Studio', 'gemini', 'https://generativelanguage.googleapis.com/v1beta'],
+  ['typesafe', 'TypeSafe', 'openai', 'https://api.typesafe.ai/v1'],
   ['openai', 'OpenAI', 'openai', 'https://api.openai.com/v1'],
   ['anthropic', 'Anthropic', 'anthropic', 'https://api.anthropic.com/v1'],
   ['qwen', 'Qwen (Qianwen AI)', 'openai', 'https://maas.qianwenaiapi.com/compatible-mode/v1'],
@@ -36,6 +37,9 @@ it.each(official)('maps the official %s descriptor to its protocol, brand mark a
 it('normalizes auto-generated official Provider slugs to canonical built-in brand IDs', () => {
   expect(resolveBuiltinBrandSlug('google-ai-studio')).toBe('google');
   expect(resolveBuiltinBrandSlug('Google-AI-Studio')).toBe('google');
+  expect(resolveBuiltinBrandSlug('typesafe')).toBe('typesafe');
+  expect(resolveBuiltinBrandSlug('typesafe-ai')).toBe('typesafe');
+  expect(resolveBuiltinBrandSlug('TypeSafeAI')).toBe('typesafe');
   expect(resolveBuiltinBrandSlug('qwen-qianwen-ai')).toBe('qwen');
   expect(resolveBuiltinBrandSlug('qwen-qwencloud')).toBe('qwen-intl');
   expect(resolveBuiltinBrandSlug('qwen-alibaba-cloud-model-studio')).toBe('qwen');
@@ -50,9 +54,11 @@ it('normalizes auto-generated official Provider slugs to canonical built-in bran
 });
 
 it('recognizes every official endpoint host with its brand mark', async () => {
-  const { connectionIdentity } = await import('../../../app/lib/providers');
+  const { connectionIdentity, identifyProvider, modelIdentity } = await import('../../../app/lib/providers');
   const hosts: Array<[string, string]> = [
-    ['https://generativelanguage.googleapis.com/v1beta', 'google'], ['https://api.openai.com/v1', 'openai'],
+    ['https://generativelanguage.googleapis.com/v1beta', 'google'],
+    ['https://api.typesafe.ai/v1', 'typesafe'],
+    ['https://api.openai.com/v1', 'openai'],
     ['https://api.anthropic.com/v1', 'anthropic'],
     ['https://maas.qianwenaiapi.com/compatible-mode/v1', 'qwen'],
     ['https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1', 'qwen'],
@@ -67,6 +73,11 @@ it('recognizes every official endpoint host with its brand mark', async () => {
     expect(identity.id).toBe(id);
     expect(identity.logo).toBeTruthy();
   }
+  expect(identifyProvider('TypeSafe')?.logo).toBeTruthy();
+  expect(identifyProvider('TypeSafeAI')?.id).toBe('typesafe');
+  const jev = modelIdentity({ id: 'typesafe/jev-1.14' });
+  expect(jev.id).toBe('typesafe');
+  expect(jev.logo).toBeTruthy();
 });
 
 it('flags sk-sp- Qwen Token Plan keys pasted against pay-as-you-go Qwen endpoints', () => {
@@ -80,4 +91,22 @@ it('flags sk-sp- Qwen Token Plan keys pasted against pay-as-you-go Qwen endpoint
     .toBe('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1');
   expect(qwenTokenPlanEndpointFor('https://maas.qwencloudapi.com/compatible-mode/v1', 'qwen-intl'))
     .toBe('https://token-plan.maas.qwencloudapi.com/compatible-mode/v1');
+});
+
+it('bundles a dedicated brand mark for every built-in Provider preset', () => {
+  for (const id of builtinBrandIntegrations) {
+    const preset = providerPreset({
+      id,
+      name: id,
+      protocol: 'openai',
+      api_base: 'https://example.invalid/v1',
+      website: 'https://example.invalid',
+      price_support: 'official_catalog_unqualified',
+      price_source: 'https://example.invalid/pricing',
+      adapter_version: '1',
+      capabilities: [],
+      price_currency: null,
+    });
+    expect(preset.logo, `missing bundled logo for built-in preset ${id}`).toBeTruthy();
+  }
 });
