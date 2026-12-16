@@ -1,3 +1,4 @@
+import { Link } from 'react-router';
 import { IconCheck, IconDots } from '@tabler/icons-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,9 +34,35 @@ export type ResolvedModelRow = {
   stdReasoningOutputNanos?: string | null;
   stdContextTiers?: NonNullable<ProviderOffer['context_tiers']>;
   discountPercent: number | null;
+  /** Currently callable (enabled, priced, qualified, and healthy). */
   isActive: boolean;
+  /** Configured enabled with pricing/offer active (may still be temporarily isolated by upstream health). */
+  isConfiguredEnabled: boolean;
+  /** Upstream health or credential cooldown is currently isolating this enabled route. */
+  isUpstreamIsolated: boolean;
+  healthIssue: string | null;
   offerActiveButMissingRetail: boolean;
 };
+
+function upstreamIsolationLabel(
+  issue: string | null,
+  uiT: (en: string, zh?: string) => string,
+): string {
+  switch (issue) {
+    case 'upstream_rate_limited':
+      return uiT('Enabled · Rate limited (429)', '已启用 · 上游限流 (429)');
+    case 'upstream_region_unavailable':
+      return uiT('Enabled · Region blocked', '已启用 · 上游区域受限');
+    case 'upstream_model_not_found':
+      return uiT('Enabled · Not found (404)', '已启用 · 上游不存在 (404)');
+    case 'credential_cooling_down':
+      return uiT('Enabled · Credential cooling down', '已启用 · 凭证冷却待验证');
+    case 'upstream_refused':
+      return uiT('Enabled · Upstream refused (403)', '已启用 · 上游拒绝 (403)');
+    default:
+      return uiT('Enabled · Upstream isolated', '已启用 · 上游隔离待验证');
+  }
+}
 
 export function checkIdentity(connection: ProviderConnection, model: ProviderModel) {
   return JSON.stringify([connection.id, connection.revision, model.alias, model.revision, model.upstream_model, model.enabled]);
@@ -50,6 +77,7 @@ export function ProviderModelsTable({
   rowBusy,
   hasEnabledKey,
   hasConnections,
+  keysHref,
   selectedAliases,
   allVisibleSelected,
   checks,
@@ -71,6 +99,7 @@ export function ProviderModelsTable({
   rowBusy: string;
   hasEnabledKey: boolean;
   hasConnections: boolean;
+  keysHref?: string;
   selectedAliases: Set<string>;
   allVisibleSelected: boolean;
   checks: Record<string, ModelCheckState>;
@@ -203,6 +232,10 @@ export function ProviderModelsTable({
                       <IconCheck size={12} aria-hidden="true" />
                       <span>{uiT('Enabled', '已启用')}</span>
                     </Badge>
+                  ) : info.isUpstreamIsolated && info.isConfiguredEnabled ? (
+                    <Badge variant="destructive" className="font-normal">
+                      {upstreamIsolationLabel(info.healthIssue, uiT)}
+                    </Badge>
                   ) : info.offerActiveButMissingRetail ? (
                     <Badge variant="outline" className="font-normal">{uiT('Needs selling price', '待补全售价')}</Badge>
                   ) : (
@@ -212,7 +245,12 @@ export function ProviderModelsTable({
 
                 <TableCell data-field="actions" className="sticky right-0 bg-background align-middle whitespace-nowrap text-right">
                   <div className="inline-flex items-center justify-end gap-1.5">
-                    {!info.isActive ? (
+                    {info.isUpstreamIsolated && info.isConfiguredEnabled && keysHref && (
+                      <Button asChild type="button" size="xs" variant="outline">
+                        <Link to={keysHref}>{uiT('Inspect & verify', '查看并复查')}</Link>
+                      </Button>
+                    )}
+                    {!info.isConfiguredEnabled ? (
                       <Button
                         type="button"
                         size="xs"
@@ -241,7 +279,7 @@ export function ProviderModelsTable({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         {commercialEnabled && !media && (
-                          <DropdownMenuItem disabled={!canManage || busy || isRowBusy || !hasEnabledKey} onSelect={() => onOpenDiscount(alias, !info.isActive)}>
+                          <DropdownMenuItem disabled={!canManage || busy || isRowBusy || !hasEnabledKey} onSelect={() => onOpenDiscount(alias, !info.isConfiguredEnabled)}>
                             {uiT('Discount', '设置折扣')}
                           </DropdownMenuItem>
                         )}

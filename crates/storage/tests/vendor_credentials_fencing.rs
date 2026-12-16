@@ -1036,6 +1036,7 @@ async fn rotation_enforces_procurement_account_scope_and_trigger_safe_offer_reau
             "refused",
             Some(403),
             900,
+            None,
         )
         .await
         .unwrap();
@@ -1044,6 +1045,9 @@ async fn rotation_enforces_procurement_account_scope_and_trigger_safe_offer_reau
             vendor.id,
             Some(vendor.revision), // stale revision!
             120,
+            true,
+            Some(503),
+            Some("overloaded"),
         )
         .await
         .unwrap();

@@ -453,7 +453,7 @@ pub struct VendorFilter {
 ///           "writeOnly": true,
 ///           "minLength": 1,
 ///           "maxLength": 8192,
-///           "description": "Omit to retain the current credential."
+///           "description": "Omit for metadata updates. Only permitted when attaching an initial or reconnected secret to a connection with has_credential=false; connections already holding a key MUST use POST /api/v1/admin/providers/connections/{id}/rotate (otherwise 409 safe_key_rotation_required)."
 ///         },
 ///         "enabled": {
 ///           "type": "boolean"
@@ -465,7 +465,8 @@ pub struct VendorFilter {
 ///         "preserve_active_offers": {
 ///           "type": "boolean",
 ///           "default": true,
-///           "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
+///           "deprecated": true,
+///           "description": "Deprecated compatibility field (no-op). Direct PUT never clears upstream health/Retry-After isolation or silently re-authorizes commercial offers; use POST /api/v1/admin/providers/connections/{id}/rotate for candidate-verified rotation."
 ///         }
 ///       }
 ///     }
@@ -733,8 +734,8 @@ pub async fn retire(
 ///   "method": "put",
 ///   "operation": {
 ///     "operationId": "updateVendor",
-///     "summary": "Update one Provider API-key configuration or rotate its credential",
-///     "description": "Adapter is immutable. Changes affect new requests; already dispatched work can finish using its original configuration. Requires installation administration or an explicitly granted platform administrator. Each configuration has independent credentials and model bindings. Credentials are write-only and never returned.",
+///     "summary": "Update Provider connection metadata or attach a key to a credential-less connection",
+///     "description": "Adapter is immutable. Updates metadata (name, api_base, enabled) without clearing upstream health, cooldown, or Retry-After isolation. Direct api_key replacement on an already-configured connection (has_credential=true) is rejected with 409 safe_key_rotation_required; use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover. Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume. Requires installation administration or an explicitly granted platform administrator. Credentials are write-only and never returned.",
 ///     "security": [
 ///       {
 ///         "bearerAuth": []
@@ -767,7 +768,7 @@ pub async fn retire(
 ///                 "reauthorized_offers": {
 ///                   "type": "integer",
 ///                   "minimum": 0,
-///                   "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
+///                   "description": "Always 0 for direct PUT (deprecated compatibility field; verified offer re-authorization occurs only via POST /api/v1/admin/providers/connections/{id}/rotate)."
 ///                 }
 ///               }
 ///             }
@@ -784,7 +785,7 @@ pub async fn retire(
 ///         "description": "Vendor does not exist."
 ///       },
 ///       "409": {
-///         "description": "Stale revision or conflicting name."
+///         "description": "Stale revision, conflicting name, direct key overwrite on an active connection (safe_key_rotation_required), paused credential requiring POST /resume (resume_reverification_required), or duplicate secret (duplicate_credential)."
 ///       },
 ///       "401": {
 ///         "description": "Invalid or expired administrative credential."
@@ -857,21 +858,42 @@ pub async fn update(
             None,
         )?,
     )?;
-    let ciphertext = if let Some(key) = input.api_key {
-        Some(
-            state
-                .vendor_cipher
-                .as_ref()
-                .ok_or_else(ApiError::unavailable)?
-                .seal(id, &key)
-                .map_err(ApiError::invalid_request)?,
-        )
+    let (ciphertext, credential_hmac) = if let Some(key) = input.api_key {
+        if current.has_credential {
+            return Err(ApiError::from_store(
+                niu_storage::StoreError::SafeKeyRotationRequired,
+            ));
+        }
+        let cipher = state
+            .vendor_cipher
+            .as_ref()
+            .ok_or_else(ApiError::unavailable)?;
+        let personal_owner = state
+            .store
+            .personal_vendor_organization(id)
+            .await
+            .map_err(ApiError::from_store)?;
+        let security_domain_key = match personal_owner {
+            Some(org) => format!("org:{org}"),
+            None => "commercial".to_owned(),
+        };
+        let normalized_secret = key.trim();
+        let hmac = cipher
+            .fingerprint_credential(
+                &security_domain_key,
+                &current.adapter,
+                &input.api_base,
+                normalized_secret,
+            )
+            .map_err(ApiError::invalid_request)?;
+        let sealed = cipher.seal(id, &key).map_err(ApiError::invalid_request)?;
+        (Some(sealed), Some(hmac))
     } else {
-        None
+        (None, None)
     };
     let (vendor, reauthorized_offers) = state
         .store
-        .update_vendor_with_actor(
+        .update_vendor_with_actor_and_hmac(
             id,
             niu_storage::VendorUpdate {
                 name: input.name,
@@ -882,6 +904,7 @@ pub async fn update(
             },
             actor,
             input.preserve_active_offers,
+            credential_hmac.as_ref().map(|h| h.as_slice()),
         )
         .await
         .map_err(ApiError::from_store)?;
@@ -2256,20 +2279,34 @@ pub async fn check_model(
     if input.alias.trim().is_empty() || input.alias.len() > 200 {
         return Err(ApiError::invalid_request("Invalid model alias"));
     }
-    let route = state
+    let vendor = state
         .store
-        .vendor_route(&input.alias)
+        .vendor(id)
         .await
         .map_err(ApiError::from_store)?
-        .filter(|route| route.vendor.id == id)
         .ok_or_else(ApiError::not_found)?;
+    let served_model = state
+        .store
+        .vendor_served_models(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .into_iter()
+        .find(|m| m.alias == input.alias)
+        .ok_or_else(ApiError::not_found)?;
+    let ciphertext = state
+        .store
+        .vendor_credential_ciphertext(id)
+        .await
+        .map_err(ApiError::from_store)?
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or_else(|| ApiError::invalid_request("Provider connection has no stored API key"))?;
     let api_key = state
         .vendor_cipher
         .as_ref()
         .ok_or_else(ApiError::unavailable)?
-        .open(id, &route.credential_ciphertext)
+        .open(id, &ciphertext)
         .map_err(|_| ApiError::unavailable())?;
-    let endpoint = format!("{}/models", route.vendor.api_base.trim_end_matches('/'));
+    let endpoint = format!("{}/models", vendor.api_base.trim_end_matches('/'));
     let timeout = Duration::from_secs(state.config.server.request_timeout_seconds.clamp(1, 5));
     let started = Instant::now();
 
@@ -2298,33 +2335,29 @@ pub async fn check_model(
                 ));
             }
         };
-    let mut response =
-        match model_catalog_request(&client, &endpoint, &route.vendor.adapter, &api_key)
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(_) => {
-                return Ok(check_response(
-                    "endpoint_unavailable",
-                    "unknown",
-                    None,
-                    started,
-                ));
-            }
-        };
+    let mut response = match model_catalog_request(&client, &endpoint, &vendor.adapter, &api_key)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(_) => {
+            return Ok(check_response(
+                "endpoint_unavailable",
+                "unknown",
+                None,
+                started,
+            ));
+        }
+    };
     let status = response.status();
     let status_code = status.as_u16();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         if status == reqwest::StatusCode::FORBIDDEN
-            && route.vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1"
+            && vendor.api_base.trim_end_matches('/') == "https://api.qnaigc.com/v1"
         {
             let body = crate::provider_rejections::bounded_body(response).await;
-            if crate::provider_rejections::qiniu_chat_banned(
-                Some(&route.vendor.api_base),
-                status,
-                &body,
-            ) {
+            if crate::provider_rejections::qiniu_chat_banned(Some(&vendor.api_base), status, &body)
+            {
                 return Ok(check_response(
                     "account_chat_banned",
                     "unknown",
@@ -2405,7 +2438,7 @@ pub async fn check_model(
             started,
         ));
     };
-    let Some(models) = catalog_models(&catalog, &route.vendor.adapter) else {
+    let Some(models) = catalog_models(&catalog, &vendor.adapter) else {
         return Ok(check_response(
             "invalid_model_catalog",
             "unknown",
@@ -2414,13 +2447,13 @@ pub async fn check_model(
         ));
     };
     let listed = models.iter().any(|model| {
-        model.get("id").and_then(Value::as_str) == Some(route.model.upstream_model.as_str())
+        model.get("id").and_then(Value::as_str) == Some(served_model.upstream_model.as_str())
     });
     Ok(check_response(
         "connected",
         if listed {
             "listed"
-        } else if !catalog_complete(&catalog, &route.vendor.adapter) {
+        } else if !catalog_complete(&catalog, &vendor.adapter) {
             "unknown"
         } else {
             "not_listed"
@@ -3296,12 +3329,21 @@ pub struct ProbeModelHealthInput {
     aliases: Option<Vec<String>>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    expected_revision: Option<i64>,
+    #[serde(default)]
+    probe_budget_authorized: bool,
+    #[serde(default)]
+    probe_budget_cap_nanos: Option<i64>,
+    #[serde(default)]
+    idempotency_key: Option<Uuid>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ClearModelHealthQuery {
     #[serde(default)]
+    #[allow(dead_code)]
     alias: Option<String>,
 }
 
@@ -3312,7 +3354,7 @@ pub struct ClearModelHealthQuery {
 ///   "operation": {
 ///     "operationId": "listVendorModelHealth",
 ///     "summary": "List per-model upstream health observations for a Provider connection",
-///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.",
+///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
@@ -3353,17 +3395,30 @@ pub struct ClearModelHealthQuery {
 ///         "consecutive_failures",
 ///         "last_checked_at",
 ///         "unhealthy_until",
-///         "active_unhealthy"
+///         "active_unhealthy",
+///         "cooling_down",
+///         "awaiting_verification",
+///         "auto_recheck_state"
 ///       ],
 ///       "properties": {
 ///         "vendor_id": {"type": "string", "format": "uuid"},
 ///         "model_alias": {"type": "string"},
-///         "status": {"type": "string", "enum": ["healthy", "refused", "not_found", "region_unavailable"]},
+///         "status": {"type": "string", "enum": ["healthy", "refused", "not_found", "region_unavailable", "rate_limited"]},
 ///         "http_status": {"type": ["integer", "null"]},
 ///         "consecutive_failures": {"type": "integer", "minimum": 0},
 ///         "last_checked_at": {"type": "string", "format": "date-time"},
+///         "last_failure_at": {"type": ["string", "null"], "format": "date-time"},
 ///         "unhealthy_until": {"type": ["string", "null"], "format": "date-time"},
-///         "active_unhealthy": {"type": "boolean"}
+///         "retry_after_seconds": {"type": ["integer", "null"], "minimum": 1},
+///         "retry_after_until": {"type": ["string", "null"], "format": "date-time"},
+///         "retry_after_remaining_seconds": {"type": ["integer", "null"], "minimum": 1},
+///         "active_unhealthy": {"type": "boolean"},
+///         "cooling_down": {"type": "boolean"},
+///         "awaiting_verification": {"type": "boolean"},
+///         "recovered_at": {"type": ["string", "null"], "format": "date-time"},
+///         "recovery_evidence_source": {"type": ["string", "null"]},
+///         "auto_recheck_state": {"type": "string"},
+///         "auto_recheck_blocked_reason": {"type": ["string", "null"]}
 ///       }
 ///     }
 ///   }
@@ -3395,19 +3450,20 @@ pub async fn list_model_health(
 ///   "method": "post",
 ///   "operation": {
 ///     "operationId": "probeVendorModelHealth",
-///     "summary": "Probe enabled models on a Provider connection for live upstream access",
-///     "description": "Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.",
+///     "summary": "Run a budgeted, idempotent live verification probe on enabled models of a Provider connection",
+///     "description": "Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
 ///     ],
 ///     "requestBody": {
-///       "required": false,
+///       "required": true,
 ///       "content": {
 ///         "application/json": {
 ///           "schema": {
 ///             "type": "object",
 ///             "additionalProperties": false,
+///             "required": ["probe_budget_authorized", "idempotency_key"],
 ///             "properties": {
 ///               "aliases": {
 ///                 "type": "array",
@@ -3418,6 +3474,22 @@ pub async fn list_model_health(
 ///                 "type": "integer",
 ///                 "minimum": 1,
 ///                 "maximum": 50
+///               },
+///               "expected_revision": {
+///                 "type": "integer",
+///                 "minimum": 1
+///               },
+///               "probe_budget_authorized": {
+///                 "type": "boolean"
+///               },
+///               "probe_budget_cap_nanos": {
+///                 "type": "integer",
+///                 "minimum": 0,
+///                 "maximum": 50000000
+///               },
+///               "idempotency_key": {
+///                 "type": "string",
+///                 "format": "uuid"
 ///               }
 ///             }
 ///           }
@@ -3426,7 +3498,7 @@ pub async fn list_model_health(
 ///     },
 ///     "responses": {
 ///       "200": {
-///         "description": "Bounded per-model probe summary wrapped in data.",
+///         "description": "Budgeted per-model probe summary and expense accounting wrapped in data.",
 ///         "content": {
 ///           "application/json": {
 ///             "schema": {
@@ -3435,11 +3507,16 @@ pub async fn list_model_health(
 ///               "properties": {
 ///                 "data": {
 ///                   "type": "object",
-///                   "required": ["probed", "healthy", "unhealthy", "results"],
+///                   "required": ["job_id", "replayed", "probed", "healthy", "unhealthy", "skipped", "probe_budget_cap_nanos", "probe_spent_nanos", "results"],
 ///                   "properties": {
+///                     "job_id": {"type": "string", "format": "uuid"},
+///                     "replayed": {"type": "boolean"},
 ///                     "probed": {"type": "integer", "minimum": 0},
 ///                     "healthy": {"type": "integer", "minimum": 0},
 ///                     "unhealthy": {"type": "integer", "minimum": 0},
+///                     "skipped": {"type": "integer", "minimum": 0},
+///                     "probe_budget_cap_nanos": {"type": "integer", "minimum": 0},
+///                     "probe_spent_nanos": {"type": "integer", "minimum": 0},
 ///                     "results": {
 ///                       "type": "array",
 ///                       "items": {
@@ -3448,9 +3525,13 @@ pub async fn list_model_health(
 ///                         "properties": {
 ///                           "alias": {"type": "string"},
 ///                           "upstream_model": {"type": "string"},
-///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "error"]},
+///                           "status": {"type": "string", "enum": ["healthy", "refused", "region_unavailable", "not_found", "credentials_rejected", "rate_limited", "capability_unconfirmed", "uncertain", "skipped_unpriced", "skipped_unbounded", "skipped_budget_exhausted", "skipped_retry_after_active", "error"]},
 ///                           "http_status": {"type": ["integer", "null"]},
-///                           "duration_ms": {"type": "integer", "minimum": 0}
+///                           "duration_ms": {"type": "integer", "minimum": 0},
+///                           "reserved_bound_nanos": {"type": ["integer", "null"]},
+///                           "actual_cost_nanos": {"type": ["integer", "null"]},
+///                           "retry_after_seconds": {"type": ["integer", "null"]},
+///                           "retry_after_until": {"type": ["string", "null"], "format": "date-time"}
 ///                         }
 ///                       }
 ///                     }
@@ -3461,10 +3542,12 @@ pub async fn list_model_health(
 ///           }
 ///         }
 ///       },
-///       "400": {"description": "Invalid probe request or connection has no stored API key."},
+///       "400": {"description": "Missing probe_budget_authorized=true, missing idempotency_key, invalid payload, or connection has no stored API key."},
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
 ///       "404": {"description": "Provider connection does not exist."},
+///       "409": {"description": "Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running."},
+///       "429": {"description": "An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses."},
 ///       "503": {"description": "Credential decryption or storage unavailable."}
 ///     },
 ///     "x-niu-implementation": "implemented"
@@ -3477,19 +3560,60 @@ pub async fn probe_model_health(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    installation(&state, &headers).await?;
+    let authorization = state.authorize_platform_headers(&headers).await?;
+    let actor = match authorization {
+        crate::state::AdminAuthorization::Operator(op) => {
+            niu_storage::OperatorAuditActor::Operator(op.id)
+        }
+        crate::state::AdminAuthorization::Installation => {
+            niu_storage::OperatorAuditActor::Installation
+        }
+    };
     let input: ProbeModelHealthInput = if body.is_empty() {
         ProbeModelHealthInput::default()
     } else {
         serde_json::from_slice(&body)
             .map_err(|_| ApiError::invalid_request("Invalid health probe payload"))?
     };
+    if !input.probe_budget_authorized {
+        return Err(ApiError::probe_budget_required(
+            "Live model health verification requires explicit probe_budget_authorized: true, probe_budget_cap_nanos, and an idempotency_key. Use POST /api/v1/admin/providers/connections/{id}/check for free read-only catalog inspection.",
+        ));
+    }
+    let idempotency_key = input
+        .idempotency_key
+        .or_else(|| {
+            headers
+                .get("idempotency-key")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        })
+        .ok_or_else(|| {
+            ApiError::invalid_request(
+                "Live model health verification requires an idempotency_key (UUID in body or Idempotency-Key header) to prevent duplicate probe charges.",
+            )
+        })?;
+    let budget_cap_nanos = input
+        .probe_budget_cap_nanos
+        .unwrap_or(DEFAULT_PROTOCOL_PROBE_BUDGET_CAP_NANOS);
+    if !(0..=MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS).contains(&budget_cap_nanos) {
+        return Err(ApiError::invalid_request(
+            "probe_budget_cap_nanos must be between 0 and 50000000",
+        ));
+    }
     let vendor = state
         .store
         .vendor(id)
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
+    if let Some(expected) = input.expected_revision
+        && expected != vendor.revision
+    {
+        return Err(ApiError::conflict_message(
+            "Credential revision changed before verification started; refresh and retry.",
+        ));
+    }
     if !vendor.has_credential {
         return Err(ApiError::invalid_request(
             "Provider connection has no stored API key",
@@ -3511,20 +3635,20 @@ pub async fn probe_model_health(
 
     let all_models = state
         .store
-        .vendor_models(id)
+        .vendor_served_models(id)
         .await
         .map_err(ApiError::from_store)?;
     let limit = input.limit.unwrap_or(50).clamp(1, 50);
-    let targets: Vec<niu_storage::VendorModelView> = if let Some(aliases) = input.aliases {
+    let targets: Vec<niu_storage::VendorModelView> = if let Some(ref aliases) = input.aliases {
         if aliases.len() > 50 {
             return Err(ApiError::invalid_request(
                 "At most 50 aliases may be probed in one request",
             ));
         }
-        let wanted: std::collections::BTreeSet<String> = aliases.into_iter().collect();
+        let wanted: std::collections::BTreeSet<&str> = aliases.iter().map(String::as_str).collect();
         all_models
             .into_iter()
-            .filter(|m| wanted.contains(&m.alias))
+            .filter(|m| wanted.contains(m.alias.as_str()))
             .take(limit)
             .collect()
     } else {
@@ -3542,195 +3666,436 @@ pub async fn probe_model_health(
             .collect()
     };
 
-    const ADMIN_PROBE_UNHEALTHY_TTL_SECS: i64 = 604_800; // 7 days; cleared immediately on key rotation, DELETE /health, or 2xx
-    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-    let timeout = Duration::from_secs(12);
-    let base = vendor.api_base.trim_end_matches('/').to_owned();
-    let adapter = vendor.adapter.clone();
-    let api_key = std::sync::Arc::new(api_key);
-
-    let mut handles = Vec::with_capacity(targets.len());
+    // Respect explicit upstream hard Retry-After wait windows across ALL probe
+    // entrypoints: NEVER dispatch a paid probe before upstream's Retry-After elapses!
+    // (Local backoff without an upstream Retry-After still permits explicit admin verification.)
+    if let Some((rem, until)) = state
+        .store
+        .active_upstream_retry_after_wait(id, None)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+    let mut ready_targets = Vec::with_capacity(targets.len());
+    let mut blocked_retry_after_targets: Vec<(niu_storage::VendorModelView, i32, String)> =
+        Vec::new();
     for model in targets {
-        let permit = semaphore
-            .clone()
-            .acquire_owned()
+        if let Some((rem, until)) = state
+            .store
+            .active_upstream_retry_after_wait(id, Some(&model.alias))
             .await
-            .map_err(|_| ApiError::unavailable())?;
-        let state = state.clone();
-        let base = base.clone();
-        let adapter = adapter.clone();
-        let api_key = api_key.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = permit;
-            let started = Instant::now();
-            let endpoint = match adapter.as_str() {
-                "anthropic" => format!("{base}/messages"),
-                "gemini" => format!("{base}/models/{}:generateContent", model.upstream_model),
-                _ => format!("{base}/chat/completions"),
-            };
-            let client =
-                match crate::upstream::configured_client_for_endpoint(&state, &endpoint, timeout)
-                    .await
-                {
-                    Ok(client) => client,
-                    Err(_) => {
-                        return (
-                            model.alias,
-                            model.upstream_model,
-                            "error",
-                            None::<u16>,
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        );
-                    }
-                };
-            let req = match adapter.as_str() {
-                "anthropic" => client
-                    .post(&endpoint)
-                    .header("x-api-key", api_key.as_str())
-                    .header("anthropic-version", "2023-06-01")
-                    .json(&json!({
-                        "model": model.upstream_model,
-                        "max_tokens": 16,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })),
-                "gemini" => client
-                    .post(&endpoint)
-                    .header("x-goog-api-key", api_key.as_str())
-                    .json(&json!({
-                        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
-                        "generationConfig": {"maxOutputTokens": 16}
-                    })),
-                _ => client
-                    .post(&endpoint)
-                    .bearer_auth(api_key.as_str())
-                    .json(&json!({
-                        "model": model.upstream_model,
-                        "max_tokens": 16,
-                        "messages": [{"role": "user", "content": "hi"}]
-                    })),
-            };
-            let response = match req.send().await {
-                Ok(resp) => resp,
-                Err(_) => {
-                    return (
-                        model.alias,
-                        model.upstream_model,
-                        "error",
-                        None::<u16>,
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    );
+            .map_err(ApiError::from_store)?
+        {
+            blocked_retry_after_targets.push((model, rem, until));
+        } else {
+            ready_targets.push(model);
+        }
+    }
+    if ready_targets.is_empty() && !blocked_retry_after_targets.is_empty() {
+        let (_, rem, until) = blocked_retry_after_targets
+            .iter()
+            .min_by_key(|(_, rem, _)| *rem)
+            .cloned()
+            .unwrap_or_else(|| blocked_retry_after_targets[0].clone());
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+
+    let personal_owner = state
+        .store
+        .personal_vendor_organization(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let probe_payer = if personal_owner.is_some() {
+        "owner_account"
+    } else {
+        "platform"
+    };
+    let requested_aliases_for_fp: Option<Vec<String>> = input.aliases.as_ref().map(|aliases| {
+        let mut sorted: Vec<String> = aliases.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        sorted
+    });
+    let request_fingerprint = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(
+            json!({
+                "vendor_id": id,
+                "vendor_revision": vendor.revision,
+                "aliases": requested_aliases_for_fp,
+                "target_aliases": ready_targets.iter().map(|m| (&m.alias, &m.upstream_model)).collect::<Vec<_>>(),
+                "limit": limit,
+                "probe_budget_cap_nanos": budget_cap_nanos,
+                "probe_payer": probe_payer,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    };
+
+    let lease_owner = format!("health-probe-{}", Uuid::new_v4());
+    let job = match state
+        .store
+        .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            vendor_id: id,
+            provider_id: None,
+            job_kind: "health_probe",
+            expected_vendor_revision: Some(vendor.revision),
+            probe_budget_authorized: true,
+            probe_budget_cap_nanos: budget_cap_nanos,
+            probe_payer,
+            lease_owner: &lease_owner,
+            idempotency_key,
+            request_fingerprint: &request_fingerprint,
+            actor,
+        })
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        niu_storage::HealthProbeJobStart::Created(job) => job,
+        niu_storage::HealthProbeJobStart::Existing(existing) => {
+            if existing.status == "running" {
+                return Err(ApiError::conflict_message(
+                    "A health verification job with this idempotency_key is already running.",
+                ));
+            }
+            let mut snapshot = existing.coverage_diff;
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.insert("job_id".to_owned(), json!(existing.id));
+                obj.insert("replayed".to_owned(), json!(true));
+                obj.insert(
+                    "probe_budget_cap_nanos".to_owned(),
+                    json!(existing.probe_budget_cap_nanos),
+                );
+                obj.insert(
+                    "probe_spent_nanos".to_owned(),
+                    json!(existing.probe_spent_nanos),
+                );
+                return Ok(Json(json!({ "data": snapshot })));
+            }
+            return Ok(Json(json!({
+                "data": {
+                    "job_id": existing.id,
+                    "replayed": true,
+                    "probed": 0,
+                    "healthy": 0,
+                    "unhealthy": 0,
+                    "skipped": 0,
+                    "probe_budget_cap_nanos": existing.probe_budget_cap_nanos,
+                    "probe_spent_nanos": existing.probe_spent_nanos,
+                    "results": [],
                 }
-            };
-            let status = response.status();
-            let code = status.as_u16();
-            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if status.is_success() {
-                let _ = state
-                    .store
-                    .record_vendor_model_healthy(id, &model.alias, Some(i32::from(code)))
-                    .await;
-                return (
-                    model.alias,
-                    model.upstream_model,
-                    "healthy",
-                    Some(code),
-                    duration_ms,
-                );
-            }
-            if status == reqwest::StatusCode::FORBIDDEN {
-                let body = crate::provider_rejections::bounded_body(response).await;
-                let regional = serde_json::from_slice::<Value>(&body)
-                    .ok()
-                    .is_some_and(|value| {
-                        value.pointer("/error/message").and_then(Value::as_str)
-                            == Some("This model is not available in your region.")
-                    });
-                let health_status = if regional {
-                    "region_unavailable"
-                } else {
-                    "refused"
-                };
-                let _ = state
-                    .store
-                    .record_vendor_model_unhealthy(
-                        id,
-                        &model.alias,
-                        health_status,
-                        Some(403),
-                        ADMIN_PROBE_UNHEALTHY_TTL_SECS,
-                    )
-                    .await;
-                return (
-                    model.alias,
-                    model.upstream_model,
-                    health_status,
-                    Some(code),
-                    duration_ms,
-                );
-            }
-            if status == reqwest::StatusCode::NOT_FOUND {
-                let _ = state
-                    .store
-                    .record_vendor_model_unhealthy(
-                        id,
-                        &model.alias,
-                        "not_found",
-                        Some(404),
-                        ADMIN_PROBE_UNHEALTHY_TTL_SECS,
-                    )
-                    .await;
-                return (
-                    model.alias,
-                    model.upstream_model,
-                    "not_found",
-                    Some(code),
-                    duration_ms,
-                );
-            }
-            let outcome = if status == reqwest::StatusCode::UNAUTHORIZED {
-                "credentials_rejected"
-            } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                "rate_limited"
-            } else {
-                "error"
-            };
-            (
-                model.alias,
-                model.upstream_model,
-                outcome,
-                Some(code),
-                duration_ms,
-            )
+            })));
+        }
+    };
+
+    let mut probed = 0usize;
+    let mut healthy = 0usize;
+    let mut unhealthy = 0usize;
+    let mut skipped = 0usize;
+    let mut total_spent_nanos = 0_i64;
+    let mut recovered_any = false;
+    let mut results = Vec::with_capacity(ready_targets.len() + blocked_retry_after_targets.len());
+
+    for (blocked_model, rem, until) in blocked_retry_after_targets {
+        skipped += 1;
+        results.push(json!({
+            "alias": blocked_model.alias,
+            "upstream_model": blocked_model.upstream_model,
+            "status": "skipped_retry_after_active",
+            "http_status": Value::Null,
+            "duration_ms": 0,
+            "reserved_bound_nanos": Value::Null,
+            "actual_cost_nanos": Value::Null,
+            "retry_after_seconds": rem,
+            "retry_after_until": until,
         }));
     }
 
-    let mut healthy = 0usize;
-    let mut unhealthy = 0usize;
-    let mut results = Vec::with_capacity(handles.len());
-    for handle in handles {
-        if let Ok((alias, upstream_model, status, http_status, duration_ms)) = handle.await {
-            if status == "healthy" {
-                healthy += 1;
-            } else if matches!(status, "refused" | "region_unavailable" | "not_found") {
-                unhealthy += 1;
-            }
+    for model in ready_targets {
+        let started = Instant::now();
+        let pricing = state
+            .store
+            .resolve_verified_protocol_probe_pricing(id, &model.alias)
+            .await
+            .map_err(ApiError::from_store)?;
+        let Some(pricing) = pricing else {
+            skipped += 1;
             results.push(json!({
-                "alias": alias,
-                "upstream_model": upstream_model,
-                "status": status,
-                "http_status": http_status,
-                "duration_ms": duration_ms,
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_unpriced",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": Value::Null,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
             }));
+            continue;
+        };
+        let rates = super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
+        let Some(cap) = super::onboarding::verifiable_probe_hard_cap(
+            &vendor.adapter,
+            &vendor.api_base,
+            &model.upstream_model,
+            &rates,
+        ) else {
+            skipped += 1;
+            results.push(json!({
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_unbounded",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": Value::Null,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
+            }));
+            continue;
+        };
+        let Some(reserved_bound_nanos) = rates.conservative_probe_bound_nanos(&cap) else {
+            skipped += 1;
+            results.push(json!({
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_unbounded",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": Value::Null,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
+            }));
+            continue;
+        };
+
+        let decision = state
+            .store
+            .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
+                job_id: job.id,
+                lease_owner: &lease_owner,
+                claim_generation: job.claim_generation,
+                vendor_id: id,
+                provider_id: job.provider_id.or(pricing.provider_id),
+                vendor_revision: vendor.revision,
+                model_alias: &model.alias,
+                upstream_model: &model.upstream_model,
+                currency: &rates.currency,
+                reserved_bound_nanos,
+                rate_snapshot: &rates.rate_snapshot,
+            })
+            .await
+            .map_err(ApiError::from_store)?;
+
+        if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+            skipped += 1;
+            results.push(json!({
+                "alias": model.alias,
+                "upstream_model": model.upstream_model,
+                "status": "skipped_budget_exhausted",
+                "http_status": Value::Null,
+                "duration_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "reserved_bound_nanos": reserved_bound_nanos,
+                "actual_cost_nanos": Value::Null,
+                "retry_after_seconds": Value::Null,
+            }));
+            continue;
         }
+
+        probed += 1;
+        let outcome = super::onboarding::run_single_bounded_probe(
+            &state,
+            &vendor.adapter,
+            &vendor.api_base,
+            &api_key,
+            &model.upstream_model,
+            &rates,
+            &cap,
+        )
+        .await;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        let _ = state
+            .store
+            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                job_id: job.id,
+                lease_owner: &lease_owner,
+                claim_generation: job.claim_generation,
+                model_alias: &model.alias,
+                new_state: outcome.ledger_state,
+                http_status: outcome.http_status,
+                response_model: outcome.response_model.as_deref(),
+                usage_json: outcome.usage.as_ref(),
+                actual_cost_nanos: outcome.actual_cost_nanos,
+                prompt_tokens: outcome.prompt_tokens,
+                cached_input_tokens: outcome.cached_input_tokens,
+                completion_tokens: outcome.completion_tokens,
+                reasoning_tokens: outcome.reasoning_tokens,
+            })
+            .await;
+
+        let settled_cost = match outcome.ledger_state {
+            "confirmed_not_executed" => 0,
+            "confirmed_verified" | "confirmed_unverified" => outcome.actual_cost_nanos.unwrap_or(0),
+            _ => reserved_bound_nanos,
+        };
+        total_spent_nanos = total_spent_nanos.saturating_add(settled_cost);
+
+        let status_label = match outcome.ledger_state {
+            "confirmed_verified" => {
+                let recovered = state
+                    .store
+                    .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
+                        vendor_id: id,
+                        expected_vendor_revision: vendor.revision,
+                        model_alias: &model.alias,
+                        expected_upstream_model: &model.upstream_model,
+                        http_status: outcome.http_status,
+                        source: "bounded_probe",
+                        job_id: job.id,
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, job_id = %job.id, "Could not persist model recovery");
+                        false
+                    });
+                if recovered {
+                    recovered_any = true;
+                    healthy += 1;
+                    "healthy"
+                } else {
+                    unhealthy += 1;
+                    "uncertain"
+                }
+            }
+            "confirmed_unverified" => "capability_unconfirmed",
+            "dispatched_uncertain" => "uncertain",
+            _ => {
+                let retry_after_i32 = outcome
+                    .retry_after_seconds
+                    .and_then(|s| i32::try_from(s).ok());
+                if outcome.regional_rejection || outcome.http_status == Some(451) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "region_unavailable",
+                            outcome.http_status.or(Some(451)),
+                            900,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "region_unavailable"
+                } else if outcome.http_status == Some(403) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "refused",
+                            Some(403),
+                            30,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "refused"
+                } else if outcome.http_status == Some(404) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "not_found",
+                            Some(404),
+                            30,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "not_found"
+                } else if outcome.http_status == Some(429) {
+                    let _ = state
+                        .store
+                        .record_vendor_model_unhealthy_for_revision(
+                            id,
+                            Some(vendor.revision),
+                            &model.alias,
+                            "rate_limited",
+                            Some(429),
+                            30,
+                            retry_after_i32,
+                        )
+                        .await;
+                    unhealthy += 1;
+                    "rate_limited"
+                } else if outcome.http_status == Some(401) {
+                    "credentials_rejected"
+                } else {
+                    "error"
+                }
+            }
+        };
+
+        results.push(json!({
+            "alias": model.alias,
+            "upstream_model": model.upstream_model,
+            "status": status_label,
+            "http_status": outcome.http_status,
+            "duration_ms": duration_ms,
+            "reserved_bound_nanos": reserved_bound_nanos,
+            "actual_cost_nanos": outcome.actual_cost_nanos,
+            "retry_after_seconds": outcome.retry_after_seconds,
+        }));
     }
-    Ok(Json(json!({
-        "data": {
-            "probed": results.len(),
-            "healthy": healthy,
-            "unhealthy": unhealthy,
-            "results": results,
-        }
-    })))
+
+    let summary = json!({
+        "job_id": job.id,
+        "replayed": false,
+        "probed": probed,
+        "healthy": healthy,
+        "unhealthy": unhealthy,
+        "skipped": skipped,
+        "probe_budget_cap_nanos": budget_cap_nanos,
+        "probe_spent_nanos": total_spent_nanos,
+        "results": results,
+    });
+    let _ = state
+        .store
+        .finish_protocol_qualification_job(
+            job.id,
+            &lease_owner,
+            job.claim_generation,
+            "succeeded",
+            summary.clone(),
+            None,
+            None,
+            None,
+        )
+        .await;
+    if recovered_any {
+        super::publication::invalidate_local_snapshot();
+    }
+    Ok(Json(json!({ "data": summary })))
 }
 
 /// ```openapi
@@ -3739,37 +4104,18 @@ pub async fn probe_model_health(
 ///   "method": "delete",
 ///   "operation": {
 ///     "operationId": "clearVendorModelHealth",
-///     "summary": "Clear per-model upstream health exclusions for a Provider connection",
-///     "description": "Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.",
+///     "summary": "Manual health-flag bypass rejected (verification evidence required)",
+///     "description": "Platform administration required. Manual clearing of per-model health isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a budgeted verification probe via POST /api/v1/admin/providers/connections/{id}/health or wait for automatic bounded recovery.",
 ///     "security": [{"bearerAuth": []}],
 ///     "parameters": [
 ///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
 ///       {"name": "alias", "in": "query", "required": false, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}
 ///     ],
 ///     "responses": {
-///       "200": {
-///         "description": "Count of cleared per-model health entries wrapped in data.",
-///         "content": {
-///           "application/json": {
-///             "schema": {
-///               "type": "object",
-///               "required": ["data"],
-///               "properties": {
-///                 "data": {
-///                   "type": "object",
-///                   "required": ["cleared"],
-///                   "properties": {
-///                     "cleared": {"type": "integer", "minimum": 0}
-///                   }
-///                 }
-///               }
-///             }
-///           }
-///         }
-///       },
 ///       "401": {"description": "Invalid or expired administrative credential."},
 ///       "403": {"description": "Platform administration permission required."},
-///       "404": {"description": "Provider connection does not exist."}
+///       "404": {"description": "Provider connection does not exist."},
+///       "409": {"description": "Manual health-flag clearing without new valid execution evidence is rejected."}
 ///     },
 ///     "x-niu-implementation": "implemented"
 ///   }
@@ -3778,7 +4124,7 @@ pub async fn probe_model_health(
 pub async fn clear_model_health(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Query(query): Query<ClearModelHealthQuery>,
+    Query(_query): Query<ClearModelHealthQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     installation(&state, &headers).await?;
@@ -3788,12 +4134,9 @@ pub async fn clear_model_health(
         .await
         .map_err(ApiError::from_store)?
         .ok_or_else(ApiError::not_found)?;
-    let cleared = state
-        .store
-        .clear_vendor_model_health(id, query.alias.as_deref())
-        .await
-        .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": { "cleared": cleared } })))
+    Err(ApiError::verification_evidence_required(
+        "Model health isolation cannot be cleared manually without new valid execution evidence. Run a budgeted verification probe via POST /health with explicit probe_budget_authorized=true or allow automatic recovery to verify.",
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -4618,6 +4961,17 @@ pub async fn qualify_model_protocols(
             "Responses protocol qualification requires an OpenAI-compatible connection",
         ));
     }
+    if let Some((rem, until)) = state
+        .store
+        .active_upstream_retry_after_wait(id, Some(&target.alias))
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
 
     let pricing = state
         .store
@@ -4668,6 +5022,40 @@ pub async fn qualify_model_protocols(
     } else {
         "platform"
     };
+    let proto_request_fingerprint = {
+        use sha2::{Digest, Sha256};
+        let mut proto_names: Vec<&str> = protocols
+            .iter()
+            .map(|p| match p {
+                NativeProtocolKind::Messages => "messages",
+                NativeProtocolKind::Responses => "responses",
+            })
+            .collect();
+        proto_names.sort_unstable();
+        proto_names.dedup();
+        let mut hasher = Sha256::new();
+        hasher.update(
+            json!({
+                "vendor_id": id,
+                "vendor_revision": vendor.revision,
+                "alias": target.alias,
+                "upstream_model": target.upstream_model,
+                "protocols": proto_names,
+                "apply_verified": input.apply_verified,
+                "probe_budget_cap_nanos": budget_cap_nanos,
+                "probe_payer": probe_payer,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    };
     let lease_owner = format!("protocol-qual-{}", Uuid::new_v4());
     let started = state
         .store
@@ -4679,6 +5067,7 @@ pub async fn qualify_model_protocols(
             probe_payer,
             lease_owner: &lease_owner,
             idempotency_key: input.idempotency_key,
+            request_fingerprint: &proto_request_fingerprint,
             actor,
         })
         .await

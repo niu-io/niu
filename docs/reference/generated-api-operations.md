@@ -7966,7 +7966,7 @@ HTTP 409: The operator membership is already linked to a different account ident
 
 `GET /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Generalized passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/429/502/503/529 or connection error) across managed text routes within 60 seconds pause new selection for 60 seconds; upstream HTTP 429/503/529 responses with an integer Retry-After header may immediately apply a bounded 5-300 second cooldown. Uncertain execution never counts. State is shared in PostgreSQL, independent per credential, and survives restart and credential edits. Expiry automatically restores eligibility without a health probe or republish, or platform administrators can clear an active cooldown immediately via DELETE.
+Platform administration only. Evidence-gated passive circuit breaker: three new confirmed pre-execution failures (HTTP 401/502/503/529 or connection error) across managed text routes within 60 seconds isolate new selection; upstream HTTP 503/529 responses with a Retry-After header or HTTP 402/insufficient_quota immediately isolate the credential, honoring the upstream Retry-After wait window without premature truncation. Per-model HTTP 429 rate limits isolate only the affected model in per-model health rather than unrelated sibling models. Uncertain execution never counts. State is shared in PostgreSQL, survives restart, and cooldown expiry only permits bounded verification rechecks — recovery requires new valid execution evidence after the failure, and manual clearing without evidence is forbidden.
 
 Implementation: `implemented`. Operation: `getVendorCooldown`.
 
@@ -7995,7 +7995,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Current state and fixed policy. Expired deadlines may remain in history while active is false.
+HTTP 200: Current isolation state and recovery status. When active is true, cooling_down indicates an active wait window while awaiting_verification indicates the wait window elapsed and new valid execution evidence is still required before traffic resumes.
 
 Content type: `application/json`.
 
@@ -8015,15 +8015,19 @@ Content type: `application/json`.
         "window_seconds",
         "cooldown_seconds",
         "active",
+        "cooling_down",
+        "awaiting_verification",
         "cooldown_until",
-        "qualifying_failures"
+        "qualifying_failures",
+        "auto_recheck_state"
       ],
       "properties": {
         "policy_revision": {
           "type": "string",
           "enum": [
             "openrouter-auth-cooldown-v1",
-            "gateway-safe-cooldown-v2"
+            "gateway-safe-cooldown-v2",
+            "gateway-safe-cooldown-v3"
           ]
         },
         "failure_threshold": {
@@ -8041,12 +8045,76 @@ Content type: `application/json`.
         "active": {
           "type": "boolean"
         },
+        "cooling_down": {
+          "type": "boolean"
+        },
+        "awaiting_verification": {
+          "type": "boolean"
+        },
+        "recovery_required": {
+          "type": "boolean"
+        },
         "cooldown_until": {
           "type": [
             "string",
             "null"
           ],
           "format": "date-time"
+        },
+        "retry_after_until": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "retry_after_remaining_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "tripped_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "last_failure_http_status": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_failure_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovered_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "recovery_evidence_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auto_recheck_state": {
+          "type": "string"
+        },
+        "auto_recheck_blocked_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "qualifying_failures": {
           "type": "integer",
@@ -8067,11 +8135,11 @@ HTTP 404: Credential not found.
 
 HTTP 503: Storage unavailable.
 
-## Clear credential safe-failure cooldown
+## Manual cooldown bypass rejected (verification evidence required)
 
 `DELETE /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.
+Platform administration only. Manual clearing of credential isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a bounded verification probe with explicit budget authorization or wait for automatic bounded recovery.
 
 Implementation: `implemented`. Operation: `clearVendorCooldown`.
 
@@ -8100,74 +8168,13 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Updated cooldown state after clearing.
-
-Content type: `application/json`.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "data"
-  ],
-  "properties": {
-    "data": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "policy_revision",
-        "failure_threshold",
-        "window_seconds",
-        "cooldown_seconds",
-        "active",
-        "cooldown_until",
-        "qualifying_failures"
-      ],
-      "properties": {
-        "policy_revision": {
-          "type": "string",
-          "enum": [
-            "openrouter-auth-cooldown-v1",
-            "gateway-safe-cooldown-v2"
-          ]
-        },
-        "failure_threshold": {
-          "type": "integer",
-          "const": 3
-        },
-        "window_seconds": {
-          "type": "integer",
-          "const": 60
-        },
-        "cooldown_seconds": {
-          "type": "integer",
-          "const": 60
-        },
-        "active": {
-          "type": "boolean"
-        },
-        "cooldown_until": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time"
-        },
-        "qualifying_failures": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    }
-  }
-}
-```
-
 HTTP 401: Invalid administrative credential.
 
 HTTP 403: Platform permission required.
 
 HTTP 404: Credential not found.
+
+HTTP 409: Manual cooldown clearing without new valid execution evidence is rejected.
 
 HTTP 503: Storage unavailable.
 
@@ -32673,11 +32680,11 @@ HTTP 401: Invalid or expired administrative credential.
 
 HTTP 403: Platform administration permission required.
 
-## Update one Provider API-key configuration or rotate its credential
+## Update Provider connection metadata or attach a key to a credential-less connection
 
 `PUT /api/v1/admin/providers/connections/{id}`
 
-Adapter is immutable. Changes affect new requests; already dispatched work can finish using its original configuration. Requires installation administration or an explicitly granted platform administrator. Each configuration has independent credentials and model bindings. Credentials are write-only and never returned.
+Adapter is immutable. Updates metadata (name, api_base, enabled) without clearing upstream health, cooldown, or Retry-After isolation. Direct api_key replacement on an already-configured connection (has_credential=true) is rejected with 409 safe_key_rotation_required; use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover. Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume. Requires installation administration or an explicitly granted platform administrator. Credentials are write-only and never returned.
 
 Implementation: `implemented`. Operation: `updateVendor`.
 
@@ -32735,7 +32742,7 @@ Content type: `application/json`.
     "reauthorized_offers": {
       "type": "integer",
       "minimum": 0,
-      "description": "Count of active commercial offers atomically re-authorized during a key-only rotation."
+      "description": "Always 0 for direct PUT (deprecated compatibility field; verified offer re-authorization occurs only via POST /api/v1/admin/providers/connections/{id}/rotate)."
     }
   }
 }
@@ -32747,7 +32754,7 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Vendor does not exist.
 
-HTTP 409: Stale revision or conflicting name.
+HTTP 409: Stale revision, conflicting name, direct key overwrite on an active connection (safe_key_rotation_required), paused credential requiring POST /resume (resume_reverification_required), or duplicate secret (duplicate_credential).
 
 HTTP 401: Invalid or expired administrative credential.
 
@@ -33376,7 +33383,7 @@ HTTP 502: Upstream catalog read failed; saved connection is retained.
 
 `GET /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.
 
 Implementation: `implemented`. Operation: `listVendorModelHealth`.
 
@@ -33432,11 +33439,11 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection does not exist.
 
-## Probe enabled models on a Provider connection for live upstream access
+## Run a budgeted, idempotent live verification probe on enabled models of a Provider connection
 
 `POST /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 Implementation: `implemented`. Operation: `probeVendorModelHealth`.
 
@@ -33465,7 +33472,7 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Request body
 
-Optional.
+Required.
 
 Content type: `application/json`.
 
@@ -33473,6 +33480,10 @@ Content type: `application/json`.
 {
   "type": "object",
   "additionalProperties": false,
+  "required": [
+    "probe_budget_authorized",
+    "idempotency_key"
+  ],
   "properties": {
     "aliases": {
       "type": "array",
@@ -33487,6 +33498,22 @@ Content type: `application/json`.
       "type": "integer",
       "minimum": 1,
       "maximum": 50
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_cap_nanos": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 50000000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
     }
   }
 }
@@ -33494,7 +33521,7 @@ Content type: `application/json`.
 
 ### Responses
 
-HTTP 200: Bounded per-model probe summary wrapped in data.
+HTTP 200: Budgeted per-model probe summary and expense accounting wrapped in data.
 
 Content type: `application/json`.
 
@@ -33508,12 +33535,24 @@ Content type: `application/json`.
     "data": {
       "type": "object",
       "required": [
+        "job_id",
+        "replayed",
         "probed",
         "healthy",
         "unhealthy",
+        "skipped",
+        "probe_budget_cap_nanos",
+        "probe_spent_nanos",
         "results"
       ],
       "properties": {
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
         "probed": {
           "type": "integer",
           "minimum": 0
@@ -33523,6 +33562,18 @@ Content type: `application/json`.
           "minimum": 0
         },
         "unhealthy": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_budget_cap_nanos": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_spent_nanos": {
           "type": "integer",
           "minimum": 0
         },
@@ -33553,6 +33604,12 @@ Content type: `application/json`.
                   "not_found",
                   "credentials_rejected",
                   "rate_limited",
+                  "capability_unconfirmed",
+                  "uncertain",
+                  "skipped_unpriced",
+                  "skipped_unbounded",
+                  "skipped_budget_exhausted",
+                  "skipped_retry_after_active",
                   "error"
                 ]
               },
@@ -33565,6 +33622,31 @@ Content type: `application/json`.
               "duration_ms": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "reserved_bound_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "actual_cost_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "retry_after_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "retry_after_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
               }
             }
           }
@@ -33575,7 +33657,7 @@ Content type: `application/json`.
 }
 ```
 
-HTTP 400: Invalid probe request or connection has no stored API key.
+HTTP 400: Missing probe_budget_authorized=true, missing idempotency_key, invalid payload, or connection has no stored API key.
 
 HTTP 401: Invalid or expired administrative credential.
 
@@ -33583,13 +33665,17 @@ HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection does not exist.
 
+HTTP 409: Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running.
+
+HTTP 429: An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses.
+
 HTTP 503: Credential decryption or storage unavailable.
 
-## Clear per-model upstream health exclusions for a Provider connection
+## Manual health-flag bypass rejected (verification evidence required)
 
 `DELETE /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Removes recorded per-model health entries for this connection (all aliases, or one alias via query parameter) so recovered models immediately return to customer catalogs and routing pools.
+Platform administration required. Manual clearing of per-model health isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a budgeted verification probe via POST /api/v1/admin/providers/connections/{id}/health or wait for automatic bounded recovery.
 
 Implementation: `implemented`. Operation: `clearVendorModelHealth`.
 
@@ -33628,38 +33714,13 @@ Each array entry is an alternative; schemes within one entry are required togeth
 
 ### Responses
 
-HTTP 200: Count of cleared per-model health entries wrapped in data.
-
-Content type: `application/json`.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "data"
-  ],
-  "properties": {
-    "data": {
-      "type": "object",
-      "required": [
-        "cleared"
-      ],
-      "properties": {
-        "cleared": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    }
-  }
-}
-```
-
 HTTP 401: Invalid or expired administrative credential.
 
 HTTP 403: Platform administration permission required.
 
 HTTP 404: Provider connection does not exist.
+
+HTTP 409: Manual health-flag clearing without new valid execution evidence is rejected.
 
 ## Live-verify native Messages and Responses support on a Provider model under bounded probe authorization
 
@@ -62080,7 +62141,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "consecutive_failures",
     "last_checked_at",
     "unhealthy_until",
-    "active_unhealthy"
+    "active_unhealthy",
+    "cooling_down",
+    "awaiting_verification",
+    "auto_recheck_state"
   ],
   "properties": {
     "vendor_id": {
@@ -62096,7 +62160,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "healthy",
         "refused",
         "not_found",
-        "region_unavailable"
+        "region_unavailable",
+        "rate_limited"
       ]
     },
     "http_status": {
@@ -62113,6 +62178,13 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "type": "string",
       "format": "date-time"
     },
+    "last_failure_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "unhealthy_until": {
       "type": [
         "string",
@@ -62120,8 +62192,57 @@ Local `#/components/schemas/…` references resolve to these definitions.
       ],
       "format": "date-time"
     },
+    "retry_after_seconds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "retry_after_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "retry_after_remaining_seconds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
     "active_unhealthy": {
       "type": "boolean"
+    },
+    "cooling_down": {
+      "type": "boolean"
+    },
+    "awaiting_verification": {
+      "type": "boolean"
+    },
+    "recovered_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "recovery_evidence_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "auto_recheck_state": {
+      "type": "string"
+    },
+    "auto_recheck_blocked_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }
@@ -62340,7 +62461,7 @@ Local `#/components/schemas/…` references resolve to these definitions.
       "writeOnly": true,
       "minLength": 1,
       "maxLength": 8192,
-      "description": "Omit to retain the current credential."
+      "description": "Omit for metadata updates. Only permitted when attaching an initial or reconnected secret to a connection with has_credential=false; connections already holding a key MUST use POST /api/v1/admin/providers/connections/{id}/rotate (otherwise 409 safe_key_rotation_required)."
     },
     "enabled": {
       "type": "boolean"
@@ -62352,7 +62473,8 @@ Local `#/components/schemas/…` references resolve to these definitions.
     "preserve_active_offers": {
       "type": "boolean",
       "default": true,
-      "description": "When rotating only api_key on an unchanged enabled api_base, atomically re-authorize active commercial offers under the rotating administrator's audit identity so models stay online without downtime. Set false to require manual offer re-authorization."
+      "deprecated": true,
+      "description": "Deprecated compatibility field (no-op). Direct PUT never clears upstream health/Retry-After isolation or silently re-authorizes commercial offers; use POST /api/v1/admin/providers/connections/{id}/rotate for candidate-verified rotation."
     }
   }
 }

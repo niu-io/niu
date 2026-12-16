@@ -107,6 +107,9 @@ WITH live_vendor_model_readiness AS (
            m.paused_at,
            m.retired_at,
            octet_length(v.credential_ciphertext) > 0 AS has_credential,
+           health.health_isolated,
+           health.health_issue,
+           health.route_served_by_sibling,
            live.callable_ready,
            (
                NOT live.callable_ready
@@ -130,8 +133,44 @@ WITH live_vendor_model_readiness AS (
     FROM vendor_model_readiness r
     JOIN vendors v ON v.id = r.vendor_id AND v.revision = r.vendor_revision
     LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
-    LEFT JOIN vendor_models vm ON vm.vendor_id = r.vendor_id AND vm.alias = r.model_alias
-    LEFT JOIN provider_offers o ON o.vendor_id = r.vendor_id AND o.model_alias = r.model_alias
+    LEFT JOIN vendor_models vm
+      ON vm.alias = r.model_alias
+     AND niu_vendor_serves_model(r.vendor_id, vm.alias)
+    LEFT JOIN provider_offers o
+      ON o.vendor_id = vm.vendor_id
+     AND o.model_alias = vm.alias
+    CROSS JOIN LATERAL (
+        SELECT (
+            niu_vendor_cooldown_isolated(v.id)
+            OR (vm.alias IS NOT NULL AND niu_vendor_model_health_isolated(v.id, vm.alias))
+        ) AS health_isolated,
+        CASE
+            WHEN niu_vendor_cooldown_isolated(v.id) THEN 'credential_cooling_down'
+            WHEN vm.alias IS NOT NULL AND niu_vendor_model_health_isolated(v.id, vm.alias) THEN
+                COALESCE(
+                    (SELECT CASE mh.status
+                                WHEN 'rate_limited' THEN 'upstream_rate_limited'
+                                WHEN 'region_unavailable' THEN 'upstream_region_unavailable'
+                                WHEN 'not_found' THEN 'upstream_model_not_found'
+                                ELSE 'upstream_refused'
+                            END
+                     FROM vendor_model_health mh
+                     WHERE mh.vendor_id = v.id
+                       AND mh.model_alias = vm.alias
+                     LIMIT 1),
+                    'upstream_refused'
+                )
+            ELSE NULL
+        END AS health_issue,
+        (
+            (
+                niu_vendor_cooldown_isolated(v.id)
+                OR (vm.alias IS NOT NULL AND niu_vendor_model_health_isolated(v.id, vm.alias))
+            )
+            AND vm.alias IS NOT NULL
+            AND niu_model_has_healthy_vendor(vm.alias)
+        ) AS route_served_by_sibling
+    ) health
     CROSS JOIN LATERAL (
         SELECT (
             v.enabled
@@ -140,6 +179,7 @@ WITH live_vendor_model_readiness AS (
             AND m.paused_at IS NULL
             AND vm.alias IS NOT NULL
             AND vm.enabled
+            AND NOT health.health_isolated
             AND r.probe_status = 'verified'
             AND (
                 EXISTS (SELECT 1 FROM personal_vendor_ownership pvo WHERE pvo.vendor_id = v.id)
@@ -211,6 +251,12 @@ pub struct VendorModelReadinessRecord {
     pub callable_ready: bool,
     #[serde(default)]
     pub operator_disabled: bool,
+    #[serde(default)]
+    pub health_isolated: bool,
+    #[serde(default)]
+    pub health_issue: Option<String>,
+    #[serde(default)]
+    pub route_served_by_sibling: bool,
     pub next_check_at: Option<String>,
     pub updated_at: String,
 }
@@ -2273,10 +2319,25 @@ impl Store {
             .bind(vendor_id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE vendor_cooldowns SET cooldown_until = NULL WHERE vendor_id = $1")
-            .bind(vendor_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE vendor_cooldowns
+             SET cooldown_until = NULL,
+                 retry_after_until = NULL,
+                 recovery_required = FALSE,
+                 recovered_at = clock_timestamp(),
+                 recovery_evidence_source = 'key_rotation',
+                 recovery_evidence_job_id = $2,
+                 auto_recheck_attempts = 0,
+                 auto_recheck_state = 'idle',
+                 auto_recheck_blocked_reason = NULL,
+                 auto_recheck_lease_owner = NULL,
+                 auto_recheck_lease_expires_at = NULL
+             WHERE vendor_id = $1",
+        )
+        .bind(vendor_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await?;
 
         // Trigger-safe atomic re-authorization of ONLY verified & account-eligible active offers.
         let (actor_kind, operator_id) = actor.kind_and_id();
@@ -2455,7 +2516,12 @@ impl Store {
         });
         let latest_job = recent_jobs
             .iter()
-            .find(|j| j.job_kind != "protocol_qualification")
+            .find(|j| {
+                !matches!(
+                    j.job_kind.as_str(),
+                    "protocol_qualification" | "health_probe" | "auto_recovery"
+                )
+            })
             .or_else(|| recent_jobs.first())
             .cloned();
         let readiness_sql = format!(
@@ -2468,6 +2534,7 @@ impl Store {
                     probe_usage, probe_http_status,
                     CASE WHEN probe_verified_at IS NOT NULL THEN to_char(probe_verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') END AS probe_verified_at,
                     probe_cost_nanos, callable_ready, operator_disabled,
+                    health_isolated, health_issue, route_served_by_sibling,
                     CASE WHEN next_check_at IS NOT NULL THEN to_char(next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') END AS next_check_at,
                     to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at
              FROM live_vendor_model_readiness
@@ -2496,20 +2563,42 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
 
-        let active_offers_count: i64 = sqlx::query_scalar(
-            "SELECT count(*)
-             FROM provider_offers o
-             JOIN vendor_models vm ON vm.vendor_id = o.vendor_id AND vm.alias = o.model_alias
-             JOIN vendors v ON v.id = o.vendor_id
-             WHERE o.vendor_id = $1
-               AND v.enabled
-               AND vm.enabled
-               AND o.active
-               AND niu_supplier_model_route_available(o.model_alias)",
-        )
-        .bind(vendor_id)
-        .fetch_one(&self.pool)
-        .await?;
+        let (active_offers_count, configured_offers_count, isolated_offers_count): (i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT count(*) FILTER (
+                            WHERE v.enabled
+                              AND vm.enabled
+                              AND o.active
+                              AND niu_supplier_model_route_available(o.model_alias)
+                              AND NOT niu_vendor_cooldown_isolated($1)
+                              AND NOT niu_vendor_model_health_isolated($1, o.model_alias)
+                        ),
+                        count(*) FILTER (
+                            WHERE v.enabled
+                              AND vm.enabled
+                              AND o.active
+                              AND niu_supplier_model_route_available(o.model_alias)
+                        ),
+                        count(*) FILTER (
+                            WHERE v.enabled
+                              AND vm.enabled
+                              AND o.active
+                              AND niu_supplier_model_route_available(o.model_alias)
+                              AND (
+                                  niu_vendor_cooldown_isolated($1)
+                                  OR niu_vendor_model_health_isolated($1, o.model_alias)
+                              )
+                        )
+                 FROM provider_offers o
+                 JOIN vendor_models vm
+                   ON vm.vendor_id = o.vendor_id
+                  AND vm.alias = o.model_alias
+                 JOIN vendors v ON v.id = $1
+                 WHERE niu_vendor_serves_model($1, o.model_alias)",
+            )
+            .bind(vendor_id)
+            .fetch_one(&self.pool)
+            .await?;
 
         Ok(Some(json!({
             "vendor": vendor,
@@ -2520,6 +2609,8 @@ impl Store {
             "models": readiness,
             "probe_expenses": probe_expenses,
             "active_offers_count": active_offers_count,
+            "configured_offers_count": configured_offers_count,
+            "isolated_offers_count": isolated_offers_count,
         })))
     }
 
@@ -4117,6 +4208,9 @@ impl Store {
                 'probe_status', r.probe_status,
                 'callable_ready', r.callable_ready,
                 'operator_disabled', r.operator_disabled,
+                'health_isolated', r.health_isolated,
+                'health_issue', r.health_issue,
+                'route_served_by_sibling', r.route_served_by_sibling,
                 'next_check_at', CASE WHEN r.next_check_at IS NOT NULL THEN to_char(r.next_check_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
                 'updated_at', to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
              )
@@ -4163,6 +4257,7 @@ impl Store {
                          AND r.vendor_revision = v.revision
                          AND NOT r.callable_ready
                          AND NOT r.operator_disabled
+                         AND NOT r.health_isolated
                          AND (
                              r.pricing_status IN ('missing_agreement', 'awaiting_official_reference', 'channel_advertised')
                              OR NOT r.historical_callable_ready
@@ -4201,6 +4296,7 @@ impl Store {
              JOIN vendors v ON v.id = j.vendor_id
              LEFT JOIN vendor_credential_metadata m ON m.vendor_id = v.id
              WHERE j.status IN ('queued', 'waiting_pricing')
+               AND j.job_kind NOT IN ('protocol_qualification', 'health_probe', 'auto_recovery')
                AND v.enabled = TRUE
                AND octet_length(v.credential_ciphertext) > 0
                AND j.expected_vendor_revision = v.revision
@@ -4439,11 +4535,11 @@ impl Store {
                     r.cached_prompt_rate, r.cache_write_prompt_rate, r.reasoning_completion_rate
              FROM provider_offers o
              JOIN provider_offer_revisions r ON r.id = o.current_revision
-             WHERE o.vendor_id = $1
-               AND o.model_alias = $2
+             WHERE o.model_alias = $2
+               AND niu_vendor_serves_model($1, o.model_alias)
                AND r.rate_kind = 'text'
                AND (o.active = TRUE OR o.current_authorization IS NOT NULL)
-             ORDER BY o.active DESC, r.created_at DESC
+             ORDER BY (o.vendor_id = $1) DESC, o.active DESC, r.created_at DESC
              LIMIT 1",
         )
         .bind(vendor_id)
@@ -4472,21 +4568,26 @@ impl Store {
             }));
         }
 
-        let readiness_row: Option<(Option<Uuid>, Value)> = sqlx::query_as(
-            "SELECT vso.provider_id, r.pricing_details
+        let readiness_row: Option<(Option<Uuid>, String, Value)> = sqlx::query_as(
+            "SELECT vso.provider_id, r.pricing_status, r.pricing_details
              FROM vendor_model_readiness r
              JOIN vendors v ON v.id = r.vendor_id AND v.revision = r.vendor_revision
              LEFT JOIN vendor_supplier_ownership vso ON vso.vendor_id = v.id
-             WHERE r.vendor_id = $1
-               AND r.model_alias = $2
-               AND r.pricing_status IN ('verified_official', 'verified_contract')
+             WHERE r.model_alias = $2
+               AND niu_vendor_serves_model($1, r.model_alias)
+               AND (r.vendor_id = $1 OR EXISTS (
+                   SELECT 1 FROM vendor_models vm
+                   WHERE vm.alias = r.model_alias AND vm.vendor_id = r.vendor_id
+               ))
+               AND r.pricing_status IN ('verified_official', 'verified_contract', 'verified_free')
+             ORDER BY (r.vendor_id = $1) DESC, r.updated_at DESC
              LIMIT 1",
         )
         .bind(vendor_id)
         .bind(alias)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((provider_id, details)) = readiness_row {
+        if let Some((provider_id, pricing_status, details)) = readiness_row {
             let parse_opt_i64 = |key: &str| {
                 details.get(key).and_then(|v| {
                     v.as_i64()
@@ -4497,6 +4598,18 @@ impl Store {
                 .get("currency")
                 .and_then(Value::as_str)
                 .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()));
+            if pricing_status == "verified_free" {
+                return Ok(Some(VerifiedProtocolProbePricing {
+                    provider_id,
+                    currency: currency.unwrap_or("USD").to_owned(),
+                    prompt_rate: 0,
+                    completion_rate: 0,
+                    cached_prompt_rate: Some(0),
+                    cache_write_prompt_rate: Some(0),
+                    reasoning_completion_rate: Some(0),
+                    source: "readiness_verified_free".to_owned(),
+                }));
+            }
             let prompt_rate =
                 parse_opt_i64("prompt_rate_nanos").or_else(|| parse_opt_i64("prompt_rate"));
             let completion_rate =
@@ -4548,6 +4661,17 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?
         {
+            let stored_fp = existing
+                .retail_publication_policy
+                .get("request_fingerprint")
+                .and_then(Value::as_str);
+            if existing.job_kind != "protocol_qualification"
+                || stored_fp != Some(input.request_fingerprint)
+                || existing.probe_budget_cap_nanos != input.probe_budget_cap_nanos
+                || existing.probe_payer != input.probe_payer
+            {
+                return Err(StoreError::Conflict);
+            }
             crate::commit_tx(tx).await?;
             return Ok(ProtocolQualificationJobStart::Existing(existing));
         }
@@ -4567,19 +4691,23 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let (actor_kind, actor_op) = input.actor.kind_and_id();
+        let policy_meta = json!({
+            "request_fingerprint": input.request_fingerprint,
+            "scope": "single_run_protocol_qualification",
+        });
         let insert_query = format!(
             "INSERT INTO vendor_onboarding_jobs (
                 id, vendor_id, provider_id, job_kind, expected_vendor_revision,
                 status, phase, probe_budget_authorized, probe_budget_cap_nanos,
-                probe_payer, auto_publish_standard_price, lease_owner,
-                lease_expires_at, claim_generation, attempt_count,
+                probe_payer, auto_publish_standard_price, retail_publication_policy,
+                lease_owner, lease_expires_at, claim_generation, attempt_count,
                 idempotency_key, actor_kind, actor_operator_id
             ) VALUES (
                 $1, $2, $3, 'protocol_qualification', $4,
                 'running', 'bounded_probe', TRUE, $5,
                 $6, FALSE, $7,
-                clock_timestamp() + interval '120 seconds', 1, 1,
-                $8, $9, $10
+                $8, clock_timestamp() + interval '120 seconds', 1, 1,
+                $9, $10, $11
             )
             RETURNING {JOB_COLS}"
         );
@@ -4590,6 +4718,7 @@ impl Store {
             .bind(current_revision)
             .bind(input.probe_budget_cap_nanos)
             .bind(input.probe_payer)
+            .bind(&policy_meta)
             .bind(input.lease_owner)
             .bind(input.idempotency_key)
             .bind(actor_kind)
@@ -4637,6 +4766,208 @@ impl Store {
         crate::commit_tx(tx).await?;
         Ok(())
     }
+
+    /// Check whether any probe for `vendor_id` at its current revision / active
+    /// credential generation is still `dispatched_uncertain` (which blocks
+    /// automatic background recovery retries until reconciled).
+    pub async fn has_uncertain_probe_on_current_revision(
+        &self,
+        vendor_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let rev_row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT v.revision,
+                    COALESCE(meta.active_vendor_revision, v.revision) AS active_rev
+             FROM vendors v
+             LEFT JOIN vendor_credential_metadata meta ON meta.vendor_id = v.id
+             WHERE v.id = $1",
+        )
+        .bind(vendor_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((vendor_revision, active_vendor_revision)) = rev_row else {
+            return Ok(false);
+        };
+        let has_uncertain: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM vendor_onboarding_job_probes p
+                WHERE p.vendor_id = $1
+                  AND p.vendor_revision IN ($2, $3)
+                  AND p.probe_state = 'dispatched_uncertain'
+             )",
+        )
+        .bind(vendor_id)
+        .bind(vendor_revision)
+        .bind(active_vendor_revision)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(has_uncertain)
+    }
+
+    /// Idempotently start a durable `health_probe` or `auto_recovery` job under
+    /// `(vendor_id, idempotency_key)` so every live execution probe shares
+    /// `vendor_onboarding_job_probes` and `platform_probe_expenses`.
+    ///
+    /// Strict authorization & replay invariants:
+    /// - Background `auto_recovery` is structurally restricted to `probe_budget_cap_nanos == 0`
+    ///   (free read-only checks and verified-free `$0` models ONLY; historical one-time
+    ///   `connect`/`reverify`/`rotate_candidate`/`health_probe` budgets are NEVER reused!)
+    ///   and refuses to run whenever any unresolved `dispatched_uncertain` probe exists.
+    /// - Replaying an `idempotency_key` MUST match the exact `job_kind`,
+    ///   `expected_vendor_revision`, and SHA-256 `request_fingerprint` (targets, budget,
+    ///   limit, payer); mismatched targets or parameters fail closed with `Conflict` so
+    ///   one model's probe receipt can NEVER be replayed for a different model or request.
+    pub async fn begin_health_probe_job(
+        &self,
+        input: BeginHealthProbeJobInput<'_>,
+    ) -> Result<HealthProbeJobStart, StoreError> {
+        if !matches!(input.job_kind, "health_probe" | "auto_recovery")
+            || !input.probe_budget_authorized
+            || input.probe_budget_cap_nanos < 0
+            || !matches!(input.probe_payer, "platform" | "owner_account")
+            || input.request_fingerprint.is_empty()
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        // Structural authorization boundary: background automatic recovery NEVER spends
+        // paid budget without dedicated standing authorization (verified-free $0 only).
+        if input.job_kind == "auto_recovery" && input.probe_budget_cap_nanos > 0 {
+            return Err(StoreError::InvalidPrice);
+        }
+        let mut tx = self.begin_bounded_recording().await?;
+        let existing_query = format!(
+            "SELECT {JOB_COLS} FROM vendor_onboarding_jobs
+             WHERE vendor_id = $1 AND idempotency_key = $2
+             FOR UPDATE"
+        );
+        if let Some(existing) = sqlx::query_as::<_, VendorOnboardingJob>(&existing_query)
+            .bind(input.vendor_id)
+            .bind(input.idempotency_key)
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            let stored_fp = existing
+                .retail_publication_policy
+                .get("request_fingerprint")
+                .and_then(Value::as_str);
+            let rev_matches = input
+                .expected_vendor_revision
+                .is_none_or(|rev| existing.expected_vendor_revision == rev);
+            if existing.job_kind != input.job_kind
+                || stored_fp != Some(input.request_fingerprint)
+                || !rev_matches
+                || existing.probe_budget_cap_nanos != input.probe_budget_cap_nanos
+                || existing.probe_payer != input.probe_payer
+            {
+                return Err(StoreError::Conflict);
+            }
+            crate::commit_tx(tx).await?;
+            return Ok(HealthProbeJobStart::Existing(existing));
+        }
+
+        let vendor_row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT v.revision, COALESCE(meta.active_vendor_revision, v.revision)
+             FROM vendors v
+             LEFT JOIN vendor_credential_metadata meta ON meta.vendor_id = v.id
+             WHERE v.id = $1
+             FOR SHARE OF v",
+        )
+        .bind(input.vendor_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((current_revision, active_vendor_revision)) = vendor_row else {
+            return Err(StoreError::Conflict);
+        };
+        if let Some(expected) = input.expected_vendor_revision
+            && expected != current_revision
+        {
+            return Err(StoreError::Conflict);
+        }
+
+        if input.job_kind == "auto_recovery" {
+            let has_uncertain: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1
+                    FROM vendor_onboarding_job_probes p
+                    WHERE p.vendor_id = $1
+                      AND p.vendor_revision IN ($2, $3)
+                      AND p.probe_state = 'dispatched_uncertain'
+                 )",
+            )
+            .bind(input.vendor_id)
+            .bind(current_revision)
+            .bind(active_vendor_revision)
+            .fetch_one(&mut *tx)
+            .await?;
+            if has_uncertain {
+                return Err(StoreError::Conflict);
+            }
+        }
+
+        let provider_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT provider_id FROM vendor_supplier_ownership WHERE vendor_id = $1",
+        )
+        .bind(input.vendor_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (actor_kind, actor_op) = input.actor.kind_and_id();
+        let policy_meta = json!({
+            "request_fingerprint": input.request_fingerprint,
+            "scope": if input.job_kind == "auto_recovery" { "free_auto_recovery" } else { "single_run_health_probe" },
+        });
+        let insert_query = format!(
+            "INSERT INTO vendor_onboarding_jobs (
+                id, vendor_id, provider_id, job_kind, expected_vendor_revision,
+                status, phase, probe_budget_authorized, probe_budget_cap_nanos,
+                probe_payer, auto_publish_standard_price, retail_publication_policy,
+                lease_owner, lease_expires_at, claim_generation, attempt_count,
+                idempotency_key, actor_kind, actor_operator_id
+            ) VALUES (
+                $1, $2, $3, $4, $5,
+                'running', 'bounded_probe', TRUE, $6,
+                $7, FALSE, $8,
+                $9, clock_timestamp() + interval '120 seconds', 1, 1,
+                $10, $11, $12
+            )
+            RETURNING {JOB_COLS}"
+        );
+        let job: VendorOnboardingJob = sqlx::query_as(&insert_query)
+            .bind(Uuid::new_v4())
+            .bind(input.vendor_id)
+            .bind(provider_id.or(input.provider_id))
+            .bind(input.job_kind)
+            .bind(current_revision)
+            .bind(input.probe_budget_cap_nanos)
+            .bind(input.probe_payer)
+            .bind(&policy_meta)
+            .bind(input.lease_owner)
+            .bind(input.idempotency_key)
+            .bind(actor_kind)
+            .bind(actor_op)
+            .fetch_one(&mut *tx)
+            .await?;
+        crate::commit_tx(tx).await?;
+        Ok(HealthProbeJobStart::Created(job))
+    }
+}
+
+pub struct BeginHealthProbeJobInput<'a> {
+    pub vendor_id: Uuid,
+    pub provider_id: Option<Uuid>,
+    pub job_kind: &'a str,
+    pub expected_vendor_revision: Option<i64>,
+    pub probe_budget_authorized: bool,
+    pub probe_budget_cap_nanos: i64,
+    pub probe_payer: &'a str,
+    pub lease_owner: &'a str,
+    pub idempotency_key: Uuid,
+    pub request_fingerprint: &'a str,
+    pub actor: OperatorAuditActor,
+}
+
+pub enum HealthProbeJobStart {
+    Created(VendorOnboardingJob),
+    Existing(VendorOnboardingJob),
 }
 
 #[derive(Clone, Debug)]
@@ -4659,6 +4990,7 @@ pub struct BeginProtocolQualificationJobInput<'a> {
     pub probe_payer: &'a str,
     pub lease_owner: &'a str,
     pub idempotency_key: Uuid,
+    pub request_fingerprint: &'a str,
     pub actor: OperatorAuditActor,
 }
 

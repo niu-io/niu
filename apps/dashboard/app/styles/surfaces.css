@@ -342,6 +342,9 @@
   .dashboard-page-actions { max-width: 100%; }
   .dashboard-page-actions .page-heading-action { width: auto; }
   .dashboard-page-actions .page-heading-action > a { width: auto; }}
+@media (width < 40rem) {
+  .dashboard-page-header .breadcrumbs [data-slot="breadcrumb-separator"].hidden + [data-slot="breadcrumb-item"]:last-child { max-width: 100%; }
+}
 /* Below the desktop rail breakpoint the header gains a navigation toggle, so section tabs
    move to their own full-width row instead of being squeezed into the 56px control row. */
 @media (max-width: 959px) {

@@ -1,5 +1,5 @@
 ---
-title: "Clear credential safe-failure cooldown"
+title: "Manual cooldown bypass rejected (verification evidence required)"
 description: "DELETE /api/v1/admin/providers/connections/{vendor}/cooldown"
 ---
 
@@ -7,7 +7,7 @@ description: "DELETE /api/v1/admin/providers/connections/{vendor}/cooldown"
 
 `DELETE /api/v1/admin/providers/connections/{vendor}/cooldown`
 
-Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.
+Platform administration only. Manual clearing of credential isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a bounded verification probe with explicit budget authorization or wait for automatic bounded recovery.
 
 Operation: `clearVendorCooldown`.
 
@@ -51,71 +51,6 @@ No request body is declared.
 
 ## Responses
 
-### HTTP 200
-
-Updated cooldown state after clearing.
-
-Content type: `application/json`.
-
-```json
-{
-  "type": "object",
-  "required": [
-    "data"
-  ],
-  "properties": {
-    "data": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "policy_revision",
-        "failure_threshold",
-        "window_seconds",
-        "cooldown_seconds",
-        "active",
-        "cooldown_until",
-        "qualifying_failures"
-      ],
-      "properties": {
-        "policy_revision": {
-          "type": "string",
-          "enum": [
-            "openrouter-auth-cooldown-v1",
-            "gateway-safe-cooldown-v2"
-          ]
-        },
-        "failure_threshold": {
-          "type": "integer",
-          "const": 3
-        },
-        "window_seconds": {
-          "type": "integer",
-          "const": 60
-        },
-        "cooldown_seconds": {
-          "type": "integer",
-          "const": 60
-        },
-        "active": {
-          "type": "boolean"
-        },
-        "cooldown_until": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time"
-        },
-        "qualifying_failures": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    }
-  }
-}
-```
-
 ### HTTP 401
 
 Invalid administrative credential.
@@ -128,12 +63,16 @@ Platform permission required.
 
 Credential not found.
 
+### HTTP 409
+
+Manual cooldown clearing without new valid execution evidence is rejected.
+
 ### HTTP 503
 
 Storage unavailable.
 
 ## Behavior and supported scope
 
-Platform administration only. Immediately clears any active passive circuit-breaker cooldown and rolling failure window for this credential so it becomes eligible for new routing selections right away. Performs no upstream request.
+Platform administration only. Manual clearing of credential isolation without new valid execution evidence is forbidden. Always returns HTTP 409 verification_evidence_required and leaves isolation state intact; run a bounded verification probe with explicit budget authorization or wait for automatic bounded recovery.
 
 **Supported scope:** implemented

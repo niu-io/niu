@@ -73,6 +73,8 @@ type DiscoveredCandidate = {
   probe_status: string;
   callable_ready: boolean;
   operator_disabled?: boolean;
+  health_isolated?: boolean;
+  health_issue?: string | null;
 };
 
 type ExtendedParsedProcurementExpression = ParsedProcurementExpression & {
@@ -1619,11 +1621,11 @@ export default function ProviderProcurementAgreements({
               </Alert>
             )}
 
-            {discoveredCandidates.filter(c => !c.callable_ready && !c.operator_disabled && (!editorVendorId || c.vendor_id === editorVendorId)).length > 0 && (
+            {discoveredCandidates.filter(c => !c.callable_ready && !c.operator_disabled && !c.health_isolated && (!editorVendorId || c.vendor_id === editorVendorId)).length > 0 && (
               <p className="text-xs text-muted-foreground">
                 {format('Applies to discovered model(s): {0}', [
                   discoveredCandidates
-                    .filter(c => !c.callable_ready && !c.operator_disabled && (!editorVendorId || c.vendor_id === editorVendorId))
+                    .filter(c => !c.callable_ready && !c.operator_disabled && !c.health_isolated && (!editorVendorId || c.vendor_id === editorVendorId))
                     .map(c => c.upstream_model || c.model_alias)
                     .slice(0, 6)
                     .join(', '),

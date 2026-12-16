@@ -33,11 +33,11 @@ const JOB_LEASE_SECONDS: i64 = 120;
 /// a verifiable hard cap on BOTH visible output and thinking/reasoning tokens
 /// (never guessing a fixed constant like 256 reasoning tokens).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ProbeHardCap {
-    max_prompt_tokens: i64,
-    max_output_tokens: i64,
-    max_thinking_tokens: i64,
-    gemini_disable_thinking: bool,
+pub(crate) struct ProbeHardCap {
+    pub(crate) max_prompt_tokens: i64,
+    pub(crate) max_output_tokens: i64,
+    pub(crate) max_thinking_tokens: i64,
+    pub(crate) gemini_disable_thinking: bool,
 }
 
 #[derive(Deserialize)]
@@ -673,6 +673,49 @@ pub async fn start_verify_credential(
         ));
     }
 
+    if let Some((rem, until)) = state
+        .store
+        .active_upstream_retry_after_wait(id, None)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+    let served_models = state
+        .store
+        .vendor_served_models(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let enabled_served: Vec<_> = served_models.into_iter().filter(|m| m.enabled).collect();
+    if !enabled_served.is_empty() {
+        let mut min_wait: Option<(i32, String)> = None;
+        let mut all_blocked = true;
+        for m in &enabled_served {
+            if let Some(wait) = state
+                .store
+                .active_upstream_retry_after_wait(id, Some(&m.alias))
+                .await
+                .map_err(ApiError::from_store)?
+            {
+                if min_wait.as_ref().is_none_or(|prev| wait.0 < prev.0) {
+                    min_wait = Some(wait);
+                }
+            } else {
+                all_blocked = false;
+                break;
+            }
+        }
+        if all_blocked && let Some((rem, until)) = min_wait {
+            return Err(ApiError::upstream_retry_after_active(
+                u32::try_from(rem).unwrap_or(1),
+                &until,
+            ));
+        }
+    }
+
     let personal_owner = state
         .store
         .personal_vendor_organization(id)
@@ -867,6 +910,35 @@ pub async fn start_rotate_candidate(
             normalized_secret,
         )
         .map_err(ApiError::invalid_request)?;
+
+    // Reject re-submitting the identical currently stored API key even on
+    // legacy connections that lack a `vendor_credential_metadata` row so
+    // rotating to the same key can never launder health or Retry-After isolation.
+    if let Some(existing_ct) = state
+        .store
+        .vendor_credential_ciphertext(id)
+        .await
+        .map_err(ApiError::from_store)?
+        && !existing_ct.is_empty()
+        && let Ok(existing_secret) = cipher.open(id, &existing_ct)
+        && let Ok(existing_hmac) = cipher.fingerprint_credential(
+            &security_domain_key,
+            &vendor.adapter,
+            &vendor.api_base,
+            existing_secret.trim(),
+        )
+        && existing_hmac == candidate_hmac
+    {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": {
+                    "type": "duplicate_credential",
+                    "message": "This API key is already saved on this connection. Supply a different key to rotate."
+                }
+            })),
+        ));
+    }
 
     match state
         .store
@@ -1430,6 +1502,49 @@ pub async fn resume_credential(
             "Publishing standard selling prices requires explicit operator consent to the publication scope and basis.",
         ));
     }
+    if let Some((rem, until)) = state
+        .store
+        .active_upstream_retry_after_wait(id, None)
+        .await
+        .map_err(ApiError::from_store)?
+    {
+        return Err(ApiError::upstream_retry_after_active(
+            u32::try_from(rem).unwrap_or(1),
+            &until,
+        ));
+    }
+    let served_models = state
+        .store
+        .vendor_served_models(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    let enabled_served: Vec<_> = served_models.into_iter().filter(|m| m.enabled).collect();
+    if !enabled_served.is_empty() {
+        let mut min_wait: Option<(i32, String)> = None;
+        let mut all_blocked = true;
+        for m in &enabled_served {
+            if let Some(wait) = state
+                .store
+                .active_upstream_retry_after_wait(id, Some(&m.alias))
+                .await
+                .map_err(ApiError::from_store)?
+            {
+                if min_wait.as_ref().is_none_or(|prev| wait.0 < prev.0) {
+                    min_wait = Some(wait);
+                }
+            } else {
+                all_blocked = false;
+                break;
+            }
+        }
+        if all_blocked && let Some((rem, until)) = min_wait {
+            return Err(ApiError::upstream_retry_after_active(
+                u32::try_from(rem).unwrap_or(1),
+                &until,
+            ));
+        }
+    }
+
     let probe_cap = effective_probe_cap_nanos(true, input.probe_budget_cap_nanos);
     let retail_policy = if input.auto_publish_standard_price {
         json!({
@@ -1924,17 +2039,17 @@ fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
 }
 
 #[derive(Clone, Debug)]
-struct VerifiedProbeRates {
-    currency: String,
-    unit: String,
-    model_kind: String,
-    prompt_rate_per_1m_nanos: i64,
-    completion_rate_per_1m_nanos: i64,
-    cached_prompt_rate_per_1m_nanos: Option<i64>,
-    context_tiers: Vec<niu_storage::ContextPriceTier>,
-    effective_from_epoch: Option<i64>,
-    effective_until_epoch: Option<i64>,
-    rate_snapshot: Value,
+pub(crate) struct VerifiedProbeRates {
+    pub(crate) currency: String,
+    pub(crate) unit: String,
+    pub(crate) model_kind: String,
+    pub(crate) prompt_rate_per_1m_nanos: i64,
+    pub(crate) completion_rate_per_1m_nanos: i64,
+    pub(crate) cached_prompt_rate_per_1m_nanos: Option<i64>,
+    pub(crate) context_tiers: Vec<niu_storage::ContextPriceTier>,
+    pub(crate) effective_from_epoch: Option<i64>,
+    pub(crate) effective_until_epoch: Option<i64>,
+    pub(crate) rate_snapshot: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1951,7 +2066,7 @@ struct ExtractedProbeUsage {
 /// verifiable token unit and budget-matching currency.
 /// Returns `None` for models with mandatory/uncapped reasoning tokens, non-token
 /// pricing, non-chat models, or currency mismatch — preventing any surprise overrun!
-fn verifiable_probe_hard_cap(
+pub(crate) fn verifiable_probe_hard_cap(
     adapter: &str,
     api_base: &str,
     upstream_model: &str,
@@ -2333,9 +2448,34 @@ impl VerifiedProbeRates {
         })
     }
 
+    pub(crate) fn from_verified_protocol_pricing(
+        pricing: &niu_storage::VerifiedProtocolProbePricing,
+    ) -> Self {
+        Self {
+            currency: pricing.currency.clone(),
+            unit: "token".to_owned(),
+            model_kind: "generate_text".to_owned(),
+            prompt_rate_per_1m_nanos: pricing.prompt_rate,
+            completion_rate_per_1m_nanos: pricing.completion_rate,
+            cached_prompt_rate_per_1m_nanos: pricing.cached_prompt_rate,
+            context_tiers: Vec::new(),
+            effective_from_epoch: None,
+            effective_until_epoch: None,
+            rate_snapshot: json!({
+                "source": pricing.source,
+                "currency": pricing.currency,
+                "prompt_rate": pricing.prompt_rate,
+                "completion_rate": pricing.completion_rate,
+                "cached_prompt_rate": pricing.cached_prompt_rate,
+                "cache_write_prompt_rate": pricing.cache_write_prompt_rate,
+                "reasoning_completion_rate": pricing.reasoning_completion_rate,
+            }),
+        }
+    }
+
     /// Exact conservative pre-dispatch upper bound in currency nanounits using
     /// ONLY a verified upstream `ProbeHardCap` (never a magic constant).
-    fn conservative_probe_bound_nanos(&self, cap: &ProbeHardCap) -> Option<i64> {
+    pub(crate) fn conservative_probe_bound_nanos(&self, cap: &ProbeHardCap) -> Option<i64> {
         let mut max_prompt = self.prompt_rate_per_1m_nanos;
         let mut max_completion = self.completion_rate_per_1m_nanos;
         for tier in &self.context_tiers {
@@ -2576,17 +2716,19 @@ fn response_model_matches_probed(upstream_model: &str, response_model: Option<&s
     false
 }
 
-struct ProbeOutcome {
-    ledger_state: &'static str,
-    readiness_status: &'static str,
-    response_model: Option<String>,
-    usage: Option<Value>,
-    http_status: Option<i32>,
-    actual_cost_nanos: Option<i64>,
-    prompt_tokens: Option<i64>,
-    cached_input_tokens: Option<i64>,
-    completion_tokens: Option<i64>,
-    reasoning_tokens: Option<i64>,
+pub(crate) struct ProbeOutcome {
+    pub(crate) ledger_state: &'static str,
+    pub(crate) readiness_status: &'static str,
+    pub(crate) response_model: Option<String>,
+    pub(crate) usage: Option<Value>,
+    pub(crate) http_status: Option<i32>,
+    pub(crate) retry_after_seconds: Option<u32>,
+    pub(crate) regional_rejection: bool,
+    pub(crate) actual_cost_nanos: Option<i64>,
+    pub(crate) prompt_tokens: Option<i64>,
+    pub(crate) cached_input_tokens: Option<i64>,
+    pub(crate) completion_tokens: Option<i64>,
+    pub(crate) reasoning_tokens: Option<i64>,
 }
 
 /// Pure, strictly-checked evaluator for HTTP 2xx probe bodies:
@@ -2597,7 +2739,7 @@ struct ProbeOutcome {
 ///   (`actual_cost_nanos: Some(actual)`, platform cost settled, NEVER verified, NEVER retried).
 /// - Valid JSON + valid usage + non-empty protocol method evidence + matching model version
 ///   -> `confirmed_verified` / `verified` (`actual_cost_nanos: Some(actual)`).
-fn evaluate_probe_2xx_response(
+pub(crate) fn evaluate_probe_2xx_response(
     adapter: &str,
     upstream_model: &str,
     status_code: u16,
@@ -2611,6 +2753,8 @@ fn evaluate_probe_2xx_response(
             response_model: None,
             usage: None,
             http_status: Some(i32::from(status_code)),
+            retry_after_seconds: None,
+            regional_rejection: false,
             actual_cost_nanos: None,
             prompt_tokens: None,
             cached_input_tokens: None,
@@ -2625,6 +2769,8 @@ fn evaluate_probe_2xx_response(
             response_model: None,
             usage: None,
             http_status: Some(i32::from(status_code)),
+            retry_after_seconds: None,
+            regional_rejection: false,
             actual_cost_nanos: None,
             prompt_tokens: None,
             cached_input_tokens: None,
@@ -2647,6 +2793,8 @@ fn evaluate_probe_2xx_response(
             response_model,
             usage: None,
             http_status: Some(i32::from(status_code)),
+            retry_after_seconds: None,
+            regional_rejection: false,
             actual_cost_nanos: None,
             prompt_tokens: None,
             cached_input_tokens: None,
@@ -2661,6 +2809,8 @@ fn evaluate_probe_2xx_response(
             response_model,
             usage: Some(usage.raw_usage),
             http_status: Some(i32::from(status_code)),
+            retry_after_seconds: None,
+            regional_rejection: false,
             actual_cost_nanos: None,
             prompt_tokens: Some(usage.prompt_tokens),
             cached_input_tokens: Some(usage.cached_input_tokens),
@@ -2683,6 +2833,8 @@ fn evaluate_probe_2xx_response(
         response_model,
         usage: Some(usage.raw_usage),
         http_status: Some(i32::from(status_code)),
+        retry_after_seconds: None,
+        regional_rejection: false,
         actual_cost_nanos: Some(actual_cost),
         prompt_tokens: Some(usage.prompt_tokens),
         cached_input_tokens: Some(usage.cached_input_tokens),
@@ -2709,7 +2861,7 @@ fn build_systemone_probe_payload(upstream_model: &str) -> Value {
     })
 }
 
-async fn run_single_bounded_probe(
+pub(crate) async fn run_single_bounded_probe(
     state: &AppState,
     adapter: &str,
     api_base: &str,
@@ -2740,6 +2892,8 @@ async fn run_single_bounded_probe(
             response_model: None,
             usage: None,
             http_status: None,
+            retry_after_seconds: None,
+            regional_rejection: false,
             actual_cost_nanos: Some(0),
             prompt_tokens: None,
             cached_input_tokens: None,
@@ -2807,6 +2961,8 @@ async fn run_single_bounded_probe(
                 response_model: None,
                 usage: None,
                 http_status: None,
+                retry_after_seconds: None,
+                regional_rejection: false,
                 actual_cost_nanos: if is_connect { Some(0) } else { None },
                 prompt_tokens: None,
                 cached_input_tokens: None,
@@ -2815,18 +2971,26 @@ async fn run_single_bounded_probe(
             };
         }
     };
-    let status_code = resp.status().as_u16();
-    if !resp.status().is_success() {
+    let resp_status = resp.status();
+    let status_code = resp_status.as_u16();
+    if !resp_status.is_success() {
+        let retry_after_seconds = crate::web::parse_retry_after_seconds(resp.headers());
+        let err_body = crate::provider_rejections::bounded_body(resp).await;
+        let regional_rejection = crate::web::is_regional_rejection(resp_status, &err_body);
         let deterministic_unexecuted = matches!(
             status_code,
             400 | 401 | 402 | 403 | 404 | 405 | 422 | 429 | 451 | 502 | 503 | 529
         );
-        let readiness_status = match status_code {
-            401 | 403 => "failed_auth",
-            451 => "failed_region_451",
-            429 => "failed_quota",
-            408 | 504 => "failed_timeout",
-            _ => "failed_other",
+        let readiness_status = if regional_rejection {
+            "failed_region_451"
+        } else {
+            match status_code {
+                401 | 403 => "failed_auth",
+                451 => "failed_region_451",
+                429 => "failed_quota",
+                408 | 504 => "failed_timeout",
+                _ => "failed_other",
+            }
         };
         return ProbeOutcome {
             ledger_state: if deterministic_unexecuted {
@@ -2838,6 +3002,8 @@ async fn run_single_bounded_probe(
             response_model: None,
             usage: None,
             http_status: Some(i32::from(status_code)),
+            retry_after_seconds,
+            regional_rejection,
             actual_cost_nanos: if deterministic_unexecuted {
                 Some(0)
             } else {
@@ -2861,6 +3027,8 @@ async fn run_single_bounded_probe(
                 response_model: None,
                 usage: None,
                 http_status: Some(i32::from(status_code)),
+                retry_after_seconds: None,
+                regional_rejection: false,
                 actual_cost_nanos: None,
                 prompt_tokens: None,
                 cached_input_tokens: None,
@@ -2906,6 +3074,8 @@ async fn run_single_bounded_probe(
                     response_model: Some(response_model),
                     usage: Some(usage.raw_usage),
                     http_status: Some(i32::from(status_code)),
+                    retry_after_seconds: None,
+                    regional_rejection: false,
                     actual_cost_nanos: actual,
                     prompt_tokens: Some(prompt_tokens),
                     cached_input_tokens: Some(0),
@@ -2920,6 +3090,8 @@ async fn run_single_bounded_probe(
                     response_model: None,
                     usage: None,
                     http_status: Some(451),
+                    retry_after_seconds: None,
+                    regional_rejection: true,
                     actual_cost_nanos: Some(0),
                     prompt_tokens: None,
                     cached_input_tokens: None,
@@ -2957,6 +3129,8 @@ async fn run_single_bounded_probe(
                         .map(str::to_owned),
                     usage: Some(usage.raw_usage),
                     http_status: Some(i32::from(status_code)),
+                    retry_after_seconds: None,
+                    regional_rejection: false,
                     actual_cost_nanos: actual,
                     prompt_tokens: Some(prompt_tokens),
                     cached_input_tokens: Some(0),
@@ -2971,6 +3145,8 @@ async fn run_single_bounded_probe(
                     response_model: None,
                     usage: None,
                     http_status: Some(i32::from(status_code)),
+                    retry_after_seconds: None,
+                    regional_rejection: false,
                     actual_cost_nanos: None,
                     prompt_tokens: None,
                     cached_input_tokens: None,
@@ -3733,74 +3909,85 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             } else if hard_cap.is_none() || conservative_bound.is_none() {
                 ("not_run", None, None, None, 0)
             } else if eligible_for_probe {
-                let (Some(rates), Some(cap), Some(bound_nanos)) = (
-                    verified_rates.as_ref(),
-                    hard_cap.as_ref(),
-                    conservative_bound,
-                ) else {
-                    continue;
-                };
-                probes_attempted += 1;
-                match state
-                    .store
-                    .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
-                        job_id: job.id,
-                        lease_owner: &lease_owner,
-                        claim_generation: claim_gen,
-                        vendor_id: vendor.id,
-                        provider_id: job.provider_id,
-                        vendor_revision: target_revision,
-                        model_alias: &alias,
-                        upstream_model: &entry.upstream_id,
-                        currency: &rates.currency,
-                        reserved_bound_nanos: bound_nanos,
-                        rate_snapshot: &rates.rate_snapshot,
-                    })
-                    .await
+                if !is_rotation
+                    && let Ok(Some((rem, _until))) = state
+                        .store
+                        .active_upstream_retry_after_wait(vendor.id, Some(&alias))
+                        .await
                 {
-                    Ok(niu_storage::ProbeDispatchDecision::DispatchNow) => {
-                        let outcome = run_single_bounded_probe(
-                            state,
-                            &vendor.adapter,
-                            &vendor.api_base,
-                            &api_key,
-                            &entry.upstream_id,
-                            rates,
-                            cap,
-                        )
-                        .await;
-                        match state
-                            .store
-                            .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
-                                job_id: job.id,
-                                lease_owner: &lease_owner,
-                                claim_generation: claim_gen,
-                                model_alias: &alias,
-                                new_state: outcome.ledger_state,
-                                http_status: outcome.http_status,
-                                response_model: outcome.response_model.as_deref(),
-                                usage_json: outcome.usage.as_ref(),
-                                actual_cost_nanos: outcome.actual_cost_nanos,
-                                prompt_tokens: outcome.prompt_tokens,
-                                cached_input_tokens: outcome.cached_input_tokens,
-                                completion_tokens: outcome.completion_tokens,
-                                reasoning_tokens: outcome.reasoning_tokens,
-                            })
-                            .await
-                        {
-                            Ok(()) => {}
-                            Err(niu_storage::StoreError::Conflict) => {
-                                return; // Lease fenced/expired — stop immediately!
-                            }
-                            Err(err) => {
-                                tracing::error!(
-                                    job_id = %job.id,
-                                    vendor_id = %vendor.id,
-                                    alias = %alias,
-                                    error = %err,
-                                    "failed to persist onboarding probe outcome"
-                                );
-                                let _ = state
+                    if let Some(obj) = pricing_details.as_object_mut() {
+                        obj.insert("retry_after_remaining_seconds".to_owned(), json!(rem));
+                    }
+                    ("not_run", None, None, None, 0)
+                } else {
+                    let (Some(rates), Some(cap), Some(bound_nanos)) = (
+                        verified_rates.as_ref(),
+                        hard_cap.as_ref(),
+                        conservative_bound,
+                    ) else {
+                        continue;
+                    };
+                    probes_attempted += 1;
+                    match state
+                        .store
+                        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
+                            job_id: job.id,
+                            lease_owner: &lease_owner,
+                            claim_generation: claim_gen,
+                            vendor_id: vendor.id,
+                            provider_id: job.provider_id,
+                            vendor_revision: target_revision,
+                            model_alias: &alias,
+                            upstream_model: &entry.upstream_id,
+                            currency: &rates.currency,
+                            reserved_bound_nanos: bound_nanos,
+                            rate_snapshot: &rates.rate_snapshot,
+                        })
+                        .await
+                    {
+                        Ok(niu_storage::ProbeDispatchDecision::DispatchNow) => {
+                            let outcome = run_single_bounded_probe(
+                                state,
+                                &vendor.adapter,
+                                &vendor.api_base,
+                                &api_key,
+                                &entry.upstream_id,
+                                rates,
+                                cap,
+                            )
+                            .await;
+                            match state
+                                .store
+                                .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+                                    job_id: job.id,
+                                    lease_owner: &lease_owner,
+                                    claim_generation: claim_gen,
+                                    model_alias: &alias,
+                                    new_state: outcome.ledger_state,
+                                    http_status: outcome.http_status,
+                                    response_model: outcome.response_model.as_deref(),
+                                    usage_json: outcome.usage.as_ref(),
+                                    actual_cost_nanos: outcome.actual_cost_nanos,
+                                    prompt_tokens: outcome.prompt_tokens,
+                                    cached_input_tokens: outcome.cached_input_tokens,
+                                    completion_tokens: outcome.completion_tokens,
+                                    reasoning_tokens: outcome.reasoning_tokens,
+                                })
+                                .await
+                            {
+                                Ok(()) => {}
+                                Err(niu_storage::StoreError::Conflict) => {
+                                    return; // Lease fenced/expired — stop immediately!
+                                }
+                                Err(err) => {
+                                    tracing::error!(
+                                        job_id = %job.id,
+                                        vendor_id = %vendor.id,
+                                        alias = %alias,
+                                        error = %err,
+                                        "failed to persist onboarding probe outcome"
+                                    );
+                                    let _ = state
                                     .store
                                     .update_vendor_onboarding_job(
                                         job.id,
@@ -3820,89 +4007,89 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                                         None,
                                     )
                                     .await;
-                                return;
+                                    return;
+                                }
                             }
-                        }
-                        match outcome.readiness_status {
-                            "verified" => {
-                                verified_count += 1;
-                                verified_aliases.insert(alias.clone());
+                            match outcome.readiness_status {
+                                "verified" => {
+                                    verified_count += 1;
+                                    verified_aliases.insert(alias.clone());
+                                }
+                                "failed_auth" => saw_auth_failure = true,
+                                "failed_region_451" => saw_region_451 = true,
+                                "uncertain" => saw_uncertain_probe = true,
+                                _ => {}
                             }
-                            "failed_auth" => saw_auth_failure = true,
-                            "failed_region_451" => saw_region_451 = true,
-                            "uncertain" => saw_uncertain_probe = true,
-                            _ => {}
+                            (
+                                outcome.readiness_status,
+                                outcome.response_model,
+                                outcome.usage,
+                                outcome.http_status,
+                                outcome.actual_cost_nanos.unwrap_or(bound_nanos),
+                            )
                         }
-                        (
-                            outcome.readiness_status,
-                            outcome.response_model,
-                            outcome.usage,
-                            outcome.http_status,
-                            outcome.actual_cost_nanos.unwrap_or(bound_nanos),
-                        )
-                    }
-                    Ok(niu_storage::ProbeDispatchDecision::ReuseVerified {
-                        response_model,
-                        usage_json,
-                        http_status,
-                        cost_nanos,
-                    }) => {
-                        verified_count += 1;
-                        verified_aliases.insert(alias.clone());
-                        (
-                            "verified",
+                        Ok(niu_storage::ProbeDispatchDecision::ReuseVerified {
                             response_model,
                             usage_json,
                             http_status,
                             cost_nanos,
-                        )
-                    }
-                    Ok(niu_storage::ProbeDispatchDecision::AlreadyUnverified {
-                        response_model,
-                        usage_json,
-                        http_status,
-                        cost_nanos,
-                    }) => (
-                        "capability_unconfirmed",
-                        response_model,
-                        usage_json,
-                        http_status,
-                        cost_nanos,
-                    ),
-                    Ok(niu_storage::ProbeDispatchDecision::UncertainDoNotRetry {
-                        reserved_cost_nanos,
-                    }) => {
-                        saw_uncertain_probe = true;
-                        ("uncertain", None, None, None, reserved_cost_nanos)
-                    }
-                    Ok(niu_storage::ProbeDispatchDecision::AlreadyFailed { http_status }) => {
-                        let st = match http_status {
-                            Some(401 | 403) => {
-                                saw_auth_failure = true;
-                                "failed_auth"
-                            }
-                            Some(451) => {
-                                saw_region_451 = true;
-                                "failed_region_451"
-                            }
-                            Some(429) => "failed_quota",
-                            _ => "failed_other",
-                        };
-                        (st, None, None, http_status, 0)
-                    }
-                    Ok(niu_storage::ProbeDispatchDecision::BudgetExhausted) => {
-                        ("not_run", None, None, None, 0)
-                    }
-                    Err(niu_storage::StoreError::Conflict) => return, // Lease fenced/expired — abort worker!
-                    Err(err) => {
-                        tracing::error!(
-                            job_id = %job.id,
-                            vendor_id = %vendor.id,
-                            alias = %alias,
-                            error = %err,
-                            "failed to reserve onboarding probe ledger row"
-                        );
-                        let _ = state
+                        }) => {
+                            verified_count += 1;
+                            verified_aliases.insert(alias.clone());
+                            (
+                                "verified",
+                                response_model,
+                                usage_json,
+                                http_status,
+                                cost_nanos,
+                            )
+                        }
+                        Ok(niu_storage::ProbeDispatchDecision::AlreadyUnverified {
+                            response_model,
+                            usage_json,
+                            http_status,
+                            cost_nanos,
+                        }) => (
+                            "capability_unconfirmed",
+                            response_model,
+                            usage_json,
+                            http_status,
+                            cost_nanos,
+                        ),
+                        Ok(niu_storage::ProbeDispatchDecision::UncertainDoNotRetry {
+                            reserved_cost_nanos,
+                        }) => {
+                            saw_uncertain_probe = true;
+                            ("uncertain", None, None, None, reserved_cost_nanos)
+                        }
+                        Ok(niu_storage::ProbeDispatchDecision::AlreadyFailed { http_status }) => {
+                            let st = match http_status {
+                                Some(401 | 403) => {
+                                    saw_auth_failure = true;
+                                    "failed_auth"
+                                }
+                                Some(451) => {
+                                    saw_region_451 = true;
+                                    "failed_region_451"
+                                }
+                                Some(429) => "failed_quota",
+                                _ => "failed_other",
+                            };
+                            (st, None, None, http_status, 0)
+                        }
+                        Ok(niu_storage::ProbeDispatchDecision::BudgetExhausted) => {
+                            ("not_run", None, None, None, 0)
+                        }
+                        Err(niu_storage::StoreError::Conflict) => return, // Lease fenced/expired — abort worker!
+                        Err(err) => {
+                            tracing::error!(
+                                job_id = %job.id,
+                                vendor_id = %vendor.id,
+                                alias = %alias,
+                                error = %err,
+                                "failed to reserve onboarding probe ledger row"
+                            );
+                            let _ = state
                             .store
                             .update_vendor_onboarding_job(
                                 job.id,
@@ -3922,7 +4109,8 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                                 None,
                             )
                             .await;
-                        return;
+                            return;
+                        }
                     }
                 }
             } else {
@@ -4069,6 +4257,20 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         }
         if callable_ready {
             ready_count += 1;
+        }
+        if !is_rotation && probe_status == "verified" {
+            let _ = state
+                .store
+                .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
+                    vendor_id: vendor.id,
+                    expected_vendor_revision: target_revision,
+                    model_alias: &alias,
+                    expected_upstream_model: &entry.upstream_id,
+                    http_status: probe_http_status,
+                    source: "onboarding_probe",
+                    job_id: job.id,
+                })
+                .await;
         }
         let next_check_secs = if pricing_status == "awaiting_official_reference" {
             Some(900_i64)
@@ -4606,9 +4808,876 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         .await;
 }
 
-/// Periodic background worker that executes due `waiting_pricing` retries and
-/// triggers durable `reverify` jobs whenever a model's `next_check_at` (including
-/// scheduled official rate transitions like `next_rate_change_at`) expires.
+/// Execute one bounded automatic recovery pass over isolated `vendor_model_health`
+/// and `vendor_cooldowns` rows whose wait window (`unhealthy_until` / `cooldown_until`)
+/// has elapsed.
+///
+/// Strict authorization boundary:
+/// - Background automatic recovery NEVER reuses historical one-time probe budgets
+///   (`connect`, `reverify`, `rotate_candidate`, `health_probe`) or failed jobs.
+/// - Default automatic recovery ONLY executes:
+///   1. Free read-only checks (`GET /models`), and
+///   2. Verified-free `$0` models (`bound_nanos == 0`) with verifiable hard cap and
+///      zero unresolved `dispatched_uncertain` probes on the current revision.
+/// - Paid models (`bound_nanos > 0`) ALWAYS transition to `budget_required`
+///   (`explicit_paid_probe_authorization_required`) with ZERO paid upstream calls,
+///   surfacing the explicit single-run budgeted verification entry (`POST /health`).
+/// - Respects upstream `Retry-After` in full (including values > 1 hour) and
+///   exponential backoff (`30s -> 2m -> 10m -> 60m`) on deterministic refusals.
+/// - Only recovers on `confirmed_verified` execution evidence dispatched strictly
+///   after the latest failure.
+pub(crate) async fn run_due_health_recovery_pass(state: &AppState) -> usize {
+    let Some(cipher) = state.vendor_cipher.as_ref() else {
+        return 0;
+    };
+    let lease_owner = format!("health-recovery-{}", Uuid::new_v4());
+    let mut processed = 0usize;
+    let mut recovered_any = false;
+
+    if let Ok(due_models) = state
+        .store
+        .claim_due_model_health_rechecks(&lease_owner, 8)
+        .await
+    {
+        for row in due_models {
+            processed += 1;
+            let recovered =
+                execute_single_model_health_recovery(state, cipher, &lease_owner, &row).await;
+            if recovered {
+                recovered_any = true;
+            }
+        }
+    }
+
+    if let Ok(due_cooldowns) = state
+        .store
+        .claim_due_vendor_cooldown_rechecks(&lease_owner, 4)
+        .await
+    {
+        for row in due_cooldowns {
+            processed += 1;
+            let recovered =
+                execute_single_vendor_cooldown_recovery(state, cipher, &lease_owner, &row).await;
+            if recovered {
+                recovered_any = true;
+            }
+        }
+    }
+
+    if recovered_any {
+        super::publication::invalidate_local_snapshot();
+    }
+    processed
+}
+
+async fn execute_single_model_health_recovery(
+    state: &AppState,
+    cipher: &CredentialCipher,
+    lease_owner: &str,
+    row: &niu_storage::DueModelHealthRecheck,
+) -> bool {
+    let next_attempt = row.auto_recheck_attempts.saturating_add(1);
+    if let Ok(Some((rem, _until))) = state
+        .store
+        .active_upstream_retry_after_wait(row.vendor_id, Some(&row.model_alias))
+        .await
+    {
+        let _ = state
+            .store
+            .reschedule_model_health_recheck(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                &row.status,
+                None,
+                row.auto_recheck_attempts,
+                Some(rem),
+            )
+            .await;
+        return false;
+    }
+    let Ok(Some(ciphertext)) = state
+        .store
+        .vendor_credential_ciphertext(row.vendor_id)
+        .await
+    else {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "credential_unavailable",
+            )
+            .await;
+        return false;
+    };
+    let Ok(api_key) = cipher.open(row.vendor_id, &ciphertext) else {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "credential_unavailable",
+            )
+            .await;
+        return false;
+    };
+
+    // Free read-only pre-check for `not_found` so still-missing models cost $0.
+    if row.status == "not_found" {
+        match fetch_paginated_catalog(state, &row.adapter, &row.api_base, &api_key).await {
+            Ok((entries, complete)) => {
+                let present = entries.iter().any(|e| {
+                    e.upstream_id == row.upstream_model
+                        || e.upstream_id.strip_prefix("models/")
+                            == Some(row.upstream_model.as_str())
+                        || row.upstream_model.strip_prefix("models/")
+                            == Some(e.upstream_id.as_str())
+                });
+                if complete && !present {
+                    let _ = state
+                        .store
+                        .reschedule_model_health_recheck(
+                            row.vendor_id,
+                            &row.model_alias,
+                            lease_owner,
+                            "not_found",
+                            Some(404),
+                            next_attempt,
+                            None,
+                        )
+                        .await;
+                    return false;
+                }
+            }
+            Err(_) => {
+                let _ = state
+                    .store
+                    .reschedule_model_health_recheck(
+                        row.vendor_id,
+                        &row.model_alias,
+                        lease_owner,
+                        &row.status,
+                        None,
+                        next_attempt,
+                        None,
+                    )
+                    .await;
+                return false;
+            }
+        }
+    }
+
+    let has_uncertain = state
+        .store
+        .has_uncertain_probe_on_current_revision(row.vendor_id)
+        .await
+        .unwrap_or(true);
+    if has_uncertain {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "uncertain_stopped",
+                "prior_probe_execution_uncertain",
+            )
+            .await;
+        return false;
+    }
+
+    let Ok(Some(pricing)) = state
+        .store
+        .resolve_verified_protocol_probe_pricing(row.vendor_id, &row.model_alias)
+        .await
+    else {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "verified_pricing_missing",
+            )
+            .await;
+        return false;
+    };
+    let rates = VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
+    let Some(cap) =
+        verifiable_probe_hard_cap(&row.adapter, &row.api_base, &row.upstream_model, &rates)
+    else {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "probe_bound_unverifiable",
+            )
+            .await;
+        return false;
+    };
+    let Some(bound_nanos) = rates.conservative_probe_bound_nanos(&cap) else {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "probe_bound_unverifiable",
+            )
+            .await;
+        return false;
+    };
+
+    // Strict authorization boundary: background automatic recovery NEVER spends
+    // paid budget (never reuses historical single-run onboarding/probe budgets).
+    // Paid models move cleanly to `budget_required` for explicit single-run verification.
+    if bound_nanos > 0 {
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "explicit_paid_probe_authorization_required",
+            )
+            .await;
+        return false;
+    }
+
+    let job_lease = format!("auto-recovery-job-{}", Uuid::new_v4());
+    let fp = format!(
+        "auto_recovery:{}:{}:{}",
+        row.vendor_id, row.vendor_revision, row.model_alias
+    );
+    let job = match state
+        .store
+        .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            vendor_id: row.vendor_id,
+            provider_id: pricing.provider_id,
+            job_kind: "auto_recovery",
+            expected_vendor_revision: Some(row.vendor_revision),
+            probe_budget_authorized: true,
+            probe_budget_cap_nanos: 0,
+            probe_payer: "platform",
+            lease_owner: &job_lease,
+            idempotency_key: Uuid::new_v4(),
+            request_fingerprint: &fp,
+            actor: niu_storage::OperatorAuditActor::Installation,
+        })
+        .await
+    {
+        Ok(niu_storage::HealthProbeJobStart::Created(job)) => job,
+        Ok(niu_storage::HealthProbeJobStart::Existing(_)) | Err(_) => {
+            let _ = state
+                .store
+                .mark_model_health_recheck_blocked(
+                    row.vendor_id,
+                    &row.model_alias,
+                    lease_owner,
+                    "budget_required",
+                    "explicit_paid_probe_authorization_required",
+                )
+                .await;
+            return false;
+        }
+    };
+
+    let decision = match state
+        .store
+        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
+            job_id: job.id,
+            lease_owner: &job_lease,
+            claim_generation: job.claim_generation,
+            vendor_id: row.vendor_id,
+            provider_id: job.provider_id,
+            vendor_revision: row.vendor_revision,
+            model_alias: &row.model_alias,
+            upstream_model: &row.upstream_model,
+            currency: &rates.currency,
+            reserved_bound_nanos: 0,
+            rate_snapshot: &rates.rate_snapshot,
+        })
+        .await
+    {
+        Ok(d) => d,
+        Err(_) => {
+            let _ = state
+                .store
+                .finish_protocol_qualification_job(
+                    job.id,
+                    &job_lease,
+                    job.claim_generation,
+                    "failed",
+                    json!({"reason": "reserve_failed"}),
+                    Some("reserve_failed"),
+                    Some("unknown"),
+                    None,
+                )
+                .await;
+            let _ = state
+                .store
+                .reschedule_model_health_recheck(
+                    row.vendor_id,
+                    &row.model_alias,
+                    lease_owner,
+                    &row.status,
+                    None,
+                    next_attempt,
+                    None,
+                )
+                .await;
+            return false;
+        }
+    };
+
+    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+        let _ = state
+            .store
+            .finish_protocol_qualification_job(
+                job.id,
+                &job_lease,
+                job.claim_generation,
+                "failed",
+                json!({"reason": "budget_exhausted"}),
+                Some("budget_exhausted"),
+                Some("probe_budget"),
+                None,
+            )
+            .await;
+        let _ = state
+            .store
+            .mark_model_health_recheck_blocked(
+                row.vendor_id,
+                &row.model_alias,
+                lease_owner,
+                "budget_required",
+                "explicit_paid_probe_authorization_required",
+            )
+            .await;
+        return false;
+    }
+
+    let outcome = run_single_bounded_probe(
+        state,
+        &row.adapter,
+        &row.api_base,
+        &api_key,
+        &row.upstream_model,
+        &rates,
+        &cap,
+    )
+    .await;
+
+    let _ = state
+        .store
+        .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+            job_id: job.id,
+            lease_owner: &job_lease,
+            claim_generation: job.claim_generation,
+            model_alias: &row.model_alias,
+            new_state: outcome.ledger_state,
+            http_status: outcome.http_status,
+            response_model: outcome.response_model.as_deref(),
+            usage_json: outcome.usage.as_ref(),
+            actual_cost_nanos: outcome.actual_cost_nanos,
+            prompt_tokens: outcome.prompt_tokens,
+            cached_input_tokens: outcome.cached_input_tokens,
+            completion_tokens: outcome.completion_tokens,
+            reasoning_tokens: outcome.reasoning_tokens,
+        })
+        .await;
+
+    let _ = state
+        .store
+        .finish_protocol_qualification_job(
+            job.id,
+            &job_lease,
+            job.claim_generation,
+            if outcome.ledger_state == "confirmed_verified" {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            json!({
+                "model_alias": row.model_alias,
+                "ledger_state": outcome.ledger_state,
+                "readiness_status": outcome.readiness_status,
+                "http_status": outcome.http_status,
+                "retry_after_seconds": outcome.retry_after_seconds,
+            }),
+            if outcome.ledger_state == "confirmed_verified" {
+                None
+            } else {
+                Some(outcome.readiness_status)
+            },
+            None,
+            None,
+        )
+        .await;
+
+    let retry_after_i32 = outcome
+        .retry_after_seconds
+        .and_then(|s| i32::try_from(s).ok());
+    match outcome.ledger_state {
+        "confirmed_verified" => state
+            .store
+            .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
+                vendor_id: row.vendor_id,
+                expected_vendor_revision: row.vendor_revision,
+                model_alias: &row.model_alias,
+                expected_upstream_model: &row.upstream_model,
+                http_status: outcome.http_status,
+                source: "auto_recovery",
+                job_id: job.id,
+            })
+            .await
+            .unwrap_or(false),
+        "confirmed_not_executed" => {
+            if outcome.regional_rejection || outcome.http_status == Some(451) {
+                let _ = state
+                    .store
+                    .mark_model_health_recheck_blocked(
+                        row.vendor_id,
+                        &row.model_alias,
+                        lease_owner,
+                        "budget_required",
+                        "region_restricted",
+                    )
+                    .await;
+            } else {
+                let new_status = match outcome.http_status {
+                    Some(403) => "refused",
+                    Some(404) => "not_found",
+                    Some(429) => "rate_limited",
+                    _ => row.status.as_str(),
+                };
+                let _ = state
+                    .store
+                    .reschedule_model_health_recheck(
+                        row.vendor_id,
+                        &row.model_alias,
+                        lease_owner,
+                        new_status,
+                        outcome.http_status,
+                        next_attempt,
+                        retry_after_i32,
+                    )
+                    .await;
+            }
+            false
+        }
+        _ => {
+            let _ = state
+                .store
+                .mark_model_health_recheck_blocked(
+                    row.vendor_id,
+                    &row.model_alias,
+                    lease_owner,
+                    "uncertain_stopped",
+                    if outcome.ledger_state == "confirmed_unverified" {
+                        "probe_capability_unconfirmed"
+                    } else {
+                        "probe_execution_uncertain"
+                    },
+                )
+                .await;
+            false
+        }
+    }
+}
+
+async fn execute_single_vendor_cooldown_recovery(
+    state: &AppState,
+    cipher: &CredentialCipher,
+    lease_owner: &str,
+    row: &niu_storage::DueVendorCooldownRecheck,
+) -> bool {
+    let next_attempt = row.auto_recheck_attempts.saturating_add(1);
+    if let Ok(Some((rem, _until))) = state
+        .store
+        .active_upstream_retry_after_wait(row.vendor_id, None)
+        .await
+    {
+        let _ = state
+            .store
+            .reschedule_vendor_cooldown_recheck(
+                row.vendor_id,
+                lease_owner,
+                row.last_failure_http_status,
+                row.auto_recheck_attempts,
+                Some(rem),
+            )
+            .await;
+        return false;
+    }
+    let Ok(Some(ciphertext)) = state
+        .store
+        .vendor_credential_ciphertext(row.vendor_id)
+        .await
+    else {
+        let _ = state
+            .store
+            .mark_vendor_cooldown_recheck_blocked(
+                row.vendor_id,
+                lease_owner,
+                "budget_required",
+                "credential_unavailable",
+            )
+            .await;
+        return false;
+    };
+    let Ok(api_key) = cipher.open(row.vendor_id, &ciphertext) else {
+        let _ = state
+            .store
+            .mark_vendor_cooldown_recheck_blocked(
+                row.vendor_id,
+                lease_owner,
+                "budget_required",
+                "credential_unavailable",
+            )
+            .await;
+        return false;
+    };
+
+    // Free read-only credential check first ($0 cost when auth/upstream is still down).
+    if fetch_paginated_catalog(state, &row.adapter, &row.api_base, &api_key)
+        .await
+        .is_err()
+    {
+        let _ = state
+            .store
+            .reschedule_vendor_cooldown_recheck(
+                row.vendor_id,
+                lease_owner,
+                row.last_failure_http_status,
+                next_attempt,
+                None,
+            )
+            .await;
+        return false;
+    }
+
+    let has_uncertain = state
+        .store
+        .has_uncertain_probe_on_current_revision(row.vendor_id)
+        .await
+        .unwrap_or(true);
+    if has_uncertain {
+        let _ = state
+            .store
+            .mark_vendor_cooldown_recheck_blocked(
+                row.vendor_id,
+                lease_owner,
+                "uncertain_stopped",
+                "prior_probe_execution_uncertain",
+            )
+            .await;
+        return false;
+    }
+
+    // Background automatic cooldown recovery may ONLY dispatch verified-free ($0)
+    // models with a verifiable hard cap; paid models stop cleanly at `budget_required`.
+    let Ok(models) = state.store.vendor_served_models(row.vendor_id).await else {
+        let _ = state
+            .store
+            .reschedule_vendor_cooldown_recheck(
+                row.vendor_id,
+                lease_owner,
+                row.last_failure_http_status,
+                next_attempt,
+                None,
+            )
+            .await;
+        return false;
+    };
+    let mut free_candidate: Option<(
+        niu_storage::VendorModelView,
+        niu_storage::VerifiedProtocolProbePricing,
+        VerifiedProbeRates,
+        ProbeHardCap,
+    )> = None;
+    let mut saw_paid_verifiable = false;
+    for model in models {
+        if !model.enabled
+            || model.capabilities.get("video_schema").is_some()
+            || model
+                .capabilities
+                .get("supports_embeddings")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            continue;
+        }
+        let Ok(Some(pricing)) = state
+            .store
+            .resolve_verified_protocol_probe_pricing(row.vendor_id, &model.alias)
+            .await
+        else {
+            continue;
+        };
+        let rates = VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
+        let Some(cap) =
+            verifiable_probe_hard_cap(&row.adapter, &row.api_base, &model.upstream_model, &rates)
+        else {
+            continue;
+        };
+        let Some(bound) = rates.conservative_probe_bound_nanos(&cap) else {
+            continue;
+        };
+        if bound == 0 {
+            free_candidate = Some((model, pricing, rates, cap));
+            break;
+        }
+        saw_paid_verifiable = true;
+    }
+
+    let Some((model, pricing, rates, cap)) = free_candidate else {
+        let _ = state
+            .store
+            .mark_vendor_cooldown_recheck_blocked(
+                row.vendor_id,
+                lease_owner,
+                "budget_required",
+                if saw_paid_verifiable {
+                    "explicit_paid_probe_authorization_required"
+                } else {
+                    "no_verifiable_free_model"
+                },
+            )
+            .await;
+        return false;
+    };
+
+    let job_lease = format!("auto-recovery-cd-{}", Uuid::new_v4());
+    let fp = format!(
+        "auto_recovery_cooldown:{}:{}:{}",
+        row.vendor_id, row.vendor_revision, model.alias
+    );
+    let job = match state
+        .store
+        .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
+            vendor_id: row.vendor_id,
+            provider_id: pricing.provider_id,
+            job_kind: "auto_recovery",
+            expected_vendor_revision: Some(row.vendor_revision),
+            probe_budget_authorized: true,
+            probe_budget_cap_nanos: 0,
+            probe_payer: "platform",
+            lease_owner: &job_lease,
+            idempotency_key: Uuid::new_v4(),
+            request_fingerprint: &fp,
+            actor: niu_storage::OperatorAuditActor::Installation,
+        })
+        .await
+    {
+        Ok(niu_storage::HealthProbeJobStart::Created(job)) => job,
+        Ok(niu_storage::HealthProbeJobStart::Existing(_)) | Err(_) => {
+            let _ = state
+                .store
+                .mark_vendor_cooldown_recheck_blocked(
+                    row.vendor_id,
+                    lease_owner,
+                    "budget_required",
+                    "explicit_paid_probe_authorization_required",
+                )
+                .await;
+            return false;
+        }
+    };
+
+    let decision = match state
+        .store
+        .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
+            job_id: job.id,
+            lease_owner: &job_lease,
+            claim_generation: job.claim_generation,
+            vendor_id: row.vendor_id,
+            provider_id: job.provider_id,
+            vendor_revision: row.vendor_revision,
+            model_alias: &model.alias,
+            upstream_model: &model.upstream_model,
+            currency: &rates.currency,
+            reserved_bound_nanos: 0,
+            rate_snapshot: &rates.rate_snapshot,
+        })
+        .await
+    {
+        Ok(d) => d,
+        Err(_) => {
+            let _ = state
+                .store
+                .finish_protocol_qualification_job(
+                    job.id,
+                    &job_lease,
+                    job.claim_generation,
+                    "failed",
+                    json!({"reason": "reserve_failed"}),
+                    Some("reserve_failed"),
+                    Some("unknown"),
+                    None,
+                )
+                .await;
+            let _ = state
+                .store
+                .reschedule_vendor_cooldown_recheck(
+                    row.vendor_id,
+                    lease_owner,
+                    row.last_failure_http_status,
+                    next_attempt,
+                    None,
+                )
+                .await;
+            return false;
+        }
+    };
+
+    if decision != niu_storage::ProbeDispatchDecision::DispatchNow {
+        let _ = state
+            .store
+            .finish_protocol_qualification_job(
+                job.id,
+                &job_lease,
+                job.claim_generation,
+                "failed",
+                json!({"reason": "budget_exhausted"}),
+                Some("budget_exhausted"),
+                Some("probe_budget"),
+                None,
+            )
+            .await;
+        let _ = state
+            .store
+            .mark_vendor_cooldown_recheck_blocked(
+                row.vendor_id,
+                lease_owner,
+                "budget_required",
+                "explicit_paid_probe_authorization_required",
+            )
+            .await;
+        return false;
+    }
+
+    let outcome = run_single_bounded_probe(
+        state,
+        &row.adapter,
+        &row.api_base,
+        &api_key,
+        &model.upstream_model,
+        &rates,
+        &cap,
+    )
+    .await;
+
+    let _ = state
+        .store
+        .finalize_job_probe_result(niu_storage::FinalizeJobProbeInput {
+            job_id: job.id,
+            lease_owner: &job_lease,
+            claim_generation: job.claim_generation,
+            model_alias: &model.alias,
+            new_state: outcome.ledger_state,
+            http_status: outcome.http_status,
+            response_model: outcome.response_model.as_deref(),
+            usage_json: outcome.usage.as_ref(),
+            actual_cost_nanos: outcome.actual_cost_nanos,
+            prompt_tokens: outcome.prompt_tokens,
+            cached_input_tokens: outcome.cached_input_tokens,
+            completion_tokens: outcome.completion_tokens,
+            reasoning_tokens: outcome.reasoning_tokens,
+        })
+        .await;
+
+    let _ = state
+        .store
+        .finish_protocol_qualification_job(
+            job.id,
+            &job_lease,
+            job.claim_generation,
+            if outcome.ledger_state == "confirmed_verified" {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            json!({
+                "model_alias": model.alias,
+                "ledger_state": outcome.ledger_state,
+                "readiness_status": outcome.readiness_status,
+                "http_status": outcome.http_status,
+                "retry_after_seconds": outcome.retry_after_seconds,
+            }),
+            if outcome.ledger_state == "confirmed_verified" {
+                None
+            } else {
+                Some(outcome.readiness_status)
+            },
+            None,
+            None,
+        )
+        .await;
+
+    let retry_after_i32 = outcome
+        .retry_after_seconds
+        .and_then(|s| i32::try_from(s).ok());
+    match outcome.ledger_state {
+        "confirmed_verified" => state
+            .store
+            .record_verified_probe_recovery(niu_storage::VerifiedProbeRecoveryInput {
+                vendor_id: row.vendor_id,
+                expected_vendor_revision: row.vendor_revision,
+                model_alias: &model.alias,
+                expected_upstream_model: &model.upstream_model,
+                http_status: outcome.http_status,
+                source: "auto_recovery",
+                job_id: job.id,
+            })
+            .await
+            .unwrap_or(false),
+        "confirmed_not_executed" => {
+            let _ = state
+                .store
+                .reschedule_vendor_cooldown_recheck(
+                    row.vendor_id,
+                    lease_owner,
+                    outcome.http_status,
+                    next_attempt,
+                    retry_after_i32,
+                )
+                .await;
+            false
+        }
+        _ => {
+            let _ = state
+                .store
+                .mark_vendor_cooldown_recheck_blocked(
+                    row.vendor_id,
+                    lease_owner,
+                    "uncertain_stopped",
+                    if outcome.ledger_state == "confirmed_unverified" {
+                        "probe_capability_unconfirmed"
+                    } else {
+                        "probe_execution_uncertain"
+                    },
+                )
+                .await;
+            false
+        }
+    }
+}
+
+/// Periodic background worker that executes due health/cooldown recovery probes
+/// (every 15s) and due `waiting_pricing` / `next_check_at` onboarding rechecks
+/// (every 60s).
 pub(crate) fn spawn_due_rechecks(
     state: &AppState,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -4622,9 +5691,10 @@ pub(crate) fn spawn_due_rechecks(
     state.vendor_cipher.as_ref()?;
     let state = state.clone();
     Some(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
+        let mut tick_count: u64 = 0;
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
@@ -4633,6 +5703,16 @@ pub(crate) fn spawn_due_rechecks(
             if *shutdown.borrow() {
                 break;
             }
+            tick_count = tick_count.wrapping_add(1);
+
+            let _ = run_due_health_recovery_pass(&state).await;
+            if *shutdown.borrow() {
+                break;
+            }
+            if tick_count % 4 != 1 {
+                continue;
+            }
+
             let Ok((due_jobs, due_vendors)) = state.store.list_due_onboarding_rechecks(10).await
             else {
                 continue;

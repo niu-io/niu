@@ -237,6 +237,7 @@ impl Store {
                AND r.pricing_status IN ('missing_agreement', 'channel_advertised')
                AND NOT r.callable_ready
                AND NOT r.operator_disabled
+               AND NOT r.health_isolated
              GROUP BY p.id, p.slug, p.name, r.vendor_id, r.vendor_revision, r.key_alias, r.short_label, r.key_last4
              ORDER BY p.name ASC, r.short_label ASC",
             crate::vendor_credentials::LIVE_VENDOR_MODEL_READINESS_CTE
@@ -268,6 +269,7 @@ impl Store {
                AND r.pricing_status = 'awaiting_official_reference'
                AND NOT r.callable_ready
                AND NOT r.operator_disabled
+               AND NOT r.health_isolated
              GROUP BY p.id, p.slug, p.name, r.vendor_id, r.key_alias, r.short_label, r.key_last4
              ORDER BY p.name ASC, r.short_label ASC",
             crate::vendor_credentials::LIVE_VENDOR_MODEL_READINESS_CTE

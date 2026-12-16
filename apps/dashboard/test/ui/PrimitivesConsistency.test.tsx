@@ -200,6 +200,7 @@ describe('Shared UI primitives layout safeguards', () => {
     const css = readFileSync(join(appDir, 'styles/surfaces.css'), 'utf8');
     expect(css).toContain('[data-slot="breadcrumb-item"]:last-child { flex: 1 0 auto;');
     expect(css).toContain('[data-slot="breadcrumb-item"]:only-child { max-width: 100%; }');
+    expect(css).toContain('[data-slot="breadcrumb-separator"].hidden + [data-slot="breadcrumb-item"]:last-child { max-width: 100%; }');
   });
 
   it('keeps event setup methods in their action labels', () => {

@@ -7,7 +7,7 @@ description: "GET /api/v1/admin/providers/connections/{id}/health"
 
 `GET /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.
 
 Operation: `listVendorModelHealth`.
 
@@ -77,7 +77,10 @@ Content type: `application/json`.
           "consecutive_failures",
           "last_checked_at",
           "unhealthy_until",
-          "active_unhealthy"
+          "active_unhealthy",
+          "cooling_down",
+          "awaiting_verification",
+          "auto_recheck_state"
         ],
         "properties": {
           "vendor_id": {
@@ -93,7 +96,8 @@ Content type: `application/json`.
               "healthy",
               "refused",
               "not_found",
-              "region_unavailable"
+              "region_unavailable",
+              "rate_limited"
             ]
           },
           "http_status": {
@@ -110,6 +114,13 @@ Content type: `application/json`.
             "type": "string",
             "format": "date-time"
           },
+          "last_failure_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "unhealthy_until": {
             "type": [
               "string",
@@ -117,8 +128,57 @@ Content type: `application/json`.
             ],
             "format": "date-time"
           },
+          "retry_after_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "retry_after_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "retry_after_remaining_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
           "active_unhealthy": {
             "type": "boolean"
+          },
+          "cooling_down": {
+            "type": "boolean"
+          },
+          "awaiting_verification": {
+            "type": "boolean"
+          },
+          "recovered_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "recovery_evidence_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auto_recheck_state": {
+            "type": "string"
+          },
+          "auto_recheck_blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -141,6 +201,6 @@ Provider connection does not exist.
 
 ## Behavior and supported scope
 
-Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 403, not_found 404, or healthy 2xx) for this upstream API-key connection. Credentials are never returned.
+Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.
 
 **Supported scope:** implemented

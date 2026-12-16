@@ -515,12 +515,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       invalidateForMutation(token, '/api/v1/admin/providers', 'PUT');
       window.dispatchEvent(new Event('niu:provider-profile-updated'));
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
-      const preserved = typeof result.reauthorized_offers === 'number' ? result.reauthorized_offers : 0;
-      setNotice(
-        input.api_key && preserved > 0
-          ? uiF('API key rotated · {0} active commercial offer(s) preserved online.', [preserved])
-          : successMessage,
-      );
+      setNotice(successMessage);
       void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
     });
   }
@@ -1215,16 +1210,31 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const latestJob = onboarding?.latest_job ?? null;
           const readinessRows = onboarding?.models ?? [];
           const callableModels = readinessRows.filter(r => r.callable_ready);
-          const disabledModels = readinessRows.filter(r => !r.callable_ready && r.operator_disabled);
-          const pendingModels = readinessRows.filter(r => !r.callable_ready && !r.operator_disabled);
+          const isolatedModels = readinessRows.filter(r => !r.callable_ready && Boolean(r.health_isolated));
+          const disabledModels = readinessRows.filter(r => !r.callable_ready && !r.health_isolated && r.operator_disabled);
+          const pendingModels = readinessRows.filter(r => !r.callable_ready && !r.health_isolated && !r.operator_disabled);
+          const effectiveCallableCount =
+            readinessRows.length > 0
+              ? callableModels.length
+              : (onboarding?.active_offers_count ?? connection.healthy_served_models_count ?? 0);
+          const effectiveIsolatedCount =
+            isolatedModels.length > 0
+              ? isolatedModels.length
+              : Math.max(onboarding?.isolated_offers_count ?? 0, connection.unhealthy_model_count ?? 0);
+          const isCoolingDown = Boolean(connection.cooling_down);
+          const isCooldownAwaitingVerification = Boolean(connection.cooldown_awaiting_verification);
+          const isUpstreamIsolated =
+            isReady && effectiveCallableCount === 0 && (isCoolingDown || effectiveIsolatedCount > 0);
           const isWaitingPricing =
             isReady &&
+            !isUpstreamIsolated &&
             (latestJob?.status === 'waiting_pricing' ||
-              (callableModels.length === 0 && pendingModels.some(r => r.pricing_status === 'missing_agreement' || r.pricing_status === 'awaiting_official_reference')));
+              (effectiveCallableCount === 0 && pendingModels.some(r => r.pricing_status === 'missing_agreement' || r.pricing_status === 'awaiting_official_reference')));
           const isAwaitingRetail =
             isReady &&
-            callableModels.length === 0 &&
-            ((Boolean(latestJob && isRetailPendingJob(latestJob)) && disabledModels.length === 0) ||
+            !isUpstreamIsolated &&
+            effectiveCallableCount === 0 &&
+            ((Boolean(latestJob && isRetailPendingJob(latestJob)) && disabledModels.length === 0 && effectiveIsolatedCount === 0) ||
               pendingModels.some(r => r.probe_status === 'verified' && !r.callable_ready));
           const isVerifyingNow =
             !needsKey && Boolean(latestJob && ['queued', 'running'].includes(latestJob.status));
@@ -1236,15 +1246,26 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 : uiT('Paused', '已停用')
               : isVerifyingNow
                 ? uiT('Verifying…', '正在核验…')
-                : isWaitingPricing
-                  ? uiT('Awaiting procurement terms', '待补充采购约定')
-                  : isAwaitingRetail
-                    ? uiT('Awaiting retail price', '待发布标准售价')
-                    : callableModels.length > 0
-                      ? uiF('{0} callable', [callableModels.length])
-                      : disabledModels.length > 0
-                        ? uiF('{0} callable', [0])
-                        : uiT('Enabled', '已启用');
+                : isUpstreamIsolated
+                  ? isCoolingDown && isCooldownAwaitingVerification
+                    ? uiT('Awaiting verification', '待验证恢复')
+                    : isCoolingDown
+                      ? uiT('Cooling down', '上游冷却中')
+                      : uiT('Upstream isolated', '上游隔离待验证')
+                  : isWaitingPricing
+                    ? uiT('Awaiting procurement terms', '待补充采购约定')
+                    : isAwaitingRetail
+                      ? uiT('Awaiting retail price', '待发布标准售价')
+                      : effectiveCallableCount > 0
+                        ? uiF('{0} callable', [effectiveCallableCount])
+                        : disabledModels.length > 0
+                          ? uiF('{0} callable', [0])
+                          : uiT('Enabled', '已启用');
+          const statusBadgeVariant = isUpstreamIsolated
+            ? 'destructive'
+            : isReady && !isWaitingPricing && !isAwaitingRetail && !(effectiveCallableCount === 0 && disabledModels.length > 0)
+              ? 'secondary'
+              : 'outline';
           const activePoolCount = pooledConnectionsFor(connection, connections).filter(
             candidate => candidate.enabled && candidate.has_credential,
           ).length;
@@ -1261,12 +1282,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       <h2 className="font-semibold break-words">{connection.name}</h2>
                       {badge.maskedLast4 && <span className="font-mono text-xs text-muted-foreground">{badge.maskedLast4}</span>}
                       {badge.disambiguator && <Badge variant="outline" className="font-mono text-xs">{badge.disambiguator}</Badge>}
-                      <Badge variant={isReady && !isWaitingPricing && !isAwaitingRetail && !(callableModels.length === 0 && disabledModels.length > 0) ? 'secondary' : 'outline'}>
+                      <Badge variant={statusBadgeVariant}>
                         {statusBadgeLabel}
                       </Badge>
-                      {isReady && connection.cooling_down && (
+                      {isReady && !isUpstreamIsolated && isCoolingDown && (
                         <Badge variant="destructive">
-                          {uiT("Cooling down", "冷却中")}
+                          {isCooldownAwaitingVerification
+                            ? uiT('Awaiting verification', '待验证恢复')
+                            : uiT('Cooling down', '冷却中')}
+                        </Badge>
+                      )}
+                      {isReady && !isUpstreamIsolated && effectiveIsolatedCount > 0 && (
+                        <Badge variant="destructive">
+                          {uiF('{0} upstream isolated', [effectiveIsolatedCount])}
                         </Badge>
                       )}
                       {isReady && activePoolCount > 1 && (
@@ -1423,6 +1451,48 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   {legacyAdapter ? uiT("This saved connection uses another Provider’s API format. Use the Provider preset to configure a new key.", "这条历史连接使用其他供应商的 API 格式。请通过当前供应商预设配置新密钥。") : uiT("API key not configured for this connection. Enter an API key to enable it.", "此连接尚未配置 API 密钥，请填写 API 密钥以启用。")}
                 </p>
               )}
+              {!needsKey && isReady && (isolatedModels.length > 0 || isUpstreamIsolated) && (
+                <div
+                  className="rounded-lg border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-xs space-y-1.5"
+                  data-testid={`connection-isolated-notice-${connection.id}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {isCoolingDown
+                        ? isCooldownAwaitingVerification
+                          ? uiT(
+                              'This key is isolated after upstream failures and requires fresh execution evidence to recover.',
+                              '此密钥因上游失败处于隔离状态，等待新的有效执行证据后方可恢复。',
+                            )
+                          : uiT(
+                              'This key is temporarily isolated due to upstream failures or Retry-After wait.',
+                              '此密钥因上游故障或 Retry-After 等待暂时隔离。',
+                            )
+                        : uiF(
+                            '{0} enabled and priced model(s) isolated by upstream refusal or rate limit (re-pricing is not required).',
+                            [effectiveIsolatedCount],
+                          )}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={event => {
+                        rateLimitTriggerRef.current = event.currentTarget;
+                        setRateLimitTarget(connection);
+                      }}
+                    >
+                      {uiT('Inspect & verify', '查看原因与复查')}
+                    </Button>
+                  </div>
+                  {isolatedModels.length > 0 && (
+                    <p className="font-mono text-muted-foreground break-all">
+                      {isolatedModels.slice(0, 6).map(r => r.upstream_model || r.model_alias).join(' · ')}
+                      {isolatedModels.length > 6 ? ` (+${isolatedModels.length - 6})` : ''}
+                    </p>
+                  )}
+                </div>
+              )}
               {!needsKey && pendingModels.length > 0 && (
                 <div className="rounded-lg border border-border/60 bg-muted/20 px-3.5 py-2.5 text-xs space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1482,6 +1552,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               key={`${token}:${rateLimitTarget.id}:health`}
               token={token}
               vendorId={rateLimitTarget.id}
+              expectedRevision={rateLimitTarget.revision}
               onChanged={() => {
                 void reloadConnections(undefined, true);
                 void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
@@ -1606,8 +1677,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 {editKeySecret.trim().length > 0 && (
                   <p className="text-xs text-muted-foreground">
                     {uiT(
-                      "Rotating the API key on the same endpoint keeps active commercial offers online without interruption and clears stale per-model health flags.",
-                      "在接口地址不变的情况下轮换 API 密钥，会自动保持生效中的商业报价持续在线，并清空旧的单模型健康拦截标记。",
+                      "The new key will be staged and verified before switching over. Current serving routes, active offers, and any upstream health or Retry-After isolation stay unchanged until the candidate key passes verification.",
+                      "新密钥会先在后台完成候选验证后再切换生效；在通过实测验证前，现有路由、生效报价及上游健康或 Retry-After 隔离状态保持不变，不会自动清空标记。",
                     )}
                   </p>
                 )}

@@ -336,7 +336,8 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
     assert!(before_ids.contains(&"openrouter/claude-blocked"));
     assert!(before_ids.contains(&"openrouter/qwen-healthy"));
 
-    // 2. Pillar 1: Rotate API key on unchanged api_base -> BOTH commercial offers survive atomically!
+    // 2. Direct PUT api_key overwrite on an active connection MUST be rejected (409 safe_key_rotation_required)
+    //    so invalid keys or preserve_active_offers=true can never bypass candidate verification or launder health!
     let (st, rotate_resp) = admin_json(
         &app,
         Method::PUT,
@@ -345,17 +346,21 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
             "name": "OR Primary Key",
             "api_base": format!("http://{address}/v1"),
             "enabled": true,
-            "api_key": "sk-or-v1-rotated-zero-downtime",
+            "api_key": "sk-or-v1-invalid-unverified-bypass",
+            "preserve_active_offers": true,
             "expected_revision": vendor_rev
         }),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{rotate_resp}");
-    assert_eq!(rotate_resp["reauthorized_offers"], json!(2));
-    let (st, catalog_after_rotate) =
+    assert_eq!(st, StatusCode::CONFLICT, "{rotate_resp}");
+    assert_eq!(
+        rotate_resp["error"]["code"],
+        json!("safe_key_rotation_required")
+    );
+    let (st, catalog_after_rejected_put) =
         api_json(&app, Method::GET, "/catalog/v1/models", None, Value::Null).await;
     assert_eq!(st, StatusCode::OK);
-    let after_rotate_ids: Vec<&str> = catalog_after_rotate["data"]
+    let after_rotate_ids: Vec<&str> = catalog_after_rejected_put["data"]
         .as_array()
         .unwrap()
         .iter()
@@ -364,18 +369,90 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
     assert!(after_rotate_ids.contains(&"openrouter/claude-blocked"));
     assert!(after_rotate_ids.contains(&"openrouter/qwen-healthy"));
 
-    // 3. Pillar 2: Run POST /api/v1/admin/providers/connections/{id}/health probe.
-    let (st, probe_resp) = admin_json(
+    // 3. Pillar 2: Empty POST /health must be rejected (400 probe_budget_required) with 0 spend;
+    //    explicitly budgeted & idempotent POST /health runs bounded probes and settles expenses.
+    let (st, rejected_probe) = admin_json(
         &app,
         Method::POST,
         &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
         Value::Null,
     )
     .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{rejected_probe}");
+    assert_eq!(
+        rejected_probe["error"]["code"],
+        json!("probe_budget_required")
+    );
+    let expenses_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM platform_probe_expenses")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        expenses_before, 0,
+        "unauthorized POST /health must not record probe expenses"
+    );
+
+    let probe_idem = Uuid::new_v4();
+    let (st, probe_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
+        json!({
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": probe_idem
+        }),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{probe_resp}");
+    assert_eq!(probe_resp["data"]["replayed"], json!(false));
     assert_eq!(probe_resp["data"]["probed"], json!(2));
     assert_eq!(probe_resp["data"]["healthy"], json!(1));
     assert_eq!(probe_resp["data"]["unhealthy"], json!(1));
+    let expenses_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM platform_probe_expenses")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        expenses_after >= 1,
+        "authorized POST /health must record probe expense"
+    );
+
+    // Replaying the same idempotency_key with identical parameters returns cached receipt without extra spend.
+    let (st, replayed_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
+        json!({
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": probe_idem
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{replayed_resp}");
+    assert_eq!(replayed_resp["data"]["replayed"], json!(true));
+    let expenses_after_replay: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM platform_probe_expenses")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(expenses_after_replay, expenses_after);
+
+    // Reusing the same idempotency_key for a different model target must be rejected with 409.
+    let (st, mismatch_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
+        json!({
+            "aliases": ["openrouter/qwen-healthy"],
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": probe_idem
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{mismatch_resp}");
 
     // Verify GET .../health returns both statuses.
     let (st, list_health) = admin_json(
@@ -399,8 +476,36 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
     assert_eq!(entries[1]["status"], json!("healthy"));
     assert_eq!(entries[1]["active_unhealthy"], json!(false));
 
-    // 4. Honest `callable`: blocked model disappears from /catalog/v1/models, /v1/models, and /v1/models/{id},
-    //    while healthy sibling model on the SAME API key stays callable!
+    // Cooldown expiry alone MUST NOT restore callable status; model remains awaiting_verification.
+    sqlx::query(
+        "UPDATE vendor_model_health \
+         SET unhealthy_until = now() - interval '2 minutes', \
+             last_failure_at = now() - interval '3 minutes' \
+         WHERE vendor_id = $1 AND model_alias = 'openrouter/claude-blocked'",
+    )
+    .bind(vendor_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, list_expired) = admin_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{list_expired}");
+    let expired_blocked = list_expired["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["model_alias"] == "openrouter/claude-blocked")
+        .unwrap();
+    assert_eq!(expired_blocked["active_unhealthy"], json!(true));
+    assert_eq!(expired_blocked["awaiting_verification"], json!(true));
+
+    // 4. Honest `callable`: blocked model stays hidden from /catalog/v1/models, /v1/models, and /v1/models/{id},
+    //    even after cooldown expiry, while healthy sibling model on the SAME API key stays callable!
     let (st, catalog_probed) =
         api_json(&app, Method::GET, "/catalog/v1/models", None, Value::Null).await;
     assert_eq!(st, StatusCode::OK);
@@ -412,7 +517,7 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
         .collect();
     assert!(
         !probed_ids.contains(&"openrouter/claude-blocked"),
-        "blocked model must vanish from /catalog/v1/models: {probed_ids:?}"
+        "blocked model must vanish from /catalog/v1/models even after backoff expires: {probed_ids:?}"
     );
     assert!(
         probed_ids.contains(&"openrouter/qwen-healthy"),
@@ -490,8 +595,23 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
         );
     }
 
-    // 6. Self-healing: upstream recovers (200) -> direct call succeeds and clears unhealthy flag!
+    // 6. Evidence-only recovery: direct customer calls fail closed while isolated;
+    //    once upstream recovers (200), a budgeted POST /health probe restores callable status.
     us_model_status.store(200, Ordering::SeqCst);
+    let (st, recover_resp) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
+        json!({
+            "aliases": ["openrouter/claude-blocked"],
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": Uuid::new_v4()
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{recover_resp}");
+    assert_eq!(recover_resp["data"]["healthy"], json!(1));
     let (st, healed_chat) = api_json(
         &app,
         Method::POST,
@@ -515,10 +635,10 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
         .collect();
     assert!(
         healed_ids.contains(&"openrouter/claude-blocked"),
-        "live 2xx must self-heal model back into /catalog/v1/models"
+        "verified recovery probe must restore model into /catalog/v1/models"
     );
 
-    // 7. Live passive 404 detection + DELETE /api/v1/admin/providers/connections/{id}/health clear!
+    // 7. Live passive 404 detection + DELETE /health MUST be rejected (409 verification_evidence_required)!
     us_model_status.store(404, Ordering::SeqCst);
     let (st, _) = api_json(
         &app,
@@ -552,7 +672,7 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
         json!(["upstream_model_not_found"])
     );
 
-    // Clear health flags via DELETE .../health -> model immediately restored.
+    // Manual DELETE .../health without new valid execution evidence MUST be rejected (409).
     let (st, clear_resp) = admin_json(
         &app,
         Method::DELETE,
@@ -560,18 +680,76 @@ async fn v047_key_rotation_and_per_model_health_lifecycle(pool: PgPool) {
         Value::Null,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "{clear_resp}");
-    assert!(clear_resp["data"]["cleared"].as_u64().unwrap() >= 1);
-    let (st, catalog_cleared) =
+    assert_eq!(st, StatusCode::CONFLICT, "{clear_resp}");
+    assert_eq!(
+        clear_resp["error"]["code"],
+        json!("verification_evidence_required")
+    );
+    let (st, catalog_still_isolated) =
         api_json(&app, Method::GET, "/catalog/v1/models", None, Value::Null).await;
     assert_eq!(st, StatusCode::OK);
-    let cleared_ids: Vec<&str> = catalog_cleared["data"]
+    let still_isolated_ids: Vec<&str> = catalog_still_isolated["data"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|m| m["id"].as_str())
         .collect();
-    assert!(cleared_ids.contains(&"openrouter/claude-blocked"));
+    assert!(
+        !still_isolated_ids.contains(&"openrouter/claude-blocked"),
+        "rejected manual DELETE /health must leave isolated model excluded"
+    );
+
+    // A platform probe has no customer attempt. An open incident must not
+    // roll back the model health update when recording the probe evidence.
+    sqlx::query(
+        "INSERT INTO connection_incidents
+            (vendor_id, model_alias, cause, first_observed_at, last_observed_at)
+         VALUES ($1, 'openrouter/claude-blocked', 'authentication_rejected', now(), now())
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(vendor_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Recover legitimately via budgeted probe once upstream serves 200 again.
+    us_model_status.store(200, Ordering::SeqCst);
+    let (st, final_recover) = admin_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{vendor_id}/health"),
+        json!({
+            "aliases": ["openrouter/claude-blocked"],
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": Uuid::new_v4()
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{final_recover}");
+    assert_eq!(final_recover["data"]["healthy"], json!(1));
+    let resolved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM connection_incidents
+          WHERE vendor_id = $1 AND model_alias = 'openrouter/claude-blocked'
+            AND cause = 'authentication_rejected' AND resolved_at IS NOT NULL
+            AND recovery_attempt_id IS NULL AND recovery_probe_job_id::text = $2)",
+    )
+    .bind(vendor_id)
+    .bind(final_recover["data"]["job_id"].as_str().unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(resolved);
+    let (st, catalog_restored) =
+        api_json(&app, Method::GET, "/catalog/v1/models", None, Value::Null).await;
+    assert_eq!(st, StatusCode::OK);
+    let restored_ids: Vec<&str> = catalog_restored["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(restored_ids.contains(&"openrouter/claude-blocked"));
 
     upstream_task.abort();
 }

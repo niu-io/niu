@@ -28,6 +28,9 @@ export type VendorModelReadinessRecord = {
     probe_cost_nanos: number;
     callable_ready: boolean;
     operator_disabled?: boolean;
+    health_isolated?: boolean;
+    health_issue?: string | null;
+    route_served_by_sibling?: boolean;
     next_check_at: string | null;
     updated_at: string;
 };

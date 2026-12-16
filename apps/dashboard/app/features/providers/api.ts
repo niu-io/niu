@@ -77,7 +77,11 @@ export type ProviderConnection = {
   revision: number;
   has_credential: boolean;
   cooling_down?: boolean;
+  cooldown_awaiting_verification?: boolean;
   cooldown_until?: string | null;
+  unhealthy_model_count?: number;
+  served_models_count?: number;
+  healthy_served_models_count?: number;
   owner_funded?: boolean;
   access_scope?: 'commercial' | 'personal' | 'internal';
   provider?: { id: string; name: string } | null;
@@ -127,6 +131,9 @@ export type ProviderModel = {
   enabled: boolean;
   capabilities: ModelCapabilities;
   available?: boolean;
+  configured_enabled?: boolean;
+  upstream_isolated?: boolean;
+  health_issue?: string | null;
   has_text_offer?: boolean;
   owner_funded?: boolean;
   pricing: Record<string, unknown> | null;

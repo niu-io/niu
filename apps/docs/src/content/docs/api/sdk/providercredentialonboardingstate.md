@@ -17,5 +17,7 @@ export type ProviderCredentialOnboardingState = {
     models: VendorModelReadinessRecord[];
     probe_expenses: PlatformProbeExpenseRecord[];
     active_offers_count: number;
+    configured_offers_count?: number;
+    isolated_offers_count?: number;
 };
 ```

@@ -89,7 +89,7 @@ export function useProviderModelPolicy(providerId: string) {
   const lastRevision = useRef(0);
 
   const [activeModal, setActiveModal] = useState<PolicyModalKind>(null);
-  const [browserInitialFilter, setBrowserInitialFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [browserInitialFilter, setBrowserInitialFilter] = useState<'all' | 'active' | 'isolated' | 'inactive'>('all');
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerSelected, setPickerSelected] = useState<Set<string>>(() => new Set());
   const [discountInput, setDiscountInput] = useState('100');
@@ -274,10 +274,12 @@ export function useProviderModelPolicy(providerId: string) {
 
   const counts = useMemo(() => {
     const activeCount = resolvedRows.filter(r => r.isActive).length;
+    const isolatedCount = resolvedRows.filter(r => !r.isActive && r.isUpstreamIsolated && r.isConfiguredEnabled).length;
+    const configuredEnabledCount = resolvedRows.filter(r => r.isConfiguredEnabled).length;
     const unactivatedPricedCount = commercialEnabled
       ? resolvedRows.filter(r => {
           const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
-          if (r.isActive || isMedia) return false;
+          if (r.isActive || r.isConfiguredEnabled || r.isUpstreamIsolated || isMedia) return false;
           const allowed =
             accessMode === 'all'
               ? true
@@ -295,7 +297,7 @@ export function useProviderModelPolicy(providerId: string) {
     const unpricedCount = commercialEnabled
       ? resolvedRows.filter(r => {
           const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
-          if (r.isActive || isMedia) return false;
+          if (r.isActive || r.isConfiguredEnabled || r.isUpstreamIsolated || isMedia) return false;
           const hasPositiveStd =
             r.stdInputNanos !== null &&
             r.stdOutputNanos !== null &&
@@ -305,10 +307,18 @@ export function useProviderModelPolicy(providerId: string) {
       : 0;
     const customOverrideCount = commercialEnabled
       ? resolvedRows.filter(
-          r => r.isActive && r.discountPercent !== null && Math.abs(r.discountPercent - defaultDiscountPercent) >= 0.05,
+          r => r.isConfiguredEnabled && r.discountPercent !== null && Math.abs(r.discountPercent - defaultDiscountPercent) >= 0.05,
         ).length
       : 0;
-    return { total: resolvedRows.length, active: activeCount, unactivatedPricedCount, unpricedCount, customOverrideCount };
+    return {
+      total: resolvedRows.length,
+      active: activeCount,
+      isolated: isolatedCount,
+      configuredEnabled: configuredEnabledCount,
+      unactivatedPricedCount,
+      unpricedCount,
+      customOverrideCount,
+    };
   }, [resolvedRows, commercialEnabled, accessMode, blocklistedModels, allowlistedModels, defaultDiscountPercent, connections]);
 
   function refreshAll() {

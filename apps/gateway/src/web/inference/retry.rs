@@ -100,6 +100,7 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             Ok(resolved) => resolved,
             Err(error) => {
                 if allow_transport_retry
+                    && !error.is_region_unavailable()
                     && !deadline
                         .saturating_duration_since(std::time::Instant::now())
                         .is_zero()
@@ -219,6 +220,17 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                     continue;
                 }
                 if let Some(previous) = previous_response {
+                    // When failover takeover cannot proceed because no alternative
+                    // route/credential is available, faithfully preserve the original
+                    // upstream response (status, safe body, Retry-After, and attempt headers).
+                    if !error.is_key_rate_limited()
+                        && (error.is_preexecution_pool_failover_eligible()
+                            || error.is_vendor_rate_limited()
+                            || error.status() == axum::http::StatusCode::NOT_FOUND
+                            || error.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE)
+                    {
+                        return (public_model, Ok(previous));
+                    }
                     let mut response = error.into_response();
                     for name in ["x-niu-operation-id", "x-niu-attempt-id"] {
                         if let Some(value) = previous.headers().get(name) {
@@ -260,38 +272,46 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
             .extensions()
             .get::<niu_storage::RequestFailure>()
             .copied();
+        let retry_after = response
+            .extensions()
+            .get::<crate::error::UpstreamRetryAfterSeconds>()
+            .copied()
+            .map(|secs| secs.0);
+        let is_quota_exhausted = response.status() == axum::http::StatusCode::PAYMENT_REQUIRED
+            || response
+                .headers()
+                .get("x-niu-error-code")
+                .and_then(|v| v.to_str().ok())
+                == Some("insufficient_quota");
         super::common::record_per_model_health_outcome(
             &state,
+            Some(principal.scope()),
+            Some(attempt),
             vendor,
             vendor_revision,
             managed_model_alias.as_deref(),
             response.status().is_success(),
+            Some(response.status().as_u16()),
             failure,
+            retry_after,
+            is_quota_exhausted,
         )
         .await;
-        if let (Some(vendor_id), Some(retry_after)) = (
-            vendor,
-            response
-                .extensions()
-                .get::<crate::error::UpstreamRetryAfterSeconds>()
-                .copied(),
-        ) && failure.is_some_and(|f| {
-            f.kind == niu_storage::RequestFailureKind::UpstreamHttpError
-                && match f.upstream_http_status {
-                    Some(503 | 529) => true,
-                    // HTTP 429 is commonly per-model or short burst rate limiting;
-                    // only pause a pooled credential when sibling keys exist to
-                    // absorb traffic instead of cooling down unrelated models.
-                    Some(429) => pooled_key_count > 1,
-                    _ => false,
-                }
-        }) {
+        if let (Some(vendor_id), Some(retry_after_secs)) = (vendor, retry_after)
+            && failure.is_some_and(|f| {
+                f.kind == niu_storage::RequestFailureKind::UpstreamHttpError
+                    && matches!(f.upstream_http_status, Some(503 | 529))
+            })
+        {
             let _ = state
                 .store
                 .record_vendor_retry_after_cooldown_for_revision(
                     vendor_id,
                     vendor_revision,
-                    i64::from(retry_after.0),
+                    i64::from(retry_after_secs),
+                    true,
+                    failure.and_then(|f| f.upstream_http_status.map(i32::from)),
+                    Some("overloaded"),
                 )
                 .await;
         }
@@ -304,7 +324,6 @@ pub(crate) async fn execute_with_extra_and_fallbacks(
                 || matches!(
                     failure.kind,
                     niu_storage::RequestFailureKind::UpstreamConnectionError
-                        | niu_storage::RequestFailureKind::UpstreamRegionUnavailable
                         | niu_storage::RequestFailureKind::UpstreamAccountRestricted
                 )
                 || (failure.kind == niu_storage::RequestFailureKind::UpstreamTimeout

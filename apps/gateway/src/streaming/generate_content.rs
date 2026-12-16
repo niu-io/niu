@@ -3,7 +3,8 @@
 //! Native Google Gemini GenerateContent & StreamGenerateContent projection,
 //! schema/tool validation, and bounded accounting.
 use super::{
-    PendingStreamAttempt, StreamAttempt, StreamCompletion, output_policy, persist_stream_failure,
+    PendingStreamAttempt, StreamAttempt, StreamCompletion, observe_completion_id_slot,
+    output_policy, persist_stream_failure,
 };
 use axum::body::{Body, Bytes};
 use futures_util::{Stream, StreamExt};
@@ -504,6 +505,8 @@ struct GenerateContentStreamState {
     token_categories: Option<niu_storage::RequestTokenCategories>,
     modality_details: Vec<niu_storage::ModalityTokenDetail>,
     provider_model: Option<String>,
+    response_id: Option<String>,
+    conflicting_response_id: bool,
     has_output: bool,
     buffered_chunks: Option<Vec<Value>>,
     buffered_bytes: usize,
@@ -524,6 +527,8 @@ impl GenerateContentStreamState {
             token_categories: None,
             modality_details: Vec::new(),
             provider_model: None,
+            response_id: None,
+            conflicting_response_id: false,
             has_output: false,
             buffered_chunks: buffer_for_policy.then(Vec::new),
             buffered_bytes: 0,
@@ -545,6 +550,11 @@ impl GenerateContentStreamState {
         {
             self.provider_model = Some(model.to_owned());
         }
+        observe_completion_id_slot(
+            &mut self.response_id,
+            &mut self.conflicting_response_id,
+            value.get("responseId").and_then(Value::as_str),
+        );
 
         if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
             for candidate in candidates {
@@ -704,10 +714,19 @@ impl GenerateContentStreamState {
         Ok(Value::Object(last_chunk))
     }
 
+    fn completion_id(&self) -> Option<&str> {
+        if self.conflicting_response_id {
+            None
+        } else {
+            self.response_id.as_deref()
+        }
+    }
+
     fn completion(&self, invalid_output: bool) -> StreamCompletion {
         StreamCompletion {
             usage: self.usage,
             provider_model: self.provider_model.clone(),
+            completion_id: self.completion_id().map(str::to_owned),
             token_categories: self.token_categories,
             modality_details: self.modality_details.clone(),
             finish_reasons: self
@@ -749,6 +768,10 @@ where
                 match upstream.next().await {
                     Some(Ok(bytes)) => match state.feed(&bytes) {
                         Ok(out) => {
+                            attempt.sync_completion_id(
+                                state.completion_id(),
+                                state.conflicting_response_id,
+                            );
                             attempt.record_partial_usage(state.completion(false));
                             if state.has_output
                                 && let Some(timing) = &timing
@@ -764,10 +787,15 @@ where
                             ));
                         }
                         Err(reason) => {
-                            if let Some(context) = attempt.take() {
+                            attempt.sync_completion_id(
+                                state.completion_id(),
+                                state.conflicting_response_id,
+                            );
+                            if let Some((context, cid)) = attempt.take_for_failure() {
                                 persist_stream_failure(
                                     context,
                                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                    cid,
                                 )
                                 .await;
                             }
@@ -791,8 +819,8 @@ where
                         } else {
                             niu_storage::RequestFailureKind::UpstreamTransportError
                         };
-                        if let Some(context) = attempt.take() {
-                            persist_stream_failure(context, kind).await;
+                        if let Some((context, cid)) = attempt.take_for_failure() {
+                            persist_stream_failure(context, kind, cid).await;
                         }
                         return if state.sse {
                             let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":"Upstream GenerateContent stream interrupted"}});
@@ -826,10 +854,15 @@ where
                             ));
                         }
                         Err(reason) => {
-                            if let Some(context) = attempt.take() {
+                            attempt.sync_completion_id(
+                                state.completion_id(),
+                                state.conflicting_response_id,
+                            );
+                            if let Some((context, cid)) = attempt.take_for_failure() {
                                 persist_stream_failure(
                                     context,
                                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                    cid,
                                 )
                                 .await;
                             }
@@ -874,10 +907,15 @@ where
             match chunk {
                 Ok(bytes) => {
                     if let Err(reason) = state.feed(&bytes) {
-                        if let Some(context) = attempt.take() {
+                        attempt.sync_completion_id(
+                            state.completion_id(),
+                            state.conflicting_response_id,
+                        );
+                        if let Some((context, cid)) = attempt.take_for_failure() {
                             persist_stream_failure(
                                 context,
                                 niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                                cid,
                             )
                             .await;
                         }
@@ -889,6 +927,9 @@ where
                             Err(std::io::Error::other(reason))
                         };
                     }
+                    attempt
+                        .sync_completion_id(state.completion_id(), state.conflicting_response_id);
+                    attempt.record_partial_usage(state.completion(false));
                     if state.has_output
                         && let Some(timing) = &timing
                     {
@@ -901,8 +942,8 @@ where
                     } else {
                         niu_storage::RequestFailureKind::UpstreamTransportError
                     };
-                    if let Some(context) = attempt.take() {
-                        persist_stream_failure(context, kind).await;
+                    if let Some((context, cid)) = attempt.take_for_failure() {
+                        persist_stream_failure(context, kind, cid).await;
                     }
                     return if sse {
                         let err_event = json!({"error":{"code":502,"status":"INTERNAL","message":"Upstream GenerateContent stream interrupted"}});
@@ -915,10 +956,12 @@ where
         }
 
         if let Err(reason) = state.finish_eof() {
-            if let Some(context) = attempt.take() {
+            attempt.sync_completion_id(state.completion_id(), state.conflicting_response_id);
+            if let Some((context, cid)) = attempt.take_for_failure() {
                 persist_stream_failure(
                     context,
                     niu_storage::RequestFailureKind::UpstreamInvalidResponse,
+                    cid,
                 )
                 .await;
             }
@@ -1103,5 +1146,56 @@ mod tests {
         assert_eq!(modalities[1].input_tokens, 120);
         assert_eq!(modalities[1].cached_input_tokens, 40);
         assert_eq!(modalities[1].output_tokens, 25);
+        // Never fabricate completion_id when upstream omits responseId.
+        assert_eq!(completion.completion_id, None);
+    }
+
+    #[test]
+    fn streaming_generate_content_preserves_response_id_and_rejects_conflicts() {
+        // SSE stream carrying responseId on first chunk and usage on final chunk.
+        let mut sse =
+            GenerateContentStreamState::new("google/gemini-2.5-flash".into(), true, false);
+        let chunk1 = format!(
+            "data: {}\n\n",
+            json!({
+                "responseId": "gem_resp_42",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "hello"}]}}],
+                "modelVersion": "gemini-2.5-flash-001"
+            })
+        );
+        let chunk2 = format!(
+            "data: {}\n\n",
+            json!({
+                "responseId": "gem_resp_42",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": " world"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 8, "candidatesTokenCount": 3, "totalTokenCount": 11}
+            })
+        );
+        let _ = sse.feed(chunk1.as_bytes()).unwrap();
+        assert_eq!(sse.completion_id(), Some("gem_resp_42"));
+        let _ = sse.feed(chunk2.as_bytes()).unwrap();
+        let _ = sse.finish_eof().unwrap();
+        let completion = sse.completion(false);
+        assert_eq!(completion.completion_id.as_deref(), Some("gem_resp_42"));
+        assert_eq!(completion.usage, Some((8, 3)));
+
+        // JSON array stream with conflicting responseId values clears completion_id instead of overwriting.
+        let mut arr =
+            GenerateContentStreamState::new("google/gemini-2.5-flash".into(), false, false);
+        let payload = json!([
+            {
+                "responseId": "gem_a",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "a"}]}}]
+            },
+            {
+                "responseId": "gem_b",
+                "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": "b"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "totalTokenCount": 7}
+            }
+        ]);
+        let _ = arr.feed(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        let _ = arr.finish_eof().unwrap();
+        assert!(arr.conflicting_response_id);
+        assert_eq!(arr.completion(false).completion_id, None);
     }
 }

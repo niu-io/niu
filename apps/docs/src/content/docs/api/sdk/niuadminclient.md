@@ -2998,7 +2998,7 @@ createSupplierCredential(input: SupplierCredentialCreateInput, options?: Request
 ### updateProviderCredential
 
 ```typescript
-/** Optimistic update of one configuration. Omitted api_key preserves the secret. */
+/** Optimistic metadata update (or attaching a key to a credential-less connection). Never clears upstream health/Retry-After isolation; active key replacement requires `rotateProviderCredential` (`POST /rotate`), otherwise HTTP 409 `safe_key_rotation_required`. */
 updateProviderCredential(id: string, input: ProviderCredentialUpdateInput, options?: RequestOptions): Promise<{
     data: Omit<ProviderCredential, 'supplier'>;
 }>;
@@ -3130,7 +3130,11 @@ getVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
 ### clearProviderCooldown
 
 ```typescript
-/** Platform-only immediate circuit-breaker reset; makes the credential eligible again immediately. */
+/**
+ * Manual cooldown clearing without new valid execution evidence is rejected by the gateway
+ * with HTTP 409 `verification_evidence_required`. Use `probeVendorModelHealth` with explicit
+ * single-run budget authorization to verify recovery.
+ */
 clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{
     data: ProviderCooldown;
 }>;
@@ -3141,6 +3145,24 @@ clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{
 ```typescript
 clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
     data: VendorCooldown;
+}>;
+```
+
+### listVendorModelHealth
+
+```typescript
+/** Platform-only per-model upstream health observations for a Provider connection. */
+listVendorModelHealth(vendorId: string, options?: RequestOptions): Promise<{
+    data: VendorModelHealthEntry[];
+}>;
+```
+
+### probeVendorModelHealth
+
+```typescript
+/** Platform-only single-run budgeted live health verification probe with explicit authorization and idempotency key. */
+probeVendorModelHealth(vendorId: string, input: ProbeVendorModelHealthInput, options?: RequestOptions): Promise<{
+    data: ProbeVendorModelHealthResult;
 }>;
 ```
 

@@ -3506,6 +3506,7 @@ fn commercial_model_readiness(
     }
     if let Some(health) = ctx.unhealthy_models.get(name) {
         let issue = match health.status.as_str() {
+            "rate_limited" => "upstream_rate_limited",
             "region_unavailable" => "upstream_region_unavailable",
             "not_found" => "upstream_model_not_found",
             _ => "upstream_refused",
