@@ -496,9 +496,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [editor, setEditor] = useState<ModelEditorTarget | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const [job, setJob] = useState<{ id: string; key: string; models: string[] } | null>(null);
+  const [recent, setRecent] = useState<{ key: string; models: string[] } | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [query, changeQuery] = useState(params.get('q') ?? '');
   function setQuery(value: string) {
+    setRecent(null);
     changeQuery(value);
     if (params.has('q') || params.has('key') || params.has('add')) setParams({}, { replace: true });
   }
@@ -512,10 +514,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<'all' | 'review' | 'ready'>('all');
   useEffect(() => {
-    if (!notice) return;
+    if (!notice || recent) return;
     const timer = window.setTimeout(() => setNotice(''), 4500);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notice, recent]);
   function reload() {
     setRevision((n) => n + 1);
   }
@@ -670,6 +672,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
         if (state && !['running', 'queued'].includes(state.status)) {
           setJob(null);
+          setRecent({ key: job.key, models: job.models });
           saved(
             state.status === 'failed' || state.status === 'cancelled'
               ? t(
@@ -678,7 +681,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 )
               : t(
                   `${state.discovered_count} selected · ${state.ready_count} ready. Check remaining prices or verification below.`,
-                  `已处理 ${state.discovered_count} 个模型，${state.ready_count} 个可用。其余模型可在下方确认报价或验证。`,
+                  `本次处理 ${state.discovered_count} 个模型，已验证可用 ${state.ready_count} 个。`,
                 ),
           );
           return;
@@ -704,7 +707,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       window.clearTimeout(timer);
     };
   }, [job, token, t, saved]);
-  async function start(key: string, rev: number, models: string[]) {
+  async function start(key: string, rev: number, models: string[], publish = true) {
     const { data } = await request<{ data: VendorOnboardingJob }>(
       token,
       `${api}/connections/${key}/verify`,
@@ -714,8 +717,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         upstream_models: models,
         probe_budget_authorized: true,
         probe_budget_cap_nanos: cap,
-        auto_publish_standard_price: true,
-        retail_publication_consent: true,
+        auto_publish_standard_price: publish,
+        retail_publication_consent: publish,
         idempotency_key: crypto.randomUUID(),
       },
     );
@@ -766,6 +769,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const ready = rows?.filter((r) => r.model.callable_ready).length ?? 0;
   const filtered = (rows || []).filter(
     ({ model: m }) =>
+      (!recent || (m.vendor_id === recent.key && recent.models.includes(m.upstream_model))) &&
       (view === 'all' || (view === 'ready') === m.callable_ready) &&
       (!focusKey ||
         !params.has('q') ||
@@ -819,6 +823,26 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           )}
         </div>
       </div>
+      {notice && (
+        <p className="text-sm" role="status">
+          {notice}
+        </p>
+      )}
+      {recent && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+          <span className="text-sm">{t('Showing only this verification', '下方只显示本次验证的模型')}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setRecent(null);
+              setNotice('');
+            }}
+          >
+            {t('View all models', '查看全部模型')}
+          </Button>
+        </div>
+      )}
       {job && (
         <p role="status" className="text-sm break-all">
           {t('Checking selected models…', '正在验证所选模型…')} {job.models.slice(0, 3).join(', ')}
@@ -852,31 +876,28 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               />
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {(['all', 'review', 'ready'] as const).map((v) => (
-              <Button
-                key={v}
-                size="sm"
-                variant={v === view ? 'secondary' : 'ghost'}
-                aria-pressed={v === view}
-                onClick={() => {
-                  setView(v);
-                  setExpanded(false);
-                  setQuery('');
-                }}
-              >
-                {v === 'all'
-                  ? t(`All (${rows.length})`, `全部 (${rows.length})`)
-                  : v === 'review'
-                    ? t(`Needs attention (${rows.length - ready})`, `待处理 (${rows.length - ready})`)
-                    : t(`Verified (${ready})`, `已验证 (${ready})`)}
-              </Button>
-            ))}
-          </div>
-          {notice && (
-            <p className="text-sm" role="status">
-              {notice}
-            </p>
+          {!recent && (
+            <div className="flex flex-wrap items-center gap-1">
+              {(['all', 'review', 'ready'] as const).map((v) => (
+                <Button
+                  key={v}
+                  size="sm"
+                  variant={v === view ? 'secondary' : 'ghost'}
+                  aria-pressed={v === view}
+                  onClick={() => {
+                    setView(v);
+                    setExpanded(false);
+                    setQuery('');
+                  }}
+                >
+                  {v === 'all'
+                    ? t(`All (${rows.length})`, `全部 (${rows.length})`)
+                    : v === 'review'
+                      ? t(`Needs attention (${rows.length - ready})`, `待处理 (${rows.length - ready})`)
+                      : t(`Verified (${ready})`, `已验证 (${ready})`)}
+                </Button>
+              ))}
+            </div>
           )}
           <div className="divide-y border-y">
             {filtered.slice(0, expanded ? undefined : 50).map((row) => {
@@ -1122,7 +1143,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               );
             })}
           </div>
-          {!filtered.length && (
+          {recent && !filtered.length && (
+            <Button variant="outline" onClick={reload}>
+              {t('Refresh results', '重新读取验证结果')}
+            </Button>
+          )}
+          {!recent && !filtered.length && (
             <div className="space-y-2 text-sm">
               <p>
                 {!query && view === 'review'
@@ -1159,12 +1185,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         <AddChannelModels
           token={token}
           initialQuery={query}
-          requestedModel={autoAdd && focusKey ? params.get('q') ?? undefined : undefined}
+          requestedModel={autoAdd && focusKey ? (params.get('q') ?? undefined) : undefined}
           connections={eligible}
           existing={(rows ?? []).map((r) => r.model)}
           onClose={closeAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
-          onAdd={(c, models) => start(c.id, c.revision, models)}
+          onAdd={(c, models, publish) => start(c.id, c.revision, models, publish)}
         />
       )}
       {editor && (

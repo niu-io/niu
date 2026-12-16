@@ -177,7 +177,7 @@ export function BatchOfficialPricingDialog({
   const [markupPreset, setMarkupPreset] = useState<MarkupPreset>('100');
   const [discountInput, setDiscountInput] = useState(() => String(defaultDiscountPercent || 100));
   const unpriced = useMemo(
-    () => new Set(candidateRows.filter(row => needsInitialPrice(row, connections)).map(row => row.alias)),
+    () => new Set(candidateRows.filter((row) => needsInitialPrice(row, connections)).map((row) => row.alias)),
     [candidateRows, connections],
   );
   const [onlyUnpriced, setOnlyUnpriced] = useState(() => unpriced.size > 0);
@@ -202,6 +202,7 @@ export function BatchOfficialPricingDialog({
 
   const [query, setQuery] = useState('');
   const [customize, setCustomize] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const [review, setReview] = useState(false);
   const [completed, setCompleted] = useState<Set<string>>(() => new Set());
   const selected = drafts.filter((d) => d.selected && !completed.has(d.alias));
@@ -475,8 +476,8 @@ export function BatchOfficialPricingDialog({
           <Alert>
             <AlertDescription className="text-xs">
               {uiT(
-                'Enter upstream standard prices per 1M tokens for the models you want to publish. Only missing selling prices will be published.',
-                '请填写各模型的上游标准价（每百万 tokens）。只补充缺失的售价。',
+                'Select models to review. If no quote is available, use the provider’s input and output prices per million tokens.',
+                '先选要开通的模型。缺少报价时，按供应商报价填写每百万 Token 的输入和输出价。',
               )}
             </AlertDescription>
           </Alert>
@@ -507,6 +508,20 @@ export function BatchOfficialPricingDialog({
             <Label htmlFor="batch-official-discount">
               {uiT('Pay % of list (80 = 20% off)', '按原价的百分之几采购（八折填 80）')}
             </Label>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" disabled={publishing} className="justify-between">
+                  {uiT('Apply a discount', '快捷折扣')} <IconChevronDown size={15} aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuRadioGroup value={discountInput} onValueChange={v => { setDiscountInput(v); setError(''); }}>
+                  <DropdownMenuRadioItem value="100">{uiT('List price', '原价')}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="90">{uiT('10% off', '九折')}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="80">{uiT('20% off', '八折')}</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Input
               id="batch-official-discount"
               inputMode="decimal"
@@ -646,6 +661,9 @@ export function BatchOfficialPricingDialog({
           const inputNanos = parsePer1MAmountToNanos(draft.input);
           const outputNanos = parsePer1MAmountToNanos(draft.output);
           const row = rowByAlias.get(draft.alias);
+          const details = editing === draft.alias;
+          const needsRates = !valid(draft);
+          const manual = (!draft.reference && !row?.stdInputNanos) || draft.currencyMismatch;
           const keepPrice = Boolean(row?.retail);
           const sellIn = inputNanos ? applyDiscountNanos(inputNanos, markupPercent) : null;
           const sellOut = outputNanos ? applyDiscountNanos(outputNanos, markupPercent) : null;
@@ -685,13 +703,15 @@ export function BatchOfficialPricingDialog({
                       : uiT('Check rates', '待核价')}
                 </Badge>
               </div>
-              {row?.stdContextTiers?.map((tier) => (
-                <p className="text-xs text-muted-foreground" key={String(tier.minimum_input_tokens)}>
-                  {uiT('From input tokens', '输入 Token 起点')} {String(tier.minimum_input_tokens)} ·{' '}
-                  {uiT('Tier input / output', '分档输入 / 输出')} {amountFromNanos(String(tier.prompt_rate))}{' '}
-                  / {amountFromNanos(String(tier.completion_rate))} {currency}
-                </p>
-              ))}
+              {(details || draft.selected || review) &&
+                row?.stdContextTiers?.map((tier) => (
+                  <p className="text-xs text-muted-foreground" key={String(tier.minimum_input_tokens)}>
+                    {uiT('From input tokens', '输入 Token 起点')} {String(tier.minimum_input_tokens)} ·{' '}
+                    {uiT('Tier input / output', '分档输入 / 输出')}{' '}
+                    {amountFromNanos(String(tier.prompt_rate))} /{' '}
+                    {amountFromNanos(String(tier.completion_rate))} {currency}
+                  </p>
+                ))}
               {draft.reference && (
                 <p className="text-xs text-muted-foreground">
                   {uiT('Reference input / output', '参考输入 / 输出')} · {draft.reference.currency}{' '}
@@ -700,67 +720,100 @@ export function BatchOfficialPricingDialog({
                     uiT(' · Currency differs. Enter contract rates.', ' · 币种不同，请按合同填写。')}
                 </p>
               )}
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {(['input', 'output', 'cachedInput', 'cacheWriteInput', 'reasoningOutput'] as const).map(
-                  (field) => (
-                    <Label key={field} className="grid min-w-0 gap-1 text-xs">
-                      {meterLabels[field]}
-                      <Input
-                        aria-label={`${meterLabels[field]} · ${draft.upstreamModel}`}
-                        inputMode="decimal"
-                        disabled={publishing || completed.has(draft.alias)}
-                        placeholder={
-                          field === 'input' || field === 'output'
-                            ? uiT('Required', '必填')
-                            : uiT('Optional', '选填')
-                        }
-                        value={draft[field]}
-                        onChange={(e) => updateDraft(draft.alias, { [field]: e.target.value })}
-                      />
-                    </Label>
-                  ),
-                )}
-              </div>
-              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums">
-                <span>
-                  {currency} / {uiT('1M tokens', '百万 Token')}
-                </span>
-                {inputNanos && outputNanos && discountPercent !== null && (
+              {review && !details && !manual && (
+                <div className="flex flex-wrap gap-x-3 text-xs empty:hidden">
+                  {(['cachedInput', 'cacheWriteInput', 'reasoningOutput'] as const).map((field) =>
+                    draft[field].trim() ? (
+                      <span key={field}>
+                        {meterLabels[field]} {draft[field]} {currency}
+                      </span>
+                    ) : null,
+                  )}
+                </div>
+              )}
+              {(details || (draft.selected && (needsRates || manual))) && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {(['input', 'output', 'cachedInput', 'cacheWriteInput', 'reasoningOutput'] as const)
+                    .filter(
+                      (field) => details || field === 'input' || field === 'output' || draft[field].trim(),
+                    )
+                    .map((field) => (
+                      <Label key={field} className="grid min-w-0 gap-1 text-xs">
+                        {meterLabels[field]}
+                        <Input
+                          aria-label={`${meterLabels[field]} · ${draft.upstreamModel}`}
+                          inputMode="decimal"
+                          disabled={publishing || completed.has(draft.alias)}
+                          placeholder={
+                            field === 'input' || field === 'output'
+                              ? uiT('Required', '必填')
+                              : uiT('Optional', '选填')
+                          }
+                          value={draft[field]}
+                          onChange={(e) => {
+                            updateDraft(draft.alias, { [field]: e.target.value });
+                          }}
+                        />
+                      </Label>
+                    ))}
+                </div>
+              )}
+              {(draft.selected || !needsRates || details) && (
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm tabular-nums">
                   <span>
-                    {uiT('Cost', '采购成本')}{' '}
-                    {formatPer1MShort(applyDiscountNanos(inputNanos, discountPercent), currency)} /{' '}
-                    {formatPer1MShort(applyDiscountNanos(outputNanos, discountPercent), currency)}
+                    {currency} / {uiT('1M tokens · input / output', '百万 Token · 输入 / 输出')}
                   </span>
-                )}
-                <span>{uiT('Customer price', '客户售价')}</span>
-                {keepPrice ? (
-                  uiT('Keep current selling price', '保留现有售价')
-                ) : creditsModeActive && unitInfo?.definition ? (
-                  creditIn && creditOut ? (
+                  {inputNanos && outputNanos && discountPercent !== null && (
                     <span>
-                      {formatExactUnitAtoms(
-                        creditIn,
-                        unitInfo.definition.name,
-                        unitInfo.definition.displayPrecision,
-                      )}{' '}
-                      /{' '}
-                      {formatExactUnitAtoms(
-                        creditOut,
-                        unitInfo.definition.name,
-                        unitInfo.definition.displayPrecision,
-                      )}
+                      {uiT('Cost', '采购成本')}{' '}
+                      {formatPer1MShort(applyDiscountNanos(inputNanos, discountPercent), currency)} /{' '}
+                      {formatPer1MShort(applyDiscountNanos(outputNanos, discountPercent), currency)}
+                    </span>
+                  )}
+                  <span>{uiT('Customer price', '客户售价')}</span>
+                  {keepPrice ? (
+                    uiT('Keep current selling price', '保留现有售价')
+                  ) : creditsModeActive && unitInfo?.definition ? (
+                    creditIn && creditOut ? (
+                      <span>
+                        {formatExactUnitAtoms(
+                          creditIn,
+                          unitInfo.definition.name,
+                          unitInfo.definition.displayPrecision,
+                        )}{' '}
+                        /{' '}
+                        {formatExactUnitAtoms(
+                          creditOut,
+                          unitInfo.definition.name,
+                          unitInfo.definition.displayPrecision,
+                        )}
+                      </span>
+                    ) : (
+                      '—'
+                    )
+                  ) : sellIn && sellOut && currency ? (
+                    <span>
+                      {formatPer1MShort(sellIn, currency)} / {formatPer1MShort(sellOut, currency)}
                     </span>
                   ) : (
                     '—'
-                  )
-                ) : sellIn && sellOut && currency ? (
-                  <span>
-                    {formatPer1MShort(sellIn, currency)} / {formatPer1MShort(sellOut, currency)}
-                  </span>
-                ) : (
-                  '—'
-                )}
-              </div>
+                  )}
+                </div>
+              )}
+              {!completed.has(draft.alias) && (draft.selected || details) && (
+                <Button
+                  size="sm"
+                  variant="link"
+                  className="px-0"
+                  disabled={publishing}
+                  aria-expanded={details}
+                  onClick={() => setEditing(details ? null : draft.alias)}
+                >
+                  {details
+                    ? uiT('Collapse rates', '收起明细')
+                    : uiT('Edit rates, cache and reasoning', '修改单价、缓存和推理计费')}
+                </Button>
+              )}
             </article>
           );
         })}
@@ -796,7 +849,7 @@ export function BatchOfficialPricingDialog({
   );
 
   const footer = (
-    <DialogFooter>
+    <DialogFooter className="sticky bottom-0 bg-popover py-2">
       <Button type="button" variant="outline" disabled={publishing} onClick={onClose}>
         {uiT('Cancel')}
       </Button>
@@ -822,7 +875,7 @@ export function BatchOfficialPricingDialog({
       <div className="space-y-4">
         <div className="space-y-1">
           <h3 className="text-base font-semibold">
-            {uiT('Review & batch publish model prices', '核对并批量发布模型价格')}
+            {uiT('Confirm costs and selling prices', '确认成本与售价')}
           </h3>
           <p className="text-sm text-muted-foreground">
             {uiT(
@@ -845,7 +898,7 @@ export function BatchOfficialPricingDialog({
       }}
     >
       <DialogContent
-        className="sm:max-w-5xl"
+        className="sm:max-w-3xl"
         onCloseAutoFocus={(event) => {
           const target = openerRef?.current ?? internalOpenerRef.current;
           if (target?.isConnected) {
@@ -855,7 +908,7 @@ export function BatchOfficialPricingDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>{uiT('Review & batch publish model prices', '核对并批量发布模型价格')}</DialogTitle>
+          <DialogTitle>{uiT('Confirm costs and selling prices', '确认成本与售价')}</DialogTitle>
           <DialogDescription>
             {uiT(
               'Review costs and prices. Existing selling prices stay unchanged.',

@@ -35,7 +35,7 @@ type Props = {
   existing: { vendor_id: string; upstream_model: string }[];
   onManual: (id: string) => void;
   onClose: () => void;
-  onAdd: (connection: ProviderConnection, models: string[]) => Promise<void>;
+  onAdd: (connection: ProviderConnection, models: string[], publish: boolean) => Promise<void>;
 };
 
 export function AddChannelModels({
@@ -54,9 +54,10 @@ export function AddChannelModels({
   const connection = connections.find((c) => c.id === key);
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
-  const [selected, setSelected] = useState<string[]>(() => requestedModel ? [requestedModel] : []);
+  const [selected, setSelected] = useState<string[]>(() => (requestedModel ? [requestedModel] : []));
   const [exact, setExact] = useState(requestedModel);
   const [error, setError] = useState('');
+  const [publish, setPublish] = useState(true);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -92,7 +93,9 @@ export function AddChannelModels({
   const available = (catalog ?? []).filter((m) => !added.has(m.id));
   const changed = selected.some((id) => !available.some((model) => model.id === id));
   const visible = available.filter((m) =>
-    exact ? m.id === exact : [m.name, m.id].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
+    exact
+      ? m.id === exact
+      : [m.name, m.id].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
   const label = (c: ProviderConnection) =>
     [c.identity?.short_label || c.name, c.identity?.key_last4 ? `••••${c.identity.key_last4}` : '']
@@ -103,7 +106,7 @@ export function AddChannelModels({
     setBusy(true);
     setError('');
     try {
-      await onAdd(connection, selected);
+      await onAdd(connection, selected, publish);
     } catch (e) {
       setError(
         e instanceof VendorRequestError
@@ -123,111 +126,162 @@ export function AddChannelModels({
     >
       <DialogContent className="sm:max-w-xl max-h-[92dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{t('Add models', '添加模型')}</DialogTitle>
+          <DialogTitle>
+            {exact ? t('Confirm model', '确认添加模型') : t('Add models', '添加模型')}
+          </DialogTitle>
           <DialogDescription>
-            {t(
-              'Choose models from the catalog for this saved key. Existing models stay unchanged.',
-              '从已保存密钥的上游目录中选择，不改变已有模型。',
-            )}
+            {exact && connection
+              ? [(connection.provider ?? connection.supplier)?.name, label(connection)].join(' · ')
+              : t(
+                  'Choose models from the catalog for this saved key. Existing models stay unchanged.',
+                  '从已保存密钥的上游目录中选择，不改变已有模型。',
+                )}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex items-center justify-between gap-2">
-          {connections.length > 1 ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" disabled={busy} size="sm">
-                  {connection && label(connection)}
-                  <IconChevronDown size={14} />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                <DropdownMenuRadioGroup
-                  value={key}
-                  onValueChange={(v) => {
-                    if (v !== key) {
-                      setCatalog(null);
-                      setRequestKey({ id: v });
-                      setSelected([]);
-                      setExact(undefined);
-                      setQuery('');
-                    }
-                  }}
-                >
-                  {connections.map((c) => (
-                    <DropdownMenuRadioItem key={c.id} value={c.id}>
-                      {label(c)}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <span className="text-sm">{connection && label(connection)}</span>
-          )}
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy || !catalog}
-            onClick={() => setRequestKey({ id: key })}
-          >
-            <IconRefresh size={15} />
-            {t('Refresh catalog', '刷新目录')}
-          </Button>
-        </div>
-        <div className="space-y-2">
-          <Input
-            type="search"
-            autoFocus
-            value={query}
-            aria-label={t('Search upstream models', '搜索上游模型')}
-            placeholder={t('Search by model name or ID', '搜索模型名称或 ID')}
-            onChange={(e) => {
-              setExact(undefined);
-              setQuery(e.target.value);
-            }}
-          />
-          <p role="status" className="text-xs text-muted-foreground">
-            {catalog
-              ? t(
-                  `${catalog.length} in catalog · ${available.length} available to add · ${selected.length} selected`,
-                  `上游 ${catalog.length} 个 · 可添加 ${available.length} 个 · 已选 ${selected.length} 个`,
-                )
-              : t('Reading model catalog…', '正在读取上游目录…')}
-          </p>
-          <div className="max-h-[34dvh] overflow-y-auto divide-y border-y">
-            {visible.map((m) => (
-              <Label key={m.id} className="flex cursor-pointer items-center gap-3 py-3 px-1">
-                <Checkbox
-                  disabled={busy || (!selected.includes(m.id) && selected.length >= 500)}
-                  checked={selected.includes(m.id)}
-                  onCheckedChange={(v) =>
-                    setSelected((ids) => (v === true ? [...ids, m.id] : ids.filter((id) => id !== m.id)))
-                  }
-                />
-                <span className="min-w-0 break-all">
-                  {m.name || m.id}
-                  {m.name && m.name !== m.id && (
-                    <span className="block text-xs text-muted-foreground">{m.id}</span>
-                  )}
-                </span>
-              </Label>
-            ))}
-            {catalog && !error && !visible.length && (
-              <p className="py-4 text-sm">
-                {query
-                  ? t('No matching models to add.', '没有匹配的可添加模型。')
-                  : t('No new models in this catalog.', '当前目录没有可新增的模型。')}
+        {exact ? (
+          <section className="space-y-2">
+            <h3 className="break-all font-semibold">{exact}</h3>
+            {!catalog ? (
+              <p role="status">{t('Checking availability…', '正在检查该密钥能否访问此模型…')}</p>
+            ) : changed && !error ? (
+              <p role="alert">
+                {t('Already added or no longer listed.', '模型已添加或已下架，请重新选择。')}
               </p>
-            )}
-          </div>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t(
-            'Checks up to three selected models for at most $0.002 total. Publishes missing prices at verified cost. Others remain pending.',
-            '最多验证 3 个所选模型，平台合计最多支付 $0.002。验证通过后按成本补齐缺失的售价，其余模型保留待确认。',
+            ) : null}
+            <Button
+              size="sm"
+              variant="link"
+              className="px-0"
+              disabled={busy}
+              onClick={() => {
+                setExact(undefined);
+                setQuery('');
+                setSelected([]);
+              }}
+            >
+              {t('Choose other models', '重新选择模型')}
+            </Button>
+          </section>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              {connections.length > 1 ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" disabled={busy} size="sm">
+                      {connection && label(connection)}
+                      <IconChevronDown size={14} />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuRadioGroup
+                      value={key}
+                      onValueChange={(v) => {
+                        if (v !== key) {
+                          setCatalog(null);
+                          setRequestKey({ id: v });
+                          setSelected([]);
+                          setExact(undefined);
+                          setQuery('');
+                        }
+                      }}
+                    >
+                      {connections.map((c) => (
+                        <DropdownMenuRadioItem key={c.id} value={c.id}>
+                          {label(c)}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <span className="text-sm">{connection && label(connection)}</span>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy || !catalog}
+                onClick={() => setRequestKey({ id: key })}
+              >
+                <IconRefresh size={15} />
+                {t('Refresh catalog', '刷新目录')}
+              </Button>
+            </div>
+            <div className="space-y-2">
+              <Input
+                type="search"
+                autoFocus
+                value={query}
+                aria-label={t('Search upstream models', '搜索上游模型')}
+                placeholder={t('Search by model name or ID', '搜索模型名称或 ID')}
+                onChange={(e) => {
+                  setExact(undefined);
+                  setQuery(e.target.value);
+                }}
+              />
+              <p role="status" className="text-xs text-muted-foreground">
+                {catalog
+                  ? t(
+                      `${catalog.length} in catalog · ${available.length} available to add · ${selected.length} selected`,
+                      `上游 ${catalog.length} 个 · 可添加 ${available.length} 个 · 已选 ${selected.length} 个`,
+                    )
+                  : t('Reading model catalog…', '正在读取上游目录…')}
+              </p>
+              <div className="max-h-[34dvh] overflow-y-auto divide-y border-y">
+                {visible.map((m) => (
+                  <Label key={m.id} className="flex cursor-pointer items-center gap-3 py-3 px-1">
+                    <Checkbox
+                      disabled={busy || (!selected.includes(m.id) && selected.length >= 500)}
+                      checked={selected.includes(m.id)}
+                      onCheckedChange={(v) =>
+                        setSelected((ids) => (v === true ? [...ids, m.id] : ids.filter((id) => id !== m.id)))
+                      }
+                    />
+                    <span className="min-w-0 break-all">
+                      {m.name || m.id}
+                      {m.name && m.name !== m.id && (
+                        <span className="block text-xs text-muted-foreground">{m.id}</span>
+                      )}
+                    </span>
+                  </Label>
+                ))}
+                {catalog && !error && !visible.length && (
+                  <p className="py-4 text-sm">
+                    {query
+                      ? t('No matching models to add.', '没有匹配的可添加模型。')
+                      : t('No new models in this catalog.', '当前目录没有可新增的模型。')}
+                  </p>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+        <div className="space-y-3 rounded-lg border p-3 text-sm">
+          <p>
+            {t('Verification costs the platform up to $0.002 total.', '平台承担验证费用，本次最多 $0.002。')}
+          </p>
+          {selected.length > 3 && (
+            <p>
+              {t(
+                'Up to three models will be checked now. The rest stay pending.',
+                '本次最多验证 3 个模型，其余保留待验证。',
+              )}
+            </p>
           )}
-        </p>
-        {selected.length > 0 && (
+          <Label className="items-start">
+            <Checkbox checked={publish} disabled={busy} onCheckedChange={(v) => setPublish(v === true)} />
+            {t('Publish missing prices at verified cost', '验证通过后，按采购成本补齐缺失的售价')}
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            {publish
+              ? t(
+                  'Existing prices stay unchanged. Unconfirmed costs require review.',
+                  '已有售价不变。无法确认成本时，等你核价后再发布。',
+                )
+              : t('Check costs first. No prices will be published.', '先查看成本，本次不发布售价。')}
+          </p>
+        </div>
+        {!exact && selected.length > 0 && (
           <section className="space-y-2">
             <h3 className="text-sm font-medium">{t('Models to add', '本次添加')}</h3>
             <div className="max-h-[18dvh] overflow-y-auto divide-y">
@@ -262,15 +316,17 @@ export function AddChannelModels({
           </p>
         )}
         <DialogFooter>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="sm:mr-auto"
-            disabled={busy || !connection}
-            onClick={() => onManual(key)}
-          >
-            {t('Enter model ID', '手动填写模型 ID')}
-          </Button>
+          {!exact && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="sm:mr-auto"
+              disabled={busy || !connection}
+              onClick={() => onManual(key)}
+            >
+              {t('Enter model ID', '手动填写模型 ID')}
+            </Button>
+          )}
           <Button variant="outline" disabled={busy} onClick={onClose}>
             {t('Cancel', '取消')}
           </Button>
@@ -278,7 +334,7 @@ export function AddChannelModels({
             disabled={changed || !connection || busy || !catalog || !selected.length}
             onClick={() => void save()}
           >
-            {t('Add and verify', '添加并验证')}
+            {publish ? t('Verify and publish', '验证并发布售价') : t('Add and verify', '添加并验证')}
           </Button>
         </DialogFooter>
       </DialogContent>
