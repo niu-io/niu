@@ -510,6 +510,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [notice, setNotice] = useState('');
   const [checking, setChecking] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [view, setView] = useState<'all' | 'review' | 'ready'>('all');
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(''), 4500);
@@ -724,6 +725,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setNotice('');
     setQuery('');
     setExpanded(true);
+    setView('all');
     setJob({ key, id: data.id, models });
   }
   function openEditor(target: ModelEditorTarget) {
@@ -764,6 +766,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const ready = rows?.filter((r) => r.model.callable_ready).length ?? 0;
   const filtered = (rows || []).filter(
     ({ model: m }) =>
+      (view === 'all' || (view === 'ready') === m.callable_ready) &&
       (!focusKey ||
         !params.has('q') ||
         m.short_label === focusKey ||
@@ -848,6 +851,27 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 }}
               />
             )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {(['all', 'review', 'ready'] as const).map((v) => (
+              <Button
+                key={v}
+                size="sm"
+                variant={v === view ? 'secondary' : 'ghost'}
+                aria-pressed={v === view}
+                onClick={() => {
+                  setView(v);
+                  setExpanded(false);
+                  setQuery('');
+                }}
+              >
+                {v === 'all'
+                  ? t(`All (${rows.length})`, `全部 (${rows.length})`)
+                  : v === 'review'
+                    ? t(`Needs attention (${rows.length - ready})`, `待处理 (${rows.length - ready})`)
+                    : t(`Verified (${ready})`, `已验证 (${ready})`)}
+              </Button>
+            ))}
           </div>
           {notice && (
             <p className="text-sm" role="status">
@@ -1098,7 +1122,20 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               );
             })}
           </div>
-          {!filtered.length && <p className="text-sm">{t('No matching models', '未找到匹配的模型')}</p>}
+          {!filtered.length && (
+            <div className="space-y-2 text-sm">
+              <p>
+                {!query && view === 'review'
+                  ? t('No models need attention.', '没有待处理的模型。')
+                  : t('No matching models', '未找到匹配的模型')}
+              </p>
+              {query && eligible.length > 0 && (
+                <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+                  {t('Search upstream', '在上游目录查找')}
+                </Button>
+              )}
+            </div>
+          )}
           {filtered.length > 50 && !expanded && (
             <Button variant="outline" onClick={() => setExpanded(true)}>
               {t('Show all', '显示全部')}

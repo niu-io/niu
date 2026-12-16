@@ -871,7 +871,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       .catch(error => { if (!controller.signal.aborted) setKeyLoadError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setWorkspaceKeysLoading(false); });
     return () => controller.abort();
-  }, [apiSettingsOpen, token, organization, workspaceId, keysPath]);
+  }, [apiSettingsOpen, token, organization, workspaceId, keysPath, workspaceKeysReady]);
   // Saved metadata owns slugs and availability; issued secrets are loading hints.
   const keyChoices = [...workspaceKeys, ...sessionKeys.filter(key => !workspaceKeysReady && !workspaceKeys.some(saved => saved.id === key.id))];
   const noAvailableKeys = workspaceKeysReady && !keyLoadError && !availableKeys.loading && !availableKeys.error && keyChoices.length === 0 && availableKeys.keys.length === 0;
@@ -1292,9 +1292,13 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             setActiveComparisonId(comparisonId);
             setResults(saved.results);
             setHistory(current => [saved, ...current.filter(item => item.id !== comparisonId)]);
-            setPrompt('');
-            setAttachments([]);
-            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:'',models:selectedModels,attachments:[],settings:{systemPrompt,maxTokens,temperature,logPayloads}});
+            const rejected=saved.results.length>0&&saved.results.every(r=>r.httpStatus===401 && !r.attemptId);
+            if(saved.results.some(r=>r.httpStatus===401)) setWorkspaceKeysReady(false);
+            const nextPrompt=rejected?submittedPrompt:'';
+            const nextAttachments=rejected?attachments:[];
+            setPrompt(nextPrompt);
+            setAttachments(nextAttachments);
+            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:nextPrompt,models:selectedModels,attachments:nextAttachments,settings:{systemPrompt,maxTokens,temperature,logPayloads}});
           }
         }
       }
