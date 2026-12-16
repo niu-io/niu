@@ -9,6 +9,7 @@ description: "Generated TypeScript declaration for VerifyProviderCredentialInput
 
 ```typescript
 export type VerifyProviderCredentialInput = {
+    upstream_models?: string[];
     expected_revision: number;
     probe_budget_authorized?: boolean;
     probe_budget_cap_nanos?: number;

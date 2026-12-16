@@ -69,6 +69,7 @@ pub struct OnboardConnectionInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyCredentialInput {
+    pub upstream_models: Option<Vec<String>>,
     pub expected_revision: i64,
     #[serde(default = "default_true")]
     pub probe_budget_authorized: bool,
@@ -597,6 +598,7 @@ pub async fn onboarding_state(
 ///             "additionalProperties": false,
 ///             "required": ["expected_revision"],
 ///             "properties": {
+///               "upstream_models": { "type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "description": "Exact upstream IDs from this key’s catalog. Import and verify only this selection. Omit for full discovery. Up to three live checks per job within the authorized budget." },
 ///               "expected_revision": { "type": "integer", "minimum": 1 },
 ///               "probe_budget_authorized": { "type": "boolean" },
 ///               "probe_budget_cap_nanos": { "type": ["integer", "null"], "minimum": 0 },
@@ -728,7 +730,7 @@ pub async fn start_verify_credential(
     };
     let probe_cap =
         effective_probe_cap_nanos(input.probe_budget_authorized, input.probe_budget_cap_nanos);
-    let retail_policy = if input.auto_publish_standard_price {
+    let mut retail_policy = if input.auto_publish_standard_price {
         json!({
             "mode": if margin_bps == 0 { "pass_through_at_cost" } else { "approved_margin_bps" },
             "margin_bps": margin_bps,
@@ -745,6 +747,24 @@ pub async fn start_verify_credential(
             "consent_recorded": false,
         })
     };
+
+    if let Some(ids) = input.upstream_models {
+        if ids.is_empty()
+            || ids.len() > 500
+            || ids.iter().any(|id| {
+                id.is_empty()
+                    || id.trim() != id
+                    || id.chars().count() > 200
+                    || id.chars().any(char::is_control)
+            })
+            || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+        {
+            return Err(ApiError::invalid_request(
+                "Select one to 500 distinct model IDs from this key's catalog",
+            ));
+        }
+        retail_policy["upstream_models"] = json!(ids);
+    }
 
     let job = state
         .store
@@ -1614,6 +1634,7 @@ pub(crate) async fn trigger_reverify_for_agreement(
     provider_id: Uuid,
     vendor_id_filter: Option<Uuid>,
     account_scope_filter: Option<&str>,
+    model_aliases: &[String],
     actor: niu_storage::OperatorAuditActor,
 ) -> Vec<Value> {
     let Ok(waiting) = state
@@ -1631,6 +1652,11 @@ pub(crate) async fn trigger_reverify_for_agreement(
         "mode": "manual_pending",
         "consent_recorded": false,
     });
+    let mut retail_policy = retail_policy;
+    retail_policy["configured_only"] = json!(true);
+    if !model_aliases.is_empty() {
+        retail_policy["model_aliases"] = json!(model_aliases);
+    }
     let mut started = Vec::new();
     for (vid, rev) in waiting {
         let job_id = Uuid::new_v4();
@@ -3532,6 +3558,54 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             }
         };
 
+    // Persist the selection with the leased job so a retry cannot expand the
+    // authorized scope. A catalog change must fail closed before any import.
+    let selected = job.retail_publication_policy.get("upstream_models");
+    if let Some(ids) = selected {
+        let wanted: BTreeSet<_> = ids
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        discovered.retain(|m| wanted.contains(m.upstream_id.as_str()));
+        if wanted.is_empty()
+            || discovered
+                .iter()
+                .map(|m| m.upstream_id.as_str())
+                .collect::<BTreeSet<_>>()
+                != wanted
+        {
+            let _ = state.store.update_vendor_onboarding_job(
+                job.id, &lease_owner, claim_gen, "failed", "done", 0, 0, 0, 0, 0,
+                Some("catalog_changed"), Some("unknown"),
+                Some("The selected models are no longer in the catalog. Refresh and select again."),
+                None, None,
+            ).await;
+            return;
+        }
+    }
+    let scoped_aliases = job.retail_publication_policy.get("model_aliases");
+    let configured_only =
+        scoped_aliases.is_some() || job.retail_publication_policy["configured_only"] == true;
+    if configured_only {
+        let configured = state
+            .store
+            .vendor_models(vendor.id)
+            .await
+            .unwrap_or_default();
+        discovered.retain(|m| {
+            configured.iter().any(|row| {
+                row.upstream_model == m.upstream_id
+                    && scoped_aliases.is_none_or(|ids| {
+                        ids.as_array().is_some_and(|list| {
+                            list.iter()
+                                .any(|id| id == &row.alias || id == &row.upstream_model)
+                        })
+                    })
+            })
+        });
+    }
     let discovered_count = i32::try_from(discovered.len()).unwrap_or(i32::MAX);
 
     // Phase 3: Live official pricing evidence (never static fake prices).
@@ -3622,7 +3696,9 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
     // Never inherit prices onto moving aliases; instead surface explicitly-priced official
     // versioned IDs as probe candidates when the key passed GET /v1/models, and require each
     // versioned ID to pass its own live System One probe before becoming verified.
-    if effective_adapter_id == Some("typesafe")
+    if selected.is_none()
+        && !configured_only
+        && effective_adapter_id == Some("typesafe")
         && !discovered.is_empty()
         && let Some(prices) = official_pricing_doc
             .as_ref()
@@ -5933,6 +6009,7 @@ pub(crate) fn spawn_due_rechecks(
                 execute_onboarding_job(&state, job_id).await;
             }
             let retail_policy = json!({
+                "configured_only":true,
                 "mode": "manual_pending",
                 "consent_recorded": false,
             });
