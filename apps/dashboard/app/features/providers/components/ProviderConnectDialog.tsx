@@ -372,6 +372,7 @@ export default function ProviderConnectDialog({
                     </a>
                   </div>
                 </div>
+              </details>
           {!result && !uncertain && (
             <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
               <Button
@@ -398,8 +399,6 @@ export default function ProviderConnectDialog({
               </Button>
             </div>
           )}
-
-              </details>
             </>
           )}
 

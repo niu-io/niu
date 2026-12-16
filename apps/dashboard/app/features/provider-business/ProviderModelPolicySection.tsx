@@ -671,8 +671,8 @@ export default function ProviderModelPolicySection({
         onBatchPublishedNotice={({ published, creditsPublished }) =>
           setNotice(
             creditsPublished > 0
-              ? uiF('Published and activated {0} models ({1} Credits tariffs).', [published, creditsPublished])
-              : uiF('Published and activated {0} models.', [published]),
+              ? uiT(`Published ${published} prices and ${creditsPublished} credit rates. Check verification in Models and costs.`,`已发布 ${published} 项报价和 ${creditsPublished} 条额度费率。请在「模型与成本」查看实测结果。`)
+              : uiT(`Published prices for ${published} models. Check verification in Models and costs.`,`已为 ${published} 个模型发布报价。请在「模型与成本」查看实测结果。`),
           )
         }
         onMediaSavedNotice={() => setNotice(uiT('Media rate saved.'))}

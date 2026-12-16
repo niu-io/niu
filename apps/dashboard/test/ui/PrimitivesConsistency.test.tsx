@@ -934,3 +934,30 @@ it('keeps existing provider model selection scoped and route edits faithful', ()
   expect(mapping).toContain('setCapabilities(model?.capabilities ?? defaultCapabilitiesForAdapter(adapter))');
   expect(mapping).not.toContain('...emptyCapabilities()');
 });
+
+describe('Model onboarding decisions', () => {
+  const feature = (path: string) => readFileSync(resolve('app/features', path), 'utf8');
+  it('keeps discovery and custom routing reachable and distinguishes live readiness', () => {
+    const page = feature('route-pools/page.tsx');
+    expect(page).toContain('<ModelDirectory');
+    expect(page).toContain('<RoutePoolsView');
+    const directory = feature('provider-business/ModelDirectory.tsx');
+    expect(directory).toContain('callable_ready');
+    expect(directory).toContain('upstream_model');
+    expect(directory).toContain('search.set(\'key\'');
+  });
+  it('preserves explicit selection through price changes and requires review', () => {
+    const batch = feature('provider-business/BatchOfficialPricingDialog.tsx');
+    expect(batch).not.toMatch(/selected:\s*Boolean\(/);
+    expect(batch).toMatch(/const selected = drafts\.filter/);
+    expect(batch).toMatch(/publishing \|\| !review \|\| missing/);
+    expect(batch).toContain('updateCustomerPrice: false');
+    expect(feature('customers/customer-pricing.tsx')).not.toMatch(/selectedIds\.size\s*>\s*0\s*\?\s*visibleRows/);
+  });
+  it('limits a model-specific trial to the requested model and time', () => {
+    expect(feature('models/components/ModelTable.tsx')).toContain('trialModels: [pendingTry.model.id]');
+    const trial = feature('generations/QuickKeyDialog.tsx');
+    expect(trial).toContain('allowed_models: trialModels');
+    expect(trial).toMatch(/trialModels\s*\?\s*3600/);
+  });
+});

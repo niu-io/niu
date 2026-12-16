@@ -316,6 +316,7 @@ export function CustomerModelPriceDialog({
 }
 
 export function CustomerBatchPriceDialog({
+  targets,
   targetCount,
   isSelection,
   busy,
@@ -324,6 +325,7 @@ export function CustomerBatchPriceDialog({
   onClose,
   onApply,
 }: {
+  targets: string[];
   targetCount: number;
   isSelection: boolean;
   busy: boolean;
@@ -368,6 +370,7 @@ export function CustomerBatchPriceDialog({
             {isSelection
               ? uiF('Apply one discount off standard prices to {0} selected models.', [targetCount])
               : uiF('Apply one discount off standard prices to all {0} models.', [targetCount])}
+            <span className="mt-2 block max-h-32 overflow-y-auto break-all">{targets.join('、')}</span>
           </DialogDescription>
         </DialogHeader>
 

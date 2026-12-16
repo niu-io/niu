@@ -28,6 +28,7 @@ import {
 } from '@/features/providers/api';
 
 type Props = {
+  initialQuery: string;
   token: string;
   connections: ProviderConnection[];
   existing: { vendor_id: string; upstream_model: string }[];
@@ -36,13 +37,21 @@ type Props = {
   onAdd: (connection: ProviderConnection, models: string[]) => Promise<void>;
 };
 
-export function AddChannelModels({ token, connections, existing, onManual, onClose, onAdd }: Props) {
+export function AddChannelModels({
+  initialQuery,
+  token,
+  connections,
+  existing,
+  onManual,
+  onClose,
+  onAdd,
+}: Props) {
   const { t } = useLocale();
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -62,7 +71,6 @@ export function AddChannelModels({ token, connections, existing, onManual, onClo
         if (controller.signal.aborted) return;
         const unique = new Map(data.filter((m) => m.id).map((m) => [m.id, m]));
         setCatalog([...unique.values()]);
-        setSelected((ids) => ids.filter((id) => unique.has(id)));
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -79,6 +87,7 @@ export function AddChannelModels({ token, connections, existing, onManual, onClo
   }, [token, requestKey, t]);
   const added = new Set(existing.filter((m) => m.vendor_id === key).map((m) => m.upstream_model));
   const available = (catalog ?? []).filter((m) => !added.has(m.id));
+  const changed = selected.some((id) => !available.some((model) => model.id === id));
   const visible = available.filter((m) =>
     [m.name, m.id].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
@@ -87,7 +96,7 @@ export function AddChannelModels({ token, connections, existing, onManual, onClo
       .join(' ')
       .trim();
   async function save() {
-    if (!connection || busy || !selected.length || !catalog) return;
+    if (changed || !connection || busy || !selected.length || !catalog) return;
     setBusy(true);
     setError('');
     try {
@@ -151,7 +160,12 @@ export function AddChannelModels({ token, connections, existing, onManual, onClo
           ) : (
             <span className="text-sm">{connection && label(connection)}</span>
           )}
-          <Button size="sm" variant="ghost" disabled={busy || !catalog} onClick={() => setRequestKey({ id: key })}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || !catalog}
+            onClick={() => setRequestKey({ id: key })}
+          >
             <IconRefresh size={15} />
             {t('Refresh catalog', '刷新目录')}
           </Button>
@@ -206,6 +220,35 @@ export function AddChannelModels({ token, connections, existing, onManual, onClo
             '最多验证 3 个所选模型，平台合计最多支付 $0.002。验证通过后按成本补齐缺失的售价，其余模型保留待确认。',
           )}
         </p>
+        {selected.length > 0 && (
+          <section className="space-y-2">
+            <h3 className="text-sm font-medium">{t('Models to add', '本次添加')}</h3>
+            <div className="max-h-[18dvh] overflow-y-auto divide-y">
+              {selected.map((id) => (
+                <div key={id} className="flex items-center justify-between gap-2 py-1">
+                  <span className="break-all text-sm">{id}</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    aria-label={t('Remove ', '移除 ') + id}
+                    onClick={() => setSelected((ids) => ids.filter((v) => v !== id))}
+                  >
+                    {t('Remove', '移除')}
+                  </Button>
+                </div>
+              ))}
+            </div>
+            {changed && catalog && !error && (
+              <p role="alert">
+                {t(
+                  'The catalog changed. Remove unavailable selections to continue.',
+                  '目录有变动，请移除已添加或已下架的选项后继续。',
+                )}
+              </p>
+            )}
+          </section>
+        )}
         {error && (
           <p className="text-sm text-destructive" role="alert">
             {error}
@@ -224,7 +267,10 @@ export function AddChannelModels({ token, connections, existing, onManual, onClo
           <Button variant="outline" disabled={busy} onClick={onClose}>
             {t('Cancel', '取消')}
           </Button>
-          <Button disabled={!connection || busy || !catalog || !selected.length} onClick={() => void save()}>
+          <Button
+            disabled={changed || !connection || busy || !catalog || !selected.length}
+            onClick={() => void save()}
+          >
             {t('Add and verify', '添加并验证')}
           </Button>
         </DialogFooter>

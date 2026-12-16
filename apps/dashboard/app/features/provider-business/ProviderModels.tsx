@@ -663,8 +663,8 @@ function ScopedModels({
           setBatchPricingOpen(false);
           setNotice(
             creditsPublished > 0
-              ? uiF('Published and activated {0} models ({1} Credits tariffs).', [published, creditsPublished])
-              : uiF('Published and activated {0} models.', [published]),
+              ? uiT(`Published ${published} prices and ${creditsPublished} credit rates. Check verification in Models and costs.`,`已发布 ${published} 项报价和 ${creditsPublished} 条额度费率。请在「模型与成本」查看实测结果。`)
+              : uiT(`Published prices for ${published} models. Check verification in Models and costs.`,`已为 ${published} 个模型发布报价。请在「模型与成本」查看实测结果。`),
           );
           refreshAll();
         }}
@@ -711,7 +711,7 @@ function ScopedModels({
           <fieldset className="inline-flex flex-wrap items-center gap-1" aria-label={uiT('Filter by status', '按状态筛选')}>
             {([
               ['all', uiF('All ({0})', [counts.total])],
-              ['active', uiF('Active ({0})', [counts.active])],
+              ['active', uiT(`Enabled (${counts.active})`, `已启用 (${counts.active})`)],
               ...(counts.isolated > 0 ? ([['isolated', uiF('Upstream isolated ({0})', [counts.isolated])]] as const) : []),
               ['inactive', uiF('Inactive ({0})', [counts.inactive])],
             ] as ReadonlyArray<readonly [StatusFilter, string]>).map(([key, label]) => (
@@ -876,8 +876,8 @@ function ScopedModels({
             setBatchPricingOpen(false);
             setNotice(
               creditsPublished > 0
-                ? uiF('Published and activated {0} models ({1} Credits tariffs).', [published, creditsPublished])
-                : uiF('Published and activated {0} models.', [published]),
+                ? uiT(`Published ${published} prices and ${creditsPublished} credit rates. Check verification in Models and costs.`,`已发布 ${published} 项报价和 ${creditsPublished} 条额度费率。请在「模型与成本」查看实测结果。`)
+                : uiT(`Published prices for ${published} models. Check verification in Models and costs.`,`已为 ${published} 个模型发布报价。请在「模型与成本」查看实测结果。`),
             );
             refreshAll();
           }}

@@ -292,6 +292,14 @@ async function runModel(
         window.location.assign(`${import.meta.env.BASE_URL}login`);
         throw new Error('Your session expired. Redirecting to sign in…');
       }
+      if(session.ok) {
+        const denied=result('failed', readUILocale()==='zh-CN'
+          ? '登录仍然有效。请检查工作空间密钥是否已过期、被撤销或无权调用该模型。'
+          : 'You are signed in. Check whether the workspace key is expired, revoked or missing model access.');
+        denied.httpStatus=401;
+        onUpdate(denied);
+        return denied;
+      }
     }
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
@@ -863,7 +871,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       .catch(error => { if (!controller.signal.aborted) setKeyLoadError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setWorkspaceKeysLoading(false); });
     return () => controller.abort();
-  }, [apiSettingsOpen, token, organization, workspaceId, keysPath]);
+  }, [apiSettingsOpen, token, organization, workspaceId, keysPath, workspaceKeysReady]);
   // Saved metadata owns slugs and availability; issued secrets are loading hints.
   const keyChoices = [...workspaceKeys, ...sessionKeys.filter(key => !workspaceKeysReady && !workspaceKeys.some(saved => saved.id === key.id))];
   const noAvailableKeys = workspaceKeysReady && !keyLoadError && !availableKeys.loading && !availableKeys.error && keyChoices.length === 0 && availableKeys.keys.length === 0;
@@ -912,7 +920,9 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
   const keyIds = keyChoices.map(key => key.id).join('\u0000') + '\u0000' + workspaceKeys.map(key => key.slug ?? '').join('\u0000');
   const preferredKey = new URLSearchParams(location.search).get('key');
   const requestedKeyMissing = Boolean(workspaceKeysReady && !availableKeys.loading && !keyLoadError && !availableKeys.error && preferredKey && !workspaceKeys.some(key => key.id === preferredKey || key.slug === preferredKey));
-  const keyBlocked = requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
+  const missingTrialAccess = Boolean(trialModel && modelAliases.includes(trialModel) && !usableModels.includes(trialModel));
+  const trialModels = missingTrialAccess && trialModel ? [trialModel] : selectedModels.length ? selectedModels : undefined;
+  const keyBlocked = missingTrialAccess || requestedKeyMissing || Boolean(draft.ready && workspaceKeysReady && !availableKeys.loading && selectedKeyId && !keyChoices.some(key=>key.id===selectedKeyId));
   useEffect(() => {
     setWorkspaceLost(dashboard.workspaceError?.kind === 'missing');
   }, [dashboard.workspaceError, workspaceId]);
@@ -946,8 +956,11 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
         next.set('key', resolved.slug);
         navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true });
       }
-    } else if (!preferredKey && draft.ready && !selectedKeyId) setSelectedKeyId(keyChoices[0]?.id ?? '');
-  }, [preferredKey, keyIds, draft.ready, selectedKeyId]);
+    } else if (!preferredKey && draft.ready && !selectedKeyId) {
+      const match=trialModel && workspaceKeys.find(key=>key.allowed_models?.some(m=>m==='*'||m===trialModel));
+      setSelectedKeyId(match ? match.id : keyChoices[0]?.id ?? '');
+    }
+  }, [preferredKey, keyIds, draft.ready, selectedKeyId, trialModel, workspaceKeys, keyChoices]);
 
   const draftNavigation = useDraftNavigation({
     hasUnsavedChanges: () => Boolean((prompt.trim() || attachments.length > 0) && draft.hasUnsavedChanges()),
@@ -1062,6 +1075,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       token,
       organizationId: organization,
       workspaceId,
+      trialModels,
       rememberChatKey: dashboard.rememberChatKey,
       reloadWorkspaces: dashboard.reloadWorkspaces,
     });
@@ -1278,9 +1292,13 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
             setActiveComparisonId(comparisonId);
             setResults(saved.results);
             setHistory(current => [saved, ...current.filter(item => item.id !== comparisonId)]);
-            setPrompt('');
-            setAttachments([]);
-            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:'',models:selectedModels,attachments:[],settings:{systemPrompt,maxTokens,temperature,logPayloads}});
+            const rejected=saved.results.length>0&&saved.results.every(r=>r.httpStatus===401 && !r.attemptId);
+            if(saved.results.some(r=>r.httpStatus===401)) setWorkspaceKeysReady(false);
+            const nextPrompt=rejected?submittedPrompt:'';
+            const nextAttachments=rejected?attachments:[];
+            setPrompt(nextPrompt);
+            setAttachments(nextAttachments);
+            await draft.flush({...(selectedKeyId ? {keyId:selectedKeyId}:{}),sessionId:comparisonId,prompt:nextPrompt,models:selectedModels,attachments:nextAttachments,settings:{systemPrompt,maxTokens,temperature,logPayloads}});
           }
         }
       }
@@ -1357,7 +1375,7 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
               ? <Button type="button" size="icon" className="generation-composer-submit rounded-full" aria-label={uiT("Stop generating")} onClick={cancelComparison}><Square size={14} /></Button>
               : <Button type="submit" size="icon" className="generation-composer-submit rounded-full" aria-label={uiF("Send to {0} {1}", [selectedModels.length, selectedModels.length === 1 ? uiT("model") : uiT("models")])} disabled={!canSubmit || keyBlocked}><ArrowUp size={19} /></Button>}
             blockedCover={keyBlocked ? <GenerationComposerCover icon={<KeyRound size={17} />}
-              title={session?.permissions.write === false ? uiT("Ask a workspace administrator to replace this unavailable API key.", "此密钥已不可用，请联系工作空间管理员更换。") : uiT("This API key is invalid. Choose another or create a new one to continue.")}
+              title={missingTrialAccess ? uiT(`Choose a key that allows ${trialModel} or create a trial key.`,`当前密钥不能使用 ${trialModel}。请选择有权使用此模型的密钥或创建试用密钥。`) : session?.permissions.write === false ? uiT("Ask a workspace administrator to replace this unavailable API key.", "此密钥已不可用，请联系工作空间管理员更换。") : uiT("This API key is invalid. Choose another or create a new one to continue.")}
               actions={session?.permissions.write !== false && <>{keyChoices.length > 0 && <Button type="button" variant="outline" onClick={() => setApiSettingsOpen(true)}>{uiT("Choose API key")}</Button>}<Button type="button" disabled={quickKey.busy} onClick={() => { quickKey.setError(''); setQuickKeyDialogOpen(true); }}>{uiT("Auto-create key", "自动创建试用密钥")}</Button></>} /> : null}
           />
           <p role="note" aria-label={uiT("Usage billing")} className="sr-only">{billingSummary}</p>
@@ -1720,6 +1738,8 @@ export default function PlaygroundView({ token, models, unverifiedModels = [], m
       open={quickKeyDialogOpen}
       onOpenChange={setQuickKeyDialogOpen}
       mode="create"
+      trialModels={trialModels}
+      workspaceName={dashboard.workspace?.name}
       canWrite={session?.permissions.write !== false}
       workspaceRoot={workspaceRoot}
       returnTo={`${location.pathname}${location.search}${location.hash}`}
