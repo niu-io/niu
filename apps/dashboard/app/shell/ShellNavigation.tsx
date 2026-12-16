@@ -190,7 +190,7 @@ export function ShellNavigation({
       </div>
       {toggleButton}
     </SidebarHeader>
-    <SidebarContent className="px-3 group-data-[collapsible=icon]:px-0">
+    <SidebarContent className="px-2 pb-2 group-data-[collapsible=icon]:px-0">
       <nav aria-label={t('Main navigation', '主导航')}><SidebarMenu>{entries.map(item => <SidebarMenuItem key={item.to}>
         <SidebarMenuButton asChild isActive={item.active} tooltip={item.label}><ProductRailLink to={item.to} end={item.end} aria-label={item.label}><item.icon aria-hidden="true" /><span>{item.label}</span></ProductRailLink></SidebarMenuButton>
       </SidebarMenuItem>)}</SidebarMenu></nav>
@@ -222,7 +222,7 @@ export function ShellAccount() {
     : (hasActiveAdmin || canActivateAdmin)
       ? [{ to: '/admin', label: t('Admin', '管理后台'), tooltip: t('Admin', '管理后台'), subtitle: '', icon: IconAdjustmentsHorizontal, active: pathname === '/admin' || pathname.startsWith('/admin/'), activateAdmin: !hasActiveAdmin && canActivateAdmin }]
       : [];
-  return <SidebarFooter className="gap-2 p-3 group-data-[collapsible=icon]:px-0">
+  return <SidebarFooter className="gap-2 border-t border-sidebar-border/60 p-2.5 group-data-[collapsible=icon]:px-0">
     <SidebarMenu>
       {workspaceAreas && value.context.token && !adminScope && <SidebarMenuItem>
         <SidebarMenuButton asChild tooltip={t('Account activity', '账户活动')} isActive={pathname === '/activity' || pathname.startsWith('/activity/')}>

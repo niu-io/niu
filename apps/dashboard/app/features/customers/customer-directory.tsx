@@ -262,13 +262,20 @@ export function Customers({
     }
     const balanceNanos = BigInt(account.balance_nanos);
     const creditNanos = BigInt(account.credit_limit_nanos);
+    const reservedNanos = BigInt(account.reserved_nanos || '0');
     const unlimited = Boolean(account.unlimited_credit);
+    const currencyMismatch = Boolean(platformCurrency && account.currency !== platformCurrency);
     const extraCurrencies = Math.max(0, company.accounts.length - 1);
     return (
       <div className="space-y-0.5">
         <p title={formatRateMoney(account.balance_nanos, account.currency)} className={`whitespace-nowrap font-medium tabular-nums ${!unlimited && balanceNanos < 0n ? 'text-destructive' : ''}`}>
           {formatBalanceMoney(account.balance_nanos, account.currency)}
         </p>
+        {currencyMismatch && (
+          <p className="whitespace-nowrap text-xs text-destructive">
+            {uiT(`Not spendable in ${platformCurrency}`, `不可用于 ${platformCurrency} 扣费`)}
+          </p>
+        )}
         {unlimited ? (
           <p className="whitespace-nowrap text-xs text-muted-foreground">
             {uiT("Unlimited credit", "无限授信")}
@@ -278,6 +285,11 @@ export function Customers({
             {uiF("Credit {0}", [formatRateMoney(account.credit_limit_nanos, account.currency)])}
           </p>
         ) : null}
+        {reservedNanos > 0n && (
+          <p className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+            {uiT(`Reserved ${formatRateMoney(account.reserved_nanos, account.currency)}`, `预留 ${formatRateMoney(account.reserved_nanos, account.currency)}`)}
+          </p>
+        )}
         {extraCurrencies > 0 && (
           <p className="whitespace-nowrap text-xs text-muted-foreground">
             {extraCurrencies === 1 ? uiT("+1 currency", "+1 种币种") : uiF("+{0} currencies", [extraCurrencies])}
@@ -328,7 +340,10 @@ export function Customers({
 
   function rowActions(company: Company, account: CustomerBalance | null) {
     const detailHref = `/admin/customers/${encodeURIComponent(company.slug || company.organization_id)}`;
-    const canTransact = Boolean(platformCurrency && (!account || account.currency === platformCurrency));
+    const transactionAccount = platformCurrency
+      ? company.accounts.find(acc => acc.currency === platformCurrency) ?? null
+      : account;
+    const canTransact = Boolean(platformCurrency);
     const blocked = company.service_readiness?.ready === false;
     return (
       <div className="inline-flex items-center justify-end gap-1">
@@ -367,10 +382,10 @@ export function Customers({
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'topup', company, account })}>
+            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'topup', company, account: transactionAccount })}>
               {uiT("Top up balance")}
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'credit', company, account })}>
+            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'credit', company, account: transactionAccount })}>
               {uiT("Set credit")}
             </DropdownMenuItem>
             {canSetup && (
@@ -378,7 +393,7 @@ export function Customers({
                 {uiT("Set up")}
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'grant', company, account })}>
+            <DropdownMenuItem disabled={!canTransact} onSelect={() => openEditor({ kind: 'grant', company, account: transactionAccount })}>
               {uiT("Grant noncash balance")}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => openEditor({ kind: 'units', company, account })}>

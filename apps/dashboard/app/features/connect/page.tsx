@@ -774,7 +774,7 @@ export default function ConnectAgent() {
           )}
 
           <section
-            className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm"
+            className="overflow-hidden rounded-[20px] border border-border/70 bg-card shadow-[var(--shadow-subtle)]"
             aria-labelledby="connect-title"
           >
             {/* Unified panel header */}

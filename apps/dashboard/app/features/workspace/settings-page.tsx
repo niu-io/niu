@@ -313,7 +313,7 @@ export default function WorkspaceSettings() {
   }
 
   return (
-    <div className="w-full min-w-0 divide-y divide-border/60 rounded-[var(--radius-panel)] bg-card px-5">
+    <div className="w-full min-w-0 divide-y divide-border/70 bg-transparent px-0">
       {isSuspended && (
         <div className="py-5">
           <Alert variant="destructive" data-testid="workspace-suspended-alert">

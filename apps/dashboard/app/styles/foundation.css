@@ -217,6 +217,7 @@ button:disabled { cursor: not-allowed; }
   .niu-modal-actions > a, .niu-modal-actions > button { justify-content: center; }}
 
 .route-error { display: flex; min-height: 100vh; min-height: 100dvh; flex-direction: column; align-items: center; justify-content: center; gap: 26px; padding: 32px 24px; color: var(--foreground); text-align: center; background: var(--background); }
+.app-shell .route-error { min-height: 100%; background: transparent; }
 .route-loading { display: grid; min-height: 100vh; min-height: 100dvh; place-items: center; color: var(--primary); background: var(--background); }
 .route-loading-mark { display: block; width: 38px; height: 38px; color: var(--primary); background: currentColor; -webkit-mask-position: center; mask-position: center; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-size: contain; mask-size: contain; animation: niu-mark-rotation 1.5s linear infinite; }
 @keyframes niu-mark-rotation { to { transform: rotate(360deg); } }
