@@ -100,6 +100,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   const [alias, setAlias] = useState(model?.alias ?? initialAlias);
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
+  const [stopConfirmed,setStopConfirmed]=useState(false);
   const [enabled, setEnabled] = useState(model?.configured_enabled ?? model?.enabled ?? true);
   const [capabilities, setCapabilities] = useState<ModelCapabilities>(() =>
     model?.capabilities ?? defaultCapabilitiesForAdapter(adapter),
@@ -227,9 +228,10 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     });
   }
 
+  const stopping=Boolean(model && (model.configured_enabled??model.enabled) && !enabled);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || !alias.trim() || !upstreamModel.trim()) return;
+    if ((stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
     setSaveError('');
     await onSave({
       alias: alias.trim(),
@@ -301,9 +303,15 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
 
     </div>
     <div className="model-route-switches">
-      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => setEnabled(value === true)} /><span><strong>{uiT("Enable route", "启用路由")}</strong><small>{uiT("Disabled mappings remain in the directory.")}</small></span></Label>
+      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => {setEnabled(value === true);setStopConfirmed(false)}} /><span><strong>{uiT("Enable route", "启用路由")}</strong><small>{uiT("Disabled mappings remain in the directory.")}</small></span></Label>
       {personal ? <p className="text-sm text-muted-foreground">{uiT("Private model. Available only to the account that owns this API key.")}</p> : <Label className="model-switch"><Checkbox checked={publicCatalog} disabled={disabled} onCheckedChange={value => setPublicCatalog(value === true)} /><span><strong>{uiT("Show in public catalog")}</strong><small>{internalShared ? uiT("Shared with internal workspaces; also publish this alias in the unauthenticated model list.") : uiT("Publish this alias in the unauthenticated model list once pricing is ready.")}</small></span></Label>}
     </div>
+    {model&&stopping&&<div className="space-y-2 rounded-lg border p-3 text-sm">
+      <p className="break-all font-medium">{model.public_model_id||model.alias} · {model.upstream_model}</p>
+      <p>{uiT('This route will stop accepting new requests. Without a verified alternative, callers will lose access. You can re-enable the route here.', '这条渠道将停止接受新请求。如果没有已验证的备用渠道，调用此模型的用户将无法继续使用。可在这里重新启用。')}</p>
+      <Label><Checkbox checked={stopConfirmed} disabled={disabled} onCheckedChange={v=>setStopConfirmed(v===true)}/>{uiT('Confirm stopping this route','确认停用这条渠道')}</Label>
+    </div>}
+    {model&&publicCatalog!==model.public_catalog&&!personal&&<p className="text-sm">{uiT('Catalog visibility does not grant or revoke workspace access.','这里只改变公开目录展示，不会授予或撤销工作空间权限。')}</p>}
     <details className="space-y-3"><summary className="cursor-pointer text-sm font-medium">{uiT("Advanced settings", "高级设置")}</summary>
     {capabilities.catalog && <div className="space-y-1 text-sm text-muted-foreground">
       <h3 className="font-medium text-foreground">{uiT("Catalog metadata to save")}</h3>
@@ -313,7 +321,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
       {model && JSON.stringify(model.capabilities.catalog) !== JSON.stringify(capabilities.catalog) && <p>{personal || internalShared ? uiT("This replaces the saved catalog metadata for this route.") : uiT("This replaces the saved catalog metadata for this route. Existing purchase rates and customer prices are preserved.")}</p>}
     </div>}
     {showVideoSettings && <div className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-semibold">{uiT("Video configuration")}</h3><p className="text-sm text-muted-foreground">{capabilities.video_schema ? uiF("Configured · {0}", [capabilities.video_schema.channel]) : uiT("No video schema configured")}</p></div><Button ref={videoTriggerRef} type="button" variant="outline" disabled={disabled || !alias.trim() || !upstreamModel.trim()} onClick={() => setVideoEditing(true)}>{capabilities.video_schema ? uiT("Edit video configuration") : uiT("Configure video")}</Button></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-semibold">{uiT("Video configuration")}</h3><p className="text-sm text-muted-foreground">{capabilities.video_schema ? uiF("Configured · {0}", [capabilities.video_schema.channel]) : uiT("No video schema configured")}</p></div><Button ref={videoTriggerRef} type="button" variant="outline" disabled={disabled || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()} onClick={() => setVideoEditing(true)}>{capabilities.video_schema ? uiT("Edit video configuration") : uiT("Configure video")}</Button></div>
       {!ownerFunded && !internalShared && capabilities.video_schema && <p className="text-sm text-muted-foreground">{uiT("Changes can pause affected offers. Review the rates and enable them again after updating the connection.")}</p>}
     </div>}
     <fieldset className="model-capabilities" disabled={disabled}>

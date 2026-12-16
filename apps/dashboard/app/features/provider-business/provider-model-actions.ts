@@ -482,7 +482,7 @@ export async function activateProviderModel({
   const { standard, purchase } = buildStandardAndPurchaseSchedules(info, pricing);
 
   // A new supply route must not silently reprice a model sold through other Providers.
-  if (isShared && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
+  if ((isShared || !pricing.updateCustomerPrice) && info.retail && isRetailBelowPurchaseSchedule(info.retail, purchase, platformCurrency)) {
     throw new Error('Purchase cost exceeds the shared selling price. Review Standard pricing first.');
   }
   await enableRoute();

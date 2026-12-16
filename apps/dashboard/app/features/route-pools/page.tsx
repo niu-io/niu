@@ -14,7 +14,9 @@ import {
   IconSparkles,
   IconTrash,
 } from '@tabler/icons-react';
-import { Link, type LoaderFunctionArgs } from 'react-router';
+import ModelDirectory from '../provider-business/ModelDirectory';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Link, useSearchParams, type LoaderFunctionArgs } from 'react-router';
 import { loadCriticalRouteEndpoint, routeShouldRevalidate, useOptionalRouteLoaderData } from '@/lib/route-data';
 import { canManagePlatform, useDashboardContext, type Organization } from '@/shell/dashboard-context';
 import PageHeader from '@/components/PageHeader';
@@ -80,7 +82,20 @@ export const shouldRevalidate = routeShouldRevalidate;
 export default function RoutePoolsPage() {
   useOptionalRouteLoaderData();
   const { token, organizations } = useDashboardContext();
-  return <RoutePoolsView key={token} token={token} organizations={organizations} />;
+  const [params,setParams]=useSearchParams();
+  const {t}=useLocale();
+  return <Tabs value={params.get('view')==='custom'?'custom':'models'} onValueChange={value=>{
+    const next=new URLSearchParams(params);
+    if(value==='custom') next.set('view','custom'); else next.delete('view');
+    setParams(next);
+  }}>
+    <TabsList variant="line" aria-label={t('Models','模型')}>
+      <TabsTrigger value="models">{t('Provider models','供应商模型')}</TabsTrigger>
+      <TabsTrigger value="custom">{t('Custom models','自定义模型')}</TabsTrigger>
+    </TabsList>
+    <TabsContent value="models"><ModelDirectory key={token}/></TabsContent>
+    <TabsContent value="custom"><RoutePoolsView key={token} token={token} organizations={organizations}/></TabsContent>
+  </Tabs>;
 }
 type PoolsIndexPage = { data: ModelRoutePool[]; has_more: boolean; next_after: string | null };
 

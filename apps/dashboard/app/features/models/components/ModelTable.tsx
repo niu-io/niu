@@ -378,6 +378,7 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
       token,
       organizationId: workspace.organization_id,
       workspaceId: workspace.id,
+      trialModels: [pendingTry.model.id],
       rememberChatKey,
       reloadWorkspaces,
     });
@@ -766,6 +767,8 @@ function ModelTableContent({ models, header, publicMode = false }: { models: Mod
       open={Boolean(pendingTry)}
       onOpenChange={open => { if (!open) setPendingTry(null); }}
       mode="try"
+      trialModels={pendingTry ? [pendingTry.model.id] : undefined}
+      workspaceName={workspace?.name}
       canWrite={canWrite}
       workspaceRoot={workspacePath}
       returnTo={pendingTry ? generationHref(pendingTry.model, pendingTry.kind) : undefined}
