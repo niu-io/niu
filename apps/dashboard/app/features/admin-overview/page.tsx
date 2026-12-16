@@ -351,8 +351,8 @@ export default function AdminOverviewPage() {
         detail: modelPreview
           ? format('{0} discovered models awaiting purchase agreement ({1})', [item.model_count, modelPreview])
           : format('{0} discovered models awaiting purchase agreement.', [item.model_count]),
-        actionLabel: t('Set procurement terms', '设置采购约定'),
-        to: `/admin/providers/${encodeURIComponent(item.provider_slug || item.provider_id)}/models?vendor=${encodeURIComponent(item.vendor_id)}&action=edit-agreement`,
+        actionLabel: t('Review models and costs', '查看模型与成本'),
+        to: `/admin/providers/${encodeURIComponent(item.provider_slug || item.provider_id)}/models?scope=1&key=${encodeURIComponent(item.short_label ?? '')}`,
       });
     }
     if (pendingRegistrations > 0) {

@@ -249,7 +249,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [busy, setBusy] = useState(false);
   const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
   const [addingConnection, setAddingConnection] = useState(false);
-  const [editMode, setEditMode] = useState<'key' | 'rename' | 'endpoint' | 'rotate' | 'verify' | null>(null);
+  const [editMode, setEditMode] = useState<'rename' | 'endpoint' | 'rotate' | 'verify' | null>(null);
   const [quickAddSecret, setQuickAddSecret] = useState('');
   const [quickAddAlias, setQuickAddAlias] = useState('');
   const [quickAddCustomMode, setQuickAddCustomMode] = useState(false);
@@ -301,17 +301,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     setActiveConnectionId(connection.id);
     setEditKeyName(connection.name);
     setEditMode('rename');
-  }
-
-  function openEditKeyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
-    credentialTrigger.current = trigger;
-    setError('');
-    setRotateJob(null);
-    setAllowUnprovenDeactivation(false);
-    setActiveConnectionId(connection.id);
-    setEditKeyName(connection.name);
-    setEditKeySecret('');
-    setEditMode('key');
   }
 
   function openRotateKeyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
@@ -758,17 +747,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     }).catch(() => { /* mutate handler records and displays error */ });
   }
 
-  async function submitEditKey(event: FormEvent) {
-    event.preventDefault();
-    if (!activeConnection || !editKeyName.trim()) return;
-    if (editKeySecret.trim()) {
-      // Never blindly overwrite a serving key: stage candidate-before-cutover verification!
-      await startCandidateRotation(activeConnection, editKeySecret.trim(), editKeyName.trim() !== activeConnection.name ? editKeyName.trim() : null);
-      return;
-    }
-    await renameConnectionAlias(activeConnection, editKeyName.trim());
-  }
-
   async function renameConnectionAlias(connection: ProviderConnection, nextAlias: string) {
     await mutate(async (signal, generation) => {
       const result = await request<{ data: { vendor_id: string; key_alias: string | null } }>(
@@ -800,33 +778,15 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     }).catch(() => { /* mutate handler records and displays error */ });
   }
 
-  async function startCandidateRotation(connection: ProviderConnection, candidateSecret: string, updatedName: string | null = null) {
+  async function startCandidateRotation(connection: ProviderConnection, candidateSecret: string) {
     await mutate(async (signal, generation) => {
-      let currentConn = connection;
-      if (updatedName) {
-        const renamed = await request<{ data: { vendor_id: string; key_alias: string | null } }>(
-          token,
-          `/api/v1/admin/providers/connections/${encodeURIComponent(connection.id)}`,
-          'PATCH',
-          { key_alias: updatedName },
-          signal,
-        );
-        if (signal.aborted || generation !== authGeneration.current) return;
-        const savedName = renamed.data?.key_alias || updatedName;
-        currentConn = {
-          ...connection,
-          name: savedName,
-          identity: connection.identity ? { ...connection.identity, key_alias: savedName } : connection.identity,
-        };
-        setConnections(prev => prev.map(item => item.id === currentConn.id ? currentConn : item));
-      }
       const res = await request<{ data: VendorOnboardingJob }>(
         token,
-        `/api/v1/admin/providers/connections/${encodeURIComponent(currentConn.id)}/rotate`,
+        `/api/v1/admin/providers/connections/${encodeURIComponent(connection.id)}/rotate`,
         'POST',
         {
           api_key: candidateSecret,
-          expected_revision: currentConn.revision,
+          expected_revision: connection.revision,
           probe_budget_authorized: true,
           probe_budget_currency: probeCurrency,
           probe_budget_cap_nanos: capNanos,
@@ -1106,9 +1066,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       : 0;
   const disableRemaining = remainingActiveSiblings(disableTarget);
   const disconnectRemaining = remainingActiveSiblings(disconnectTarget);
-  const editKeyUnchanged = Boolean(
-    activeConnection && editKeyName.trim() === activeConnection.name && !editKeySecret.trim(),
-  );
   const editEndpointUnchanged = Boolean(
     activeConnection && editEndpointBase.trim() === activeConnection.api_base,
   );
@@ -1405,7 +1362,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   {!legacyAdapter && !needsKey && (providerSlug || providerId) && (
                     <Button asChild type="button" size="sm" variant="outline">
                       <Link
-                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?vendor=${encodeURIComponent(connection.id)}&action=edit-agreement`}
+                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
                       >
                         <span>{uiT("Procurement terms", "采购约定")}</span>
                       </Link>
@@ -1437,9 +1394,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         </DropdownMenuItem>}
                         {!needsKey && <DropdownMenuItem onSelect={() => setRateLimitTarget(connection)}>
                           {uiT("Limits & health", "限流与健康")}
-                        </DropdownMenuItem>}
-                        {!needsKey && <DropdownMenuItem onSelect={() => openEditKeyDialog(connection, rateLimitTriggerRef.current)}>
-                          {uiT("Edit key")}
                         </DropdownMenuItem>}
                         {!needsKey && <DropdownMenuItem onSelect={() => openEditEndpointDialog(connection, rateLimitTriggerRef.current)}>
                           {uiT("Edit endpoint", "修改接口地址")}
@@ -1512,9 +1466,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     {(providerSlug || providerId) && (
                       <Button asChild size="xs" variant="outline">
                         <Link
-                          to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?vendor=${encodeURIComponent(connection.id)}&action=edit-agreement`}
+                          to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
                         >
-                          {uiT('Set procurement terms', '补充采购约定')}
+                          {uiT('Review models and costs', '查看模型与成本')}
                         </Link>
                       </Button>
                     )}
@@ -1641,66 +1595,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                 <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
                 <Button type="submit" disabled={busy || !editKeyName.trim() || editKeyName.trim() === activeConnection.name}>
                   {busy ? uiT("Saving…") : uiT("Save name", "保存名称")}
-                </Button>
-              </DialogFooter>
-            </form>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
-
-    {/* Dedicated Edit key modal (strictly key name + optional key replacement) */}
-    <Dialog open={editMode === 'key' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
-      <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
-        {activeConnection && (
-          <>
-            <DialogHeader>
-              <DialogTitle>{uiT("Edit key")}</DialogTitle>
-              <DialogDescription>
-                {uiT(providerAdapterApiLabels[activeConnection.adapter])} · <span className="font-mono break-all">{activeConnection.api_base}</span>
-              </DialogDescription>
-            </DialogHeader>
-            <form onSubmit={event => void submitEditKey(event)} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="edit-key-name">{uiT("API key name")}</Label>
-                <Input
-                  id="edit-key-name"
-                  value={editKeyName}
-                  onChange={event => setEditKeyName(event.target.value)}
-                  maxLength={100}
-                  autoComplete="off"
-                  required
-                  disabled={busy}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-key-secret">{uiT("Replace provider API key (optional)")}</Label>
-                <Input
-                  id="edit-key-secret"
-                  type="password"
-                  autoFocus
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  value={editKeySecret}
-                  onChange={event => setEditKeySecret(event.target.value)}
-                  placeholder={uiT("Leave blank to keep the current credential")}
-                  disabled={busy}
-                />
-                    <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
-                {editKeySecret.trim().length > 0 && (
-                  <p className="text-xs text-muted-foreground">
-                    {uiT(
-                      "The new key will be staged and verified before switching over. Current serving routes, active offers, and any upstream health or Retry-After isolation stay unchanged until the candidate key passes verification.",
-                      "新密钥会先在后台完成候选验证后再切换生效；在通过实测验证前，现有路由、生效报价及上游健康或 Retry-After 隔离状态保持不变，不会自动清空标记。",
-                    )}
-                  </p>
-                )}
-              </div>
-              {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
-              <DialogFooter>
-                <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
-                <Button type="submit" disabled={busy || !editKeyName.trim() || editKeyUnchanged}>
-                  {busy ? uiT("Saving…") : uiT("Save changes")}
                 </Button>
               </DialogFooter>
             </form>
@@ -1926,7 +1820,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               {resumeTarget && (providerSlug || providerId) && resumeJob.status === 'waiting_pricing' && (
                 <Button asChild size="sm" variant="outline">
                   <Link
-                    to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?vendor=${encodeURIComponent(resumeTarget.id)}&action=edit-agreement`}
+                    to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(resumeTarget.identity?.short_label ?? '')}`}
                     onClick={() => { setResumeTarget(null); setResumeJob(null); setResumeAutoPublishRetail(false); }}
                   >
                     {uiT("Set procurement terms", "补充采购约定")}

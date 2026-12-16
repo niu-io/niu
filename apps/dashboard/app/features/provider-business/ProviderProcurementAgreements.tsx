@@ -327,7 +327,7 @@ function basisLabel(basis: string, t: (en: string, zh?: string) => string): stri
 
 function formatConnectionTag(conn: ProviderConnection): string {
   return [
-    conn.identity?.short_label,
+    conn.identity?.short_label && !conn.name.endsWith(conn.identity.short_label) ? conn.identity.short_label : null,
     conn.name,
     conn.identity?.key_last4 ? `••••${conn.identity.key_last4}` : null,
   ]
@@ -402,11 +402,11 @@ export default function ProviderProcurementAgreements({
   const tRef = useRef(t);
   tRef.current = t;
   const { currency: platformCurrency } = usePlatformCurrency();
-  const [search, setSearch] = useSearchParams();
-  const urlVendorId = search.get('vendor') ?? '';
-  const urlAction = search.get('action') ?? '';
+  const [search] = useSearchParams();
+  const requestedKey = search.get('key');
 
   const [connections, setConnections] = useState<ProviderConnection[]>([]);
+  const urlVendorId = requestedKey ? connections.find(c=>c.identity?.short_label===requestedKey)?.id ?? '' : search.get('vendor') ?? '';
   const [selectedVendorId, setSelectedVendorId] = useState<string>(urlVendorId);
   const [includeInactive, setIncludeInactive] = useState(false);
   const [agreements, setAgreements] = useState<ProcurementAgreementRecord[]>([]);
@@ -455,7 +455,6 @@ export default function ProviderProcurementAgreements({
   const [cancelError, setCancelError] = useState('');
 
   const openerRef = useRef<HTMLElement | null>(null);
-  const autoOpenedRef = useRef(false);
 
   const connectionsById = useMemo(() => {
     const map = new Map<string, ProviderConnection>();
@@ -556,20 +555,8 @@ export default function ProviderProcurementAgreements({
           ? connections.find(c => c.identity?.account_scope_key === target.account_scope_key)?.id ?? ''
           : selectedVendorId || connections[0]?.id || '');
       const chosenConn = chosenVendor ? connectionsById.get(chosenVendor) : undefined;
-      // Inherit scope, account, basis, currency, and timezone from an existing agreement on
-      // this credential/account (or Provider) when creating a new agreement.
-      const inheritedRef =
-        target ??
-        agreements.find(
-          a =>
-            (a.status === 'active' || a.status === 'scheduled') &&
-            ((chosenVendor && a.vendor_id === chosenVendor) ||
-              (chosenConn?.identity?.account_scope_key &&
-                a.account_scope_key === chosenConn.identity.account_scope_key)),
-        ) ??
-        agreements.find(a => a.status === 'active' || a.status === 'scheduled') ??
-        null;
-
+      // Opening a new agreement must not inherit another model or key's contract.
+      const inheritedRef = target;
       const resolvedAccountKey =
         target?.account_scope_key ??
         chosenConn?.identity?.account_scope_key ??
@@ -580,25 +567,12 @@ export default function ProviderProcurementAgreements({
           ? inheritedRef.timezone
           : detectBrowserIanaTimeZone();
 
-      const inheritedScope: ScopeKind = target
-        ? (target.scope_kind as ScopeKind)
-        : inheritedRef?.scope_kind === 'account' && resolvedAccountKey
-          ? 'account'
-          : inheritedRef?.scope_kind === 'model'
-            ? 'model'
-            : chosenVendor
-              ? 'credential'
-              : resolvedAccountKey
-                ? 'account'
-                : 'credential';
+      const inheritedScope: ScopeKind = target ? (target.scope_kind as ScopeKind) : 'credential';
 
       setEditorVendorId(chosenVendor);
       setEditorAccountScopeKey(resolvedAccountKey);
       setScopeKind(inheritedScope);
-      setModelAliasesText(
-        target?.model_aliases?.join(', ') ??
-          (inheritedScope === 'model' ? inheritedRef?.model_aliases?.join(', ') ?? '' : ''),
-      );
+      setModelAliasesText(target?.model_aliases?.join(', ') ?? '');
       setBasisKind((inheritedRef?.basis_kind as BasisKind) || 'official_list');
       setCurrency(inheritedRef?.currency || platformCurrency || 'USD');
       setTimezone(defaultTz);
@@ -646,35 +620,8 @@ export default function ProviderProcurementAgreements({
       idempotencyKeyRef.current = crypto.randomUUID();
       setEditorOpen(true);
     },
-    [agreements, connections, connectionsById, platformCurrency, selectedVendorId],
+    [connections, connectionsById, platformCurrency, selectedVendorId],
   );
-
-  // Support direct deep link (?action=edit-agreement&vendor=<id>) from Overview or Keys tab
-  useEffect(() => {
-    if (urlAction === 'edit-agreement' && !autoOpenedRef.current && !loading) {
-      autoOpenedRef.current = true;
-      const urlConn = urlVendorId ? connectionsById.get(urlVendorId) : undefined;
-      const existingForVendor = urlVendorId
-        ? agreements.find(
-            a =>
-              a.status === 'active' &&
-              (a.vendor_id === urlVendorId ||
-                (a.scope_kind === 'account' &&
-                  urlConn?.identity?.account_scope_key &&
-                  a.account_scope_key === urlConn.identity.account_scope_key)),
-          ) ?? null
-        : agreements.find(a => a.status === 'active') ?? null;
-      openEditor(existingForVendor, urlVendorId || undefined);
-      setSearch(
-        current => {
-          const next = new URLSearchParams(current);
-          next.delete('action');
-          return next;
-        },
-        { replace: true },
-      );
-    }
-  }, [urlAction, urlVendorId, loading, agreements, connectionsById, openEditor, setSearch]);
 
   // Strict business-timezone boundary resolution (never silently corrects invalid dates/times/zones).
   const windowResolution = useMemo(() => {
@@ -1040,27 +987,20 @@ export default function ProviderProcurementAgreements({
   }
 
   const activeForEditorScope = useMemo(() => {
-    const vid = editorVendorId || null;
-    return (
-      agreements.find(
-        a =>
-          (a.status === 'active' || a.status === 'scheduled') &&
-          (scopeKind === 'account'
-            ? Boolean(activeEditorAccountScopeKey && a.scope_kind === 'account' && a.account_scope_key === activeEditorAccountScopeKey)
-            : vid
-              ? a.vendor_id === vid
-              : true),
-      ) ?? null
-    );
-  }, [agreements, editorVendorId, scopeKind, activeEditorAccountScopeKey]);
+    const aliases = modelAliasesText.split(/[,\n]+/).map(value=>value.trim()).filter(Boolean);
+    return agreements.find(a => {
+      if (a.scope_kind !== scopeKind || (a.status !== 'active' && a.status !== 'scheduled')) return false;
+      if (scopeKind === 'account') return !!activeEditorAccountScopeKey && a.account_scope_key === activeEditorAccountScopeKey;
+      if (!editorVendorId || a.vendor_id !== editorVendorId) return false;
+      return scopeKind !== 'model' || (a.model_aliases?.length === aliases.length && aliases.every(alias => a.model_aliases?.includes(alias)));
+    }) ?? null;
+  }, [agreements, editorVendorId, scopeKind, activeEditorAccountScopeKey, modelAliasesText]);
 
   const activeFilterLabel = useMemo(() => {
     if (!selectedVendorId) return t('All credentials & accounts', '全部密钥与采购账户');
     const c = connectionsById.get(selectedVendorId);
     if (!c) return t('Selected credential', '当前密钥');
-    return [c.identity?.short_label, c.name, c.identity?.key_last4 ? `••••${c.identity.key_last4}` : null]
-      .filter(Boolean)
-      .join(' · ');
+    return formatConnectionTag(c);
   }, [selectedVendorId, connectionsById, t]);
 
   return (
@@ -1076,7 +1016,7 @@ export default function ProviderProcurementAgreements({
           </h2>
           <p className="text-xs text-muted-foreground">
             {t(
-              'Scoped to each procurement account and key revision. Changes apply to supplier payables only and never modify customer selling prices.',
+              'Scoped to each procurement account and key revision. Changes affect provider costs only. Customer prices stay unchanged.',
               '按采购账户与密钥版本隔离生效，仅影响供应商成本核算，绝不改变客户售价。',
             )}
           </p>
@@ -1097,13 +1037,7 @@ export default function ProviderProcurementAgreements({
                     {t('All credentials & accounts', '全部密钥与采购账户')}
                   </DropdownMenuRadioItem>
                   {connections.map(conn => {
-                    const label = [
-                      conn.identity?.short_label,
-                      conn.name,
-                      conn.identity?.key_last4 ? `••••${conn.identity.key_last4}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ');
+                    const label = formatConnectionTag(conn);
                     return (
                       <DropdownMenuRadioItem key={conn.id} value={conn.id}>
                         {label}
@@ -1147,7 +1081,7 @@ export default function ProviderProcurementAgreements({
             }}
           >
             <IconPlus size={15} aria-hidden="true" />
-            <span>{t('Edit procurement terms', '修改采购约定')}</span>
+            <span>{t('Add agreement', '新增采购约定')}</span>
           </Button>
         </div>
       </div>
@@ -1305,11 +1239,11 @@ export default function ProviderProcurementAgreements({
           }}
         >
           <DialogHeader>
-            <DialogTitle>{t('Edit procurement terms', '修改采购约定')}</DialogTitle>
+            <DialogTitle>{expectedRevision == null ? t('Add agreement','新增采购约定') : t('Edit procurement terms', '修改采购约定')}</DialogTitle>
             <DialogDescription>
               {t(
                 'Applies only to this procurement account. Niu parses and shows exact scope and terms before saving, and never modifies customer prices.',
-                '仅针对本采购账户。系统会先解析并列出适用范围与计算条款，绝不改变客户价格。',
+                '确认前请核对适用密钥、模型与计费条款。客户售价不变。',
               )}
             </DialogDescription>
           </DialogHeader>
@@ -1424,9 +1358,7 @@ export default function ProviderProcurementAgreements({
                           ? (() => {
                               const c = connectionsById.get(editorVendorId);
                               return c
-                                ? [c.identity?.short_label, c.name, c.identity?.key_last4 ? `••••${c.identity.key_last4}` : null]
-                                    .filter(Boolean)
-                                    .join(' · ')
+                                ? formatConnectionTag(c)
                                 : t('Selected credential', '当前密钥');
                             })()
                           : t('Provider account scope', '供应商账户范围')}
@@ -1454,9 +1386,7 @@ export default function ProviderProcurementAgreements({
                       </DropdownMenuRadioItem>
                       {connections.map(conn => (
                         <DropdownMenuRadioItem key={conn.id} value={conn.id}>
-                          {[conn.identity?.short_label, conn.name, conn.identity?.key_last4 ? `••••${conn.identity.key_last4}` : null]
-                            .filter(Boolean)
-                            .join(' · ')}
+                          {formatConnectionTag(conn)}
                         </DropdownMenuRadioItem>
                       ))}
                     </DropdownMenuRadioGroup>

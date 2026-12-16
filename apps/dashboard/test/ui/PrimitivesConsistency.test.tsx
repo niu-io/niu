@@ -1023,3 +1023,12 @@ it('keeps the connection result and groups discoveries under the mapped price', 
   expect(costs).toContain('alsoDiscovered');
   expect(costs).toContain('refreshModels(true)');
 });
+
+it('keeps key actions and agreement edits scoped to the selected record', () => {
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  expect(keys).not.toContain('openEditKeyDialog');
+  expect(keys).toContain('models?view=text&key=');
+  const terms = readFileSync(resolve('app/features/provider-business/ProviderProcurementAgreements.tsx'), 'utf8');
+  expect(terms).not.toContain('openEditor(existingForVendor');
+  expect(terms).toContain('openEditor(row)');
+});
