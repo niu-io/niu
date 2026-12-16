@@ -250,8 +250,8 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
           {activeConnection && apiKey.trim().length > 0 && (
             <p className="text-xs text-muted-foreground">
               {uiT(
-                "Rotating the API key on the same endpoint keeps active commercial offers online without interruption and clears stale per-model health flags.",
-                "在接口地址不变的情况下轮换 API 密钥，会自动保持生效中的商业报价持续在线，并清空旧的单模型健康拦截标记。",
+                "Replacement keys must pass candidate verification before switching over. Active offers, routing, and any upstream health or Retry-After isolation remain intact until verification succeeds.",
+                "替换密钥须先通过候选验证后再切换生效；在通过实测验证前，生效中的报价、路由及上游健康或 Retry-After 隔离状态保持不变，不会自动清空标记。",
               )}
             </p>
           )}

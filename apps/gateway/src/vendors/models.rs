@@ -213,6 +213,9 @@ pub(crate) async fn resolve_scoped_model_excluding(
                         }
                     }
                     Err(err) => {
+                        if err.is_region_unavailable() {
+                            return Err(err);
+                        }
                         last_err = Some(err);
                     }
                 }
@@ -249,7 +252,14 @@ pub(crate) async fn resolve_scoped_model_excluding(
                     reason = "upstream_credential_cooldown",
                     "Credential unavailable for new selection"
                 );
-                return Err(ApiError::credential_cooldown());
+                return Err(ApiError::credential_cooldown_with_retry_after(
+                    selection
+                        .cooldown_retry_after_seconds
+                        .and_then(|s| u32::try_from(s).ok()),
+                ));
+            }
+            if let Some(ref excl) = selection.all_unhealthy {
+                return Err(ApiError::upstream_model_health_error(excl));
             }
             reject_video_text_route(&route)?;
             let cipher = state
@@ -411,6 +421,9 @@ async fn resolve_pool(
         .map_err(ApiError::from_store)?;
     let mut eligible = Vec::new();
     let mut reasoning_passthrough_fallback = Vec::new();
+    let mut rate_limited_wait: Option<niu_storage::ModelHealthExclusion> = None;
+    let mut cooldown_wait: Option<Option<i32>> = None;
+    let mut other_health_excl: Option<niu_storage::ModelHealthExclusion> = None;
     let allow_chat_reasoning_passthrough = pool.provider_managed
         && protocol == Some(&crate::guardrails::input::Protocol::Chat)
         && requirements.is_some_and(|required| required.reasoning);
@@ -429,9 +442,6 @@ async fn resolve_pool(
     {
         if (pool.provider_managed && !route.model.public_catalog)
             || excluded_vendors.contains(&route.vendor.id)
-            || eligibility
-                .unhealthy_models
-                .contains_key(&(route.vendor.id, route.model.alias.clone()))
         {
             continue;
         }
@@ -441,6 +451,45 @@ async fn resolve_pool(
         else {
             continue;
         };
+        if eligibility.cooling_down.contains(&route.vendor.id) {
+            let rem = eligibility
+                .cooldown_retry_after
+                .get(&route.vendor.id)
+                .copied();
+            cooldown_wait = Some(match (cooldown_wait.flatten(), rem) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            });
+            continue;
+        }
+        if let Some(excl) = eligibility
+            .unhealthy_models
+            .get(&(route.vendor.id, route.model.alias.clone()))
+        {
+            if excl.status == "rate_limited" {
+                let rem = excl
+                    .retry_after_remaining_seconds
+                    .or(excl.retry_after_seconds)
+                    .unwrap_or(i32::MAX);
+                let replace = rate_limited_wait.as_ref().is_none_or(|prev| {
+                    rem < prev
+                        .retry_after_remaining_seconds
+                        .or(prev.retry_after_seconds)
+                        .unwrap_or(i32::MAX)
+                });
+                if replace {
+                    rate_limited_wait = Some(excl.clone());
+                }
+            } else if other_health_excl.is_none()
+                || (excl.status == "region_unavailable"
+                    && other_health_excl
+                        .as_ref()
+                        .is_some_and(|p| p.status != "region_unavailable"))
+            {
+                other_health_excl = Some(excl.clone());
+            }
+            continue;
+        }
         if let Some(protocol) = protocol {
             let model = stored_model(&route)?;
             let supported = supports_protocol(&model, protocol);
@@ -464,7 +513,23 @@ async fn resolve_pool(
     } else {
         eligible
     };
-    let route = select_candidate(chosen_candidates).ok_or_else(ApiError::route_pool_unavailable)?;
+    let route = match select_candidate(chosen_candidates) {
+        Some(route) => route,
+        None => {
+            if let Some(rl) = rate_limited_wait {
+                return Err(ApiError::upstream_model_health_error(&rl));
+            }
+            if let Some(cd_rem) = cooldown_wait {
+                return Err(ApiError::credential_cooldown_with_retry_after(
+                    cd_rem.and_then(|s| u32::try_from(s).ok()),
+                ));
+            }
+            if let Some(excl) = other_health_excl {
+                return Err(ApiError::upstream_model_health_error(&excl));
+            }
+            return Err(ApiError::route_pool_unavailable());
+        }
+    };
     let cipher = state
         .vendor_cipher
         .as_ref()
@@ -1065,7 +1130,14 @@ async fn finish_commercial_pooled_selection(
             reason = "upstream_credential_cooldown",
             "Credential unavailable for new selection"
         );
-        return Err(ApiError::credential_cooldown());
+        return Err(ApiError::credential_cooldown_with_retry_after(
+            selection
+                .cooldown_retry_after_seconds
+                .and_then(|s| u32::try_from(s).ok()),
+        ));
+    }
+    if let Some(ref excl) = selection.all_unhealthy {
+        return Err(ApiError::upstream_model_health_error(excl));
     }
     reject_video_text_route(&route)?;
     let cipher = state
@@ -1185,20 +1257,20 @@ async fn resolve_published(
             .flatten();
         let mut eligible = Vec::new();
         let mut reasoning_passthrough_fallback = Vec::new();
+        let mut rate_limited_wait: Option<niu_storage::ModelHealthExclusion> = None;
+        let mut cooldown_wait: Option<Option<i32>> = None;
+        let mut other_health_excl: Option<niu_storage::ModelHealthExclusion> = None;
         for candidate in active_candidates {
             let Some(route) = registry.routes.get(&candidate.alias) else {
                 continue;
             };
             let metadata = &route.metadata;
-            let base_ok = candidate.enabled
+            let static_ok = candidate.enabled
                 && metadata.model.enabled
                 && (!pool.provider_managed || metadata.model.public_catalog)
-                && super::catalog_compiler::route_has_healthy_vendor(
+                && super::catalog_compiler::route_has_enabled_vendor(
                     metadata,
                     &registry.pooled_vendors,
-                    &eligibility.cooling_down,
-                    &eligibility.unhealthy_models,
-                    excluded_vendors,
                 )
                 && metadata.model.capabilities.get("video_schema").is_none()
                 && (metadata.personal_organization_id == pool.organization_id
@@ -1212,7 +1284,75 @@ async fn resolve_published(
                         }))
                         && !eligibility.unavailable.contains(&candidate.alias)))
                 && protocol.is_none_or(|protocol| supports_protocol(&route.model, protocol));
-            if !base_ok {
+            if !static_ok {
+                continue;
+            }
+            if !super::catalog_compiler::route_has_active_vendor(
+                metadata,
+                &registry.pooled_vendors,
+                &eligibility.cooling_down,
+                excluded_vendors,
+            ) {
+                // Distinguish cooling-down candidates from excluded-during-failover candidates.
+                let mut saw_cd = false;
+                let mut min_rem: Option<i32> = None;
+                let check_vendor = |vid: uuid::Uuid, saw: &mut bool, min_r: &mut Option<i32>| {
+                    if !excluded_vendors.contains(&vid) && eligibility.cooling_down.contains(&vid) {
+                        *saw = true;
+                        if let Some(&rem) = eligibility.cooldown_retry_after.get(&vid) {
+                            *min_r = Some(min_r.map_or(rem, |prev| prev.min(rem)));
+                        }
+                    }
+                };
+                if metadata.vendor.enabled && metadata.vendor.has_credential {
+                    check_vendor(metadata.vendor.id, &mut saw_cd, &mut min_rem);
+                }
+                for member in &registry.pooled_vendors {
+                    if member.id != metadata.vendor.id
+                        && member.enabled
+                        && member.has_credential
+                        && member.matches_route(metadata)
+                    {
+                        check_vendor(member.id, &mut saw_cd, &mut min_rem);
+                    }
+                }
+                if saw_cd {
+                    cooldown_wait = Some(match (cooldown_wait.flatten(), min_rem) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    });
+                }
+                continue;
+            }
+            if let Some(excl) = super::catalog_compiler::route_unhealthy_exclusion(
+                metadata,
+                &registry.pooled_vendors,
+                &eligibility.cooling_down,
+                &eligibility.unhealthy_models,
+                excluded_vendors,
+            ) {
+                if excl.status == "rate_limited" {
+                    let rem = excl
+                        .retry_after_remaining_seconds
+                        .or(excl.retry_after_seconds)
+                        .unwrap_or(i32::MAX);
+                    let replace = rate_limited_wait.as_ref().is_none_or(|prev| {
+                        rem < prev
+                            .retry_after_remaining_seconds
+                            .or(prev.retry_after_seconds)
+                            .unwrap_or(i32::MAX)
+                    });
+                    if replace {
+                        rate_limited_wait = Some(excl);
+                    }
+                } else if other_health_excl.is_none()
+                    || (excl.status == "region_unavailable"
+                        && other_health_excl
+                            .as_ref()
+                            .is_some_and(|p| p.status != "region_unavailable"))
+                {
+                    other_health_excl = Some(excl);
+                }
                 continue;
             }
             if requirements.is_none_or(|required| required.allows(&route.model)) {
@@ -1230,21 +1370,59 @@ async fn resolve_published(
         } else {
             eligible
         };
-        Some(select_candidate(chosen_candidates).ok_or_else(ApiError::route_pool_unavailable)?)
+        let chosen = match select_candidate(chosen_candidates) {
+            Some(chosen) => chosen,
+            None => {
+                if let Some(rl) = rate_limited_wait {
+                    return Err(ApiError::upstream_model_health_error(&rl));
+                }
+                if let Some(cd_rem) = cooldown_wait {
+                    return Err(ApiError::credential_cooldown_with_retry_after(
+                        cd_rem.and_then(|s| u32::try_from(s).ok()),
+                    ));
+                }
+                if let Some(excl) = other_health_excl {
+                    return Err(ApiError::upstream_model_health_error(&excl));
+                }
+                return Err(ApiError::route_pool_unavailable());
+            }
+        };
+        Some(chosen)
     } else {
         // Direct lookup in published registry, with canonical cross-provider multi-source
         // fallback when multiple providers offer the same canonical model ID (or when the
-        // primary source is disabled/excluded/cooling-down/lacks required protocol capabilities).
+        // primary source is disabled/excluded/cooling-down/unhealthy/lacks required protocol capabilities).
+        // Regional blocks (`region_unavailable`) NEVER route around to another provider.
+        let eligibility = state
+            .store
+            .route_registry_live_eligibility()
+            .await
+            .map_err(ApiError::from_store)?;
         let direct = registry.routes.get(alias);
+        let direct_region_blocked = direct.is_some_and(|route| {
+            super::catalog_compiler::route_unhealthy_exclusion(
+                &route.metadata,
+                &registry.pooled_vendors,
+                &eligibility.cooling_down,
+                &eligibility.unhealthy_models,
+                excluded_vendors,
+            )
+            .is_some_and(|excl| excl.status == "region_unavailable")
+        });
         let direct_usable = direct.is_some_and(|route| {
             let m = &route.metadata;
             m.model.enabled
-                && super::catalog_compiler::route_has_enabled_vendor(m, &registry.pooled_vendors)
-                && !excluded_vendors.contains(&m.vendor.id)
+                && super::catalog_compiler::route_has_healthy_vendor(
+                    m,
+                    &registry.pooled_vendors,
+                    &eligibility.cooling_down,
+                    &eligibility.unhealthy_models,
+                    excluded_vendors,
+                )
                 && protocol.is_none_or(|p| supports_protocol(&route.model, p))
                 && requirements.is_none_or(|req| req.allows(&route.model))
         });
-        if direct_usable {
+        if direct_usable || direct_region_blocked {
             direct
         } else if !allow_internal {
             let canonical_aliases = state
@@ -1265,11 +1443,13 @@ async fn resolve_published(
                     let m = &route.metadata;
                     if m.model.enabled
                         && m.personal_organization_id.is_none()
-                        && super::catalog_compiler::route_has_enabled_vendor(
+                        && super::catalog_compiler::route_has_healthy_vendor(
                             m,
                             &registry.pooled_vendors,
+                            &eligibility.cooling_down,
+                            &eligibility.unhealthy_models,
+                            excluded_vendors,
                         )
-                        && !excluded_vendors.contains(&m.vendor.id)
                         && protocol.is_none_or(|p| supports_protocol(&route.model, p))
                     {
                         if requirements.is_none_or(|req| req.allows(&route.model)) {
@@ -1362,7 +1542,13 @@ async fn resolve_published(
             reason = "upstream_credential_cooldown",
             "Credential unavailable for new selection"
         );
-        return Err(ApiError::credential_cooldown());
+        return Err(ApiError::credential_cooldown_with_retry_after(
+            live.cooldown_retry_after_seconds
+                .and_then(|s| u32::try_from(s).ok()),
+        ));
+    }
+    if let Some(ref excl) = live.all_unhealthy {
+        return Err(ApiError::upstream_model_health_error(excl));
     }
     if route.vendor.id != metadata.vendor.id
         && !registry.pooled_vendors.iter().any(|member| {

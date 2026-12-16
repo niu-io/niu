@@ -542,16 +542,6 @@ async fn execute_systemone(
         }
 
         if status.is_success() {
-            record_per_model_health_outcome(
-                state,
-                vendor_id,
-                vendor_revision,
-                managed_model_alias.as_deref(),
-                true,
-                None,
-            )
-            .await;
-
             // Best-effort evidence extraction ONLY. Missing usage, unknown keys, or
             // non-JSON 2xx payloads are NEVER rejected; missing usage flows through
             // `finalize_response` -> `usage_confidence = 'unknown'`, `reconciliation_required`.
@@ -581,15 +571,11 @@ async fn execute_systemone(
             // for hold release / health tracking without re-dispatching.
             state.failures.fetch_add(1, Ordering::Relaxed);
             let failure = classify_systemone_failure(status, &raw_bytes);
-            record_per_model_health_outcome(
-                state,
-                vendor_id,
-                vendor_revision,
-                managed_model_alias.as_deref(),
-                false,
-                Some(failure),
-            )
-            .await;
+            if let Some(secs) = super::common::parse_retry_after_seconds(&upstream_headers) {
+                response
+                    .extensions_mut()
+                    .insert(crate::error::UpstreamRetryAfterSeconds(secs));
+            }
             response.extensions_mut().insert(failure);
             Ok(ProviderResponse {
                 response,
@@ -603,7 +589,34 @@ async fn execute_systemone(
     }
     .await;
 
-    Ok(finalize_response(state, dispatch, result).await)
+    let dispatch_scope = dispatch.scope;
+    let dispatch_attempt = dispatch.attempt;
+    let response = finalize_response(state, dispatch, result).await;
+    let failure = response
+        .extensions()
+        .get::<niu_storage::RequestFailure>()
+        .copied();
+    let retry_after = response
+        .extensions()
+        .get::<crate::error::UpstreamRetryAfterSeconds>()
+        .copied()
+        .map(|secs| secs.0);
+    let is_quota_exhausted = response.status() == axum::http::StatusCode::PAYMENT_REQUIRED;
+    record_per_model_health_outcome(
+        state,
+        Some(dispatch_scope),
+        Some(dispatch_attempt),
+        vendor_id,
+        vendor_revision,
+        managed_model_alias.as_deref(),
+        response.status().is_success(),
+        Some(response.status().as_u16()),
+        failure,
+        retry_after,
+        is_quota_exhausted,
+    )
+    .await;
+    Ok(response)
 }
 
 #[cfg(test)]

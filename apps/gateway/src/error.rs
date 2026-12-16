@@ -108,6 +108,33 @@ impl ApiError {
             niu_storage::StoreError::InvalidVendor => {
                 Self::invalid_request("Invalid vendor or model configuration")
             }
+            niu_storage::StoreError::SafeKeyRotationRequired => Self {
+                failure: None,
+                status: StatusCode::CONFLICT,
+                kind: "safe_key_rotation_required",
+                message: Cow::Borrowed(
+                    "Direct API key overwrite via PUT is forbidden for connections already in service. Use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover.",
+                ),
+                retry_after_seconds: None,
+            },
+            niu_storage::StoreError::ResumeReverificationRequired => Self {
+                failure: None,
+                status: StatusCode::CONFLICT,
+                kind: "resume_reverification_required",
+                message: Cow::Borrowed(
+                    "Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume before enabling.",
+                ),
+                retry_after_seconds: None,
+            },
+            niu_storage::StoreError::DuplicateCredential => Self {
+                failure: None,
+                status: StatusCode::CONFLICT,
+                kind: "duplicate_credential",
+                message: Cow::Borrowed(
+                    "This API key matches an existing credential and cannot be re-submitted directly.",
+                ),
+                retry_after_seconds: None,
+            },
             niu_storage::StoreError::EvaluationBindingMismatch => Self::invalid_request(
                 "Evaluation sample does not match the pinned definition or effective request fingerprint. Inspect the evaluation revision and sample before retrying.",
             ),
@@ -776,12 +803,28 @@ impl ApiError {
         )
     }
 
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
+    }
+
     pub(crate) fn is_preexecution_pool_failover_eligible(&self) -> bool {
         self.is_vendor_rate_limited()
             || matches!(
                 self.kind,
-                "upstream_credential_cooldown" | "route_pool_unavailable" | "service_unavailable"
+                "upstream_credential_cooldown"
+                    | "upstream_refused"
+                    | "upstream_model_not_found"
+                    | "rate_limit_exceeded"
+                    | "route_pool_unavailable"
+                    | "service_unavailable"
             )
+    }
+
+    pub(crate) fn is_region_unavailable(&self) -> bool {
+        self.kind == "upstream_region_unavailable"
+            || self.failure.is_some_and(|f| {
+                f.kind == niu_storage::RequestFailureKind::UpstreamRegionUnavailable
+            })
     }
 
     pub(crate) fn is_key_rate_limited(&self) -> bool {
@@ -795,6 +838,10 @@ impl ApiError {
     }
 
     pub(crate) fn credential_cooldown() -> Self {
+        Self::credential_cooldown_with_retry_after(Some(30))
+    }
+
+    pub(crate) fn credential_cooldown_with_retry_after(retry_after: Option<u32>) -> Self {
         Self {
             failure: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
@@ -802,7 +849,105 @@ impl ApiError {
             message: Cow::Borrowed(
                 "The model route is temporarily unavailable after confirmed upstream refusals",
             ),
-            retry_after_seconds: Some(30),
+            retry_after_seconds: retry_after
+                .filter(|s| (1..=(niu_storage::MAX_RETRY_AFTER_SECONDS as u32)).contains(s))
+                .or(Some(30)),
+        }
+    }
+
+    pub(crate) fn upstream_model_health_error(excl: &niu_storage::ModelHealthExclusion) -> Self {
+        match excl.status.as_str() {
+            "rate_limited" => {
+                let retry_after = excl
+                    .retry_after_remaining_seconds
+                    .or(excl.retry_after_seconds)
+                    .and_then(|s| u32::try_from(s).ok())
+                    .filter(|s| (1..=(niu_storage::MAX_RETRY_AFTER_SECONDS as u32)).contains(s))
+                    .or(Some(30));
+                Self {
+                    failure: None,
+                    status: StatusCode::TOO_MANY_REQUESTS,
+                    kind: "rate_limit_exceeded",
+                    message: Cow::Borrowed(
+                        "The upstream provider rate-limited this model route. Retry after the indicated delay.",
+                    ),
+                    retry_after_seconds: retry_after,
+                }
+            }
+            "region_unavailable" => {
+                let status = excl
+                    .http_status
+                    .and_then(|code| u16::try_from(code).ok())
+                    .and_then(|code| StatusCode::from_u16(code).ok())
+                    .filter(|s| {
+                        *s == StatusCode::FORBIDDEN
+                            || *s == StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+                    })
+                    .unwrap_or(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS);
+                Self {
+                    failure: None,
+                    status,
+                    kind: "upstream_region_unavailable",
+                    message: Cow::Borrowed(
+                        "The provider does not offer this model in the gateway region. Check the configured upstream network route",
+                    ),
+                    retry_after_seconds: None,
+                }
+            }
+            "not_found" => Self {
+                failure: None,
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                kind: "upstream_model_not_found",
+                message: Cow::Borrowed(
+                    "The upstream provider reported that this model is unavailable or not found; new verification evidence is required before traffic resumes",
+                ),
+                retry_after_seconds: None,
+            },
+            _ => Self {
+                failure: None,
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                kind: "upstream_refused",
+                message: Cow::Borrowed(
+                    "This model route is isolated after confirmed upstream refusals; new verification evidence is required before traffic resumes",
+                ),
+                retry_after_seconds: None,
+            },
+        }
+    }
+
+    pub(crate) fn verification_evidence_required(message: &'static str) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::CONFLICT,
+            kind: "verification_evidence_required",
+            message: Cow::Borrowed(message),
+            retry_after_seconds: None,
+        }
+    }
+
+    pub(crate) fn probe_budget_required(message: &'static str) -> Self {
+        Self {
+            failure: None,
+            status: StatusCode::BAD_REQUEST,
+            kind: "probe_budget_required",
+            message: Cow::Borrowed(message),
+            retry_after_seconds: None,
+        }
+    }
+
+    pub(crate) fn upstream_retry_after_active(
+        remaining_seconds: u32,
+        retry_after_until: &str,
+    ) -> Self {
+        let clamped = remaining_seconds.clamp(1, niu_storage::MAX_RETRY_AFTER_SECONDS as u32);
+        Self {
+            failure: None,
+            status: StatusCode::TOO_MANY_REQUESTS,
+            kind: "upstream_retry_after_active",
+            message: Cow::Owned(format!(
+                "Upstream Retry-After window is active until {retry_after_until} ({clamped}s remaining). Probing and re-verification are blocked until the wait window elapses."
+            )),
+            retry_after_seconds: Some(clamped),
         }
     }
 
@@ -1105,12 +1250,14 @@ impl ApiError {
                 upstream_http_status: Some(status.as_u16()),
                 transport_phase: None,
             }),
-            retry_after_seconds: retry_after_seconds.filter(|s| (1..=300).contains(s)),
+            retry_after_seconds: retry_after_seconds
+                .filter(|s| (1..=(niu_storage::MAX_RETRY_AFTER_SECONDS as u32)).contains(s)),
         }
     }
 
     pub(crate) fn with_retry_after(mut self, seconds: Option<u32>) -> Self {
-        self.retry_after_seconds = seconds.filter(|s| (1..=300).contains(s));
+        self.retry_after_seconds =
+            seconds.filter(|s| (1..=(niu_storage::MAX_RETRY_AFTER_SECONDS as u32)).contains(s));
         self
     }
 
@@ -1214,7 +1361,9 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        let retry_after = self.retry_after_seconds.filter(|s| (1..=300).contains(s));
+        let retry_after = self
+            .retry_after_seconds
+            .filter(|s| (1..=(niu_storage::MAX_RETRY_AFTER_SECONDS as u32)).contains(s));
         let mut error_obj = serde_json::Map::new();
         error_obj.insert("message".to_owned(), json!(self.message));
         error_obj.insert("type".to_owned(), json!(self.kind));

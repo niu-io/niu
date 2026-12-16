@@ -723,7 +723,8 @@ impl Store {
         // Check route readiness and upstream pricing for each candidate.
         let route_rows = sqlx::query(
             "SELECT m.alias, m.enabled AS model_enabled, niu_model_has_enabled_vendor(m.alias) AS vendor_enabled, \
-                    (niu_model_has_enabled_vendor(m.alias) AND NOT EXISTS(SELECT 1 FROM vendors cand WHERE cand.enabled AND octet_length(cand.credential_ciphertext) > 0 AND niu_vendor_serves_model(cand.id, m.alias) AND NOT EXISTS(SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id = cand.id AND c.cooldown_until > statement_timestamp()))) AS cooling_down, \
+                    (niu_model_has_enabled_vendor(m.alias) AND NOT EXISTS(SELECT 1 FROM vendors cand WHERE cand.enabled AND octet_length(cand.credential_ciphertext) > 0 AND niu_vendor_serves_model(cand.id, m.alias) AND NOT niu_vendor_cooldown_isolated(cand.id))) AS cooling_down, \
+                    (niu_model_has_enabled_vendor(m.alias) AND NOT niu_model_has_healthy_vendor(m.alias)) AS health_isolated, \
                     CASE WHEN $2::uuid IS NOT NULL THEN TRUE ELSE niu_supplier_model_route_available(m.alias) END AS supplier_available, \
                     COALESCE(r.currency, m.pricing->>'currency') AS upstream_currency, \
                     COALESCE(r.prompt_rate, (m.pricing->>'cash_prompt_rate')::bigint) AS upstream_prompt_rate, \
@@ -747,6 +748,7 @@ impl Store {
                     row.get::<bool, _>("model_enabled"),
                     row.get::<bool, _>("vendor_enabled"),
                     row.get::<bool, _>("cooling_down"),
+                    row.get::<bool, _>("health_isolated"),
                     row.get::<bool, _>("supplier_available"),
                     row.get::<Option<String>, _>("upstream_currency"),
                     row.get::<Option<i64>, _>("upstream_prompt_rate"),
@@ -857,6 +859,7 @@ impl Store {
                 model_enabled,
                 vendor_enabled,
                 cooling_down,
+                health_isolated,
                 supplier_available,
                 upstream_currency,
                 upstream_prompt_rate,
@@ -864,9 +867,13 @@ impl Store {
             ) = route_info_by_alias
                 .get(&c.alias)
                 .cloned()
-                .unwrap_or((false, false, false, false, None, None, None));
-            let ready =
-                c.enabled && model_enabled && vendor_enabled && !cooling_down && supplier_available;
+                .unwrap_or((false, false, false, false, false, None, None, None));
+            let ready = c.enabled
+                && model_enabled
+                && vendor_enabled
+                && !cooling_down
+                && !health_isolated
+                && supplier_available;
 
             if winning_tier && !ready {
                 findings.push(json!({

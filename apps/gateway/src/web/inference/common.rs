@@ -51,18 +51,188 @@ pub(super) async fn retain_openrouter_reference(
 
 const MAX_PROVIDER_JSON_BYTES: usize = crate::customer_response::MAX_STRUCTURED_RESPONSE_BYTES;
 
-/// Parse a bounded integer Retry-After delay (1..=300 seconds) from upstream headers.
-fn parse_retry_after_seconds(headers: &HeaderMap) -> Option<u32> {
+/// Parse an upstream `Retry-After` header (RFC 9110 §10.2.3), accepting either
+/// non-negative integer delta-seconds or an HTTP-date (IMF-fixdate / RFC 850 /
+/// asctime). Positive delays are preserved in full up to `MAX_RETRY_AFTER_SECONDS`
+/// (including multi-hour / multi-day windows > 3600s) so Niu never retries early.
+pub(crate) fn parse_retry_after_seconds(headers: &HeaderMap) -> Option<u32> {
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    parse_retry_after_seconds_at(headers, now_epoch)
+}
+
+fn parse_retry_after_seconds_at(headers: &HeaderMap, now_epoch: i64) -> Option<u32> {
     let raw = headers
         .get(axum::http::header::RETRY_AFTER)?
         .to_str()
         .ok()?
         .trim();
-    let secs = raw.parse::<u64>().ok()?;
-    if secs == 0 {
+    if raw.is_empty() {
         return None;
     }
-    Some(secs.min(300) as u32)
+    let max_secs = u64::try_from(niu_storage::MAX_RETRY_AFTER_SECONDS).unwrap_or(31_536_000);
+    if let Ok(secs) = raw.parse::<u64>() {
+        if secs == 0 {
+            return None;
+        }
+        return Some(secs.min(max_secs) as u32);
+    }
+    let target_epoch = parse_http_date_epoch(raw)?;
+    let delta = target_epoch.checked_sub(now_epoch)?;
+    if delta <= 0 {
+        return None;
+    }
+    Some((delta as u64).min(max_secs) as u32)
+}
+
+fn parse_http_month(mon: &str) -> Option<u32> {
+    match mon {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_hms(s: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = s.split(':');
+    let h = parts.next()?.parse::<u32>().ok()?;
+    let m = parts.next()?.parse::<u32>().ok()?;
+    let sec = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || h > 23 || m > 59 || sec > 60 {
+        return None;
+    }
+    Some((h, m, sec.min(59)))
+}
+
+fn utc_ymdhms_to_epoch(
+    year: i64,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> Option<i64> {
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+    {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    days.checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
+}
+
+fn parse_http_date_epoch(raw: &str) -> Option<i64> {
+    // 1. IMF-fixdate (RFC 9110 §5.6.7): "Wed, 21 Oct 2026 07:28:00 GMT"
+    // 2. Obsolete RFC 850: "Wednesday, 21-Oct-26 07:28:00 GMT"
+    if let Some((_weekday, rest)) = raw.split_once(',') {
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.len() == 5 && matches!(tokens[4], "GMT" | "UTC" | "+0000") {
+            let day = tokens[0].parse::<u32>().ok()?;
+            let month = parse_http_month(tokens[1])?;
+            let year = tokens[2].parse::<i64>().ok()?;
+            let (h, m, s) = parse_hms(tokens[3])?;
+            return utc_ymdhms_to_epoch(year, month, day, h, m, s);
+        }
+        if tokens.len() == 3 && matches!(tokens[2], "GMT" | "UTC") {
+            let mut dmy = tokens[0].split('-');
+            let day = dmy.next()?.parse::<u32>().ok()?;
+            let month = parse_http_month(dmy.next()?)?;
+            let yy = dmy.next()?.parse::<i64>().ok()?;
+            if dmy.next().is_some() || !(0..=99).contains(&yy) {
+                return None;
+            }
+            let year = 2000 + yy;
+            let (h, m, s) = parse_hms(tokens[1])?;
+            return utc_ymdhms_to_epoch(year, month, day, h, m, s);
+        }
+        return None;
+    }
+    // 3. ANSI C asctime: "Wed Oct 21 07:28:00 2026"
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    if tokens.len() == 5 {
+        let month = parse_http_month(tokens[1])?;
+        let day = tokens[2].parse::<u32>().ok()?;
+        let (h, m, s) = parse_hms(tokens[3])?;
+        let year = tokens[4].parse::<i64>().ok()?;
+        return utc_ymdhms_to_epoch(year, month, day, h, m, s);
+    }
+    None
+}
+
+pub(crate) fn is_regional_rejection(status: axum::http::StatusCode, body: &[u8]) -> bool {
+    if status == axum::http::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS {
+        return true;
+    }
+    if status != axum::http::StatusCode::FORBIDDEN {
+        return false;
+    }
+    let hay = if let Ok(value) = serde_json::from_slice::<Value>(body) {
+        let mut parts = Vec::new();
+        for ptr in [
+            "/error/message",
+            "/error/code",
+            "/error/type",
+            "/message",
+            "/detail",
+        ] {
+            if let Some(s) = value.pointer(ptr).and_then(Value::as_str) {
+                parts.push(s.to_ascii_lowercase());
+            }
+        }
+        parts.join(" ")
+    } else {
+        String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase()
+    };
+    [
+        "not available in your region",
+        "unavailable in your region",
+        "region is not supported",
+        "country, region, or territory not supported",
+        "unsupported_country_region_territory",
+        "geographic restriction",
+    ]
+    .iter()
+    .any(|needle| hay.contains(needle))
 }
 
 /// Classify an upstream rejection into a small static allowlist of actionable Niu
@@ -270,14 +440,7 @@ pub(super) async fn provider_rejection_for_base(
             crate::provider_rejections::QINIU_CHAT_BANNED,
         );
     }
-    let regional = status == axum::http::StatusCode::FORBIDDEN
-        && serde_json::from_slice::<Value>(&body)
-            .ok()
-            .is_some_and(|value| {
-                value.pointer("/error/message").and_then(Value::as_str)
-                    == Some("This model is not available in your region.")
-            });
-    if regional {
+    if is_regional_rejection(status, &body) {
         tracing::warn!(
             upstream_status = status.as_u16(),
             regional = true,
@@ -299,12 +462,7 @@ pub(super) async fn provider_rejection_for_base(
             }
             _ => std::borrow::Cow::Borrowed(fallback_message),
         };
-        let effective_retry = if status.as_u16() == 429 {
-            retry_after.or(Some(5))
-        } else {
-            retry_after
-        };
-        return ApiError::upstream_classified(status, kind, effective_message, effective_retry);
+        return ApiError::upstream_classified(status, kind, effective_message, retry_after);
     }
     tracing::warn!(
         upstream_status = status.as_u16(),
@@ -1808,13 +1966,17 @@ async fn inspect_required_output(
 }
 
 fn extract_completion_id(value: &Value) -> Option<String> {
-    let raw = value
-        .get("id")
-        .or_else(|| value.get("responseId"))
-        .and_then(Value::as_str)?
-        .trim();
-    (!raw.is_empty() && raw.len() <= 200 && raw.bytes().all(|byte| byte.is_ascii_graphic()))
-        .then(|| raw.to_owned())
+    let valid = |key: &str| -> Option<&str> {
+        let raw = value.get(key)?.as_str()?.trim();
+        (!raw.is_empty() && raw.len() <= 200 && !raw.chars().any(char::is_control)).then_some(raw)
+    };
+    match (valid("id"), valid("responseId")) {
+        (Some(id), Some(resp_id)) if id == resp_id => Some(id.to_owned()),
+        (Some(_), Some(_)) => None, // Conflicting IDs: never overwrite or guess.
+        (Some(id), None) => Some(id.to_owned()),
+        (None, Some(resp_id)) => Some(resp_id.to_owned()),
+        (None, None) => None,
+    }
 }
 
 pub(super) async fn apply_key_rate_limit_headers(
@@ -1880,6 +2042,14 @@ pub(super) async fn finalize_response(
 ) -> Response {
     let mut response = match result {
         Ok(mut result) if result.completed => {
+            // Capture real upstream completion_id before output guardrails can
+            // withhold or replace the response body so paid accounting evidence
+            // is never lost.
+            let pre_guardrail_completion_id = result
+                .response
+                .extensions()
+                .get::<BufferedJsonOutput>()
+                .and_then(|BufferedJsonOutput(value)| extract_completion_id(value));
             if !dispatch.output_rules.is_empty() || !dispatch.output_observe_rules.is_empty() {
                 result.response = inspect_complete_output(state, &dispatch, result.response).await;
             }
@@ -1888,7 +2058,8 @@ pub(super) async fn finalize_response(
                 .extensions_mut()
                 .remove::<BufferedJsonOutput>()
                 .map(|BufferedJsonOutput(value)| value);
-            let completion_id = buffered_value.as_ref().and_then(extract_completion_id);
+            let completion_id = pre_guardrail_completion_id
+                .or_else(|| buffered_value.as_ref().and_then(extract_completion_id));
             if let Some(mut guard) = dispatch.pending_cancellation.take() {
                 guard.disarmed = true;
             }
@@ -2193,46 +2364,85 @@ pub(super) struct ProviderResponse {
 
 /// Update per-model upstream health on live inference outcomes without cooling
 /// down healthy sibling models on the same upstream API key.
-/// - Live `2xx`: clears any active unhealthy exclusion (self-healing).
-/// - Live `403` (`refused` / `region_unavailable`) or `404` (`not_found`):
-///   records bounded exponential backoff (15m -> 30m -> 60m cap).
+/// - Confirmed live completion (`2xx` with `attempts.execution = 'confirmed_completed'`
+///   dispatched strictly after the latest failure): recovers isolated health/cooldown.
+/// - Live `429` (`rate_limited`): isolates ONLY `(vendor_id, model_alias)` respecting
+///   upstream `Retry-After` (up to 3600s), never cooling down sibling models.
+/// - Live `402` or `429 insufficient_quota`: applies account-scoped credential cooldown.
+/// - Live `451` / regional `403` (`region_unavailable`), `403` (`refused`), or
+///   `404` (`not_found`): isolates `(vendor_id, model_alias)` until new valid
+///   execution evidence is recorded after the failure.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_per_model_health_outcome(
     state: &AppState,
+    scope: Option<niu_storage::TenantScope>,
+    attempt_id: Option<uuid::Uuid>,
     vendor_id: Option<uuid::Uuid>,
     vendor_revision: Option<i64>,
     model_alias: Option<&str>,
     is_success: bool,
+    http_status: Option<u16>,
     failure: Option<niu_storage::RequestFailure>,
+    retry_after_seconds: Option<u32>,
+    is_quota_exhausted: bool,
 ) {
     let (Some(vendor_id), Some(alias)) = (vendor_id, model_alias) else {
         return;
     };
     if is_success {
+        if let (Some(scope), Some(attempt_id)) = (scope, attempt_id) {
+            let _ = state
+                .store
+                .record_verified_execution_recovery_from_attempt(
+                    scope,
+                    attempt_id,
+                    vendor_id,
+                    alias,
+                    http_status.map(i32::from),
+                )
+                .await;
+        }
+        return;
+    }
+    if is_quota_exhausted {
         let _ = state
             .store
-            .clear_vendor_model_health_if_unhealthy(vendor_id, alias)
+            .record_vendor_retry_after_cooldown_for_revision(
+                vendor_id,
+                vendor_revision,
+                i64::from(retry_after_seconds.unwrap_or(60)),
+                retry_after_seconds.is_some(),
+                http_status.map(i32::from),
+                Some("insufficient_quota"),
+            )
             .await;
         return;
     }
     let Some(failure) = failure else {
         return;
     };
+    let retry_after_i32 = retry_after_seconds.and_then(|s| i32::try_from(s).ok());
     let classification = match (failure.kind, failure.upstream_http_status) {
-        (niu_storage::RequestFailureKind::UpstreamRegionUnavailable, status) => {
-            Some(("region_unavailable", status.map(i32::from).or(Some(451))))
-        }
+        (niu_storage::RequestFailureKind::UpstreamRegionUnavailable, status) => Some((
+            "region_unavailable",
+            status.map(i32::from).or(Some(451)),
+            900_i64,
+        )),
         (niu_storage::RequestFailureKind::UpstreamAccountRestricted, _) => {
-            Some(("refused", Some(403)))
+            Some(("refused", Some(403), 30_i64))
         }
         (niu_storage::RequestFailureKind::UpstreamHttpError, Some(403)) => {
-            Some(("refused", Some(403)))
+            Some(("refused", Some(403), 30_i64))
         }
         (niu_storage::RequestFailureKind::UpstreamHttpError, Some(404)) => {
-            Some(("not_found", Some(404)))
+            Some(("not_found", Some(404), 30_i64))
+        }
+        (niu_storage::RequestFailureKind::UpstreamHttpError, Some(429)) => {
+            Some(("rate_limited", Some(429), 30_i64))
         }
         _ => None,
     };
-    if let Some((status, http_status)) = classification {
+    if let Some((status, recorded_http_status, base_backoff)) = classification {
         let _ = state
             .store
             .record_vendor_model_unhealthy_for_revision(
@@ -2240,8 +2450,9 @@ pub(super) async fn record_per_model_health_outcome(
                 vendor_revision,
                 alias,
                 status,
-                http_status,
-                900,
+                recorded_http_status,
+                base_backoff,
+                retry_after_i32,
             )
             .await;
     }
@@ -2253,33 +2464,75 @@ mod upstream_rejection_tests {
     use axum::http::StatusCode;
 
     #[test]
-    fn parses_and_bounds_integer_retry_after_headers() {
+    fn parses_and_preserves_integer_and_http_date_retry_after_headers() {
+        let now = utc_ymdhms_to_epoch(2026, 10, 21, 7, 20, 0).unwrap();
         let mut headers = HeaderMap::new();
-        assert_eq!(parse_retry_after_seconds(&headers), None);
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), None);
 
         headers.insert(
             axum::http::header::RETRY_AFTER,
             HeaderValue::from_static("42"),
         );
-        assert_eq!(parse_retry_after_seconds(&headers), Some(42));
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(42));
 
         headers.insert(
             axum::http::header::RETRY_AFTER,
             HeaderValue::from_static("999"),
         );
-        assert_eq!(parse_retry_after_seconds(&headers), Some(300));
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(999));
+
+        // Multi-hour and multi-day Retry-After (> 3600s) MUST NOT be truncated to 3600s!
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("7200"),
+        );
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(7200));
+
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("86400"),
+        );
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(86400));
 
         headers.insert(
             axum::http::header::RETRY_AFTER,
             HeaderValue::from_static("0"),
         );
-        assert_eq!(parse_retry_after_seconds(&headers), None);
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), None);
 
+        // Future IMF-fixdate (8 minutes = 480s after `now`)
         headers.insert(
             axum::http::header::RETRY_AFTER,
             HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
         );
-        assert_eq!(parse_retry_after_seconds(&headers), None);
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(480));
+
+        // Future IMF-fixdate > 1 hour (4 hours 8 minutes = 14880s) MUST NOT be truncated to 3600s!
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("Wed, 21 Oct 2026 11:28:00 GMT"),
+        );
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(14880));
+
+        // Future RFC 850 and asctime HTTP-dates
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("Wednesday, 21-Oct-26 09:20:00 GMT"),
+        );
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(7200));
+
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("Wed Oct 21 08:20:00 2026"),
+        );
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), Some(3600));
+
+        // Past HTTP-date returns None.
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("Wed, 21 Oct 2026 07:10:00 GMT"),
+        );
+        assert_eq!(parse_retry_after_seconds_at(&headers, now), None);
     }
 
     #[test]
@@ -2316,5 +2569,37 @@ mod upstream_rejection_tests {
             classify_upstream_rejection(StatusCode::BAD_GATEWAY, b"bad gateway"),
             None
         );
+    }
+
+    #[test]
+    fn extracts_real_completion_ids_across_all_four_protocols_without_fabricating() {
+        assert_eq!(
+            extract_completion_id(&json!({"id": "chatcmpl-123"})).as_deref(),
+            Some("chatcmpl-123")
+        );
+        assert_eq!(
+            extract_completion_id(&json!({"id": "resp_456"})).as_deref(),
+            Some("resp_456")
+        );
+        assert_eq!(
+            extract_completion_id(&json!({"id": "msg_789"})).as_deref(),
+            Some("msg_789")
+        );
+        assert_eq!(
+            extract_completion_id(&json!({"responseId": "gem_resp_001"})).as_deref(),
+            Some("gem_resp_001")
+        );
+        assert_eq!(
+            extract_completion_id(&json!({"id": "same_id", "responseId": "same_id"})).as_deref(),
+            Some("same_id")
+        );
+        // Conflicting IDs, control characters, empty, or absent -> None (never fabricate or overwrite).
+        assert_eq!(
+            extract_completion_id(&json!({"id": "id_a", "responseId": "id_b"})),
+            None
+        );
+        assert_eq!(extract_completion_id(&json!({"id": "   "})), None);
+        assert_eq!(extract_completion_id(&json!({"id": "bad\nid"})), None);
+        assert_eq!(extract_completion_id(&json!({"choices": []})), None);
     }
 }

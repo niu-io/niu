@@ -1,7 +1,7 @@
 mod chat;
 mod codex;
 mod common;
-pub(crate) use common::static_route_revision;
+pub(crate) use common::{is_regional_rejection, parse_retry_after_seconds, static_route_revision};
 mod embeddings;
 mod generate_content;
 mod images;

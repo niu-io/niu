@@ -20,7 +20,7 @@ Authentication detours preserve the approved sign-in destination. Field validati
 
 This document defines the mandatory, product-wide UI and interaction standards for the Niu dashboard. Every new or modified page, dialog, menu, composer, and status surface must conform to these rules so the product looks and behaves as one coherent system rather than a collection of ad-hoc overrides.
 
-In narrow headers, truncate the parent breadcrumb before clipping a short current page title. Keep the workspace picker and page actions reachable.
+In narrow headers, truncate the parent breadcrumb before clipping a short current page title. When the parent and separator are hidden on mobile, give the current title the full breadcrumb width. Keep the workspace picker and page actions reachable.
 
 ## 1. Visual System & Semantic Tokens
 

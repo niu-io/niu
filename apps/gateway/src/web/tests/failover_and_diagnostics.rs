@@ -285,8 +285,8 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
     let failover_op = headers["x-niu-operation-id"].to_str().unwrap().to_owned();
     let attempt_id = headers["x-niu-attempt-id"].to_str().unwrap().to_owned();
 
-    // 5. Verify the failing key entered active cooldown (policy_revision = gateway-safe-cooldown-v2)
-    //    and shows cooling_down = true in the connections list.
+    // 5. Verify HTTP 429 isolated only (failing_chat_id, dual/chat) in per-model health
+    //    (rate_limited with active Retry-After) without tripping connection-wide cooldown!
     let (status, _, cooldown) = json_call(
         &app,
         Method::GET,
@@ -300,27 +300,34 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         cooldown["data"]["policy_revision"],
         "gateway-safe-cooldown-v2"
     );
-    assert_eq!(cooldown["data"]["active"], true);
-    assert!(cooldown["data"]["cooldown_until"].is_string());
+    assert_eq!(cooldown["data"]["active"], false);
 
-    let (status, _, list_conns) = json_call(
+    let (status, _, health_list) = json_call(
         &app,
         Method::GET,
-        "/api/v1/admin/providers/connections",
+        &format!("/api/v1/admin/providers/connections/{failing_chat_id}/health"),
         Some(ADMIN),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{list_conns}");
-    let failing_row = list_conns["data"]
+    assert_eq!(status, StatusCode::OK, "{health_list}");
+    let rate_limited_entry = health_list["data"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == failing_chat_id)
-        .unwrap();
-    assert_eq!(failing_row["cooling_down"], true);
+        .find(|row| row["model_alias"] == "dual/chat")
+        .expect("429 must record per-model rate_limited health entry");
+    assert_eq!(rate_limited_entry["status"], "rate_limited");
+    assert_eq!(rate_limited_entry["http_status"], 429);
+    assert_eq!(rate_limited_entry["active_unhealthy"], true);
+    assert!(
+        rate_limited_entry["retry_after_remaining_seconds"]
+            .as_i64()
+            .unwrap_or(0)
+            > 0
+    );
 
-    // 6. Clear cooldown via DELETE and verify immediate recovery.
+    // 6. Manual DELETE /cooldown without execution evidence must be rejected (409).
     let (status, _, cleared) = json_call(
         &app,
         Method::DELETE,
@@ -329,9 +336,8 @@ async fn generalized_failover_cooldown_clear_generations_list_and_member_routing
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{cleared}");
-    assert_eq!(cleared["data"]["active"], false);
-    assert!(cleared["data"]["cooldown_until"].is_null());
+    assert_eq!(status, StatusCode::CONFLICT, "{cleared}");
+    assert_eq!(cleared["error"]["code"], "verification_evidence_required");
 
     // 7. Verify Anthropic native /v1/messages failover across two keys on HTTP 503.
     let (_, _, msg_prov) = json_call(
@@ -1610,8 +1616,10 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
 
     // 6. Active credential cooldown removes models from /v1/models and reports credential_cooling_down.
     sqlx::query(
-        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until) VALUES($1, now() + interval '5 minutes') \
-         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until",
+        "INSERT INTO vendor_cooldowns(vendor_id, cooldown_until, tripped_at, recovery_required) \
+         VALUES($1, now() + interval '5 minutes', now() - interval '2 seconds', TRUE) \
+         ON CONFLICT (vendor_id) DO UPDATE SET cooldown_until = EXCLUDED.cooldown_until, \
+         tripped_at = EXCLUDED.tripped_at, recovery_required = TRUE",
     )
     .bind(conn_uuid)
     .execute(&pool)
@@ -1657,7 +1665,7 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
         "expected credential_cooling_down issue: {cooling_entry}"
     );
 
-    // Clear cooldown via admin API and verify immediate restoration.
+    // Manual DELETE /cooldown without new execution evidence MUST be rejected (409).
     let (status, _, clear_res) = json_call(
         &app,
         Method::DELETE,
@@ -1666,7 +1674,25 @@ async fn openrouter_dropin_conformance_and_callable_truth_suite(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{clear_res}");
+    assert_eq!(status, StatusCode::CONFLICT, "{clear_res}");
+    assert_eq!(clear_res["error"]["code"], "verification_evidence_required");
+
+    // Recover legitimately via an explicitly budgeted live verification probe.
+    let (status, _, probe_res) = json_call(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/providers/connections/{conn_id}/health"),
+        Some(ADMIN),
+        Some(json!({
+            "aliases": ["dropin/reasoning-ok"],
+            "probe_budget_authorized": true,
+            "probe_budget_cap_nanos": 2_000_000,
+            "idempotency_key": Uuid::new_v4()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{probe_res}");
+    assert_eq!(probe_res["data"]["healthy"], 1, "{probe_res}");
 
     // 7. OpenRouter / OpenAI drop-in Chat requests on reasoning-capable & non-reasoning routes.
     seen_chat.lock().unwrap().clear();

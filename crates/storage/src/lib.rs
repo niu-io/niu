@@ -55,14 +55,14 @@ pub use niu_metered_cost::CreditConversion;
 pub use payment_verification::PaymentReadinessFacts;
 mod vendor_credentials;
 pub use vendor_credentials::{
-    ActivateOnboardingModelInput, BeginProtocolQualificationJobInput, DuplicateCredentialMatch,
-    ExistingVendorContractRate, FinalizeJobProbeInput, ModalityTokenDetail,
-    OnboardVendorCredentialInput, OnboardVendorCredentialResult, OnboardingActivationOutcome,
-    PlatformProbeExpenseRecord, ProbeDispatchDecision, ProtocolQualificationJobStart,
-    ReserveJobProbeInput, StartCandidateRotationInput, StartCandidateRotationOutcome,
-    StartCredentialVerificationInput, SwapAuthorization, UpsertModelReadinessInput,
-    VendorCredentialIdentity, VendorModelReadinessRecord, VendorOnboardingJob,
-    VerifiedProtocolProbePricing,
+    ActivateOnboardingModelInput, BeginHealthProbeJobInput, BeginProtocolQualificationJobInput,
+    DuplicateCredentialMatch, ExistingVendorContractRate, FinalizeJobProbeInput,
+    HealthProbeJobStart, ModalityTokenDetail, OnboardVendorCredentialInput,
+    OnboardVendorCredentialResult, OnboardingActivationOutcome, PlatformProbeExpenseRecord,
+    ProbeDispatchDecision, ProtocolQualificationJobStart, ReserveJobProbeInput,
+    StartCandidateRotationInput, StartCandidateRotationOutcome, StartCredentialVerificationInput,
+    SwapAuthorization, UpsertModelReadinessInput, VendorCredentialIdentity,
+    VendorModelReadinessRecord, VendorOnboardingJob, VerifiedProtocolProbePricing,
 };
 mod platform_currency;
 mod workspace_asset_video_dispatch;
@@ -333,7 +333,10 @@ pub use ledger_history::LedgerHistoryQuery;
 pub use provider_settlement_history::ProviderSettlementQuery;
 mod topups;
 mod vendor_cooldown;
-pub use vendor_cooldown::{ModelHealthExclusion, VendorModelHealth};
+pub use vendor_cooldown::{
+    DueModelHealthRecheck, DueVendorCooldownRecheck, MAX_RETRY_AFTER_SECONDS, ModelHealthExclusion,
+    VendorModelHealth, VerifiedProbeRecoveryInput, auto_recheck_backoff_seconds,
+};
 mod vendor_request_rate;
 mod workspace_spending;
 pub use topups::{TopupInput, TopupOrder};
@@ -713,6 +716,12 @@ pub enum StoreError {
     InvalidGenerationsInput,
     #[error("invalid vendor or model configuration")]
     InvalidVendor,
+    #[error("direct API key overwrite is forbidden for active connections; use candidate rotation")]
+    SafeKeyRotationRequired,
+    #[error("paused credential requires re-verification via resume before enabling")]
+    ResumeReverificationRequired,
+    #[error("this API key matches an existing credential and cannot be re-submitted directly")]
+    DuplicateCredential,
     #[error("Candidate model pricing is not configured")]
     CandidatePriceMissing,
     #[error("database pool size must be positive")]

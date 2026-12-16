@@ -184,6 +184,8 @@ pub struct PooledRouteSelection {
     pub all_disabled: bool,
     pub all_excluded: bool,
     pub all_cooling_down: bool,
+    pub all_unhealthy: Option<crate::ModelHealthExclusion>,
+    pub cooldown_retry_after_seconds: Option<i32>,
     pub active_offer_text_pricing: Option<(String, i64, i64)>,
     pub platform_retail_text_pricing: Option<(String, i64, i64)>,
 }
@@ -363,8 +365,18 @@ struct PooledRouteJoinedRow {
     cand_has_credential: Option<bool>,
     cand_credential_ciphertext: Option<Vec<u8>>,
     cand_cooling_down: Option<bool>,
+    cand_cooldown_retry_after: Option<i32>,
     cand_rate_limited: Option<bool>,
     cand_unhealthy: Option<bool>,
+    cand_unhealthy_status: Option<String>,
+    cand_unhealthy_http_status: Option<i32>,
+    cand_unhealthy_until: Option<String>,
+    cand_unhealthy_cooling_down: Option<bool>,
+    cand_unhealthy_retry_after: Option<i32>,
+    cand_unhealthy_retry_after_until: Option<String>,
+    cand_unhealthy_retry_after_remaining: Option<i32>,
+    cand_unhealthy_auto_state: Option<String>,
+    cand_unhealthy_auto_reason: Option<String>,
 }
 
 struct PooledCandidateRow {
@@ -377,8 +389,9 @@ struct PooledCandidateRow {
     has_credential: bool,
     credential_ciphertext: Vec<u8>,
     cooling_down: bool,
+    cooldown_retry_after: Option<i32>,
     rate_limited: bool,
-    unhealthy: bool,
+    unhealthy: Option<crate::ModelHealthExclusion>,
 }
 
 static POOL_ROUND_ROBIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -569,8 +582,12 @@ impl Store {
                 'has_credential',octet_length(v.credential_ciphertext) > 0,\
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),\
                 'access_scope',COALESCE((SELECT po.access_scope FROM personal_vendor_ownership po WHERE po.vendor_id=v.id),'commercial'),\
-                'cooling_down',EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'cooling_down',niu_vendor_cooldown_isolated(v.id),\
                 'cooldown_until',(SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'cooldown_awaiting_verification',niu_vendor_cooldown_isolated(v.id) AND NOT EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
+                'unhealthy_model_count',(SELECT COUNT(*) FROM vendor_model_health mh WHERE mh.vendor_id=v.id AND niu_vendor_model_health_isolated(v.id, mh.model_alias)),\
+                'served_models_count',(SELECT COUNT(*) FROM vendor_models vm WHERE vm.enabled AND niu_vendor_serves_model(v.id, vm.alias)),\
+                'healthy_served_models_count',(SELECT COUNT(*) FROM vendor_models vm WHERE vm.enabled AND niu_vendor_serves_model(v.id, vm.alias) AND NOT niu_vendor_cooldown_isolated(v.id) AND NOT niu_vendor_model_health_isolated(v.id, vm.alias)),\
                 'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
              ) \
              FROM vendors v \
@@ -1041,11 +1058,22 @@ impl Store {
         Ok(vendor)
     }
 
-    /// Update an upstream connection; when rotating ONLY `api_key` on an
-    /// unchanged `api_base` with `enabled == true` and `preserve_active_offers == true`,
-    /// atomically re-authorize and keep all previously active commercial offers
-    /// online under the rotating admin actor's immutable audit identity, and
-    /// clear stale per-model health flags for this connection.
+    /// Update an upstream connection's metadata (`name`, `api_base`, `enabled`)
+    /// or attach an initial credential to a credential-less connection.
+    ///
+    /// Security & health-evidence invariants:
+    /// - Connections that ALREADY store a credential (`has_credential = true`)
+    ///   CANNOT overwrite `credential_ciphertext` directly via PUT; they MUST
+    ///   use candidate-before-cutover verified rotation (`POST /rotate`).
+    /// - Reconnecting a credential-less connection rejects re-submitting the
+    ///   identical previous key (`credential_hmac_sha256` match), never deletes
+    ///   `vendor_model_health` or `vendor_cooldowns`, and never silently
+    ///   re-authorizes commercial offers without live execution evidence.
+    /// - Metadata-only edits (rename, `api_base` edit, disable/enable toggle)
+    ///   NEVER clear or launder per-model health / `Retry-After` / cooldown
+    ///   isolation (including on legacy connections without a
+    ///   `vendor_credential_metadata` row), and cannot bypass `POST /resume`
+    ///   re-verification for paused credentials (`paused_at IS NOT NULL`).
     pub async fn update_vendor_with_actor(
         &self,
         id: Uuid,
@@ -1053,46 +1081,75 @@ impl Store {
         actor: crate::OperatorAuditActor,
         preserve_active_offers: bool,
     ) -> Result<(VendorView, usize), StoreError> {
+        self.update_vendor_with_actor_and_hmac(id, update, actor, preserve_active_offers, None)
+            .await
+    }
+
+    pub async fn update_vendor_with_actor_and_hmac(
+        &self,
+        id: Uuid,
+        update: VendorUpdate,
+        _actor: crate::OperatorAuditActor,
+        _preserve_active_offers: bool,
+        new_credential_hmac: Option<&[u8]>,
+    ) -> Result<(VendorView, usize), StoreError> {
         validate_vendor_update(&update)?;
         let mut transaction = self.begin_route_write().await?;
-        let current: Option<(String, i64)> =
-            sqlx::query_as("SELECT api_base, revision FROM vendors WHERE id=$1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-        let Some((current_api_base, current_revision)) = current else {
+        let current: Option<(String, bool, i64, bool)> = sqlx::query_as(
+            "SELECT api_base, enabled, revision, octet_length(credential_ciphertext) > 0 \
+             FROM vendors WHERE id=$1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((_current_api_base, current_enabled, current_revision, current_has_credential)) =
+            current
+        else {
             return Err(StoreError::Conflict);
         };
         if current_revision != update.expected_revision {
             return Err(StoreError::Conflict);
         }
-        let key_changed = update.credential_ciphertext.is_some();
-        let key_only_rotation = preserve_active_offers
-            && key_changed
-            && update.enabled
-            && update.api_base.trim().trim_end_matches('/')
-                == current_api_base.trim().trim_end_matches('/');
 
-        let active_offers_to_preserve: Vec<(Uuid, Uuid, Uuid)> = if key_only_rotation {
-            sqlx::query_as(
-                "SELECT o.id, o.provider_id, o.current_revision \
-                 FROM provider_offers o \
-                 JOIN vendor_models m ON m.alias = o.model_alias AND m.vendor_id = o.vendor_id \
-                 JOIN provider_businesses p ON p.id = o.provider_id \
-                 WHERE o.vendor_id = $1 \
-                   AND o.active \
-                   AND o.current_revision IS NOT NULL \
-                   AND m.enabled \
-                   AND p.deleted_at IS NULL \
-                   AND niu_offer_qualification_current(o.provider_id, o.id, o.current_revision) \
-                 FOR UPDATE OF o",
+        type MetaGuardRow = (Option<i64>, Option<bool>, Option<bool>, Option<Vec<u8>>);
+        let meta: Option<MetaGuardRow> = sqlx::query_as(
+            "SELECT active_vendor_revision, paused_at IS NOT NULL, retired_at IS NOT NULL, \
+                    credential_hmac_sha256 \
+             FROM vendor_credential_metadata WHERE vendor_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let meta_active_rev = meta.as_ref().and_then(|m| m.0);
+        let meta_is_paused = meta.as_ref().and_then(|m| m.1).unwrap_or(false);
+        let meta_prev_hmac = meta.as_ref().and_then(|m| m.3.as_deref());
+
+        let key_changed = update.credential_ciphertext.is_some();
+        if key_changed {
+            // Active / already-configured connections MUST go through verified
+            // candidate rotation (`POST /rotate`), never blind PUT overwrite.
+            if current_has_credential {
+                return Err(StoreError::SafeKeyRotationRequired);
+            }
+            let has_active_offers: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM provider_offers WHERE vendor_id = $1 AND active)",
             )
             .bind(id)
-            .fetch_all(&mut *transaction)
-            .await?
-        } else {
-            Vec::new()
-        };
+            .fetch_one(&mut *transaction)
+            .await?;
+            if has_active_offers {
+                return Err(StoreError::SafeKeyRotationRequired);
+            }
+            // Reject re-submitting the identical old secret after retirement/erasure.
+            if let (Some(incoming), Some(prev)) = (new_credential_hmac, meta_prev_hmac)
+                && incoming == prev
+            {
+                return Err(StoreError::DuplicateCredential);
+            }
+        } else if !current_enabled && update.enabled && meta_is_paused {
+            // Paused connections MUST be re-verified via POST /resume before serving again.
+            return Err(StoreError::ResumeReverificationRequired);
+        }
 
         let query = format!(
             "UPDATE vendors SET name=$1,api_base=$2,enabled=$3, \
@@ -1120,101 +1177,103 @@ impl Store {
         )
         .await?;
 
-        // A new key may belong to a different org/tier with restored model access;
-        // reset any stale per-model 403/404 health exclusions for this vendor.
-        if key_changed {
+        // NEVER delete `vendor_model_health` or `vendor_cooldowns`, and NEVER
+        // allow metadata-only revision bumps (rename / disable-enable / api_base
+        // edit) or unverified credential reconnects to launder unrecovered
+        // health, Retry-After, or cooldown isolation!
+        //
+        // When `vendor_credential_metadata` is absent (legacy connection),
+        // `COALESCE(m.active_vendor_revision, v.revision)` falls back to
+        // `v.revision`. Carry forward any unrecovered isolation rows bound to
+        // `current_revision` so bumping `v.revision` cannot silently detach them.
+        if meta_active_rev.is_none() {
             let has_model_health: Option<String> =
                 sqlx::query_scalar("SELECT to_regclass('vendor_model_health')::text")
                     .fetch_one(&mut *transaction)
                     .await?;
             if has_model_health.is_some() {
-                sqlx::query("DELETE FROM vendor_model_health WHERE vendor_id=$1")
-                    .bind(id)
-                    .execute(&mut *transaction)
-                    .await?;
+                sqlx::query(
+                    "UPDATE vendor_model_health \
+                     SET vendor_revision = $2 \
+                     WHERE vendor_id = $1 \
+                       AND status <> 'healthy' \
+                       AND vendor_revision = $3",
+                )
+                .bind(id)
+                .bind(vendor.revision)
+                .bind(current_revision)
+                .execute(&mut *transaction)
+                .await?;
             }
+            sqlx::query(
+                "UPDATE vendor_cooldowns \
+                 SET tripped_vendor_revision = $2 \
+                 WHERE vendor_id = $1 \
+                   AND recovery_required \
+                   AND tripped_vendor_revision = $3",
+            )
+            .bind(id)
+            .bind(vendor.revision)
+            .bind(current_revision)
+            .execute(&mut *transaction)
+            .await?;
         }
 
-        let mut reauthorized = 0usize;
-        if key_only_rotation && !active_offers_to_preserve.is_empty() {
-            let (actor_kind, operator) = actor.kind_and_id();
-            for (offer_id, provider_id, rate_revision) in active_offers_to_preserve {
-                let authorization = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO provider_offer_authorizations(id,provider_id,offer_id,rate_revision,actor_kind,actor_operator_id) \
-                     VALUES($1,$2,$3,$4,$5,$6)",
-                )
-                .bind(authorization)
-                .bind(provider_id)
-                .bind(offer_id)
-                .bind(rate_revision)
-                .bind(actor_kind)
-                .bind(operator)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO provider_audit_events(provider_id,actor_kind,actor_operator_id,action,resource_id) \
-                     VALUES($1,$2,$3,'offer_authorized',$4)",
-                )
-                .bind(provider_id)
-                .bind(actor_kind)
-                .bind(operator)
-                .bind(authorization)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "UPDATE provider_offers \
-                     SET current_qualification_review=NULL,current_authorization=$3 \
-                     WHERE provider_id=$1 AND id=$2",
-                )
-                .bind(provider_id)
-                .bind(offer_id)
-                .bind(authorization)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "UPDATE provider_offers SET active=TRUE WHERE provider_id=$1 AND id=$2",
-                )
-                .bind(provider_id)
-                .bind(offer_id)
-                .execute(&mut *transaction)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO provider_audit_events(provider_id,actor_kind,actor_operator_id,action,resource_id) \
-                     VALUES($1,$2,$3,'offer_resumed',$4)",
-                )
-                .bind(provider_id)
-                .bind(actor_kind)
-                .bind(operator)
-                .bind(offer_id)
-                .execute(&mut *transaction)
-                .await?;
-                reauthorized += 1;
-            }
-        }
-
-        if key_changed {
+        // For credential-less reconnects with a metadata row, preserve any
+        // active health/cooldown isolation rather than advancing past it; only
+        // update secret metadata (`credential_hmac_sha256` / `retired_at`) when
+        // no unrecovered health/cooldown isolation exists on the previous rev.
+        if key_changed && meta.is_some() {
+            let has_unrecovered_isolation: bool = sqlx::query_scalar(
+                "SELECT niu_vendor_cooldown_isolated($1) OR EXISTS(\
+                    SELECT 1 FROM vendor_model_health mh \
+                    WHERE mh.vendor_id = $1 \
+                      AND niu_vendor_model_health_isolated($1, mh.model_alias)\
+                )",
+            )
+            .bind(id)
+            .fetch_one(&mut *transaction)
+            .await?;
             sqlx::query(
                 "UPDATE vendor_credential_metadata \
-                 SET credential_secret_revision = $2, \
-                     active_vendor_revision = $2, \
+                 SET credential_secret_revision = CASE WHEN $4 THEN credential_secret_revision ELSE $2 END, \
+                     active_vendor_revision = CASE WHEN $4 THEN active_vendor_revision ELSE $2 END, \
+                     credential_hmac_sha256 = COALESCE($3, credential_hmac_sha256), \
+                     retired_at = NULL, \
                      last_rotated_at = clock_timestamp(), \
                      updated_at = clock_timestamp() \
                  WHERE vendor_id = $1",
             )
             .bind(vendor.id)
             .bind(vendor.revision)
+            .bind(new_credential_hmac)
+            .bind(has_unrecovered_isolation)
             .execute(&mut *transaction)
             .await?;
         }
+
+        // Direct PUT never silently re-authorizes commercial offers without
+        // verified candidate execution evidence (`reauthorized = 0`).
         self.commit_route_write(transaction).await?;
-        Ok((vendor, reauthorized))
+        Ok((vendor, 0))
     }
 
     /// Compatibility list: return every mapping; this contract has no continuation cursor.
     pub async fn vendor_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
         let query =
             format!("SELECT {MODEL_COLUMNS} FROM vendor_models WHERE vendor_id=$1 ORDER BY alias");
+        Ok(sqlx::query_as::<_, VendorModelView>(&query)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Return all models served by this connection, including pooled sibling
+    /// keys that serve routes registered under another key on the same Provider.
+    pub async fn vendor_served_models(&self, id: Uuid) -> Result<Vec<VendorModelView>, StoreError> {
+        let query = format!(
+            "SELECT {MODEL_COLUMNS} FROM vendor_models WHERE niu_vendor_serves_model($1, alias) ORDER BY alias"
+        );
         Ok(sqlx::query_as::<_, VendorModelView>(&query)
             .bind(id)
             .fetch_all(&self.pool)
@@ -1247,7 +1306,10 @@ impl Store {
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",
                 'capabilities',m.capabilities,'pricing',m.pricing,'revision',m.revision,
-                'available',m.enabled AND niu_model_has_enabled_vendor(m.alias)
+                'configured_enabled',m.enabled AND niu_model_has_enabled_vendor(m.alias),
+                'upstream_isolated',m.enabled AND niu_model_has_enabled_vendor(m.alias) AND NOT niu_model_has_healthy_vendor(m.alias),
+                'health_issue',niu_model_health_issue(m.alias),
+                'available',m.enabled AND niu_model_has_healthy_vendor(m.alias)
                     AND (EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id)
                          OR niu_supplier_model_route_available(m.alias)))
              FROM vendor_models m JOIN vendors v ON v.id=m.vendor_id
@@ -1445,7 +1507,7 @@ impl Store {
             "SELECT route.*,niu_supplier_model_route_available(route.alias) AS supplier_available, \
              EXISTS(SELECT 1 FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision \
              WHERE o.model_alias=route.alias AND r.rate_kind='media') AS uses_media_offer, \
-             EXISTS(SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=route.vendor_id AND c.cooldown_until>statement_timestamp()) AS cooling_down \
+             niu_vendor_cooldown_isolated(route.vendor_id) AS cooling_down \
              FROM ({}) route",
             route_query("WHERE m.alias=$1")
         );
@@ -1486,12 +1548,33 @@ impl Store {
         alias: &str,
         excluded_vendors: &[Uuid],
     ) -> Result<Option<PooledRouteSelection>, StoreError> {
-        let unhealthy_expr = if has_model_health {
-            "EXISTS(SELECT 1 FROM vendor_model_health mh \
-                    WHERE mh.vendor_id = v.id AND mh.model_alias = pr.alias \
-                      AND mh.unhealthy_until > statement_timestamp())"
+        let unhealthy_select = if has_model_health {
+            "niu_vendor_model_health_isolated(v.id, pr.alias) AS unhealthy, \
+             mh_live.status AS unhealthy_status, \
+             mh_live.http_status AS unhealthy_http_status, \
+             CASE WHEN mh_live.unhealthy_until IS NOT NULL THEN to_char(mh_live.unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END AS unhealthy_until, \
+             COALESCE(mh_live.unhealthy_until > statement_timestamp(), FALSE) AS unhealthy_cooling_down, \
+             CASE WHEN mh_live.unhealthy_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh_live.unhealthy_until - statement_timestamp())))::int) ELSE NULL END AS unhealthy_retry_after, \
+             CASE WHEN mh_live.retry_after_until IS NOT NULL THEN to_char(mh_live.retry_after_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END AS unhealthy_retry_after_until, \
+             CASE WHEN mh_live.retry_after_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh_live.retry_after_until - statement_timestamp())))::int) ELSE NULL END AS unhealthy_retry_after_remaining, \
+             mh_live.auto_recheck_state AS unhealthy_auto_state, \
+             mh_live.auto_recheck_blocked_reason AS unhealthy_auto_reason"
         } else {
-            "false"
+            "false AS unhealthy, \
+             NULL::text AS unhealthy_status, \
+             NULL::int AS unhealthy_http_status, \
+             NULL::text AS unhealthy_until, \
+             false AS unhealthy_cooling_down, \
+             NULL::int AS unhealthy_retry_after, \
+             NULL::text AS unhealthy_retry_after_until, \
+             NULL::int AS unhealthy_retry_after_remaining, \
+             NULL::text AS unhealthy_auto_state, \
+             NULL::text AS unhealthy_auto_reason"
+        };
+        let unhealthy_join = if has_model_health {
+            "LEFT JOIN vendor_model_health mh_live ON mh_live.vendor_id = v.id AND mh_live.model_alias = pr.alias AND niu_vendor_model_health_isolated(v.id, pr.alias)"
+        } else {
+            ""
         };
         let query = format!(
             "WITH primary_route AS (\
@@ -1500,9 +1583,7 @@ impl Store {
                        EXISTS(SELECT 1 FROM provider_offers o \
                               JOIN provider_offer_revisions r ON r.id = o.current_revision \
                               WHERE o.model_alias = route.alias AND r.rate_kind = 'media') AS uses_media_offer, \
-                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                              WHERE c.vendor_id = route.vendor_id \
-                                AND c.cooldown_until > statement_timestamp()) AS cooling_down \
+                       niu_vendor_cooldown_isolated(route.vendor_id) AS cooling_down \
                 FROM ({}) route\
              ) \
              SELECT pr.*, \
@@ -1521,8 +1602,18 @@ impl Store {
                     cand.has_credential AS cand_has_credential, \
                     cand.credential_ciphertext AS cand_credential_ciphertext, \
                     cand.cooling_down AS cand_cooling_down, \
+                    cand.cooldown_retry_after AS cand_cooldown_retry_after, \
                     cand.rate_limited AS cand_rate_limited, \
-                    cand.unhealthy AS cand_unhealthy \
+                    cand.unhealthy AS cand_unhealthy, \
+                    cand.unhealthy_status AS cand_unhealthy_status, \
+                    cand.unhealthy_http_status AS cand_unhealthy_http_status, \
+                    cand.unhealthy_until AS cand_unhealthy_until, \
+                    cand.unhealthy_cooling_down AS cand_unhealthy_cooling_down, \
+                    cand.unhealthy_retry_after AS cand_unhealthy_retry_after, \
+                    cand.unhealthy_retry_after_until AS cand_unhealthy_retry_after_until, \
+                    cand.unhealthy_retry_after_remaining AS cand_unhealthy_retry_after_remaining, \
+                    cand.unhealthy_auto_state AS cand_unhealthy_auto_state, \
+                    cand.unhealthy_auto_reason AS cand_unhealthy_auto_reason \
              FROM primary_route pr \
              LEFT JOIN LATERAL (\
                 SELECT r.currency, r.prompt_rate, r.completion_rate \
@@ -1563,20 +1654,23 @@ impl Store {
                 SELECT v.id, v.name, v.adapter, v.api_base, v.enabled, v.revision, \
                        (octet_length(v.credential_ciphertext) > 0) AS has_credential, \
                        v.credential_ciphertext, \
-                       EXISTS(SELECT 1 FROM vendor_cooldowns c \
-                              WHERE c.vendor_id = v.id \
-                                AND c.cooldown_until > statement_timestamp()) AS cooling_down, \
+                       niu_vendor_cooldown_isolated(v.id) AS cooling_down, \
+                       (SELECT CASE WHEN c.cooldown_until > statement_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (c.cooldown_until - statement_timestamp())))::int) END FROM vendor_cooldowns c WHERE c.vendor_id = v.id) AS cooldown_retry_after, \
                        EXISTS(SELECT 1 FROM vendor_request_rate_limits rl \
                               WHERE rl.vendor_id = v.id AND rl.requests_per_minute IS NOT NULL \
                                 AND (SELECT count(*) FROM vendor_request_rate_admissions ra \
                                      WHERE ra.vendor_id = v.id \
                                        AND ra.admitted_at > statement_timestamp() - INTERVAL '60 seconds') \
                                     >= rl.requests_per_minute) AS rate_limited, \
-                       {unhealthy_expr} AS unhealthy \
+                       {unhealthy_select} \
                 FROM vendors v \
                 LEFT JOIN personal_vendor_ownership po_v ON po_v.vendor_id = v.id \
+                LEFT JOIN vendor_credential_metadata meta_v ON meta_v.vendor_id = v.id \
+                {unhealthy_join} \
                 WHERE v.enabled \
                   AND octet_length(v.credential_ciphertext) > 0 \
+                  AND meta_v.paused_at IS NULL \
+                  AND meta_v.retired_at IS NULL \
                   AND (\
                       v.id = pr.vendor_id \
                       OR (\
@@ -1605,34 +1699,24 @@ impl Store {
         let Some(first) = iter.next() else {
             return Ok(None);
         };
+        let mut first = first;
         let supplier_available = first.base.supplier_available;
         let uses_media_offer = first.base.uses_media_offer;
         let active_offer_text_pricing = first
             .offer_currency
-            .zip(first.offer_prompt_rate)
-            .zip(first.offer_completion_rate)
+            .take()
+            .zip(first.offer_prompt_rate.take())
+            .zip(first.offer_completion_rate.take())
             .map(|((c, p), comp)| (c, p, comp));
         let platform_retail_text_pricing = first
             .retail_currency
-            .zip(first.retail_prompt_rate)
-            .zip(first.retail_completion_rate)
+            .take()
+            .zip(first.retail_prompt_rate.take())
+            .zip(first.retail_completion_rate.take())
             .map(|((c, p), comp)| (c, p, comp));
-        let mut route = first.base.route.into_route();
-        let primary_vendor_id = route.vendor.id;
-        let primary_vendor_revision = route.vendor.revision;
 
         let mut candidates = Vec::new();
-        let mut push_candidate = |id: Option<Uuid>,
-                                  name: Option<String>,
-                                  adapter: Option<String>,
-                                  api_base: Option<String>,
-                                  enabled: Option<bool>,
-                                  revision: Option<i64>,
-                                  has_credential: Option<bool>,
-                                  credential_ciphertext: Option<Vec<u8>>,
-                                  cooling_down: Option<bool>,
-                                  rate_limited: Option<bool>,
-                                  unhealthy: Option<bool>| {
+        let mut push_candidate = |row: &mut PooledRouteJoinedRow| {
             if let (
                 Some(id),
                 Some(name),
@@ -1644,20 +1728,45 @@ impl Store {
                 Some(credential_ciphertext),
                 Some(cooling_down),
                 Some(rate_limited),
-                Some(unhealthy),
+                Some(is_unhealthy),
             ) = (
-                id,
-                name,
-                adapter,
-                api_base,
-                enabled,
-                revision,
-                has_credential,
-                credential_ciphertext,
-                cooling_down,
-                rate_limited,
-                unhealthy,
+                row.cand_id.take(),
+                row.cand_name.take(),
+                row.cand_adapter.take(),
+                row.cand_api_base.take(),
+                row.cand_enabled.take(),
+                row.cand_revision.take(),
+                row.cand_has_credential.take(),
+                row.cand_credential_ciphertext.take(),
+                row.cand_cooling_down.take(),
+                row.cand_rate_limited.take(),
+                row.cand_unhealthy.take(),
             ) {
+                let unhealthy = if is_unhealthy {
+                    let cd = row.cand_unhealthy_cooling_down.take().unwrap_or(false);
+                    Some(crate::ModelHealthExclusion {
+                        status: row
+                            .cand_unhealthy_status
+                            .take()
+                            .unwrap_or_else(|| "refused".to_owned()),
+                        http_status: row.cand_unhealthy_http_status.take(),
+                        unhealthy_until: row.cand_unhealthy_until.take(),
+                        cooling_down: cd,
+                        awaiting_verification: !cd,
+                        retry_after_seconds: row.cand_unhealthy_retry_after.take(),
+                        retry_after_until: row.cand_unhealthy_retry_after_until.take(),
+                        retry_after_remaining_seconds: row
+                            .cand_unhealthy_retry_after_remaining
+                            .take(),
+                        auto_recheck_state: row
+                            .cand_unhealthy_auto_state
+                            .take()
+                            .unwrap_or_else(|| "idle".to_owned()),
+                        auto_recheck_blocked_reason: row.cand_unhealthy_auto_reason.take(),
+                    })
+                } else {
+                    None
+                };
                 candidates.push(PooledCandidateRow {
                     id,
                     name,
@@ -1668,38 +1777,18 @@ impl Store {
                     has_credential,
                     credential_ciphertext,
                     cooling_down,
+                    cooldown_retry_after: row.cand_cooldown_retry_after.take(),
                     rate_limited,
                     unhealthy,
                 });
             }
         };
-        push_candidate(
-            first.cand_id,
-            first.cand_name,
-            first.cand_adapter,
-            first.cand_api_base,
-            first.cand_enabled,
-            first.cand_revision,
-            first.cand_has_credential,
-            first.cand_credential_ciphertext,
-            first.cand_cooling_down,
-            first.cand_rate_limited,
-            first.cand_unhealthy,
-        );
-        for row in iter {
-            push_candidate(
-                row.cand_id,
-                row.cand_name,
-                row.cand_adapter,
-                row.cand_api_base,
-                row.cand_enabled,
-                row.cand_revision,
-                row.cand_has_credential,
-                row.cand_credential_ciphertext,
-                row.cand_cooling_down,
-                row.cand_rate_limited,
-                row.cand_unhealthy,
-            );
+        push_candidate(&mut first);
+        let mut route = first.base.route.into_route();
+        let primary_vendor_id = route.vendor.id;
+        let primary_vendor_revision = route.vendor.revision;
+        for mut row in iter {
+            push_candidate(&mut row);
         }
 
         let pool_size = candidates.len();
@@ -1714,6 +1803,8 @@ impl Store {
                 all_disabled: true,
                 all_excluded: false,
                 all_cooling_down: false,
+                all_unhealthy: None,
+                cooldown_retry_after_seconds: None,
                 active_offer_text_pricing,
                 platform_retail_text_pricing,
             }));
@@ -1734,11 +1825,17 @@ impl Store {
                 all_disabled: false,
                 all_excluded: true,
                 all_cooling_down: false,
+                all_unhealthy: None,
+                cooldown_retry_after_seconds: None,
                 active_offer_text_pricing,
                 platform_retail_text_pricing,
             }));
         }
 
+        let min_cooldown_retry_after = non_excluded
+            .iter()
+            .filter_map(|c| c.cooldown_retry_after)
+            .min();
         let non_cooling: Vec<PooledCandidateRow> = non_excluded
             .into_iter()
             .filter(|candidate| !candidate.cooling_down)
@@ -1754,20 +1851,52 @@ impl Store {
                 all_disabled: false,
                 all_excluded: false,
                 all_cooling_down: true,
+                all_unhealthy: None,
+                cooldown_retry_after_seconds: min_cooldown_retry_after,
                 active_offer_text_pricing,
                 platform_retail_text_pricing,
             }));
         }
 
-        let healthy_non_cooling: Vec<PooledCandidateRow> =
-            if non_cooling.iter().any(|candidate| !candidate.unhealthy) {
-                non_cooling
-                    .into_iter()
-                    .filter(|candidate| !candidate.unhealthy)
-                    .collect()
-            } else {
-                non_cooling
-            };
+        let first_unhealthy = non_cooling
+            .iter()
+            .filter_map(|candidate| candidate.unhealthy.as_ref())
+            .min_by_key(|excl| {
+                let rank = match excl.status.as_str() {
+                    "rate_limited" => 1,
+                    "region_unavailable" => 2,
+                    "refused" => 3,
+                    "not_found" => 4,
+                    _ => 5,
+                };
+                let wait = excl
+                    .retry_after_remaining_seconds
+                    .or(excl.retry_after_seconds)
+                    .unwrap_or(i32::MAX);
+                (rank, wait)
+            })
+            .cloned();
+        let healthy_non_cooling: Vec<PooledCandidateRow> = non_cooling
+            .into_iter()
+            .filter(|candidate| candidate.unhealthy.is_none())
+            .collect();
+        if healthy_non_cooling.is_empty() {
+            return Ok(Some(PooledRouteSelection {
+                route,
+                primary_vendor_id,
+                primary_vendor_revision,
+                pool_size,
+                supplier_available,
+                uses_media_offer,
+                all_disabled: false,
+                all_excluded: false,
+                all_cooling_down: false,
+                all_unhealthy: first_unhealthy,
+                cooldown_retry_after_seconds: None,
+                active_offer_text_pricing,
+                platform_retail_text_pricing,
+            }));
+        }
 
         let has_unthrottled = healthy_non_cooling
             .iter()
@@ -1804,6 +1933,8 @@ impl Store {
             all_disabled: false,
             all_excluded: false,
             all_cooling_down: false,
+            all_unhealthy: None,
+            cooldown_retry_after_seconds: None,
             active_offer_text_pricing,
             platform_retail_text_pricing,
         }))
@@ -2037,6 +2168,7 @@ impl Store {
                 && !selection.all_disabled
                 && !selection.all_excluded
                 && !selection.all_cooling_down
+                && selection.all_unhealthy.is_none()
             {
                 routes.push(selection.route);
             }
@@ -2185,7 +2317,7 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         let cooling_down: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT vendor_id FROM vendor_cooldowns WHERE cooldown_until>transaction_timestamp()",
+            "SELECT v.id FROM vendors v WHERE niu_vendor_cooldown_isolated(v.id)",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -2195,21 +2327,66 @@ impl Store {
                 .await?;
         let mut unhealthy_models = std::collections::BTreeMap::new();
         if has_model_health.is_some() {
-            let health_rows: Vec<(Uuid, String, String, Option<i32>, String)> = sqlx::query_as(
-                "SELECT vendor_id, model_alias, status, http_status, \
-                        to_char(unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
-                 FROM vendor_model_health \
-                 WHERE unhealthy_until > transaction_timestamp()",
+            type HealthRow = (
+                Uuid,
+                String,
+                String,
+                Option<i32>,
+                Option<String>,
+                bool,
+                bool,
+                Option<i32>,
+                Option<String>,
+                Option<i32>,
+                String,
+                Option<String>,
+            );
+            let health_rows: Vec<HealthRow> = sqlx::query_as(
+                "SELECT mh.vendor_id,
+                        mh.model_alias,
+                        mh.status,
+                        mh.http_status,
+                        CASE WHEN mh.unhealthy_until IS NOT NULL THEN to_char(mh.unhealthy_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
+                        COALESCE(mh.unhealthy_until > transaction_timestamp(), FALSE),
+                        NOT COALESCE(mh.unhealthy_until > transaction_timestamp(), FALSE),
+                        CASE WHEN mh.unhealthy_until > transaction_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh.unhealthy_until - transaction_timestamp())))::int) ELSE NULL END,
+                        CASE WHEN mh.retry_after_until IS NOT NULL THEN to_char(mh.retry_after_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') END,
+                        CASE WHEN mh.retry_after_until > transaction_timestamp() THEN GREATEST(1, CEIL(EXTRACT(EPOCH FROM (mh.retry_after_until - transaction_timestamp())))::int) ELSE NULL END,
+                        mh.auto_recheck_state,
+                        mh.auto_recheck_blocked_reason
+                 FROM vendor_model_health mh
+                 WHERE niu_vendor_model_health_isolated(mh.vendor_id, mh.model_alias)",
             )
             .fetch_all(&mut *tx)
             .await?;
-            for (vendor_id, model_alias, status, http_status, unhealthy_until) in health_rows {
+            for (
+                vendor_id,
+                model_alias,
+                status,
+                http_status,
+                unhealthy_until,
+                cooling_down,
+                awaiting_verification,
+                retry_after_seconds,
+                retry_after_until,
+                retry_after_remaining_seconds,
+                auto_recheck_state,
+                auto_recheck_blocked_reason,
+            ) in health_rows
+            {
                 unhealthy_models.insert(
                     (vendor_id, model_alias),
                     crate::ModelHealthExclusion {
                         status,
                         http_status,
                         unhealthy_until,
+                        cooling_down,
+                        awaiting_verification,
+                        retry_after_seconds,
+                        retry_after_until,
+                        retry_after_remaining_seconds,
+                        auto_recheck_state,
+                        auto_recheck_blocked_reason,
                     },
                 );
             }

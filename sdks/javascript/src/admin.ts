@@ -458,6 +458,7 @@ export type ProviderBusiness = {
   default_discount_bps?: number;
   offers?: number;
   ready_offers?: number;
+  isolated_offers?: number;
   id: string; name: string; api_keys: number; models: number; members: number;
   /** Connections holding a stored non-empty credential (enabled or disabled). */
   configured_api_keys?: number;
@@ -568,6 +569,9 @@ export type VendorModelReadinessRecord = {
   probe_cost_nanos: number;
   callable_ready: boolean;
   operator_disabled?: boolean;
+  health_isolated?: boolean;
+  health_issue?: string | null;
+  route_served_by_sibling?: boolean;
   next_check_at: string | null;
   updated_at: string;
 };
@@ -636,6 +640,8 @@ export type ProviderCredentialOnboardingState = {
   models: VendorModelReadinessRecord[];
   probe_expenses: PlatformProbeExpenseRecord[];
   active_offers_count: number;
+  configured_offers_count?: number;
+  isolated_offers_count?: number;
 };
 export type RotateProviderCredentialCandidateInput = {
   api_key: string;
@@ -685,7 +691,7 @@ export type ProviderCredentialCreateInput = {
 export type SupplierCredentialCreateInput = ProviderCredentialCreateInput;
 export type ProviderCredentialUpdateInput = {
   name: string; api_base: string; enabled: boolean; expected_revision: number;
-  /** Omit to retain the existing secret; provide a value to replace it. */
+  /** Omit for metadata updates. Only allowed when attaching a key to a credential-less connection (`has_credential=false`); active connections MUST use `rotateProviderCredential` (`POST /rotate`). */
   api_key?: string;
 };
 export type SupplierCredentialUpdateInput = ProviderCredentialUpdateInput;
@@ -737,8 +743,77 @@ export type ProviderDiscovery = {
   };
 };
 export type SupplierCatalogModel = ProviderCatalogModel;
-export type ProviderCooldown = { policy_revision: 'openrouter-auth-cooldown-v1' | 'gateway-safe-cooldown-v2'; failure_threshold: 3; window_seconds: 60; cooldown_seconds: 60; active: boolean; cooldown_until: string | null; qualifying_failures: number };
+export type ProviderCooldown = {
+  policy_revision: 'openrouter-auth-cooldown-v1' | 'gateway-safe-cooldown-v2' | 'gateway-safe-cooldown-v3';
+  failure_threshold: 3;
+  window_seconds: 60;
+  cooldown_seconds: 60;
+  active: boolean;
+  cooling_down?: boolean;
+  awaiting_verification?: boolean;
+  recovery_required?: boolean;
+  cooldown_until: string | null;
+  retry_after_until?: string | null;
+  retry_after_remaining_seconds?: number | null;
+  tripped_at?: string | null;
+  last_failure_http_status?: number | null;
+  last_failure_kind?: string | null;
+  recovered_at?: string | null;
+  recovery_evidence_source?: string | null;
+  auto_recheck_state?: string;
+  auto_recheck_blocked_reason?: string | null;
+  qualifying_failures: number;
+};
 export type VendorCooldown = ProviderCooldown;
+export type VendorModelHealthEntry = {
+  vendor_id: string;
+  model_alias: string;
+  status: 'healthy' | 'refused' | 'not_found' | 'region_unavailable' | 'rate_limited';
+  http_status: number | null;
+  consecutive_failures: number;
+  last_checked_at: string;
+  last_failure_at?: string | null;
+  unhealthy_until: string | null;
+  retry_after_seconds?: number | null;
+  retry_after_until?: string | null;
+  retry_after_remaining_seconds?: number | null;
+  active_unhealthy: boolean;
+  cooling_down?: boolean;
+  awaiting_verification?: boolean;
+  recovered_at?: string | null;
+  recovery_evidence_source?: string | null;
+  auto_recheck_state?: string;
+  auto_recheck_blocked_reason?: string | null;
+};
+export type ProbeVendorModelHealthInput = {
+  aliases?: string[];
+  limit?: number;
+  expected_revision?: number;
+  probe_budget_authorized: boolean;
+  probe_budget_cap_nanos?: number;
+  idempotency_key: string;
+};
+export type ProbeVendorModelHealthResult = {
+  job_id: string;
+  replayed: boolean;
+  probed: number;
+  healthy: number;
+  unhealthy: number;
+  skipped: number;
+  probe_budget_cap_nanos: number;
+  probe_spent_nanos: number;
+  results: Array<{
+    alias: string;
+    upstream_model: string;
+    status: string;
+    http_status: number | null;
+    duration_ms: number;
+    reserved_bound_nanos?: number | null;
+    actual_cost_nanos?: number | null;
+    retry_after_seconds?: number | null;
+    retry_after_until?: string | null;
+  }>;
+};
 export type ProviderConnectionIncident = {
   reference: string;
   model: string;
@@ -1374,6 +1449,9 @@ export type CustomerBilling = {
 export type ProviderOffer = {
   context_tiers?: ContextPriceTier[];
   id: string; model_alias: string; public_model_id?: string | null; revision: string; active: boolean; qualified: boolean; route_ready: boolean;
+  route_configured_enabled?: boolean;
+  upstream_isolated?: boolean;
+  health_issue?: string | null;
   cached_prompt_rate?: string | null;
   reasoning_completion_rate?: string | null;
   cache_write_prompt_rate?: string | null;
@@ -4300,7 +4378,7 @@ export class NiuAdminClient {
     return this.createProviderCredential(input, options);
   }
 
-  /** Optimistic update of one configuration. Omitted api_key preserves the secret. */
+  /** Optimistic metadata update (or attaching a key to a credential-less connection). Never clears upstream health/Retry-After isolation; active key replacement requires `rotateProviderCredential` (`POST /rotate`), otherwise HTTP 409 `safe_key_rotation_required`. */
   updateProviderCredential(id: string, input: ProviderCredentialUpdateInput, options?: RequestOptions): Promise<{ data: Omit<ProviderCredential, 'supplier'> }> {
     if (!Number.isSafeInteger(input.expected_revision) || input.expected_revision < 1) throw new Error('Provide the current configuration revision');
     return this.request(`/admin/providers/connections/${uuid(id)}`, input, options, 'PUT');
@@ -4366,12 +4444,28 @@ export class NiuAdminClient {
   getVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{ data: VendorCooldown }> {
     return this.getProviderCooldown(vendorId, options);
   }
-  /** Platform-only immediate circuit-breaker reset; makes the credential eligible again immediately. */
+  /**
+   * Manual cooldown clearing without new valid execution evidence is rejected by the gateway
+   * with HTTP 409 `verification_evidence_required`. Use `probeVendorModelHealth` with explicit
+   * single-run budget authorization to verify recovery.
+   */
   clearProviderCooldown(providerId: string, options?: RequestOptions): Promise<{ data: ProviderCooldown }> {
     return this.request(`/admin/providers/connections/${uuid(providerId)}/cooldown`, undefined, options, 'DELETE');
   }
   clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{ data: VendorCooldown }> {
     return this.clearProviderCooldown(vendorId, options);
+  }
+  /** Platform-only per-model upstream health observations for a Provider connection. */
+  listVendorModelHealth(vendorId: string, options?: RequestOptions): Promise<{ data: VendorModelHealthEntry[] }> {
+    return this.request(`/admin/providers/connections/${uuid(vendorId)}/health`, undefined, options);
+  }
+  /** Platform-only single-run budgeted live health verification probe with explicit authorization and idempotency key. */
+  probeVendorModelHealth(
+    vendorId: string,
+    input: ProbeVendorModelHealthInput,
+    options?: RequestOptions,
+  ): Promise<{ data: ProbeVendorModelHealthResult }> {
+    return this.request(`/admin/providers/connections/${uuid(vendorId)}/health`, input, options, 'POST');
   }
 
   /** Platform-only operational evidence. Follow next_before for older incidents. */

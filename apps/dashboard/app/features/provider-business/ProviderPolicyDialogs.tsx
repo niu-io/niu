@@ -94,7 +94,7 @@ export function ProviderPolicyDialogs({
   platformCurrency: string;
   offers: ProviderOffer[];
   offersComplete: boolean;
-  browserInitialFilter: 'all' | 'active' | 'inactive';
+  browserInitialFilter: 'all' | 'active' | 'isolated' | 'inactive';
   browserTriggerRef: React.RefObject<HTMLButtonElement | null>;
   batchPricingTriggerRef: React.RefObject<HTMLButtonElement | null>;
   discountTriggerRef: React.RefObject<HTMLButtonElement | null>;

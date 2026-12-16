@@ -43,6 +43,9 @@ type DiscoveredCandidateRow = {
   probe_status: string;
   callable_ready: boolean;
   operator_disabled?: boolean;
+  health_isolated?: boolean;
+  health_issue?: string | null;
+  route_served_by_sibling?: boolean;
   next_check_at?: string | null;
 };
 
@@ -139,7 +142,7 @@ export default function ProviderModelPolicySection({
   }, [token, providerId, revision, connections.length]);
 
   const unreadyCandidates = useMemo(
-    () => discoveredCandidates.filter(item => !item.callable_ready && !item.operator_disabled),
+    () => discoveredCandidates.filter(item => !item.callable_ready && !item.operator_disabled && !item.health_isolated),
     [discoveredCandidates],
   );
 
@@ -181,9 +184,17 @@ export default function ProviderModelPolicySection({
                 {commercialEnabled ? uiT('Models', '模型') : uiT('Model access', '模型可用范围')}
               </h2>
               {!loading && counts.total > 0 && (
-                <Badge variant={counts.active > 0 ? 'secondary' : 'outline'} className="font-normal tabular-nums">
-                  {uiF('{0} active · {1} synced', [counts.active, counts.total])}
-                </Badge>
+                counts.isolated > 0 ? (
+                  <Badge variant="destructive" className="font-normal tabular-nums">
+                    {counts.active > 0
+                      ? uiF('{0} callable · {1} upstream isolated · {2} synced', [counts.active, counts.isolated, counts.total])
+                      : uiF('{0} enabled · {1} upstream isolated · {2} synced', [counts.configuredEnabled, counts.isolated, counts.total])}
+                  </Badge>
+                ) : (
+                  <Badge variant={counts.active > 0 ? 'secondary' : 'outline'} className="font-normal tabular-nums">
+                    {uiF('{0} active · {1} synced', [counts.active, counts.total])}
+                  </Badge>
+                )
               )}
             </div>
 
@@ -332,6 +343,33 @@ export default function ProviderModelPolicySection({
             </div>
 
             </details>
+
+            {counts.isolated > 0 && (
+              <div className="border-t border-border/60 pt-4 flex flex-wrap items-center justify-between gap-3 text-sm" data-testid="provider-models-upstream-isolated">
+                <span className="text-muted-foreground">
+                  {counts.isolated === 1
+                    ? uiT(
+                        '1 enabled, priced model is temporarily isolated due to upstream refusals or rate limits. No re-enabling or repricing is needed; inspect health and run verification once ready.',
+                        '1 个已启用且已定价模型因上游拒绝或限流被暂时隔离。无需重新定价或重复启用，请在上方密钥的「限流与健康」中查看原因并在就绪后复查恢复。',
+                      )
+                    : uiF(
+                        '{0} enabled, priced models are temporarily isolated due to upstream refusals or rate limits. Inspect health on the key above to verify recovery.',
+                        [counts.isolated],
+                      )}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setBrowserInitialFilter('isolated');
+                    setActiveModal('browser');
+                  }}
+                >
+                  {uiT('View isolated models', '查看被隔离模型')}
+                </Button>
+              </div>
+            )}
 
             {accessMode === 'all' && (!hasEnabledKey || counts.total === 0 || hasModelsToActivate || hasUnpricedModels) && (
               <div className="border-t border-border/60 pt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">

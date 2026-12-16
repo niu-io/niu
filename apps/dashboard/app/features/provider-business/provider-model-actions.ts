@@ -376,11 +376,20 @@ export function buildResolvedModelRow({
   const routeActive = routes.some(
     r => r.model.enabled && hasEnabledPoolKey(r.connection, connections),
   );
-  const isActive = commercialEnabled
-    ? Boolean(routeActive && offer?.active && offer?.route_ready && (!platformCurrency || Boolean(retail)))
+  const isUpstreamIsolated = Boolean(
+    offer?.upstream_isolated || routes.some(r => Boolean(r.model.upstream_isolated)),
+  );
+  const healthIssue =
+    offer?.health_issue ?? routes.find(r => r.model.health_issue)?.model.health_issue ?? null;
+  const routeConfiguredReady = offer ? (offer.route_configured_enabled ?? offer.route_ready) : false;
+  const isConfiguredEnabled = commercialEnabled
+    ? Boolean(routeActive && offer?.active && routeConfiguredReady && (!platformCurrency || Boolean(retail)))
     : routeActive;
+  const isActive = commercialEnabled
+    ? Boolean(routeActive && offer?.active && offer?.route_ready && !isUpstreamIsolated && (!platformCurrency || Boolean(retail)))
+    : Boolean(routeActive && !isUpstreamIsolated);
   const offerActiveButMissingRetail = Boolean(
-    commercialEnabled && routeActive && offer?.active && offer?.route_ready && platformCurrency && !retail,
+    commercialEnabled && routeActive && offer?.active && routeConfiguredReady && platformCurrency && !retail,
   );
 
   return {
@@ -400,6 +409,9 @@ export function buildResolvedModelRow({
     stdContextTiers,
     discountPercent,
     isActive,
+    isConfiguredEnabled,
+    isUpstreamIsolated,
+    healthIssue,
     offerActiveButMissingRetail,
   };
 }
@@ -664,7 +676,7 @@ export async function syncProviderPolicyModels({
     if (!targetRoute || !hasEnabledPoolKey(targetRoute.connection, connections)) continue;
 
     if (!commercialEnabled) {
-      if (!row.isActive) {
+      if (!row.isConfiguredEnabled) {
         tasks.push(async () => {
           try {
             await enableInternalProviderModel(token, targetRoute);
@@ -688,7 +700,7 @@ export async function syncProviderPolicyModels({
       (BigInt(stdIn) > 0n || BigInt(stdOut) > 0n);
 
     if (!hasPositiveStd || stdIn === null || stdOut === null) {
-      if (!row.isActive) skippedUnpriced += 1;
+      if (!row.isConfiguredEnabled) skippedUnpriced += 1;
       continue;
     }
 
@@ -706,11 +718,11 @@ export async function syncProviderPolicyModels({
     const needsRetailRepair = shouldAutoSyncCustomerPrice(row, pricingBase, platformCurrency);
 
     const alreadyMatchesDiscount =
-      row.isActive &&
+      row.isConfiguredEnabled &&
       row.discountPercent !== null &&
       Math.abs(row.discountPercent - discountPercent) < 0.05;
 
-    if (row.isActive && !needsRetailRepair && (!updateExistingDiscounts || alreadyMatchesDiscount)) {
+    if (row.isConfiguredEnabled && !needsRetailRepair && (!updateExistingDiscounts || alreadyMatchesDiscount)) {
       continue;
     }
 

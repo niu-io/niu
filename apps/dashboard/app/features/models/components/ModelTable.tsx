@@ -179,7 +179,8 @@ function readinessBadgeText(model: Model, uiT: (en: string, zh?: string) => stri
   if (issues.includes('upstream_unavailable')) return uiT("Upstream unavailable", "上游不可用");
   if (issues.includes('pricing_currency_mismatch')) return uiT("Currency mismatch", "币种不一致");
   if (issues.includes('credential_cooling_down')) return uiT("Credential cooling down", "凭证冷却中");
-  if (issues.includes('upstream_region_unavailable')) return uiT("Region unavailable (403)", "上游区域受限");
+  if (issues.includes('upstream_rate_limited')) return uiT("Rate limited (429)", "上游限流 (429)");
+  if (issues.includes('upstream_region_unavailable')) return uiT("Region unavailable (403/451)", "上游区域受限");
   if (issues.includes('upstream_model_not_found')) return uiT("Upstream not found (404)", "上游模型不存在");
   if (issues.includes('upstream_refused')) return uiT("Upstream refused (403)", "上游拒绝调用");
   if (issues.includes('zero_price_on_paid_route')) return uiT("Selling price is $0 on paid route", "付费路由售价为 0");
@@ -205,12 +206,17 @@ function readinessDetailText(model: Model, isPlatformAdmin: boolean, uiT: (en: s
   }
   if (issues.includes('credential_cooling_down')) {
     return isPlatformAdmin
-      ? uiT("All upstream API keys for this model are currently in cooldown after repeated refusals. Inspect or clear cooldown in Providers.", "该模型的所有上游 API 密钥在连续拒答后正处于冷却期。请在供应商页面排查或手动解除冷却。")
+      ? uiT("All upstream API keys for this model are currently isolated after repeated failures and require fresh execution evidence to recover. Inspect health and run a bounded verification probe in Providers.", "该模型的所有上游 API 密钥在连续失败后已隔离，需新的有效执行证据才能恢复。请在供应商页面查看健康状态或发起带预算验证。")
       : uiT("This model is temporarily unavailable while its upstream provider recovers. Try again shortly.", "该模型上游供应商正在恢复中，请稍后重试。");
+  }
+  if (issues.includes('upstream_rate_limited')) {
+    return isPlatformAdmin
+      ? uiT("The upstream provider returned HTTP 429 rate limiting for this model. Wait for the Retry-After window to elapse, then verify recovery in Providers.", "上游供应商对此模型返回了 429 限流。请等待上游 Retry-After 窗口结束后在供应商页面验证恢复。")
+      : uiT("This model is temporarily rate limited by its upstream provider. Try again shortly.", "该模型当前正受上游供应商限流，请稍后重试。");
   }
   if (issues.includes('upstream_region_unavailable') || issues.includes('upstream_refused') || issues.includes('upstream_model_not_found')) {
     return isPlatformAdmin
-      ? uiT("Check the upstream model ID, region and credential, then verify the route with a live request.", "检查上游模型 ID、区域和凭证，再发起实际请求验证路由。")
+      ? uiT("Check the upstream model ID, region and credential, then run a bounded verification probe in Providers to restore discovery.", "检查上游模型 ID、区域和凭证后，请在供应商页面发起带预算的实时验证以恢复可用。")
       : uiT("This model is currently unavailable from its upstream provider.", "该模型当前上游不可用。");
   }
   if (issues.includes('zero_price_on_paid_route')) {

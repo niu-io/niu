@@ -53,7 +53,7 @@ import {
   shouldAutoSyncCustomerPrice,
 } from './provider-model-actions';
 
-type StatusFilter = 'all' | 'active' | 'inactive';
+type StatusFilter = 'all' | 'active' | 'isolated' | 'inactive';
 
 
 function peekScopedModels(token: string, providerId: string): { connections: ProviderConnection[]; entries: ModelRowEntry[] } | null {
@@ -284,10 +284,12 @@ function ScopedModels({
 
   const counts = useMemo(() => {
     const activeCount = resolvedRows.filter(r => r.isActive).length;
+    const isolatedCount = resolvedRows.filter(r => !r.isActive && r.isUpstreamIsolated && r.isConfiguredEnabled).length;
+    const inactiveCount = resolvedRows.filter(r => !r.isActive && !(r.isUpstreamIsolated && r.isConfiguredEnabled)).length;
     const unpricedCount = commercialEnabled
       ? resolvedRows.filter(r => {
           const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
-          if (r.isActive || isMedia) return false;
+          if (r.isActive || r.isConfiguredEnabled || r.isUpstreamIsolated || isMedia) return false;
           const hasPositiveStd =
             r.stdInputNanos !== null &&
             r.stdOutputNanos !== null &&
@@ -295,14 +297,15 @@ function ScopedModels({
           return !hasPositiveStd && r.routes.some(x => hasEnabledPoolKey(x.connection, connections));
         }).length
       : 0;
-    return { total: resolvedRows.length, active: activeCount, inactive: resolvedRows.length - activeCount, unpricedCount };
+    return { total: resolvedRows.length, active: activeCount, isolated: isolatedCount, inactive: inactiveCount, unpricedCount };
   }, [resolvedRows, commercialEnabled, connections]);
 
   const visibleRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matched = resolvedRows.filter(info => {
       if (statusFilter === 'active' && !info.isActive) return false;
-      if (statusFilter === 'inactive' && info.isActive) return false;
+      if (statusFilter === 'isolated' && !(info.isUpstreamIsolated && info.isConfiguredEnabled && !info.isActive)) return false;
+      if (statusFilter === 'inactive' && (info.isActive || (info.isUpstreamIsolated && info.isConfiguredEnabled))) return false;
       if (!q) return true;
       const details = info.routes
         .map(r => `${r.model.public_model_id ?? ''} ${r.model.upstream_model} ${r.model.capabilities?.catalog?.name ?? ''} ${r.connection.name}`)
@@ -709,8 +712,9 @@ function ScopedModels({
             {([
               ['all', uiF('All ({0})', [counts.total])],
               ['active', uiF('Active ({0})', [counts.active])],
+              ...(counts.isolated > 0 ? ([['isolated', uiF('Upstream isolated ({0})', [counts.isolated])]] as const) : []),
               ['inactive', uiF('Inactive ({0})', [counts.inactive])],
-            ] as const).map(([key, label]) => (
+            ] as ReadonlyArray<readonly [StatusFilter, string]>).map(([key, label]) => (
             <Button key={key} type="button" size="sm" variant="ghost" aria-pressed={statusFilter === key} onClick={() => { setStatusFilter(key); setLimit(40); }}>{label}</Button>
           ))}
         </fieldset>
@@ -807,6 +811,7 @@ function ScopedModels({
           rowBusy={rowBusy}
           hasEnabledKey={hasEnabledKey}
           hasConnections={connections.length > 0}
+          keysHref={keysHref}
           selectedAliases={selectedAliases}
           allVisibleSelected={allVisibleSelected}
           checks={checks}

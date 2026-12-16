@@ -81,6 +81,9 @@ export const GATEWAY_ERROR_MESSAGES_ZH: Readonly<Record<string, string>> = {
   'The provider request timed out before completion': '模型供应商请求超时，请稍后重试。',
   'The provider connection failed. Check upstream connectivity': '无法连接模型供应商，请检查上游网络配置。',
   'The provider request failed': '模型供应商请求失败，请稍后重试。',
+  'Direct API key overwrite via PUT is forbidden for connections already in service. Use POST /api/v1/admin/providers/connections/{id}/rotate to verify a replacement candidate key before cutover.': '已投入使用的连接禁止直接覆盖密钥，请通过“替换密钥”走候选验证流程后再切换。',
+  'Paused connections must be re-verified via POST /api/v1/admin/providers/connections/{id}/resume before enabling.': '已停用的密钥须通过“恢复密钥”重新验证后才可重新启用。',
+  'This API key matches an existing credential and cannot be re-submitted directly.': '该 API 密钥与现有凭证重复，无法直接重复提交。',
   'Request exceeds the configured body limit': '请求内容超出大小上限。',
   'Request body did not finish within the configured upload deadline': '请求上传超时，请重试。',
 };

@@ -1,5 +1,5 @@
 ---
-title: "Probe enabled models on a Provider connection for live upstream access"
+title: "Run a budgeted, idempotent live verification probe on enabled models of a Provider connection"
 description: "POST /api/v1/admin/providers/connections/{id}/health"
 ---
 
@@ -7,7 +7,7 @@ description: "POST /api/v1/admin/providers/connections/{id}/health"
 
 `POST /api/v1/admin/providers/connections/{id}/health`
 
-Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 Operation: `probeVendorModelHealth`.
 
@@ -51,7 +51,7 @@ Location: **path**. **Required.**
 
 ### application/json
 
-Optional.
+**Required.**
 
 
 
@@ -59,6 +59,10 @@ Optional.
 {
   "type": "object",
   "additionalProperties": false,
+  "required": [
+    "probe_budget_authorized",
+    "idempotency_key"
+  ],
   "properties": {
     "aliases": {
       "type": "array",
@@ -73,6 +77,22 @@ Optional.
       "type": "integer",
       "minimum": 1,
       "maximum": 50
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "probe_budget_authorized": {
+      "type": "boolean"
+    },
+    "probe_budget_cap_nanos": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 50000000
+    },
+    "idempotency_key": {
+      "type": "string",
+      "format": "uuid"
     }
   }
 }
@@ -82,7 +102,7 @@ Optional.
 
 ### HTTP 200
 
-Bounded per-model probe summary wrapped in data.
+Budgeted per-model probe summary and expense accounting wrapped in data.
 
 Content type: `application/json`.
 
@@ -96,12 +116,24 @@ Content type: `application/json`.
     "data": {
       "type": "object",
       "required": [
+        "job_id",
+        "replayed",
         "probed",
         "healthy",
         "unhealthy",
+        "skipped",
+        "probe_budget_cap_nanos",
+        "probe_spent_nanos",
         "results"
       ],
       "properties": {
+        "job_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "replayed": {
+          "type": "boolean"
+        },
         "probed": {
           "type": "integer",
           "minimum": 0
@@ -111,6 +143,18 @@ Content type: `application/json`.
           "minimum": 0
         },
         "unhealthy": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_budget_cap_nanos": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "probe_spent_nanos": {
           "type": "integer",
           "minimum": 0
         },
@@ -141,6 +185,12 @@ Content type: `application/json`.
                   "not_found",
                   "credentials_rejected",
                   "rate_limited",
+                  "capability_unconfirmed",
+                  "uncertain",
+                  "skipped_unpriced",
+                  "skipped_unbounded",
+                  "skipped_budget_exhausted",
+                  "skipped_retry_after_active",
                   "error"
                 ]
               },
@@ -153,6 +203,31 @@ Content type: `application/json`.
               "duration_ms": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "reserved_bound_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "actual_cost_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "retry_after_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "retry_after_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
               }
             }
           }
@@ -165,7 +240,7 @@ Content type: `application/json`.
 
 ### HTTP 400
 
-Invalid probe request or connection has no stored API key.
+Missing probe_budget_authorized=true, missing idempotency_key, invalid payload, or connection has no stored API key.
 
 ### HTTP 401
 
@@ -179,12 +254,20 @@ Platform administration permission required.
 
 Provider connection does not exist.
 
+### HTTP 409
+
+Expected credential revision mismatch, idempotency key reused with different target/parameters, or probe job already running.
+
+### HTTP 429
+
+An explicit upstream Retry-After wait window is still active for the target credential/models; probing is blocked until it elapses.
+
 ### HTTP 503
 
 Credential decryption or storage unavailable.
 
 ## Behavior and supported scope
 
-Platform administration required. Sends a bounded minimal inference probe (max 50 models, 4 concurrent, 12s timeout each) to enabled non-video, non-embedding models on this connection. Models returning 2xx are marked healthy; models returning 403 (refused / region_unavailable) or 404 (not_found) are recorded in per-model health so customer discovery and routing pools exclude broken models without affecting healthy sibling models on the same API key.
+Platform administration required. Requires explicit probe_budget_authorized=true, a client-supplied idempotency_key (body or Idempotency-Key header), verified procurement pricing, and a verifiable conservative pre-dispatch cost upper bound within probe_budget_cap_nanos (default 2000000 nanos = $0.002). Every dispatched probe is reserved and settled in vendor_onboarding_job_probes and platform_probe_expenses; replays with the same idempotency_key return durable results without re-sending upstream requests. Only strictly validated execution results (valid body, usage, and matching response model) recover isolated models; unverified 2xx or uncertain executions never mark a model healthy. For free read-only catalog checks without inference charges, call POST /api/v1/admin/providers/connections/{id}/check.
 
 **Supported scope:** implemented
