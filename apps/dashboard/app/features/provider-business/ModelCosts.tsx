@@ -463,6 +463,16 @@ function EditCost({
   );
 }
 
+function readOnboarding(token: string, key: string, signal: AbortSignal) {
+  return request<{ data: ProviderCredentialOnboardingState }>(
+    token,
+    `${api}/connections/${encodeURIComponent(key)}/onboarding`,
+    'GET',
+    undefined,
+    signal,
+  );
+}
+
 // Configured routes can predate key discovery. Keep their quotes visible
 // without turning configuration or a price alone into proof of availability.
 async function configuredModels(token: string, providerId: string, signal: AbortSignal) {
@@ -499,6 +509,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const focusKey = params.get('key');
+  const scopedKey = params.has('scope') ? focusKey : null;
+  const resumedKey = useRef<string | null>(null);
   const [keys, setKeys] = useState<ProviderConnection[]>([]);
   const [entries, setEntries] = useState<{ c: ProviderConnection; m: ProviderModel }[]>([]);
   const [adding, setAdding] = useState(false);
@@ -551,6 +563,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     return () => window.clearTimeout(timer);
   }, [notice, recent]);
   function reload() {
+    resumedKey.current = null;
     setRevision((n) => n + 1);
   }
   useEffect(() => {
@@ -579,6 +592,35 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             .catch(() => null),
         ]);
         if (controller.signal.aborted) return;
+        // Discovery may commit mappings before prices are available. A direct
+        // link can arrive mid-job or just after the initial inventory read.
+        const target = scopedKey && inventory?.keys.find((c) => c.identity?.short_label === scopedKey);
+        if (!target) resumedKey.current = null;
+        if (target && resumedKey.current !== target.id) {
+          const progress = await readOnboarding(token, target.id, controller.signal);
+          if (controller.signal.aborted) return;
+          resumedKey.current = target.id;
+          const latest = progress.data.latest_job;
+          if (latest && latest.job_kind !== 'rotate_candidate' && ['running', 'queued'].includes(latest.status)) {
+            setKeys(inventory?.keys ?? []);
+            setRows(null);
+            setJob({ key: target.id, id: latest.id, models: [] });
+            return;
+          }
+          // The job may have finished between the concurrent inventory reads.
+          const statuses = new Map(
+            result.discovered_candidates
+              .filter((r) => r.vendor_id === target.id)
+              .map((r) => [r.model_alias, r]),
+          );
+          if (progress.data.models.some((m) => {
+            const current = statuses.get(m.model_alias);
+            return current?.probe_status !== m.probe_status || current.pricing_status !== m.pricing_status;
+          })) {
+            setRevision((n) => n + 1);
+            return;
+          }
+        }
         const next: Row[] = result.discovered_candidates.map((model) => ({
           model,
           offer: offers.get(model.model_alias),
@@ -675,7 +717,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
     void load();
     return () => controller.abort();
-  }, [token, providerId, revision, t]);
+  }, [token, providerId, revision, scopedKey, t]);
   const saved = useCallback(
     (text: string) => {
       invalidateForMutation(token, api, 'POST');
@@ -709,18 +751,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     async function poll() {
       if (!job) return;
       try {
-        const { data } = await request<{ data: ProviderCredentialOnboardingState }>(
-          token,
-          `${api}/connections/${job.key}/onboarding`,
-          'GET',
-          undefined,
-          controller.signal,
-        );
+        const { data } = await readOnboarding(token, job.key, controller.signal);
         if (controller.signal.aborted) return;
         const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
         if (state && !['running', 'queued'].includes(state.status)) {
           setJob(null);
-          setRecent({ key: job.key, models: job.models });
+          setRecent(job.models.length ? { key: job.key, models: job.models } : null);
           saved(
             state.status === 'failed' || state.status === 'cancelled'
               ? t(
@@ -920,7 +956,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       )}
       {job && (
         <p role="status" className="text-sm break-all">
-          {t('Checking selected models…', '正在验证所选模型…')} {job.models.slice(0, 3).join(', ')}
+          {job.models.length
+            ? t('Checking selected models…', '正在验证所选模型…')
+            : t('Checking the key and model prices. This list will update automatically.', '正在核查密钥和模型报价，完成后列表会自动更新。')}
+          {' '}{job.models.slice(0, 3).join(', ')}
         </p>
       )}
       {error && !verify && !resumeOffer && (
