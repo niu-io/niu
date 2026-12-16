@@ -32007,6 +32007,11 @@ Content type: `application/json`.
         "null"
       ]
     },
+    "verify_model": {
+      "type": "boolean",
+      "default": false,
+      "description": "Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."
+    },
     "raw_expression": {
       "type": [
         "string",
@@ -32296,6 +32301,15 @@ Each array entry is an alternative; schemes within one entry are required togeth
 }
 ```
 
+`after` (query, optional)
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
 `only_pending` (query, optional)
 
 ```json
@@ -32327,6 +32341,13 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "next_after": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
     "data": {
       "type": "array",
       "items": {
@@ -33520,6 +33541,14 @@ Content type: `application/json`.
     "probe_budget_authorized": {
       "type": "boolean"
     },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
     "probe_budget_cap_nanos": {
       "type": "integer",
       "minimum": 0,
@@ -33811,6 +33840,14 @@ Content type: `application/json`.
     "probe_budget_authorized": {
       "type": "boolean"
     },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
     "probe_budget_cap_nanos": {
       "type": "integer",
       "minimum": 0,
@@ -33937,6 +33974,14 @@ Content type: `application/json`.
     },
     "probe_budget_authorized": {
       "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
     },
     "probe_budget_cap_nanos": {
       "type": [
@@ -34230,6 +34275,14 @@ Content type: `application/json`.
     "probe_budget_authorized": {
       "type": "boolean"
     },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
     "probe_budget_cap_nanos": {
       "type": [
         "integer",
@@ -34368,6 +34421,14 @@ Content type: `application/json`.
     },
     "probe_budget_authorized": {
       "type": "boolean"
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
     },
     "probe_budget_cap_nanos": {
       "type": [
@@ -34957,6 +35018,14 @@ Content type: `application/json`.
     "expected_revision": {
       "type": "integer",
       "minimum": 1
+    },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
     },
     "probe_budget_cap_nanos": {
       "type": [

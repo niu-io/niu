@@ -22,10 +22,35 @@ use uuid::Uuid;
 
 const DEFAULT_PROBE_BUDGET_CAP_NANOS: i64 = 2_000_000; // $0.002 USD default single-run verification cap
 const MAX_PROBE_BUDGET_CAP_NANOS: i64 = 100_000_000; // $0.10 hard upper ceiling per job
-const PROBE_BUDGET_CURRENCY: &str = "USD";
+#[derive(Clone, Copy, Default, Deserialize)]
+pub enum ProbeCurrency {
+    #[default]
+    #[serde(rename = "USD")]
+    Usd,
+    #[serde(rename = "CNY")]
+    Cny,
+}
+
+impl ProbeCurrency {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Usd => "USD",
+            Self::Cny => "CNY",
+        }
+    }
+}
+fn native_reasoning(model: &str) -> bool {
+    ["o1", "o3", "o4", "gpt-5"].iter().any(|prefix| {
+        model == *prefix
+            || model
+                .strip_prefix(prefix)
+                .is_some_and(|s| s.starts_with(['-', '.']))
+    })
+}
+
 const MAX_CATALOG_PAGES: usize = 8;
 const MAX_CATALOG_PAGE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_PROBE_MODELS_PER_JOB: usize = 3;
+
 const JOB_LEASE_SECONDS: i64 = 120;
 
 /// Verified upstream token caps for a bounded onboarding probe.
@@ -55,6 +80,8 @@ pub struct OnboardConnectionInput {
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: Option<i64>,
     #[serde(default)]
+    pub probe_budget_currency: ProbeCurrency,
+    #[serde(default)]
     pub auto_publish_standard_price: bool,
     #[serde(default)]
     pub retail_publication_consent: bool,
@@ -75,6 +102,8 @@ pub struct VerifyCredentialInput {
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: Option<i64>,
     #[serde(default)]
+    pub probe_budget_currency: ProbeCurrency,
+    #[serde(default)]
     pub auto_publish_standard_price: bool,
     #[serde(default)]
     pub retail_publication_consent: bool,
@@ -92,6 +121,8 @@ pub struct RotateCandidateInput {
     #[serde(default = "default_true")]
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: Option<i64>,
+    #[serde(default)]
+    pub probe_budget_currency: ProbeCurrency,
     pub idempotency_key: Option<Uuid>,
 }
 
@@ -110,6 +141,8 @@ pub struct PauseResumeInput {
     pub expected_revision: i64,
     #[serde(default)]
     pub probe_budget_cap_nanos: Option<i64>,
+    #[serde(default)]
+    pub probe_budget_currency: ProbeCurrency,
     #[serde(default)]
     pub auto_publish_standard_price: bool,
     #[serde(default)]
@@ -140,7 +173,7 @@ fn effective_probe_cap_nanos(authorized: bool, requested: Option<i64>) -> i64 {
     }
     match requested {
         // Default single-run verification cap is $0.002 USD; preserve lower requested caps.
-        None | Some(10_000_000) => DEFAULT_PROBE_BUDGET_CAP_NANOS,
+        None => DEFAULT_PROBE_BUDGET_CAP_NANOS,
         Some(v) => v.clamp(0, MAX_PROBE_BUDGET_CAP_NANOS),
     }
 }
@@ -191,6 +224,7 @@ fn resolve_actor(auth: &crate::state::AdminAuthorization) -> niu_storage::Operat
 ///               "api_key": { "type": "string", "minLength": 1 },
 ///               "account_scope_key": { "type": ["string", "null"] },
 ///               "probe_budget_authorized": { "type": "boolean" },
+///               "probe_budget_currency": { "type": "string", "enum": ["USD", "CNY"], "default": "USD" },
 ///               "probe_budget_cap_nanos": { "type": ["integer", "null"], "minimum": 0 },
 ///               "auto_publish_standard_price": { "type": "boolean" },
 ///               "retail_publication_consent": { "type": "boolean" },
@@ -316,13 +350,7 @@ pub async fn onboard(
         let mut fallback_adapter: Option<String> = None;
         let mut fallback_api_base: Option<String> = None;
         if let Some(pid) = input.provider_id {
-            if let Ok(providers) = state.store.provider_businesses().await {
-                let pid_str = pid.to_string();
-                fallback_provider_name = providers
-                    .into_iter()
-                    .find(|p| p.get("id").and_then(Value::as_str) == Some(pid_str.as_str()))
-                    .and_then(|p| p.get("name").and_then(Value::as_str).map(ToOwned::to_owned));
-            }
+            fallback_provider_name = state.store.provider_business_name(pid).await.ok().flatten();
             if let Ok(siblings) = state.store.supplier_vendors(pid).await {
                 let adapters: BTreeSet<String> = siblings
                     .iter()
@@ -479,6 +507,7 @@ pub async fn onboard(
             key_last4: key_last4.as_deref(),
             probe_budget_authorized: input.probe_budget_authorized,
             probe_budget_cap_nanos: probe_cap,
+            probe_budget_currency: input.probe_budget_currency.code(),
             probe_payer,
             auto_publish_standard_price: input.auto_publish_standard_price,
             retail_publication_consent: input.retail_publication_consent,
@@ -601,6 +630,7 @@ pub async fn onboarding_state(
 ///               "upstream_models": { "type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "description": "Exact upstream IDs from this key’s catalog. Import and verify only this selection. Omit for full discovery. Up to three live checks per job within the authorized budget." },
 ///               "expected_revision": { "type": "integer", "minimum": 1 },
 ///               "probe_budget_authorized": { "type": "boolean" },
+///               "probe_budget_currency": { "type": "string", "enum": ["USD", "CNY"], "default": "USD" },
 ///               "probe_budget_cap_nanos": { "type": ["integer", "null"], "minimum": 0 },
 ///               "auto_publish_standard_price": { "type": "boolean" },
 ///               "retail_publication_consent": { "type": "boolean" },
@@ -774,6 +804,7 @@ pub async fn start_verify_credential(
             expected_vendor_revision: input.expected_revision,
             probe_budget_authorized: input.probe_budget_authorized,
             probe_budget_cap_nanos: probe_cap,
+            probe_budget_currency: input.probe_budget_currency.code(),
             probe_payer,
             auto_publish_standard_price: input.auto_publish_standard_price,
             retail_publication_consent: input.retail_publication_consent,
@@ -825,6 +856,7 @@ pub async fn start_verify_credential(
 ///               "expected_revision": { "type": "integer", "minimum": 1 },
 ///               "candidate_account_scope_key": { "type": ["string", "null"] },
 ///               "probe_budget_authorized": { "type": "boolean" },
+///               "probe_budget_currency": { "type": "string", "enum": ["USD", "CNY"], "default": "USD" },
 ///               "probe_budget_cap_nanos": { "type": ["integer", "null"], "minimum": 0 },
 ///               "idempotency_key": { "type": ["string", "null"], "format": "uuid" }
 ///             }
@@ -973,6 +1005,7 @@ pub async fn start_rotate_candidate(
             candidate_last4: candidate_last4.as_deref(),
             probe_budget_authorized: input.probe_budget_authorized,
             probe_budget_cap_nanos: probe_cap,
+            probe_budget_currency: input.probe_budget_currency.code(),
             probe_payer,
             idempotency_key: input
                 .idempotency_key
@@ -1119,15 +1152,7 @@ pub async fn confirm_rotate_candidate(
         .seal(id, &candidate_secret)
         .map_err(|_| ApiError::unavailable())?;
 
-    let approved_lost: Vec<String> = input.approved_lost_models.unwrap_or_else(|| {
-        job.coverage_diff
-            .get("lost_models")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect()
-    });
+    let approved_lost = input.approved_lost_models.unwrap_or_default();
 
     let (vendor, finished, reauthorized) = state
         .store
@@ -1460,6 +1485,7 @@ pub async fn rename_connection_alias(
 ///             "required": ["expected_revision"],
 ///             "properties": {
 ///               "expected_revision": { "type": "integer", "minimum": 1 },
+///               "probe_budget_currency": { "type": "string", "enum": ["USD", "CNY"], "default": "USD" },
 ///               "probe_budget_cap_nanos": { "type": ["integer", "null"], "minimum": 0 },
 ///               "auto_publish_standard_price": { "type": "boolean" },
 ///               "retail_publication_consent": { "type": "boolean" },
@@ -1583,6 +1609,10 @@ pub async fn resume_credential(
             "consent_recorded": false,
         })
     };
+    // Resuming never imports the rest of the upstream catalog.
+    let mut retail_policy = retail_policy;
+    retail_policy["configured_only"] = json!(true);
+    retail_policy["resume"] = json!(true);
     let (vendor, job) = state
         .store
         .start_resume_reverify_job(niu_storage::StartCredentialVerificationInput {
@@ -1591,6 +1621,7 @@ pub async fn resume_credential(
             expected_vendor_revision: input.expected_revision,
             probe_budget_authorized: true,
             probe_budget_cap_nanos: probe_cap,
+            probe_budget_currency: input.probe_budget_currency.code(),
             probe_payer: "platform",
             auto_publish_standard_price: input.auto_publish_standard_price,
             retail_publication_consent: input.retail_publication_consent,
@@ -1626,28 +1657,17 @@ pub async fn resume_credential(
     ))
 }
 
-/// Spawn durable `reverify` jobs for enabled credentials under `provider_id` that
-/// were awaiting pricing/agreement after an operator saves an active deterministic
-/// procurement agreement. Returns the list of queued/running job IDs.
+/// One explicitly authorized model on the exact revision that was priced.
+/// The saved agreement ID also fences retries of the original save.
 pub(crate) async fn trigger_reverify_for_agreement(
     state: &AppState,
-    provider_id: Uuid,
-    vendor_id_filter: Option<Uuid>,
-    account_scope_filter: Option<&str>,
-    model_aliases: &[String],
+    record: &niu_storage::ProcurementAgreementRecord,
     actor: niu_storage::OperatorAuditActor,
 ) -> Vec<Value> {
-    let Ok(waiting) = state
-        .store
-        .list_waiting_pricing_vendors_for_provider(
-            provider_id,
-            vendor_id_filter,
-            account_scope_filter,
-        )
-        .await
-    else {
+    let (Some(vid), Some(rev)) = (record.vendor_id, record.vendor_revision) else {
         return vec![];
     };
+    let model_aliases = &record.model_aliases;
     let retail_policy = json!({
         "mode": "manual_pending",
         "consent_recorded": false,
@@ -1658,37 +1678,37 @@ pub(crate) async fn trigger_reverify_for_agreement(
         retail_policy["model_aliases"] = json!(model_aliases);
     }
     let mut started = Vec::new();
-    for (vid, rev) in waiting {
-        let job_id = Uuid::new_v4();
-        if let Ok(job) = state
-            .store
-            .start_credential_verification_job(niu_storage::StartCredentialVerificationInput {
-                vendor_id: vid,
-                job_id,
-                expected_vendor_revision: rev,
-                probe_budget_authorized: true,
-                probe_budget_cap_nanos: DEFAULT_PROBE_BUDGET_CAP_NANOS,
-                probe_payer: "platform",
-                auto_publish_standard_price: false,
-                retail_publication_consent: false,
-                auto_publish_retail_margin_bps: 0,
-                retail_publication_policy: &retail_policy,
-                idempotency_key: Uuid::new_v4(),
-                actor,
-            })
-            .await
-        {
-            started.push(json!({
-                "job_id": job.id,
-                "vendor_id": vid,
-                "status": job.status,
-            }));
-            let bg_state = state.clone();
-            let spawn_id = job.id;
-            tokio::spawn(async move {
-                execute_onboarding_job(&bg_state, spawn_id).await;
-            });
-        }
+
+    let job_id = Uuid::new_v4();
+    if let Ok(job) = state
+        .store
+        .start_credential_verification_job(niu_storage::StartCredentialVerificationInput {
+            vendor_id: vid,
+            job_id,
+            expected_vendor_revision: rev,
+            probe_budget_authorized: true,
+            probe_budget_cap_nanos: DEFAULT_PROBE_BUDGET_CAP_NANOS,
+            probe_budget_currency: &record.currency,
+            probe_payer: "platform",
+            auto_publish_standard_price: false,
+            retail_publication_consent: false,
+            auto_publish_retail_margin_bps: 0,
+            retail_publication_policy: &retail_policy,
+            idempotency_key: record.id,
+            actor,
+        })
+        .await
+    {
+        started.push(json!({
+            "job_id": job.id,
+            "vendor_id": vid,
+            "status": job.status,
+        }));
+        let bg_state = state.clone();
+        let spawn_id = job.id;
+        tokio::spawn(async move {
+            execute_onboarding_job(&bg_state, spawn_id).await;
+        });
     }
     started
 }
@@ -2047,6 +2067,16 @@ fn parse_iso_utc_date_to_epoch(iso: &str) -> Option<i64> {
     if !(1970..=2200).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > last {
+        return None;
+    }
     // Howard Hinnant days-from-civil algorithm (UTC midnight).
     let y = year - i64::from(month <= 2);
     let era = y.div_euclid(400);
@@ -2091,16 +2121,26 @@ pub(crate) fn verifiable_probe_hard_cap(
     api_base: &str,
     upstream_model: &str,
     rates: &VerifiedProbeRates,
+    budget_currency: &str,
 ) -> Option<ProbeHardCap> {
     if rates.unit != "token" {
         return None;
     }
-    // Paid probe budget is denominated in USD; free-of-charge ($0/0) contracts are
+    // A paid dispatch requires a matching single-run denomination. Free contracts are
     // currency-neutral because their exact upper bound is 0 nanos.
     let is_zero_cost = rates.prompt_rate_per_1m_nanos == 0
         && rates.completion_rate_per_1m_nanos == 0
-        && rates.context_tiers.is_empty();
-    if !is_zero_cost && rates.currency != PROBE_BUDGET_CURRENCY {
+        && rates.context_tiers.is_empty()
+        && rates.cached_prompt_rate_per_1m_nanos.unwrap_or(0) == 0
+        && rates.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"]
+            .as_i64()
+            .unwrap_or(0)
+            == 0
+        && rates.rate_snapshot["reasoning_completion_rate_per_1m_nanos"]
+            .as_i64()
+            .unwrap_or(0)
+            == 0;
+    if !is_zero_cost && rates.currency != budget_currency {
         return None;
     }
     if !matches!(rates.model_kind.as_str(), "generate_text" | "") {
@@ -2150,13 +2190,12 @@ pub(crate) fn verifiable_probe_hard_cap(
 
     match adapter {
         "openai"
-            if public_rates::host(api_base) == "api.openai.com"
-                && matches!(lower.as_str(), "gpt-5.4" | "gpt-5.4-mini") =>
+            if public_rates::host(api_base) == "api.openai.com" && native_reasoning(&lower) =>
         {
-            // max_completion_tokens bounds visible and hidden output together.
+            // The chat completion limit covers visible and reasoning tokens together.
             Some(ProbeHardCap {
                 max_prompt_tokens: 64,
-                max_output_tokens: 8,
+                max_output_tokens: if lower.starts_with("gpt-5.4") { 8 } else { 96 },
                 max_thinking_tokens: 0,
                 gemini_disable_thinking: false,
             })
@@ -2171,25 +2210,27 @@ pub(crate) fn verifiable_probe_hard_cap(
             })
         }
         "gemini" => {
-            // Only Gemini families that guarantee disabling thinking via
-            // `thinkingConfig: { thinkingBudget: 0 }` (2.5 Flash / 2.5 Flash-Lite / 2.0 / 1.5)
-            // have a verifiable 8-token output cap. Mandatory-thinking models (`2.5-pro`,
-            // `gemini-3*`, `gemini-4*`, `*-thinking`) NEVER guess a magic 256 constant!
-            let supports_disable_thinking = (lower.starts_with("gemini-2.5-flash")
-                || lower.starts_with("gemini-2.0-")
-                || lower.starts_with("gemini-1.5-"))
-                && !lower.contains("thinking")
-                && !lower.contains("-pro");
-            if supports_disable_thinking {
-                Some(ProbeHardCap {
-                    max_prompt_tokens: 64,
-                    max_output_tokens: 8,
-                    max_thinking_tokens: 0,
-                    gemini_disable_thinking: true,
-                })
-            } else {
-                None
-            }
+            let flash = lower.starts_with("gemini-2.5-flash") && !lower.contains("thinking");
+            let native = public_rates::host(api_base) == "generativelanguage.googleapis.com";
+            // The native output budget includes thought tokens. Thinking
+            // controls tune generation but are never used as the spending limit.
+            let max_output_tokens =
+                if flash || lower.starts_with("gemini-2.0-") || lower.starts_with("gemini-1.5-") {
+                    8
+                } else if native && lower.starts_with("gemini-2.5-pro") {
+                    160
+                } else if native && (lower.starts_with("gemini-3") || lower.starts_with("gemini-4"))
+                {
+                    96
+                } else {
+                    return None;
+                };
+            Some(ProbeHardCap {
+                max_prompt_tokens: 64,
+                max_output_tokens,
+                max_thinking_tokens: 0,
+                gemini_disable_thinking: flash,
+            })
         }
         _ => {
             // OpenAI-compatible endpoints: skip reasoning models whose reasoning tokens
@@ -2542,8 +2583,8 @@ impl VerifiedProbeRates {
                 "prompt_rate": pricing.prompt_rate,
                 "completion_rate": pricing.completion_rate,
                 "cached_prompt_rate": pricing.cached_prompt_rate,
-                "cache_write_prompt_rate": pricing.cache_write_prompt_rate,
-                "reasoning_completion_rate": pricing.reasoning_completion_rate,
+                "cache_write_prompt_rate_per_1m_nanos": pricing.cache_write_prompt_rate,
+                "reasoning_completion_rate_per_1m_nanos": pricing.reasoning_completion_rate,
             }),
         }
     }
@@ -2565,6 +2606,9 @@ impl VerifiedProbeRates {
                 .unwrap_or(0),
         );
         for tier in &self.context_tiers {
+            if tier.minimum_input_tokens.parse::<i64>().ok()? > cap.max_prompt_tokens {
+                continue;
+            }
             let parsed = tier.rates().ok()?;
             max_prompt = max_prompt
                 .max(parsed.ordinary.prompt)
@@ -2597,28 +2641,51 @@ impl VerifiedProbeRates {
         }
         let tier =
             niu_storage::select_context_tier(&self.context_tiers, usage.prompt_tokens).ok()?;
-        let (prompt_rate, completion_rate, cached_rate) = match tier {
+        let (prompt, completion, cached, written, reasoning) = match tier {
             Some(t) => (
                 t.ordinary.prompt,
                 t.ordinary.completion,
-                t.cached_prompt.unwrap_or(t.ordinary.prompt),
+                t.cached_prompt,
+                t.cache_write_prompt,
+                t.reasoning_completion,
             ),
             None => (
                 self.prompt_rate_per_1m_nanos,
                 self.completion_rate_per_1m_nanos,
-                self.cached_prompt_rate_per_1m_nanos
-                    .unwrap_or(self.prompt_rate_per_1m_nanos),
+                self.cached_prompt_rate_per_1m_nanos,
+                self.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].as_i64(),
+                self.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].as_i64(),
             ),
         };
-        let non_cached_prompt = usage.prompt_tokens - usage.cached_input_tokens;
-        let num = i128::from(non_cached_prompt)
-            .checked_mul(i128::from(prompt_rate))?
-            .checked_add(
-                i128::from(usage.cached_input_tokens).checked_mul(i128::from(cached_rate))?,
-            )?
-            .checked_add(
-                i128::from(usage.completion_tokens).checked_mul(i128::from(completion_rate))?,
-            )?;
+        let writes = [
+            "/cache_creation_input_tokens",
+            "/cacheWriteTokenCount",
+            "/prompt_tokens_details/cache_write_tokens",
+        ]
+        .iter()
+        .find_map(|path| usage.raw_usage.pointer(path))
+        .map_or(Some(0), Value::as_i64)?;
+        let standard_input = usage
+            .prompt_tokens
+            .checked_sub(usage.cached_input_tokens)?
+            .checked_sub(writes)?;
+        let standard_output = usage
+            .completion_tokens
+            .checked_sub(usage.reasoning_tokens)?;
+        let num = [
+            (standard_input, prompt),
+            (standard_output, completion),
+            (usage.cached_input_tokens, cached.unwrap_or(prompt)),
+            (writes, written.unwrap_or(prompt)),
+            (usage.reasoning_tokens, reasoning.unwrap_or(completion)),
+        ]
+        .into_iter()
+        .try_fold(0_i128, |sum, (tokens, rate)| {
+            if tokens < 0 || rate < 0 {
+                return None;
+            }
+            sum.checked_add(i128::from(tokens) * i128::from(rate))
+        })?;
         if num == 0 {
             return Some(0);
         }
@@ -2642,7 +2709,7 @@ fn missing_price_meters(
         ),
         "gemini" => (
             usage["cachedContentTokenCount"].as_u64().is_some(),
-            false,
+            usage["cacheWriteTokenCount"].as_u64().is_some(),
             usage["thoughtsTokenCount"].as_u64().is_some(),
         ),
         _ => {
@@ -2653,14 +2720,42 @@ fn missing_price_meters(
                     niu_storage::RequestTokenCategories::from_openai_usage(usage, totals)
                 });
             (
-                reported.is_some_and(|v| v.cached_input_tokens.is_some()),
+                usage["prompt_cache_hit_tokens"].as_u64().is_some()
+                    || reported.is_some_and(|v| v.cached_input_tokens.is_some()),
                 reported.is_some_and(|v| v.cache_write_input_tokens.is_some()),
                 reported.is_some_and(|v| v.reasoning_output_tokens.is_some()),
             )
         }
     };
+    // These short text probes never request cache creation or a cached
+    // context. Omitted optional counters are not evidence of an unsupported
+    // operation. Keep the raw usage intact; never infer data for customer calls.
+    let short = |key: &str| usage[key].as_u64().is_some_and(|n| (1..=64).contains(&n));
+    let optional = |key: &str| usage.get(key).is_none();
+    let omitted_read = match adapter {
+        "gemini" => short("promptTokenCount") && optional("cachedContentTokenCount"),
+        "anthropic" => short("input_tokens") && optional("cache_read_input_tokens"),
+        _ => {
+            short("prompt_tokens")
+                && optional("prompt_cache_hit_tokens")
+                && usage
+                    .get("prompt_tokens_details")
+                    .is_none_or(|v| v.is_object() && v.get("cached_tokens").is_none())
+        }
+    };
+    let omitted_write = match adapter {
+        "anthropic" => short("input_tokens") && optional("cache_creation_input_tokens"),
+        "gemini" => short("promptTokenCount") && optional("cacheWriteTokenCount"),
+        _ => {
+            short("prompt_tokens")
+                && usage
+                    .get("prompt_tokens_details")
+                    .is_none_or(|v| v.is_object() && v.get("cache_write_tokens").is_none())
+        }
+    };
     let mut missing = Vec::new();
     if !read
+        && !omitted_read
         && (rates.cached_prompt_rate_per_1m_nanos.is_some()
             || rates
                 .context_tiers
@@ -2670,6 +2765,7 @@ fn missing_price_meters(
         missing.push("cached_prompt_rate");
     }
     if !write
+        && !omitted_write
         && (rates.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].is_i64()
             || rates
                 .context_tiers
@@ -2691,22 +2787,14 @@ fn missing_price_meters(
 }
 
 fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUsage> {
+    let counter = |v: Option<&Value>| v.map_or(Some(0), Value::as_i64).filter(|n| *n >= 0);
     match adapter {
         "gemini" => {
             let meta = parsed.get("usageMetadata")?.as_object()?;
             let prompt = meta.get("promptTokenCount")?.as_i64()?;
-            let cached = meta
-                .get("cachedContentTokenCount")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let candidates = meta
-                .get("candidatesTokenCount")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let thoughts = meta
-                .get("thoughtsTokenCount")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let cached = counter(meta.get("cachedContentTokenCount"))?;
+            let candidates = counter(meta.get("candidatesTokenCount"))?;
+            let thoughts = counter(meta.get("thoughtsTokenCount"))?;
             if meta.get("candidatesTokenCount").is_none()
                 && meta.get("thoughtsTokenCount").is_none()
                 && meta.get("totalTokenCount").is_none()
@@ -2728,14 +2816,8 @@ fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUs
         "anthropic" => {
             let usage = parsed.get("usage")?.as_object()?;
             let input = usage.get("input_tokens")?.as_i64()?;
-            let cache_read = usage
-                .get("cache_read_input_tokens")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let cache_write = usage
-                .get("cache_creation_input_tokens")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let cache_read = counter(usage.get("cache_read_input_tokens"))?;
+            let cache_write = counter(usage.get("cache_creation_input_tokens"))?;
             let output = usage.get("output_tokens")?.as_i64()?;
             let total_prompt = input.checked_add(cache_read)?.checked_add(cache_write)?;
             if input < 0 || cache_read < 0 || cache_write < 0 || output < 0 {
@@ -2753,16 +2835,16 @@ fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUs
             let usage = parsed.get("usage")?.as_object()?;
             let prompt = usage.get("prompt_tokens")?.as_i64()?;
             let completion = usage.get("completion_tokens")?.as_i64()?;
-            let cached = usage
-                .get("prompt_tokens_details")
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let reasoning = usage
-                .get("completion_tokens_details")
-                .and_then(|d| d.get("reasoning_tokens"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let nested = |name: &str, key: &str| match usage.get(name) {
+                None => Some(0),
+                Some(v) => counter(v.as_object()?.get(key)),
+            };
+            let cached = if usage.get("prompt_cache_hit_tokens").is_some() {
+                counter(usage.get("prompt_cache_hit_tokens"))?
+            } else {
+                nested("prompt_tokens_details", "cached_tokens")?
+            };
+            let reasoning = nested("completion_tokens_details", "reasoning_tokens")?;
             if prompt < 0 || completion < 0 || cached < 0 || cached > prompt || reasoning < 0 {
                 return None;
             }
@@ -2833,11 +2915,32 @@ fn has_valid_method_evidence(adapter: &str, parsed: &Value) -> bool {
     }
 }
 
-/// Strict response model-version verification:
-/// Requires a non-empty reported model version matching the probed model verbatim
-/// (after stripping only Google's `models/` prefix), OR for a non-pinned base ID
-/// matching an explicit 3-digit numeric revision (`-001`, `-002`) of that exact
-/// base model. Never matches a different variant (`-lite`, `-pro`, `-preview`, `-exp`)!
+// A model response may resolve a floating name to a revision. This rule never
+// participates in price lookup or alias assignment.
+fn snapshot_suffix(s: &str) -> bool {
+    if s.len() == 3 {
+        return s.bytes().all(|b| b.is_ascii_digit());
+    }
+    let date = match s.len() {
+        8 if s.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{}-{}-{}", &s[..4], &s[4..6], &s[6..])
+        }
+        10 if s.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        }) =>
+        {
+            s.to_owned()
+        }
+        _ => return false,
+    };
+    parse_iso_utc_date_to_epoch(&date).is_some()
+}
+
+/// A pinned ID must match exactly. Do not accept a different model variant.
 fn response_model_matches_probed(upstream_model: &str, response_model: Option<&str>) -> bool {
     let Some(reported_raw) = response_model.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
@@ -2851,23 +2954,20 @@ fn response_model_matches_probed(upstream_model: &str, response_model: Option<&s
         .strip_prefix("models/")
         .unwrap_or(reported_raw)
         .to_ascii_lowercase();
+    if expected.is_empty() {
+        return false;
+    }
     if reported == expected {
         return true;
     }
-    if let Some(suffix) = reported.strip_prefix(&format!("{expected}-")) {
-        // Allow ONLY exact 3-digit numeric pinned revision of the same base model (e.g. `gemini-2.5-flash` -> `gemini-2.5-flash-001`),
-        // and only when `expected` itself is not already pinned to a different numeric suffix.
-        let expected_already_pinned = expected
-            .rsplit_once('-')
-            .is_some_and(|(_, tail)| tail.len() == 3 && tail.bytes().all(|b| b.is_ascii_digit()));
-        if !expected_already_pinned
-            && suffix.len() == 3
-            && suffix.bytes().all(|b| b.is_ascii_digit())
-        {
-            return true;
-        }
-    }
-    false
+    let pinned = expected
+        .match_indices('-')
+        .any(|(i, _)| snapshot_suffix(&expected[i + 1..]));
+    !pinned
+        && reported
+            .strip_prefix(&expected)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(snapshot_suffix)
 }
 
 pub(crate) struct ProbeOutcome {
@@ -3073,10 +3173,12 @@ pub(crate) async fn run_single_bounded_probe(
                 })),
             "gemini" => {
                 let mut gen_cfg = json!({
-                    "maxOutputTokens": cap.max_output_tokens
+                    "candidateCount":1, "maxOutputTokens": cap.max_output_tokens
                 });
                 if cap.gemini_disable_thinking {
                     gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+                } else if cap.max_output_tokens > 8 {
+                    gen_cfg["thinkingConfig"] = if upstream_model.contains("2.5-pro") {json!({"thinkingBudget":128})} else {json!({"thinkingLevel":"LOW"})};
                 }
                 client
                     .post(&endpoint)
@@ -3086,8 +3188,8 @@ pub(crate) async fn run_single_bounded_probe(
                         "generationConfig": gen_cfg
                     }))
             }
-            "openai" if public_rates::host(api_base)=="api.openai.com" && matches!(upstream_model,"gpt-5.4"|"gpt-5.4-mini") => client.post(&endpoint).bearer_auth(api_key).json(&json!({
-                "model":upstream_model,"max_completion_tokens":cap.max_output_tokens,"reasoning_effort":"none",
+            "openai" if public_rates::host(api_base)=="api.openai.com" && native_reasoning(&upstream_model.to_ascii_lowercase()) => client.post(&endpoint).bearer_auth(api_key).json(&json!({
+                "model":upstream_model,"max_completion_tokens":cap.max_output_tokens,"reasoning_effort":if upstream_model.starts_with("gpt-5.4") {"none"} else {"low"},
                 "messages":[{"role":"user","content":"Reply with OK."}]
             })),
             _ => client.post(&endpoint).bearer_auth(api_key).json(&json!({
@@ -3955,9 +4057,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
 
     let mut priced_count = 0i32;
     let mut verified_count = 0i32;
+    let mut skipped_limit = None;
     let mut ready_count = 0i32;
     let mut missing_pricing_count = 0i32;
-    let mut probes_attempted = 0usize;
+
+    let mut private_offers = BTreeSet::new();
     let mut verified_aliases: BTreeSet<String> = BTreeSet::new();
     let mut discovered_aliases: BTreeSet<String> = BTreeSet::new();
     let mut activated_any_route = false;
@@ -4003,7 +4107,10 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         )
     });
 
-    let is_paused_resume = !is_rotation && job.job_kind == "reverify" && !vendor.enabled;
+    let is_paused_resume = !is_rotation
+        && job.job_kind == "reverify"
+        && !vendor.enabled
+        && job.retail_publication_policy["resume"] == true;
     let vendor_account_scope = state
         .store
         .list_vendor_credential_identities(&[vendor.id])
@@ -4029,6 +4136,9 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     format!("{prefix}/{}", entry.upstream_id)
                 }
             });
+        if is_paused_resume && !active_aliases.is_empty() && !active_aliases.contains(&alias) {
+            continue;
+        }
         discovered_aliases.insert(alias.clone());
 
         let matched_official = official_pricing_doc
@@ -4078,6 +4188,31 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             pricing_basis
         };
         let existing_contract = existing_contracts.get(&alias);
+        // Public terms only carry over when the whole schedule still matches.
+        let matches_public = existing_contract
+            .zip(official_verified_rates.as_ref())
+            .is_some_and(|(old, new)| {
+                old.currency == new.currency
+                    && old.prompt_rate_nanos == new.prompt_rate_per_1m_nanos
+                    && old.completion_rate_nanos == new.completion_rate_per_1m_nanos
+                    && old.cached_prompt_rate_nanos == new.cached_prompt_rate_per_1m_nanos
+                    && old.cache_write_rate
+                        == new.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].as_i64()
+                    && old.reasoning_rate
+                        == new.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].as_i64()
+                    && old.context_tiers == new.context_tiers
+            });
+        let proven_account = vendor_account_scope.as_deref().is_some_and(|s| {
+            s.starts_with("acct:") && Some(s) == job.candidate_account_scope_key.as_deref()
+        });
+        if is_rotation
+            && existing_contract.is_some_and(|c| c.active)
+            && !matches_public
+            && !proven_account
+        {
+            private_offers.insert(alias.clone());
+        }
+        let existing_contract = existing_contract.filter(|_| !is_rotation || !matches_public);
         let active_agreement = if let Some(pid) = job.provider_id {
             state
                 .store
@@ -4085,7 +4220,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     pid,
                     vendor.id,
                     target_revision,
-                    vendor_account_scope.as_deref(),
+                    if is_rotation {
+                        job.candidate_account_scope_key.as_deref()
+                    } else {
+                        vendor_account_scope.as_deref()
+                    },
                     &alias,
                     &entry.upstream_id,
                 )
@@ -4136,7 +4275,13 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         }
         // Unknown price OR unverifiable upstream token/currency/unit cap NEVER dispatches a paid probe!
         let hard_cap = verified_rates.as_ref().and_then(|rates| {
-            verifiable_probe_hard_cap(&vendor.adapter, &vendor.api_base, &entry.upstream_id, rates)
+            verifiable_probe_hard_cap(
+                &vendor.adapter,
+                &vendor.api_base,
+                &entry.upstream_id,
+                rates,
+                &job.probe_budget_currency,
+            )
         });
         let conservative_bound = match (verified_rates.as_ref(), hard_cap.as_ref()) {
             (Some(rates), Some(cap)) => rates.conservative_probe_bound_nanos(cap),
@@ -4146,9 +4291,28 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             && hard_cap.is_none()
             && let Some(obj) = pricing_details.as_object_mut()
         {
+            if entry.supports_generate
+                && job.probe_budget_authorized
+                && verified_rates
+                    .as_ref()
+                    .is_some_and(|r| r.currency != job.probe_budget_currency)
+            {
+                skipped_limit = Some((
+                    "verification_currency_mismatch",
+                    "probe_uncertain",
+                    "Verification currency differs from the purchase currency. Select the quote currency and retry.",
+                ));
+            }
             obj.insert(
                 "probe_skip_reason".to_owned(),
-                json!("unverifiable_upstream_output_cap_or_currency"),
+                json!(if verified_rates
+                    .as_ref()
+                    .is_some_and(|r| r.currency != job.probe_budget_currency)
+                {
+                    "verification_currency_mismatch"
+                } else {
+                    "unverifiable_upstream_output_cap_or_currency"
+                }),
             );
         }
 
@@ -4157,7 +4321,6 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             && verified_rates.is_some()
             && hard_cap.is_some()
             && conservative_bound.is_some()
-            && probes_attempted < MAX_PROBE_MODELS_PER_JOB
             && (!is_rotation || active_aliases.is_empty() || active_aliases.contains(&alias));
 
         let (probe_status, probe_response_model, probe_usage, probe_http_status, probe_cost) =
@@ -4188,7 +4351,21 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     ) else {
                         continue;
                     };
-                    probes_attempted += 1;
+                    // Keep the lease fenced for long batches. Each dispatch still
+                    // reserves against the same locked, single-run budget.
+                    if !state
+                        .store
+                        .renew_vendor_onboarding_job_lease(
+                            job.id,
+                            &lease_owner,
+                            claim_gen,
+                            JOB_LEASE_SECONDS,
+                        )
+                        .await
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     match state
                         .store
                         .reserve_job_probe_dispatch(niu_storage::ReserveJobProbeInput {
@@ -4339,7 +4516,12 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                             (st, None, None, http_status, 0)
                         }
                         Ok(niu_storage::ProbeDispatchDecision::BudgetExhausted) => {
-                            ("not_run", None, None, None, 0)
+                            skipped_limit = Some((
+                                "verification_budget_exhausted",
+                                "probe_uncertain",
+                                "The verification limit is insufficient. Review the total limit and retry.",
+                            ));
+                            ("skipped_no_budget", None, None, None, 0)
                         }
                         Err(niu_storage::StoreError::Conflict) => return, // Lease fenced/expired — abort worker!
                         Err(err) => {
@@ -4439,11 +4621,13 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                         vendor_id: vendor.id,
                         model_alias: &alias,
                         canonical_calling_alias: canonical_alias_opt,
-                        expected_model_revision: if is_paused_resume {
-                            None
-                        } else {
-                            model_revisions.get(&alias).copied()
-                        },
+                        expected_model_revision: model_revisions.get(&alias).map(|rev| {
+                            if resumed_paused_vendor && active_aliases.contains(&alias) {
+                                rev + 1
+                            } else {
+                                *rev
+                            }
+                        }),
                         pricing_status,
                         resolved_agreement_id: rates.rate_snapshot["agreement_id"]
                             .as_str()
@@ -4663,6 +4847,8 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 "No discovered models have verified applicable pricing or agreements yet. Credential remains paused until pricing is confirmed.",
                 "waiting_pricing",
             )
+        } else if let Some((code, cat, msg)) = skipped_limit.filter(|_| verified_count == 0) {
+            (code, cat, msg, "failed")
         } else if saw_model_missing {
             (
                 "candidate_model_missing",
@@ -4831,11 +5017,11 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                     "No discovered models on the candidate key have verified applicable pricing for bounded live verification. Current active key remains in service.",
                 )
             } else {
-                (
+                skipped_limit.unwrap_or((
                     "candidate_probe_failed",
                     "probe_uncertain",
                     "Candidate API key did not pass a verified execution probe. Current active key remains in service.",
-                )
+                ))
             };
             let _ = state
                 .store
@@ -4867,9 +5053,13 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             .filter(|a| verified_aliases.contains(*a))
             .cloned()
             .collect();
-        let lost_models: Vec<String> = active_aliases
-            .iter()
+        let unverified_models: Vec<_> = active_aliases
+            .intersection(&discovered_aliases)
             .filter(|a| !verified_aliases.contains(*a))
+            .cloned()
+            .collect();
+        let lost_models: Vec<_> = active_aliases
+            .difference(&discovered_aliases)
             .cloned()
             .collect();
         let added_models: Vec<String> = verified_aliases
@@ -4881,12 +5071,19 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         let diff = json!({
             "retained_models": retained_models,
             "lost_models": lost_models,
+            "unverified_models": unverified_models,
+            "unproven_account_offers": private_offers.intersection(&verified_aliases).collect::<Vec<_>>(),
             "added_models": added_models,
             "active_model_count": active_aliases.len(),
             "candidate_discovered_count": discovered_count,
             "candidate_verified_count": verified_count,
         });
 
+        if !unverified_models.is_empty() {
+            let _ = state.store.update_vendor_onboarding_job(job.id,&lease_owner,claim_gen,"failed","done",discovered_count,priced_count,verified_count,ready_count,missing_pricing_count,
+                Some("verification_incomplete"),Some("probe_uncertain"),Some("Some active models were discovered but could not be verified. Check pricing and the verification budget. The current key is unchanged."),Some(&diff),None).await;
+            return;
+        }
         if !lost_models.is_empty() {
             let _ = state
                 .store
@@ -5294,9 +5491,13 @@ async fn execute_single_model_health_recovery(
         return false;
     };
     let rates = VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
-    let Some(cap) =
-        verifiable_probe_hard_cap(&row.adapter, &row.api_base, &row.upstream_model, &rates)
-    else {
+    let Some(cap) = verifiable_probe_hard_cap(
+        &row.adapter,
+        &row.api_base,
+        &row.upstream_model,
+        &rates,
+        &rates.currency,
+    ) else {
         let _ = state
             .store
             .mark_model_health_recheck_blocked(
@@ -5354,6 +5555,7 @@ async fn execute_single_model_health_recovery(
             expected_vendor_revision: Some(row.vendor_revision),
             probe_budget_authorized: true,
             probe_budget_cap_nanos: 0,
+            probe_budget_currency: "USD",
             probe_payer: "platform",
             lease_owner: &job_lease,
             idempotency_key: Uuid::new_v4(),
@@ -5712,9 +5914,13 @@ async fn execute_single_vendor_cooldown_recovery(
             continue;
         };
         let rates = VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
-        let Some(cap) =
-            verifiable_probe_hard_cap(&row.adapter, &row.api_base, &model.upstream_model, &rates)
-        else {
+        let Some(cap) = verifiable_probe_hard_cap(
+            &row.adapter,
+            &row.api_base,
+            &model.upstream_model,
+            &rates,
+            &rates.currency,
+        ) else {
             continue;
         };
         let Some(bound) = rates.conservative_probe_bound_nanos(&cap) else {
@@ -5758,6 +5964,7 @@ async fn execute_single_vendor_cooldown_recovery(
             expected_vendor_revision: Some(row.vendor_revision),
             probe_budget_authorized: true,
             probe_budget_cap_nanos: 0,
+            probe_budget_currency: "USD",
             probe_payer: "platform",
             lease_owner: &job_lease,
             idempotency_key: Uuid::new_v4(),
@@ -6026,6 +6233,7 @@ pub(crate) fn spawn_due_rechecks(
                             expected_vendor_revision: rev,
                             probe_budget_authorized: false,
                             probe_budget_cap_nanos: 0,
+                            probe_budget_currency: "USD",
                             probe_payer: "platform",
                             auto_publish_standard_price: false,
                             retail_publication_consent: false,
@@ -6047,6 +6255,27 @@ pub(crate) fn spawn_due_rechecks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_resolution_is_exact_and_calendar_checked() {
+        for suffix in ["001", "2024-02-29", "20251001"] {
+            let full = format!("model-{suffix}");
+            assert!(response_model_matches_probed("model", Some(&full)));
+            assert!(!response_model_matches_probed(
+                &full,
+                Some(&format!("{full}-001"))
+            ));
+        }
+        for bad in [
+            "model-mini-20241231",
+            "model-20250229",
+            "model-2024-02-31",
+            "model-2024-99-01",
+            "model-001-latest",
+        ] {
+            assert!(!response_model_matches_probed("model", Some(bad)));
+        }
+    }
 
     #[test]
     fn official_price_lookup_never_inherits_preview_latest_or_exp_suffixes() {
@@ -6091,12 +6320,33 @@ mod tests {
         });
         let fl_rates =
             VerifiedProbeRates::from_official_price_entry(&flash_lite_entry).expect("rates parsed");
+        assert!(
+            missing_price_meters("gemini", &json!({"promptTokenCount":4}), &fl_rates).is_empty()
+        );
+        assert!(
+            missing_price_meters(
+                "openai",
+                &json!({"prompt_tokens":4,"completion_tokens":2}),
+                &fl_rates
+            )
+            .is_empty()
+        );
+        for invalid in [
+            json!({"promptTokenCount":4,"cachedContentTokenCount":-1}),
+            json!({"promptTokenCount":400}),
+        ] {
+            assert_eq!(
+                missing_price_meters("gemini", &invalid, &fl_rates),
+                ["cached_prompt_rate"]
+            );
+        }
         assert_eq!(fl_rates.effective_until_epoch, Some(1_798_761_600));
         let fl_cap = verifiable_probe_hard_cap(
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta",
             "gemini-2.5-flash-lite",
             &fl_rates,
+            "USD",
         )
         .expect("flash-lite supports thinkingBudget=0 hard cap");
         assert!(fl_cap.gemini_disable_thinking);
@@ -6108,7 +6358,10 @@ mod tests {
         assert!(fl_bound < DEFAULT_PROBE_BUDGET_CAP_NANOS);
         assert_eq!(effective_probe_cap_nanos(true, None), 2_000_000);
         assert_eq!(effective_probe_cap_nanos(true, Some(1_000_000)), 1_000_000);
-        assert_eq!(effective_probe_cap_nanos(true, Some(10_000_000)), 2_000_000);
+        assert_eq!(
+            effective_probe_cap_nanos(true, Some(10_000_000)),
+            10_000_000
+        );
 
         let pro_entry = json!({
             "model": "gemini-2.5-pro",
@@ -6130,28 +6383,40 @@ mod tests {
         assert_eq!(rates.context_tiers.len(), 1);
         assert_eq!(rates.context_tiers[0].minimum_input_tokens, "200001");
 
-        // Mandatory-thinking Gemini Pro / Gemini 4 / OpenAI reasoning models MUST NOT fabricate a 256-token bound!
+        // Only direct endpoints with a combined limit can use these probes.
+        assert!(
+            verifiable_probe_hard_cap(
+                "gemini",
+                "https://example.org",
+                "gemini-2.5-pro",
+                &rates,
+                "USD"
+            )
+            .is_none()
+        );
         assert!(
             verifiable_probe_hard_cap(
                 "gemini",
                 "https://generativelanguage.googleapis.com/v1beta",
                 "gemini-2.5-pro",
-                &rates
+                &rates,
+                "USD"
             )
-            .is_none()
+            .is_some()
         );
         assert!(
             verifiable_probe_hard_cap(
                 "gemini",
                 "https://generativelanguage.googleapis.com/v1beta",
                 "gemini-4-carbon",
-                &rates
+                &rates,
+                "USD"
             )
-            .is_none()
+            .is_some()
         );
         assert!(
-            verifiable_probe_hard_cap("openai", "https://api.openai.com/v1", "o3", &rates)
-                .is_none()
+            verifiable_probe_hard_cap("openai", "https://api.openai.com/v1", "o3", &rates, "USD")
+                .is_some()
         );
 
         // Non-USD paid rate must NOT be compared directly against a USD probe cap!
@@ -6162,7 +6427,8 @@ mod tests {
                 "openai",
                 "https://api.example.com/v1",
                 "qwen-plus",
-                &cny_rates
+                &cny_rates,
+                "USD"
             )
             .is_none()
         );

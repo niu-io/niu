@@ -171,6 +171,7 @@ export default function ShellHeader({
   const isProviderTabSurface = Boolean(
     isProviderOverview ||
     (adminSupplierId && (
+      trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/settings` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/keys` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/models` ||
       trimmedPath === `/admin/providers/${encodeURIComponent(adminSupplierId)}/offers` ||

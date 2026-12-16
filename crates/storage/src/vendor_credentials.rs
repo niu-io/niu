@@ -46,6 +46,7 @@ pub struct VendorOnboardingJob {
     pub claim_generation: i64,
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: i64,
+    pub probe_budget_currency: String,
     pub probe_spent_nanos: i64,
     pub probe_payer: String,
     pub auto_publish_standard_price: bool,
@@ -291,6 +292,7 @@ pub struct OnboardVendorCredentialInput<'a> {
     pub key_last4: Option<&'a str>,
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: i64,
+    pub probe_budget_currency: &'a str,
     pub probe_payer: &'a str,
     pub auto_publish_standard_price: bool,
     pub retail_publication_consent: bool,
@@ -306,6 +308,7 @@ pub struct StartCredentialVerificationInput<'a> {
     pub expected_vendor_revision: i64,
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: i64,
+    pub probe_budget_currency: &'a str,
     pub probe_payer: &'a str,
     pub auto_publish_standard_price: bool,
     pub retail_publication_consent: bool,
@@ -337,6 +340,7 @@ pub struct StartCandidateRotationInput<'a> {
     pub candidate_last4: Option<&'a str>,
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: i64,
+    pub probe_budget_currency: &'a str,
     pub probe_payer: &'a str,
     pub idempotency_key: Uuid,
     pub actor: OperatorAuditActor,
@@ -624,7 +628,7 @@ const VENDOR_COLS: &str = "id,name,adapter,api_base,enabled,revision,(octet_leng
 
 const JOB_COLS: &str = "id, vendor_id, provider_id, job_kind, expected_vendor_revision,
     candidate_revision, candidate_last4, candidate_account_scope_key, status, phase,
-    claim_generation, probe_budget_authorized, probe_budget_cap_nanos, probe_spent_nanos,
+    claim_generation, probe_budget_authorized, probe_budget_cap_nanos, probe_budget_currency, probe_spent_nanos,
     probe_payer, auto_publish_standard_price, retail_publication_consent,
     auto_publish_retail_margin_bps, retail_publication_policy,
     discovered_count, priced_count, verified_count, ready_count,
@@ -1023,8 +1027,8 @@ impl Store {
                 status, phase, probe_budget_authorized, probe_budget_cap_nanos,
                 probe_payer, auto_publish_standard_price, retail_publication_consent,
                 auto_publish_retail_margin_bps, retail_publication_policy,
-                idempotency_key, actor_kind, actor_operator_id
-            ) VALUES ($1, $2, $3, 'connect', $4, 'queued', 'auth_check', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                idempotency_key, actor_kind, actor_operator_id, probe_budget_currency
+            ) VALUES ($1, $2, $3, 'connect', $4, 'queued', 'auth_check', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             RETURNING {JOB_COLS}"
         );
         let job: VendorOnboardingJob = sqlx::query_as(&insert_job)
@@ -1042,6 +1046,7 @@ impl Store {
             .bind(input.idempotency_key)
             .bind(actor_kind)
             .bind(actor_op)
+            .bind(input.probe_budget_currency)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -1100,6 +1105,9 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?
         {
+            if existing.probe_budget_currency != input.probe_budget_currency {
+                return Err(StoreError::Conflict);
+            }
             self.commit_route_write(tx).await?;
             return Ok(existing);
         }
@@ -1144,8 +1152,8 @@ impl Store {
                 status, phase, probe_budget_authorized, probe_budget_cap_nanos,
                 probe_payer, auto_publish_standard_price, retail_publication_consent,
                 auto_publish_retail_margin_bps, retail_publication_policy,
-                idempotency_key, actor_kind, actor_operator_id
-            ) VALUES ($1, $2, $3, 'reverify', $4, 'queued', 'auth_check', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                idempotency_key, actor_kind, actor_operator_id, probe_budget_currency
+            ) VALUES ($1, $2, $3, 'reverify', $4, 'queued', 'auth_check', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             RETURNING {JOB_COLS}"
         );
         let job: VendorOnboardingJob = sqlx::query_as(&insert_job)
@@ -1163,6 +1171,7 @@ impl Store {
             .bind(input.idempotency_key)
             .bind(actor_kind)
             .bind(actor_op)
+            .bind(input.probe_budget_currency)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -1291,6 +1300,13 @@ impl Store {
             .checked_add(1)
             .ok_or(StoreError::Conflict)?;
         let (actor_kind, actor_op) = input.actor.kind_and_id();
+        // Revision N+1 is scratch space until cutover. Never inherit a cancelled
+        // candidate's model list, prices or evidence. Job probe history is separate.
+        sqlx::query("DELETE FROM vendor_model_readiness WHERE vendor_id=$1 AND vendor_revision=$2")
+            .bind(input.vendor_id)
+            .bind(candidate_revision)
+            .execute(&mut *tx)
+            .await?;
         let trimmed_candidate_scope = input
             .candidate_account_scope_key
             .map(str::trim)
@@ -1301,11 +1317,10 @@ impl Store {
                 candidate_revision, candidate_ciphertext, candidate_last4,
                 candidate_hmac_sha256, candidate_account_scope_key, status, phase,
                 probe_budget_authorized, probe_budget_cap_nanos, probe_payer,
-                idempotency_key, actor_kind, actor_operator_id
+                idempotency_key, actor_kind, actor_operator_id, probe_budget_currency
             ) VALUES (
                 $1, $2, $3, 'rotate_candidate', $4, $5, $6, $7, $8, $9,
-                'queued', 'auth_check', $10, $11, $12, $13, $14, $15
-            )
+                'queued', 'auth_check', $10, $11, $12, $13, $14, $15, $16)
             RETURNING {JOB_COLS}"
         );
         let job: VendorOnboardingJob = sqlx::query_as(&insert_job)
@@ -1324,6 +1339,7 @@ impl Store {
             .bind(input.idempotency_key)
             .bind(actor_kind)
             .bind(actor_op)
+            .bind(input.probe_budget_currency)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -1477,8 +1493,8 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
         let mut tx = self.begin_bounded_recording().await?;
-        let job_row: Option<(bool, i64, i64, String)> = sqlx::query_as(
-            "SELECT probe_budget_authorized, probe_budget_cap_nanos, probe_spent_nanos, probe_payer
+        let job_row: Option<(bool, i64, i64, String, String)> = sqlx::query_as(
+            "SELECT probe_budget_authorized, probe_budget_cap_nanos, probe_spent_nanos, probe_payer, probe_budget_currency
              FROM vendor_onboarding_jobs
              WHERE id = $1
                AND lease_owner = $2
@@ -1492,7 +1508,7 @@ impl Store {
         .bind(input.claim_generation)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((authorized, cap_nanos, spent_nanos, probe_payer)) = job_row else {
+        let Some((authorized, cap_nanos, spent_nanos, probe_payer, denomination)) = job_row else {
             return Err(StoreError::Conflict);
         };
 
@@ -1548,7 +1564,10 @@ impl Store {
             });
         }
 
-        if !authorized || spent_nanos.saturating_add(input.reserved_bound_nanos) > cap_nanos {
+        if !authorized
+            || (input.reserved_bound_nanos > 0 && denomination != input.currency)
+            || spent_nanos.saturating_add(input.reserved_bound_nanos) > cap_nanos
+        {
             crate::commit_tx(tx).await?;
             return Ok(ProbeDispatchDecision::BudgetExhausted);
         }
@@ -1873,6 +1892,11 @@ impl Store {
         input: UpsertModelReadinessInput<'_>,
     ) -> Result<(), StoreError> {
         let mut tx = self.begin_bounded_recording().await?;
+        // Serialize readiness writes with cancellation and revision reuse.
+        sqlx::query("SELECT id FROM vendor_onboarding_jobs WHERE id=$1 FOR SHARE")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
         assert_active_job_lease(&mut tx, job_id, lease_owner, claim_generation).await?;
         sqlx::query(
             "INSERT INTO vendor_model_readiness (
@@ -2233,6 +2257,23 @@ impl Store {
             return Err(StoreError::Conflict);
         }
 
+        if is_confirmed_reduction {
+            let preview: Value =
+                sqlx::query_scalar("SELECT coverage_diff FROM vendor_onboarding_jobs WHERE id=$1")
+                    .bind(job_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let shown: BTreeSet<_> = preview["unproven_account_offers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if shown != unproven_account_offers.iter().map(String::as_str).collect() {
+                return Err(StoreError::Conflict);
+            }
+        }
+
         // 6. Atomic credential swap + metadata update + trigger-safe offer re-authorization.
         let update_vendor_query = format!(
             "UPDATE vendors
@@ -2401,6 +2442,16 @@ impl Store {
             reauthorized += 1;
         }
 
+        // Restore only routes with current evidence on the replacement credential.
+        let ready_count=sqlx::query(
+            "UPDATE vendor_model_readiness r SET callable_ready=TRUE
+             WHERE r.vendor_id=$1 AND r.vendor_revision=$2 AND r.probe_status='verified'
+               AND EXISTS (SELECT 1 FROM vendor_onboarding_job_probes p
+                  WHERE p.job_id=$3 AND p.vendor_id=r.vendor_id AND p.model_alias=r.model_alias
+                    AND p.vendor_revision=r.vendor_revision AND p.probe_state='confirmed_verified')
+               AND EXISTS (SELECT FROM vendor_models m WHERE m.vendor_id=r.vendor_id AND m.alias=r.model_alias AND m.enabled
+                    AND niu_supplier_model_route_available(m.alias) AND niu_model_has_healthy_vendor(m.alias))")
+             .bind(vendor_id).bind(vendor.revision).bind(job_id).execute(&mut *tx).await?.rows_affected();
         let live_diff = json!({
             "retained_models": live_retained,
             "lost_models": live_lost.into_iter().collect::<Vec<_>>(),
@@ -2413,7 +2464,7 @@ impl Store {
             "UPDATE vendor_onboarding_jobs
              SET status = 'succeeded',
                  phase = 'done',
-                 coverage_diff = $2,
+                 coverage_diff = $2, ready_count=$3,
                  candidate_ciphertext = NULL,
                  lease_expires_at = NULL,
                  next_retry_at = NULL,
@@ -2425,6 +2476,7 @@ impl Store {
         let finished_job: VendorOnboardingJob = sqlx::query_as(&finish_job)
             .bind(job_id)
             .bind(&live_diff)
+            .bind(ready_count as i32)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -2512,13 +2564,12 @@ impl Store {
             .bind(vendor_id)
             .fetch_all(&self.pool)
             .await?;
-        let active_rotation = recent_jobs.iter().find(|j| {
-            j.job_kind == "rotate_candidate"
-                && matches!(
-                    j.status.as_str(),
-                    "queued" | "running" | "waiting_pricing" | "waiting_confirmation"
-                )
-        });
+        // Rotation review must survive unrelated health checks filling the history window.
+        let active_rotation:Option<VendorOnboardingJob> = sqlx::query_as(&format!(
+            "SELECT {JOB_COLS} FROM vendor_onboarding_jobs WHERE vendor_id=$1
+             AND job_kind='rotate_candidate' AND status IN ('queued','running','waiting_pricing','waiting_confirmation')
+             ORDER BY created_at DESC,id DESC LIMIT 1"))
+            .bind(vendor_id).fetch_optional(&self.pool).await?;
         let latest_job = recent_jobs
             .iter()
             .find(|j| {
@@ -2827,7 +2878,6 @@ impl Store {
         };
         if let Some(exp_mrev) = input.expected_model_revision
             && live_model_rev != exp_mrev
-            && !model_currently_enabled
         {
             return Ok(OnboardingActivationOutcome::Held {
                 reason: "model_manually_modified",
@@ -2994,7 +3044,12 @@ impl Store {
                         reason: "existing_unpublished_or_private_offer",
                     });
                 };
-                let qualified_now: bool = if will_resume_paused_vendor {
+                // A previously verified sibling can be temporarily disabled by the first
+                // resume activation. Explicitly selected models can also be re-enabled.
+                let reactivating = !model_currently_enabled
+                    && (retail_publication_policy["resume"] == true
+                        || retail_publication_policy["upstream_models"].is_array());
+                let qualified_now: bool = if will_resume_paused_vendor || reactivating {
                     // When resuming a paused credential in this transaction, `v.enabled` is
                     // still FALSE until Step 8. Check the offer's unrevoked authorization /
                     // current review independently of `v.enabled`; Step 8 re-verifies full
@@ -3327,7 +3382,7 @@ impl Store {
         // 8b. Create, authorize, and activate `provider_offers` if not already active/qualified.
         let (actor_kind_str, actor_op_id) = actor.kind_and_id();
         let active_offer_id = if let Some(oid) = reuse_existing_offer_id {
-            if will_resume_paused_vendor {
+            if will_resume_paused_vendor || !model_currently_enabled {
                 // Re-verify full qualification now that `v.enabled = TRUE` & `m.enabled = TRUE` in this tx.
                 let still_qualified: bool = sqlx::query_scalar(
                     "SELECT niu_offer_qualification_current(provider_id, id, current_revision)
@@ -3845,14 +3900,15 @@ impl Store {
         let rows: Vec<ImpactRow> = sqlx::query_as(
             "SELECT m.alias, m.upstream_model,
                     (
-                        SELECT count(DISTINCT other_m.vendor_id)
-                        FROM vendor_models other_m
-                        JOIN vendors other_v ON other_v.id = other_m.vendor_id
-                        WHERE other_m.vendor_id <> m.vendor_id
-                          AND other_v.enabled
-                          AND other_m.enabled
-                          AND octet_length(other_v.credential_ciphertext) > 0
-                          AND (other_m.alias = m.alias OR other_m.upstream_model = m.upstream_model)
+                        SELECT count(DISTINCT pool.vendor_id)
+                        FROM niu_model_serving_keys pool
+                        JOIN vendors other_v ON other_v.id=pool.vendor_id
+                        LEFT JOIN vendor_credential_metadata other_meta ON other_meta.vendor_id=pool.vendor_id
+                        WHERE pool.alias=m.alias AND pool.vendor_id<>$1
+                          AND other_v.enabled AND octet_length(other_v.credential_ciphertext)>0
+                          AND other_meta.paused_at IS NULL AND other_meta.retired_at IS NULL
+                          AND NOT niu_vendor_cooldown_isolated(pool.vendor_id)
+                          AND NOT niu_vendor_model_health_isolated(pool.vendor_id,m.alias)
                     ) AS remaining_sources,
                     (
                         SELECT count(*)
@@ -3862,7 +3918,8 @@ impl Store {
                           AND po.active
                     ) AS active_offers
              FROM vendor_models m
-             WHERE m.vendor_id = $1 AND m.enabled
+             JOIN niu_model_serving_keys affected ON affected.alias=m.alias AND affected.vendor_id=$1
+             WHERE m.enabled
              ORDER BY m.alias ASC",
         )
         .bind(vendor_id)
@@ -3901,6 +3958,13 @@ impl Store {
         paused: bool,
     ) -> Result<VendorView, StoreError> {
         let mut tx = self.begin_route_write().await?;
+        // A pause supersedes pending replacements. Fence the worker before
+        // reusing the next revision for the original secret.
+        sqlx::query("UPDATE vendor_onboarding_jobs SET status='cancelled',candidate_ciphertext=NULL,
+                 lease_expires_at=NULL,next_retry_at=NULL,completed_at=clock_timestamp(),updated_at=clock_timestamp()
+                 WHERE vendor_id=$1 AND expected_vendor_revision=$2 AND job_kind='rotate_candidate'
+                   AND status IN ('queued','running','waiting_pricing','waiting_confirmation')")
+            .bind(vendor_id).bind(expected_revision).execute(&mut *tx).await?;
         let update_query = format!(
             "UPDATE vendors
              SET enabled = $1,
@@ -3943,6 +4007,31 @@ impl Store {
         .bind(vendor.revision)
         .execute(&mut *tx)
         .await?;
+
+        sqlx::query("DELETE FROM vendor_model_readiness WHERE vendor_id=$1 AND vendor_revision=$2")
+            .bind(vendor.id)
+            .bind(vendor.revision)
+            .execute(&mut *tx)
+            .await?;
+        // The optimistic revision changes, but this is still the same secret.
+        // Preserve isolation and evidence. Resuming requires a fresh live probe.
+        for statement in [
+            "UPDATE vendor_model_health SET vendor_revision=$3 WHERE vendor_id=$1 AND vendor_revision=$2",
+            "UPDATE vendor_cooldowns SET tripped_vendor_revision=$3 WHERE vendor_id=$1 AND tripped_vendor_revision=$2",
+            "INSERT INTO vendor_model_readiness
+             SELECT (jsonb_populate_record(NULL::vendor_model_readiness,
+                    to_jsonb(r) || jsonb_build_object('vendor_revision',$3::bigint,
+                    'callable_ready',false,'next_check_at',null))).*
+             FROM vendor_model_readiness r WHERE r.vendor_id=$1 AND r.vendor_revision=$2
+             ON CONFLICT (vendor_id, model_alias, vendor_revision) DO NOTHING",
+        ] {
+            sqlx::query(statement)
+                .bind(vendor.id)
+                .bind(expected_revision)
+                .bind(vendor.revision)
+                .execute(&mut *tx)
+                .await?;
+        }
 
         if paused {
             sqlx::query(
@@ -4181,8 +4270,8 @@ impl Store {
                 status, phase, probe_budget_authorized, probe_budget_cap_nanos,
                 probe_payer, auto_publish_standard_price, retail_publication_consent,
                 auto_publish_retail_margin_bps, retail_publication_policy,
-                idempotency_key, actor_kind, actor_operator_id
-            ) VALUES ($1, $2, $3, 'reverify', $4, 'queued', 'auth_check', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                idempotency_key, actor_kind, actor_operator_id, probe_budget_currency
+            ) VALUES ($1, $2, $3, 'reverify', $4, 'queued', 'auth_check', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             RETURNING {JOB_COLS}"
         );
         let job: VendorOnboardingJob = sqlx::query_as(&insert_job)
@@ -4200,6 +4289,7 @@ impl Store {
             .bind(input.idempotency_key)
             .bind(actor_kind)
             .bind(actor_op)
+            .bind(input.probe_budget_currency)
             .fetch_one(&mut *tx)
             .await?;
 
@@ -4701,6 +4791,7 @@ impl Store {
                 .and_then(Value::as_str);
             if existing.job_kind != "protocol_qualification"
                 || stored_fp != Some(input.request_fingerprint)
+                || existing.probe_budget_currency != input.probe_budget_currency
                 || existing.probe_budget_cap_nanos != input.probe_budget_cap_nanos
                 || existing.probe_payer != input.probe_payer
             {
@@ -4735,14 +4826,13 @@ impl Store {
                 status, phase, probe_budget_authorized, probe_budget_cap_nanos,
                 probe_payer, auto_publish_standard_price, retail_publication_policy,
                 lease_owner, lease_expires_at, claim_generation, attempt_count,
-                idempotency_key, actor_kind, actor_operator_id
+                idempotency_key, actor_kind, actor_operator_id, probe_budget_currency
             ) VALUES (
                 $1, $2, $3, 'protocol_qualification', $4,
                 'running', 'bounded_probe', TRUE, $5,
                 $6, FALSE, $7,
                 $8, clock_timestamp() + interval '120 seconds', 1, 1,
-                $9, $10, $11
-            )
+                $9, $10, $11, $12)
             RETURNING {JOB_COLS}"
         );
         let job: VendorOnboardingJob = sqlx::query_as(&insert_query)
@@ -4757,6 +4847,7 @@ impl Store {
             .bind(input.idempotency_key)
             .bind(actor_kind)
             .bind(actor_op)
+            .bind(input.probe_budget_currency)
             .fetch_one(&mut *tx)
             .await?;
         crate::commit_tx(tx).await?;
@@ -4890,6 +4981,7 @@ impl Store {
             if existing.job_kind != input.job_kind
                 || stored_fp != Some(input.request_fingerprint)
                 || !rev_matches
+                || existing.probe_budget_currency != input.probe_budget_currency
                 || existing.probe_budget_cap_nanos != input.probe_budget_cap_nanos
                 || existing.probe_payer != input.probe_payer
             {
@@ -4955,14 +5047,13 @@ impl Store {
                 status, phase, probe_budget_authorized, probe_budget_cap_nanos,
                 probe_payer, auto_publish_standard_price, retail_publication_policy,
                 lease_owner, lease_expires_at, claim_generation, attempt_count,
-                idempotency_key, actor_kind, actor_operator_id
+                idempotency_key, actor_kind, actor_operator_id, probe_budget_currency
             ) VALUES (
                 $1, $2, $3, $4, $5,
                 'running', 'bounded_probe', TRUE, $6,
                 $7, FALSE, $8,
                 $9, clock_timestamp() + interval '120 seconds', 1, 1,
-                $10, $11, $12
-            )
+                $10, $11, $12, $13)
             RETURNING {JOB_COLS}"
         );
         let job: VendorOnboardingJob = sqlx::query_as(&insert_query)
@@ -4978,6 +5069,7 @@ impl Store {
             .bind(input.idempotency_key)
             .bind(actor_kind)
             .bind(actor_op)
+            .bind(input.probe_budget_currency)
             .fetch_one(&mut *tx)
             .await?;
         crate::commit_tx(tx).await?;
@@ -4992,6 +5084,7 @@ pub struct BeginHealthProbeJobInput<'a> {
     pub expected_vendor_revision: Option<i64>,
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: i64,
+    pub probe_budget_currency: &'a str,
     pub probe_payer: &'a str,
     pub lease_owner: &'a str,
     pub idempotency_key: Uuid,
@@ -5021,6 +5114,7 @@ pub struct BeginProtocolQualificationJobInput<'a> {
     pub provider_id: Option<Uuid>,
     pub probe_budget_authorized: bool,
     pub probe_budget_cap_nanos: i64,
+    pub probe_budget_currency: &'a str,
     pub probe_payer: &'a str,
     pub lease_owner: &'a str,
     pub idempotency_key: Uuid,

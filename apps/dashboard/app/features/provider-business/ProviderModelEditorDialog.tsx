@@ -1,3 +1,4 @@
+import { type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { useEffect, useRef, useState } from 'react';
 import { IconChevronDown } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
@@ -46,6 +47,7 @@ export function ProviderModelEditorDialog({
   onProtocolsQualified?: () => void;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
+
   const [videoSubViewOpen, setVideoSubViewOpen] = useState(false);
   const [catalog, setCatalog] = useState<ProviderCatalogModel[]>([]);
   const [catalogError, setCatalogError] = useState('');
@@ -63,7 +65,7 @@ export function ProviderModelEditorDialog({
 
   const selectedConnection = connections.find(connection => connection.id === editor?.connectionId);
 
-  async function qualifyProtocols(): Promise<NativeProtocolQualificationResponse> {
+  async function qualifyProtocols({probeCurrency,capNanos}:ProbeLimit): Promise<NativeProtocolQualificationResponse> {
     if (!editor?.model || !selectedConnection) {
       throw new Error('Select a saved model first.');
     }
@@ -81,7 +83,8 @@ export function ProviderModelEditorDialog({
         apply_verified: true,
         expected_revision: editor.model.revision,
         probe_budget_authorized: true,
-        probe_budget_cap_nanos: 2_000_000,
+        probe_budget_currency: probeCurrency,
+        probe_budget_cap_nanos: capNanos,
         idempotency_key: idempotencyKey,
       },
     );

@@ -21,6 +21,7 @@ export type VendorOnboardingJob = {
     phase: 'auth_check' | 'catalog_discovery' | 'pricing_evidence' | 'bounded_probe' | 'coverage_diff' | 'atomic_swap' | 'done';
     claim_generation: number;
     probe_budget_authorized: boolean;
+    probe_budget_currency?: string;
     probe_budget_cap_nanos: number;
     probe_spent_nanos: number;
     probe_payer: 'platform' | 'owner_account';

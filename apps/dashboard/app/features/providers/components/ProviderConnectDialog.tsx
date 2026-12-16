@@ -1,7 +1,8 @@
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import ProviderMark from './ProviderMark';
 import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { useLocale } from '@/shell/ui-locale';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { Badge } from '@/components/ui/badge';
@@ -34,7 +35,7 @@ function parseCapNanos(raw: string): number | null {
   if (!trimmed) return DEFAULT_PROBE_CAP_NANOS;
   try {
     const nanos = Number(amountToNanos(trimmed, true));
-    if (!Number.isFinite(nanos) || nanos <= 0 || nanos > DEFAULT_PROBE_CAP_NANOS) {
+    if (!Number.isFinite(nanos) || nanos <= 0 || nanos > 100_000_000) {
       return null;
     }
     return Math.trunc(nanos);
@@ -52,28 +53,31 @@ function parseCapNanos(raw: string): number | null {
  */
 export default function ProviderConnectDialog({
   preset,
+  initialResult,
   onClose,
   onCloseAutoFocus,
   onSaved,
 }: {
-  preset: ProviderPreset;
+  preset?: ProviderPreset;
+  initialResult?: OnboardProviderCredentialResult;
   onClose: () => void;
   onCloseAutoFocus?: (event: Event) => void;
   onSaved: () => void;
 }) {
   const { t, format } = useLocale();
-  const navigate = useNavigate();
-  const { token, organization, refreshWorkspace } = useDashboardContext();
-  const [name, setName] = useState(preset.name);
+  const { probeCurrency, capLabel, budgetFields } = useProbeBudget();
+
+  const { token, organization, refreshWorkspace, refreshModels } = useDashboardContext();
+  const [name, setName] = useState(preset?.name ?? initialResult?.provider_name ?? '');
   const [keyAlias, setKeyAlias] = useState('');
-  const [base, setBase] = useState(preset.apiBase);
+  const [base, setBase] = useState(preset?.apiBase ?? '');
   const [key, setKey] = useState('');
   const [probeCapInput, setProbeCapInput] = useState('0.002');
   const [busy, setBusy] = useState(false);
   const [pendingMode, setPendingMode] = useState<OnboardingActionMode | null>(null);
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState(false);
-  const [result, setResult] = useState<OnboardProviderCredentialResult | null>(null);
+  const [result, setResult] = useState<OnboardProviderCredentialResult | null>(initialResult ?? null);
   const [liveState, setLiveState] = useState<ProviderCredentialOnboardingState | null>(null);
   const [activeJobOverride, setActiveJobOverride] = useState<VendorOnboardingJob | null>(null);
   const idempotencyKeyRef = useRef<string>(
@@ -94,11 +98,16 @@ export default function ProviderConnectDialog({
   const vendorId = result?.vendor?.id ?? null;
   const pollingActive = Boolean(vendorId && !result?.deduplicated && !isTerminalJob(activeJob));
   const resolvedCapNanos = parseCapNanos(probeCapInput);
-  const capDisplay = resolvedCapNanos != null ? `$${amountFromNanos(String(resolvedCapNanos))}` : '$0.002';
+  const capDisplay = resolvedCapNanos != null ? `${probeCurrency} ${amountFromNanos(String(resolvedCapNanos))}` : capLabel;
 
+  const onComplete = useRef(onSaved);
+  useEffect(() => { onComplete.current = onSaved; }, [onSaved]);
+  const jobId = activeJob?.id;
   useEffect(() => {
     if (!pollingActive || !vendorId || !token) return;
     let cancelled = false;
+    let timer: number;
+    let attempts=0;
     const poll = async () => {
       try {
         const res = await request<{ data: ProviderCredentialOnboardingState }>(
@@ -106,30 +115,36 @@ export default function ProviderConnectDialog({
           `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/onboarding`,
         );
         if (cancelled) return;
-        setLiveState(res.data);
-        if (isTerminalJob(res.data.latest_job)) {
-          onSaved();
+        const current = [res.data.latest_job, ...res.data.recent_jobs].find(job => job?.id === jobId);
+        if (!current) return;
+        setLiveState({...res.data,latest_job:current});
+        if (isTerminalJob(current)) {
+          cancelled=true;
+          onComplete.current();
+          void refreshModels(true).catch(() => { /* Workspace catalog errors are surfaced by the catalog. */ });
           void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
         }
       } catch {
-        // Transient poll error; keep existing durable state and retry on next tick.
+        // Keep the last confirmed state during transient network failures.
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void poll(), Math.min(6500, 1000 + 350 * ++attempts));
       }
     };
-    const timer = window.setInterval(() => { void poll(); }, 1500);
+    timer = window.setTimeout(() => void poll(), 800);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [pollingActive, vendorId, token, onSaved, refreshWorkspace]);
+  }, [pollingActive, vendorId, token, jobId, refreshWorkspace, refreshModels]);
 
   async function submitOnboarding(mode: OnboardingActionMode) {
-    if (busy || result || !organization || uncertain) return;
+    if (!preset || busy || result || !organization || uncertain) return;
     const trimmedKey = key.trim();
     if (!trimmedKey || !name.trim() || !base.trim()) return;
     const probeAuthorized = mode !== 'discover_only';
     const autoPublish = mode === 'verify_and_publish';
     if (probeAuthorized && resolvedCapNanos === null) {
-      setError(t('Verification cap must be greater than 0 and at most $0.002.', '验证上限需大于 0 且不超过 $0.002。'));
+      setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
       return;
     }
     setBusy(true);
@@ -140,6 +155,7 @@ export default function ProviderConnectDialog({
         preset_id: preset.id,
         api_key: trimmedKey,
         probe_budget_authorized: probeAuthorized,
+        probe_budget_currency: probeCurrency,
         probe_budget_cap_nanos: probeAuthorized ? (resolvedCapNanos ?? DEFAULT_PROBE_CAP_NANOS) : 0,
         auto_publish_standard_price: autoPublish,
         retail_publication_consent: autoPublish,
@@ -161,10 +177,6 @@ export default function ProviderConnectDialog({
       setKey('');
       setActiveJobOverride(null);
       setResult(res.data);
-      if (res.data.provider_slug && !res.data.deduplicated) {
-        onClose();
-        navigate(`/admin/providers/${encodeURIComponent(res.data.provider_slug)}`);
-      }
       onSaved();
       void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
     } catch (reason) {
@@ -189,7 +201,7 @@ export default function ProviderConnectDialog({
   async function continueVerification(publishAtCost: boolean) {
     if (busy || !result?.vendor?.id || !token) return;
     if (resolvedCapNanos === null) {
-      setError(t('Verification cap must be greater than 0 and at most $0.002.', '验证上限需大于 0 且不超过 $0.002。'));
+      setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
       return;
     }
     setBusy(true);
@@ -204,6 +216,7 @@ export default function ProviderConnectDialog({
         {
           expected_revision: expectedRevision,
           probe_budget_authorized: true,
+          probe_budget_currency: probeCurrency,
           probe_budget_cap_nanos: resolvedCapNanos,
           auto_publish_standard_price: publishAtCost,
           retail_publication_consent: publishAtCost,
@@ -226,9 +239,10 @@ export default function ProviderConnectDialog({
     }
   }
 
-  const providerSegment = result?.provider_slug || result?.provider_id || '';
+  const providerSegment = result?.provider_slug || '';
+  const keyScope = result?.identity?.short_label;
   const nextHref = providerSegment
-    ? `/admin/providers/${encodeURIComponent(providerSegment)}`
+    ? `/admin/providers/${encodeURIComponent(providerSegment)}/models${keyScope ? `?scope=1&key=${encodeURIComponent(keyScope)}` : ''}`
     : '/admin/providers';
   const identityBadge = formatCredentialBadge(liveState?.identity ?? result?.identity ?? null);
   const jobDone = isTerminalJob(activeJob);
@@ -245,7 +259,7 @@ export default function ProviderConnectDialog({
       ? pollingActive
         ? t('Key saved. Checking models, official pricing, and availability…', '密钥已保存，正在后台检查模型、官方报价与可用性…')
         : activeJob?.status === 'waiting_pricing'
-          ? t('Key saved and models discovered. Awaiting verified pricing before enabling.', '密钥已保存并发现模型，正在等待可核实报价后再开放。')
+          ? t('Review models and costs. Confirm missing purchase prices before enabling.', '已发现模型。请查看模型与成本，补充缺失的采购价后再启用。')
           : activeJob?.status === 'waiting_verification'
             ? t('Free check complete. Choose below when you are ready to verify models.', '免费检查已完成，可在下方继续验证模型。')
             : activeJob?.status === 'failed'
@@ -265,13 +279,13 @@ export default function ProviderConnectDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-3">
             <ProviderMark preset={preset} />
-            <span>{format('Connect {0}', [preset.name])}</span>
+            <span>{result ? name || t('Connection status','接入进度') : format('Connect {0}', [name])}</span>
           </DialogTitle>
           <DialogDescription>{descriptionText}</DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleFormSubmit} className="space-y-4">
-          {!result && !uncertain && (
+          {preset && !result && !uncertain && (
             <>
               <div className="space-y-2">
                 <Label htmlFor="preset-key">{t('Provider API key')}</Label>
@@ -322,7 +336,8 @@ export default function ProviderConnectDialog({
                     </li>
                   </ul>
                   <div className="space-y-2">
-                    <Label htmlFor="preset-probe-cap">{t('Verification cost cap (USD, max 0.002)', '本次验证上限（USD，最高 0.002）')}</Label>
+                    {budgetFields(busy,'currency')}
+                    <Label htmlFor="preset-probe-cap">{t(`Verification cost cap (${probeCurrency}, max 0.10)`, `本次验证上限（${probeCurrency}，最高 0.10）`)}</Label>
                     <Input
                       id="preset-probe-cap"
                       inputMode="decimal"
@@ -433,12 +448,12 @@ export default function ProviderConnectDialog({
                   </p>
                   {activeJob.probe_spent_nanos > 0 && (
                     <p className="text-xs text-muted-foreground">
-                      {format('Platform verification spend: {0}', [`$${amountFromNanos(String(activeJob.probe_spent_nanos))}`])}
+                      {format('Platform verification spend: {0}', [`${activeJob.probe_budget_currency ?? probeCurrency} ${amountFromNanos(String(activeJob.probe_spent_nanos))}`])}
                     </p>
                   )}
                   {activeJob.error_message && (
                     <p className="text-xs text-destructive" role="alert">
-                      {activeJob.error_message}
+                      {activeJob.error_category === 'auth' ? t('Check the API key and its permissions.', '请检查密钥及其模型权限。') : activeJob.error_code === 'verification_currency_mismatch' ? t('Select the purchase currency before retrying.', '请改为采购报价币种后重试。') : t('Review models and costs for the next step.', '请在模型与成本中核对未启用的原因。')}
                     </p>
                   )}
                   {heldReasons.has('below_cost_retail_conflict') && (
@@ -453,12 +468,15 @@ export default function ProviderConnectDialog({
                   )}
                   {heldReasons.has('manual_retail_pending') && (
                     <p className="text-xs text-muted-foreground">
-                      {t('Verified models are awaiting manual standard selling price publication in Pricing.', '已验证模型正在等待您在定价页手动发布标准售价。')}
+                      {t('Select Publish price in Models and costs.', '请在模型与成本中选择“发布售价”。')}
                     </p>
                   )}
                   {(activeJob.status === 'waiting_verification' || activeJob.status === 'failed') && (
                     <div className="space-y-2.5 border-t border-border/60 pt-2.5">
                       <div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+                        {budgetFields(busy,'currency')}
+                        <Label htmlFor="retry-cap">{t('Verification limit (max 0.10)', '本次验证上限（最高 0.10）')}</Label>
+                        <Input id="retry-cap" disabled={busy} inputMode="decimal" value={probeCapInput} onChange={event=>setProbeCapInput(event.target.value)}/>
                         <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
                         <p>
                           {t(
@@ -496,7 +514,7 @@ export default function ProviderConnectDialog({
                   )}
                   {pollingActive && (
                     <p className="text-xs text-muted-foreground">
-                      {t('This job runs durably in the background; you can close this window without interrupting it.', '任务在后台持久运行，关闭弹窗不会中断当前进度。')}
+                      {t('This job runs durably in the background; you can close this window without interrupting it.', '关闭窗口后，验证会在后台继续。')}
                     </p>
                   )}
                 </div>
@@ -519,7 +537,7 @@ export default function ProviderConnectDialog({
             ) : (
               <Button asChild>
                 <Link to={nextHref} onClick={onClose}>
-                  {jobDone ? t('Open Provider', '查看供应商') : t('View live progress', '查看实时进度')}
+                  {jobDone ? t('Review models and costs', '查看模型与成本') : t('Open Provider', '查看供应商')}
                 </Link>
               </Button>
             )}

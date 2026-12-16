@@ -527,6 +527,7 @@ export type VendorOnboardingJob = {
   phase: 'auth_check' | 'catalog_discovery' | 'pricing_evidence' | 'bounded_probe' | 'coverage_diff' | 'atomic_swap' | 'done';
   claim_generation: number;
   probe_budget_authorized: boolean;
+  probe_budget_currency?: string;
   probe_budget_cap_nanos: number;
   probe_spent_nanos: number;
   probe_payer: 'platform' | 'owner_account';
@@ -605,6 +606,7 @@ export type OnboardProviderCredentialInput = {
   api_key: string;
   account_scope_key?: string;
   probe_budget_authorized?: boolean;
+  probe_budget_currency?: 'USD' | 'CNY';
   probe_budget_cap_nanos?: number;
   auto_publish_standard_price?: boolean;
   retail_publication_consent?: boolean;
@@ -617,6 +619,7 @@ export type VerifyProviderCredentialInput = {
   upstream_models?: string[];
   expected_revision: number;
   probe_budget_authorized?: boolean;
+  probe_budget_currency?: 'USD' | 'CNY';
   probe_budget_cap_nanos?: number;
   auto_publish_standard_price?: boolean;
   retail_publication_consent?: boolean;
@@ -649,6 +652,7 @@ export type RotateProviderCredentialCandidateInput = {
   expected_revision: number;
   candidate_account_scope_key?: string;
   probe_budget_authorized?: boolean;
+  probe_budget_currency?: 'USD' | 'CNY';
   probe_budget_cap_nanos?: number;
   idempotency_key?: string;
 };
@@ -791,6 +795,7 @@ export type ProbeVendorModelHealthInput = {
   limit?: number;
   expected_revision?: number;
   probe_budget_authorized: boolean;
+  probe_budget_currency?: 'USD' | 'CNY';
   probe_budget_cap_nanos?: number;
   idempotency_key: string;
 };
@@ -903,6 +908,7 @@ export type EPayConfigurationInput = {
 };
 export type NativeProtocolKind = 'messages' | 'responses';
 export type QualifyProviderModelProtocolsInput = {
+  probe_budget_currency?: 'USD' | 'CNY';
   alias: string;
   protocols?: NativeProtocolKind[];
   apply_verified?: boolean;
@@ -2237,6 +2243,7 @@ export type ProcurementAgreementRecord = {
   cancelled_at: string | null;
 };
 export type UpsertProcurementAgreementInput = {
+  verify_model?: boolean;
   vendor_id?: string | null;
   vendor_revision?: number | null;
   account_scope_key?: string | null;
@@ -4313,6 +4320,7 @@ export class NiuAdminClient {
     id: string,
     expectedRevision: number,
     options?: RequestOptions & {
+      probeBudgetCurrency?: 'USD' | 'CNY';
       probeBudgetCapNanos?: number | null;
       autoPublishStandardPrice?: boolean;
       retailPublicationConsent?: boolean;
@@ -4325,6 +4333,7 @@ export class NiuAdminClient {
       `/admin/providers/connections/${uuid(id)}/resume`,
       {
         expected_revision: expectedRevision,
+        ...(options?.probeBudgetCurrency ? { probe_budget_currency: options.probeBudgetCurrency } : {}),
         ...(options?.probeBudgetCapNanos !== undefined ? { probe_budget_cap_nanos: options.probeBudgetCapNanos } : {}),
         ...(options?.autoPublishStandardPrice !== undefined ? { auto_publish_standard_price: options.autoPublishStandardPrice } : {}),
         ...(options?.retailPublicationConsent !== undefined ? { retail_publication_consent: options.retailPublicationConsent } : {}),
@@ -4360,8 +4369,9 @@ export class NiuAdminClient {
     return this.request(`/admin/providers/openrouter/endpoints?model=${encodeURIComponent(model)}`, undefined, options);
   }
   /** Read itemized provider payable breakdowns (supported vs unsupported dimensions, pinned agreement, reconciliation status). */
-  listProviderEarningBreakdowns(providerId: string, query: { only_pending?: boolean; limit?: number } = {}, options?: RequestOptions): Promise<{ data: ProviderEarningBreakdownRecord[] }> {
+  listProviderEarningBreakdowns(providerId: string, query: { only_pending?: boolean; limit?: number; after?: string } = {}, options?: RequestOptions): Promise<{ data: ProviderEarningBreakdownRecord[]; next_after: string | null }> {
     const params = new URLSearchParams();
+    if (query.after) params.set('after', uuid(query.after));
     if (query.only_pending) params.set('only_pending', 'true');
     if (query.limit !== undefined) params.set('limit', String(query.limit));
     const suffix = params.toString() ? `?${params.toString()}` : '';

@@ -187,9 +187,6 @@ button:disabled { cursor: not-allowed; }
 .key-confirm-copy { margin: 0; color: var(--muted-foreground); font-size: 15px; line-height: 1.6; }
 .key-dialog { width: min(650px, calc(100vw - 32px)); }
 .model-no-results { margin: 0; padding: 28px 20px; color: var(--muted-foreground); font-size: 14px; }
-.supplier-key-picker { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.supplier-key-trigger { max-width: min(420px, calc(100% - 40px)); }
-.supplier-key-trigger > span { overflow: hidden; text-overflow: ellipsis; }
 .vendor-dialog { width: min(760px, calc(100vw - 32px)); }
 
 .niu-modal .operator-create-panel { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }

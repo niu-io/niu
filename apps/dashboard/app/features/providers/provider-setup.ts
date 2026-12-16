@@ -20,11 +20,6 @@ export type SupplierSetup = ProviderSetup;
  */
 export function providerAvailability(provider: ProviderSetup, _operatingMode?: string) {
   const configuredKeys = provider.configured_api_keys ?? provider.api_keys ?? 0;
-  if (configuredKeys > 0 && provider.internal_api_keys && provider.internal_api_keys === provider.api_keys) return {
-    label: provider.internal_model_routes ? 'Models configured' : 'API key saved',
-    detail: 'Internal use. Upstream fees are paid directly.',
-    usable: false, isolated: false, action: 'Configure', section: 'config',
-  };
   if (!configuredKeys) return { label: 'Pending setup', detail: 'API key not configured.', usable: false, isolated: false, action: 'Configure API key', section: 'config' };
   if (provider.ready_offers == null) return { label: 'Status unavailable', detail: 'Readiness data is missing. Refresh the list to try again.', usable: false, isolated: false, action: 'Refresh status', section: 'refresh' };
   if (provider.ready_offers > 0) return {

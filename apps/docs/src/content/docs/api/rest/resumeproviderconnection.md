@@ -67,6 +67,14 @@ Location: **path**. **Required.**
       "type": "integer",
       "minimum": 1
     },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
     "probe_budget_cap_nanos": {
       "type": [
         "integer",

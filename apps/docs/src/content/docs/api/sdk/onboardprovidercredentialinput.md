@@ -18,6 +18,7 @@ export type OnboardProviderCredentialInput = {
     api_key: string;
     account_scope_key?: string;
     probe_budget_authorized?: boolean;
+    probe_budget_currency?: 'USD' | 'CNY';
     probe_budget_cap_nanos?: number;
     auto_publish_standard_price?: boolean;
     retail_publication_consent?: boolean;

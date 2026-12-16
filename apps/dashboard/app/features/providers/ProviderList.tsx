@@ -1,3 +1,4 @@
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { providerPathSegment } from '@/shell/provider-route';
@@ -28,7 +29,6 @@ import { prefetchGet, providerAdapterApiLabels, request, writeMayHaveCommitted, 
 
 type ProviderSummary = ProviderSetup & { id: string; slug?: string; name: string; logo_url?: string; api_keys?: number; models?: number; members?: number };
 const PROVIDERS_PATH = '/api/v1/admin/providers';
-const CUSTOM_PROBE_CAP_NANOS = 2_000_000; // $0.002 USD default single-run verification cap
 
 const PRESET_PRIORITY: Record<string, number> = {
   google: 0,
@@ -50,6 +50,7 @@ function sortPresetsGoogleFirst(items: ProviderPreset[]): ProviderPreset[] {
 
 export default function ProviderList() {
   const { t: uiT, format: uiF } = useUILocale();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const { token } = useDashboardContext();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -63,6 +64,8 @@ export default function ProviderList() {
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([]);
   const [presetError, setPresetError] = useState('');
   const [presetsLoading, setPresetsLoading] = useState(true);
+  const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
+  const [showDisconnected,setShowDisconnected]=useState(false);
   const [preset, setPreset] = useState<ProviderPreset | null>(null);
   const [presetQuery, setPresetQuery] = useState('');
   const [dialog, setDialog] = useState<'add' | 'delete' | ''>('');
@@ -139,7 +142,7 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
-    setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
+    resetBudget(); setCustomProbeAuthorized(true); setCustomPublishAtCost(true);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
 
@@ -161,7 +164,8 @@ export default function ProviderList() {
             api_base: customApiBase.trim(),
             api_key: customApiKey.trim(),
             probe_budget_authorized: customProbeAuthorized,
-            probe_budget_cap_nanos: customProbeAuthorized ? CUSTOM_PROBE_CAP_NANOS : 0,
+            probe_budget_currency: probeCurrency,
+            probe_budget_cap_nanos: customProbeAuthorized ? capNanos : 0,
             auto_publish_standard_price: autoPublish,
             retail_publication_consent: autoPublish,
           },
@@ -171,12 +175,8 @@ export default function ProviderList() {
         setCustomApiKey('');
         window.dispatchEvent(new Event('niu:provider-profile-updated'));
         window.dispatchEvent(new Event('niu:provider-connections-updated'));
-        const segment = onboarded?.data?.provider_slug || onboarded?.data?.provider_id;
-        if (segment) {
-          navigate('/admin/providers/' + encodeURIComponent(segment));
-        } else {
-          setRevision(value => value + 1);
-        }
+        setConnected(onboarded.data);
+        setRevision(value => value + 1);
         return;
       }
       const result = await request<{ data?: { id?: string; slug?: string } }>(
@@ -223,11 +223,12 @@ export default function ProviderList() {
   }
 
   const visible = providers ?? [];
+  const disconnected = visible.filter(p=>p.configured_api_keys===0 && (p.api_keys??0)>0);
   const filteredConfigured = useMemo(() => {
     const q = presetQuery.trim().toLowerCase();
-    if (!q) return visible;
+    if (!q) return showDisconnected ? visible : visible.filter(p=>!disconnected.includes(p));
     return visible.filter(p => p.name.toLowerCase().includes(q) || (p.slug ?? '').toLowerCase().includes(q));
-  }, [visible, presetQuery]);
+  }, [visible, presetQuery,showDisconnected,disconnected]);
 
   const availablePresets = useMemo(
     () =>
@@ -235,6 +236,8 @@ export default function ProviderList() {
         item =>
           !visible.some(
             p =>
+              p.slug?.toLowerCase() === item.id ||
+              identifyProvider(p.slug ?? '')?.id === item.id ||
               p.name.toLowerCase() === item.name.toLowerCase() ||
               identifyProvider(p.name)?.id === item.id,
           ) && matchesProviderPresetQuery(item, presetQuery),
@@ -244,15 +247,16 @@ export default function ProviderList() {
 
   return (
     <>
-      {preset && (
+      {(preset || connected) && (
         <ProviderConnectDialog
-          key={preset.id}
-          preset={preset}
+          key={preset?.id ?? connected?.vendor.id}
+          preset={preset ?? undefined}
+          initialResult={connected}
           onCloseAutoFocus={event => {
             const target = dialogTrigger.current?.isConnected ? dialogTrigger.current : addTrigger.current;
             if (target?.isConnected) { event.preventDefault(); target.focus(); }
           }}
-          onClose={() => setPreset(null)}
+          onClose={() => { setPreset(null);setConnected(undefined); }}
           onSaved={() => {
             invalidateForMutation(token, PROVIDERS_PATH, 'POST');
             setRevision(value => value + 1);
@@ -304,8 +308,12 @@ export default function ProviderList() {
             {visible.length > 0 && (
               <section aria-labelledby="configured-providers-title" className="space-y-2.5">
                 <h2 id="configured-providers-title" className="text-sm font-medium text-muted-foreground">
-                  {uiT('Connected', '已接入')}
+                  {uiT('My providers', '我的供应商')}
                 </h2>
+                {disconnected.length>0 && !presetQuery.trim() && <Label>
+                  <Checkbox checked={showDisconnected} onCheckedChange={v=>setShowDisconnected(v===true)}/>
+                  {uiT('Show disconnected providers','显示已断开的供应商')} ({disconnected.length})
+                </Label>}
                 {filteredConfigured.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{uiT('No connected providers match your search.', '没有匹配的已接入供应商。')}</p>
                 ) : (
@@ -341,8 +349,8 @@ export default function ProviderList() {
                               <p className="text-xs text-muted-foreground">
                                 {availability.usable
                                   ? activeCount === 1
-                                    ? uiT('1 route connected', '1 条渠道已连通')
-                                    : uiF('{0} routes connected', [activeCount])
+                                    ? uiT('1 connected model', '1 个模型已连通')
+                                    : uiT(`${activeCount} connected models`, `${activeCount} 个模型已连通`)
                                   : availability.isolated
                                     ? (provider.isolated_offers ?? 0) === 1
                                       ? uiT('1 enabled model isolated by upstream errors; awaiting verification.', '1 个已启用模型因上游异常被隔离，待验证恢复。')
@@ -353,7 +361,7 @@ export default function ProviderList() {
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <Badge variant={availability.isolated ? 'destructive' : availability.usable ? 'secondary' : 'outline'}>
-                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Check model verification', '查看模型验证状态') : uiT(availability.label)}
+                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
                             </Badge>
                             <Button
                               asChild={availability.section !== 'refresh'}
@@ -367,14 +375,15 @@ export default function ProviderList() {
                                 <Link
                                   to={
                                     detailHref +
+                                    (!provider.enabled_api_keys || availability.isolated ? '/keys' :
                                     (availability.section === 'config' || availability.section === 'models'
                                       ? ''
-                                      : '/' + availability.section)
+                                      : '/' + availability.section))
                                   }
                                   onMouseEnter={warmProvider}
                                   onFocus={warmProvider}
                                 >
-                                  {uiT(availability.action)}
+                                  {availability.usable ? uiT('Manage models','管理模型') : uiT(availability.action)}
                                 </Link>
                               )}
                             </Button>
@@ -547,6 +556,8 @@ export default function ProviderList() {
                     placeholder={uiT('Paste your API key', '粘贴您的 API 密钥')}
                   />
                 </div>
+                {customApiBase.trim() && !customApiKey.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the key to connect, or clear the endpoint to save only the provider name.', '填写 API 密钥即可接入。只保存供应商名称时，请清空接口地址。')}</p>}
+                {customApiKey.trim() && !customApiBase.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the API base URL to connect.', '请填写 API 接口地址。')}</p>}
                 {customApiBase.trim() && customApiKey.trim() && (
                   <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border/70 p-3 text-sm">
                     <div className="flex items-start gap-2.5">
@@ -563,11 +574,12 @@ export default function ProviderList() {
                       />
                       <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs leading-snug">
                         {uiT(
-                          'Platform pays verification cost, up to $0.002 this run.',
-                          '由平台支付验证费用，本次最多 $0.002。',
+                          `Platform pays verification cost, up to ${capLabel} this run.`,
+                          `由平台支付验证费用，本次最多 ${capLabel}。`,
                         )}
                       </Label>
                     </div>
+                    {customProbeAuthorized && budgetFields(busy)}
                     {customProbeAuthorized && (
                       <div className="flex items-start gap-2.5 border-t border-border/60 pt-2.5">
                         <Checkbox

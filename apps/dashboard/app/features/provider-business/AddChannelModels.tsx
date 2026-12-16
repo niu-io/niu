@@ -1,3 +1,4 @@
+import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { useEffect, useState } from 'react';
 import { IconChevronDown, IconRefresh } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
@@ -35,7 +36,12 @@ type Props = {
   existing: { vendor_id: string; upstream_model: string }[];
   onManual: (id: string) => void;
   onClose: () => void;
-  onAdd: (connection: ProviderConnection, models: string[], publish: boolean) => Promise<void>;
+  onAdd: (
+    connection: ProviderConnection,
+    models: string[],
+    publish: boolean,
+    limit: ProbeLimit,
+  ) => Promise<void>;
 };
 
 export function AddChannelModels({
@@ -49,6 +55,7 @@ export function AddChannelModels({
   onAdd,
 }: Props) {
   const { t } = useLocale();
+  const { capLabel, budgetFields, probeCurrency, capNanos } = useProbeBudget();
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
@@ -106,7 +113,7 @@ export function AddChannelModels({
     setBusy(true);
     setError('');
     try {
-      await onAdd(connection, selected, publish);
+      await onAdd(connection, selected, publish, { probeCurrency, capNanos });
     } catch (e) {
       setError(
         e instanceof VendorRequestError
@@ -258,13 +265,17 @@ export function AddChannelModels({
         )}
         <div className="space-y-3 rounded-lg border p-3 text-sm">
           <p>
-            {t('Verification costs the platform up to $0.002 total.', '平台承担验证费用，本次最多 $0.002。')}
+            {t(
+              `Verification costs the platform up to ${capLabel} total.`,
+              `平台承担验证费用，本次最多 ${capLabel}。`,
+            )}
           </p>
-          {selected.length > 3 && (
+          {budgetFields(busy)}
+          {selected.length > 1 && (
             <p>
               {t(
-                'Up to three models will be checked now. The rest stay pending.',
-                '本次最多验证 3 个模型，其余保留待验证。',
+                'Selected models share this budget. Models that exceed the remaining amount stay pending.',
+                '所选模型共用本次预算。余额不足时，未验证的模型保留待验证。',
               )}
             </p>
           )}

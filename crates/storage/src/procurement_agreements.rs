@@ -1821,12 +1821,27 @@ impl Store {
         only_pending: bool,
         limit: i64,
     ) -> Result<Vec<ProviderEarningBreakdownRecord>, StoreError> {
-        let bounded = limit.clamp(1, 200);
+        self.provider_breakdown_page(provider_id, only_pending, limit.clamp(1, 200), None)
+            .await
+    }
+
+    pub async fn provider_breakdown_page(
+        &self,
+        provider_id: Uuid,
+        only_pending: bool,
+        limit: i64,
+        after: Option<Uuid>,
+    ) -> Result<Vec<ProviderEarningBreakdownRecord>, StoreError> {
+        let bounded = limit.clamp(1, 201);
         let query = format!(
             "SELECT {BREAKDOWN_COLS}
              FROM provider_earning_breakdowns
              WHERE provider_id = $1
                AND ($2::boolean = FALSE OR reconciliation_status IN ('pending_reconciliation', 'disputed') OR settlement_certainty <> 'verified')
+               AND ($4::uuid IS NULL OR (created_at,attempt_id) < (
+                   SELECT b.created_at,b.attempt_id FROM provider_earning_breakdowns b
+                   WHERE b.provider_id=$1 AND b.attempt_id=$4
+               ))
              ORDER BY created_at DESC, attempt_id DESC
              LIMIT $3"
         );
@@ -1834,6 +1849,7 @@ impl Store {
             .bind(provider_id)
             .bind(only_pending)
             .bind(bounded)
+            .bind(after)
             .fetch_all(&self.pool)
             .await?;
         Ok(rows)

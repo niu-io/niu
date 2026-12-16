@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// A complete token schedule above an inclusive aggregate-input threshold.
 /// Null category rates mean flat pricing, never inheritance from the base tier.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextPriceTier {
     pub minimum_input_tokens: String,

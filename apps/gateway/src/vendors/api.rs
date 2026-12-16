@@ -3336,6 +3336,8 @@ pub struct ProbeModelHealthInput {
     #[serde(default)]
     probe_budget_cap_nanos: Option<i64>,
     #[serde(default)]
+    probe_budget_currency: super::onboarding::ProbeCurrency,
+    #[serde(default)]
     idempotency_key: Option<Uuid>,
 }
 
@@ -3482,6 +3484,7 @@ pub async fn list_model_health(
 ///               "probe_budget_authorized": {
 ///                 "type": "boolean"
 ///               },
+///               "probe_budget_currency": {"type":"string","enum":["USD","CNY"],"default":"USD"},
 ///               "probe_budget_cap_nanos": {
 ///                 "type": "integer",
 ///                 "minimum": 0,
@@ -3758,6 +3761,7 @@ pub async fn probe_model_health(
             expected_vendor_revision: Some(vendor.revision),
             probe_budget_authorized: true,
             probe_budget_cap_nanos: budget_cap_nanos,
+            probe_budget_currency: input.probe_budget_currency.code(),
             probe_payer,
             lease_owner: &lease_owner,
             idempotency_key,
@@ -3854,6 +3858,7 @@ pub async fn probe_model_health(
             &vendor.api_base,
             &model.upstream_model,
             &rates,
+            input.probe_budget_currency.code(),
         ) else {
             skipped += 1;
             results.push(json!({
@@ -4160,6 +4165,8 @@ pub struct QualifyModelProtocolsInput {
     probe_budget_authorized: bool,
     #[serde(default)]
     probe_budget_cap_nanos: Option<i64>,
+    #[serde(default)]
+    probe_budget_currency: super::onboarding::ProbeCurrency,
     idempotency_key: Uuid,
 }
 
@@ -4796,6 +4803,7 @@ async fn run_budgeted_protocol_probe(
 ///               "apply_verified": {"type": "boolean", "default": true},
 ///               "expected_revision": {"type": "integer", "minimum": 1},
 ///               "probe_budget_authorized": {"type": "boolean"},
+///               "probe_budget_currency": {"type":"string","enum":["USD","CNY"],"default":"USD"},
 ///               "probe_budget_cap_nanos": {"type": "integer", "minimum": 0, "maximum": 50000000},
 ///               "idempotency_key": {"type": "string", "format": "uuid"}
 ///             }
@@ -4991,6 +4999,11 @@ pub async fn qualify_model_protocols(
     let total_planned_bound = per_call_bound
         .checked_mul(planned_calls)
         .ok_or_else(|| ApiError::invalid_request("Probe upper-bound cost overflowed"))?;
+    if total_planned_bound > 0 && input.probe_budget_currency.code() != pricing.currency {
+        return Err(ApiError::invalid_request(
+            "Verification budget currency does not match the purchase price.",
+        ));
+    }
     if total_planned_bound > budget_cap_nanos {
         return Err(ApiError::invalid_request_owned(format!(
             "Conservative probe upper bound ({total_planned_bound} nanos {}) exceeds authorized probe_budget_cap_nanos ({budget_cap_nanos})",
@@ -5064,6 +5077,7 @@ pub async fn qualify_model_protocols(
             provider_id: pricing.provider_id,
             probe_budget_authorized: true,
             probe_budget_cap_nanos: budget_cap_nanos,
+            probe_budget_currency: input.probe_budget_currency.code(),
             probe_payer,
             lease_owner: &lease_owner,
             idempotency_key: input.idempotency_key,

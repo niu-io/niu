@@ -2881,6 +2881,7 @@ qualifyProviderModelProtocols(id: string, input: QualifyProviderModelProtocolsIn
 ```typescript
 /** Persist a durable re-verification job to re-verify and atomically resume a paused credential (returns 202 while verifying). */
 resumeProviderCredential(id: string, expectedRevision: number, options?: RequestOptions & {
+    probeBudgetCurrency?: 'USD' | 'CNY';
     probeBudgetCapNanos?: number | null;
     autoPublishStandardPrice?: boolean;
     retailPublicationConsent?: boolean;
@@ -2957,8 +2958,10 @@ getOpenRouterModelEndpoints(model: string, options?: RequestOptions): Promise<{
 listProviderEarningBreakdowns(providerId: string, query?: {
     only_pending?: boolean;
     limit?: number;
+    after?: string;
 }, options?: RequestOptions): Promise<{
     data: ProviderEarningBreakdownRecord[];
+    next_after: string | null;
 }>;
 ```
 

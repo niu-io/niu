@@ -1,3 +1,5 @@
+import ProviderConnectDialog from './ProviderConnectDialog';
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
 import { Link, useSearchParams } from 'react-router';
@@ -23,7 +25,6 @@ import {
   formatCredentialBadge,
   peekCachedGet,
   ProviderRequestError,
-  writeMayHaveCommitted,
   request,
   resolveBuiltinBrandSlug,
   providerAdapterApiLabels,
@@ -40,7 +41,6 @@ import CredentialRequestLimit from './CredentialRequestLimit';
 import CredentialCooldown from './CredentialCooldown';
 import ConnectionModelHealth from './ConnectionModelHealth';
 
-const DEFAULT_PROBE_CAP_NANOS = 2_000_000; // $0.002 USD default single-run verification cap
 
 function isRetailPendingJob(job: VendorOnboardingJob): boolean {
   const cat = job.error_category ?? '';
@@ -75,6 +75,8 @@ function describeJobFailure(
 ): string {
   const cat = job.error_category ?? '';
   const code = job.error_code ?? '';
+  if (code === 'verification_currency_mismatch') return uiT('The verification currency differs from the purchase price. Choose the quoted currency and retry.', '验证币种与采购报价不一致。请改为报价币种，再次验证。');
+  if (code === 'verification_budget_exhausted') return uiT('The verification limit was insufficient. Check the total limit before retrying.', '本次验证额度不足。请核对总上限后重试。');
   const msg = job.error_message ?? '';
   const isAuth = cat === 'auth' || code.includes('auth') || /401|403/i.test(msg);
   const is451 = cat === 'region_451' || code.includes('451') || /451/i.test(msg);
@@ -91,6 +93,10 @@ function describeJobFailure(
   const isNetwork = cat === 'network' || /connect|reach|HTTP 5\d\d/i.test(msg);
 
   if (context === 'rotate') {
+    if (code === 'verification_incomplete') return uiT(
+      'The current key is still active. Check prices and the verification budget for the models below.',
+      '原密钥仍在使用。以下模型尚未通过验证，请核对采购价和本次预算。',
+    );
     if (isAuth) {
       return uiT(
         'The candidate API key was rejected by the Provider (HTTP 401/403). It did not take over — your original API key remains active and serving requests. You can check the key and try again.',
@@ -227,6 +233,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   refreshWorkspace: () => Promise<void>;
 }) {
   const { t: uiT, format: uiF } = useUILocale();
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const [search] = useSearchParams();
   const { providerId: routeProviderId, supplierId: routeSupplierId } = useProviderParams();
   const routeScopedId = routeProviderId ?? routeSupplierId;
@@ -240,8 +247,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [activeConnectionId, setActiveConnectionId] = useState(() => initialConnections?.[0]?.id ?? '');
   const [loadingConnections, setLoadingConnections] = useState(() => Boolean(canManage && token && !initialConnections));
   const [busy, setBusy] = useState(false);
+  const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
   const [addingConnection, setAddingConnection] = useState(false);
-  const [editMode, setEditMode] = useState<'key' | 'rename' | 'endpoint' | 'rotate' | 'verify' | null>(null);
+  const [editMode, setEditMode] = useState<'rename' | 'endpoint' | 'rotate' | 'verify' | null>(null);
   const [quickAddSecret, setQuickAddSecret] = useState('');
   const [quickAddAlias, setQuickAddAlias] = useState('');
   const [quickAddCustomMode, setQuickAddCustomMode] = useState(false);
@@ -277,6 +285,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [error, setError] = useState('');
   const authController = useRef<AbortController | null>(null);
   const authGeneration = useRef(0);
+  useEffect(() => {
+    if (!editMode && !addingConnection && !resumeTarget && !reconnectingConnection) resetBudget();
+  }, [editMode, addingConnection, resumeTarget, reconnectingConnection, resetBudget]);
   const busyRef = useRef(false);
   const currentScope = useRef({ activeConnectionId, token, canManage });
   currentScope.current = { activeConnectionId, token, canManage };
@@ -292,17 +303,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     setEditMode('rename');
   }
 
-  function openEditKeyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
-    credentialTrigger.current = trigger;
-    setError('');
-    setRotateJob(null);
-    setAllowUnprovenDeactivation(false);
-    setActiveConnectionId(connection.id);
-    setEditKeyName(connection.name);
-    setEditKeySecret('');
-    setEditMode('key');
-  }
-
   function openRotateKeyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
     credentialTrigger.current = trigger;
     setError('');
@@ -312,6 +312,14 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     setActiveConnectionId(connection.id);
     setEditKeySecret('');
     setEditMode('rotate');
+    if(connection.rotation_pending) {
+      void mutate(async(signal,generation)=>{
+        const {data}=await request<{data:ProviderCredentialOnboardingState}>(token,`/api/v1/admin/providers/connections/${encodeURIComponent(connection.id)}/onboarding`,'GET',undefined,signal);
+        if(signal.aborted || generation!==authGeneration.current)return;
+        if(data.active_rotation) setRotateJob(data.active_rotation);
+        else await reloadConnections(signal,true);
+      }).catch(()=>{ /* mutate reports the error */ });
+    }
   }
 
   function openVerifyDialog(connection: ProviderConnection, trigger: HTMLButtonElement | null) {
@@ -455,43 +463,24 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
 
   async function createConnection(input: ProviderConnectionCreate) {
     await mutate(async (signal, generation) => {
-      let result: { data: ProviderConnection };
-      try {
-        result = await request<{ data: ProviderConnection }>(token, '/api/v1/admin/providers/connections', 'POST', input, signal);
-        if (!result?.data?.id || typeof result.data.id !== 'string') throw new Error('Invalid creation response.');
-      } catch (reason) {
-        if (signal.aborted || generation !== authGeneration.current) throw reason;
-        if (!writeMayHaveCommitted(reason)) throw reason;
-        setAddingConnection(false);
-        setEditMode(null);
-        throw new Error('API key creation could not be confirmed. Refresh the Provider list before creating another key; the previous request may have saved it.');
-      }
-      if (signal.aborted || generation !== authGeneration.current || !currentScope.current.canManage || currentScope.current.token !== token) return;
+      const {data} = await request<{data: OnboardProviderCredentialResult}>(token, '/api/v1/admin/providers/connections/onboard','POST',{
+        provider_id: providerId ?? input.supplier_id, name:input.name, key_alias:input.name,
+        adapter:input.adapter, api_base:input.api_base, api_key:input.api_key,
+        access_scope:input.access_scope,personal_organization_id:input.personal_organization_id,
+        probe_budget_authorized:true,probe_budget_currency:probeCurrency,probe_budget_cap_nanos:capNanos,
+        auto_publish_standard_price:false,retail_publication_consent:false,idempotency_key:quickAddIdemRef.current
+      },signal);
+      if(signal.aborted || generation!==authGeneration.current)return;
+      quickAddIdemRef.current=crypto.randomUUID();
       setAddingConnection(false);
-      setEditMode(null);
-      setActiveConnectionId(result.data.id);
-      invalidateForMutation(token, '/api/v1/admin/providers', 'POST');
-      window.dispatchEvent(new Event('niu:provider-profile-updated'));
+      setQuickAddCustomMode(false);
+      setQuickAddSecret('');
+      setQuickAddAlias('');
+      if(data.vendor)setActiveConnectionId(data.vendor.id);
+      invalidateForMutation(token,'/api/v1/admin/providers','POST');
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
-      try {
-        await reloadConnections(signal, true);
-      } catch {
-        throw new Error('API key saved, but the Provider list could not be refreshed. Refresh the list to view it.');
-      }
-      if (signal.aborted || generation !== authGeneration.current) return;
-      if (embedded) {
-        try {
-          const imported = await request<{ data: { imported: number; discovered: number } }>(token, `/api/v1/admin/providers/connections/${encodeURIComponent(result.data.id)}/import`, 'POST', {}, signal);
-          if (signal.aborted || generation !== authGeneration.current) return;
-          window.dispatchEvent(new Event('niu:provider-connections-updated'));
-          setNotice(`${uiT('API key saved.', '密钥已保存。')} ${uiF('Discovered {0} models · added {1}', [imported.data.discovered, imported.data.imported])}`);
-        } catch {
-          if (signal.aborted || generation !== authGeneration.current) return;
-          setError(uiT('Key saved. Model import was not confirmed. Retry from Models.', '密钥已保存，无法确认导入结果。请在模型区重新导入。'));
-        }
-      }
-      if (!embedded) setNotice('API key saved and enabled.');
-      void refreshWorkspace().catch(() => { /* Workspace refresh tracks its own catalog/session error state. */ });
+      await reloadConnections(signal,true);
+      setConnected(data);
     });
   }
 
@@ -739,7 +728,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         {
           expected_revision: connection.revision,
           probe_budget_authorized: true,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_currency: probeCurrency,
+          probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: publishAtCost,
           retail_publication_consent: publishAtCost,
         },
@@ -755,17 +745,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
       }
     }).catch(() => { /* mutate handler records and displays error */ });
-  }
-
-  async function submitEditKey(event: FormEvent) {
-    event.preventDefault();
-    if (!activeConnection || !editKeyName.trim()) return;
-    if (editKeySecret.trim()) {
-      // Never blindly overwrite a serving key: stage candidate-before-cutover verification!
-      await startCandidateRotation(activeConnection, editKeySecret.trim(), editKeyName.trim() !== activeConnection.name ? editKeyName.trim() : null);
-      return;
-    }
-    await renameConnectionAlias(activeConnection, editKeyName.trim());
   }
 
   async function renameConnectionAlias(connection: ProviderConnection, nextAlias: string) {
@@ -799,41 +778,26 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     }).catch(() => { /* mutate handler records and displays error */ });
   }
 
-  async function startCandidateRotation(connection: ProviderConnection, candidateSecret: string, updatedName: string | null = null) {
+  async function startCandidateRotation(connection: ProviderConnection, candidateSecret: string) {
     await mutate(async (signal, generation) => {
-      let currentConn = connection;
-      if (updatedName) {
-        const renamed = await request<{ data: { vendor_id: string; key_alias: string | null } }>(
-          token,
-          `/api/v1/admin/providers/connections/${encodeURIComponent(connection.id)}`,
-          'PATCH',
-          { key_alias: updatedName },
-          signal,
-        );
-        if (signal.aborted || generation !== authGeneration.current) return;
-        const savedName = renamed.data?.key_alias || updatedName;
-        currentConn = {
-          ...connection,
-          name: savedName,
-          identity: connection.identity ? { ...connection.identity, key_alias: savedName } : connection.identity,
-        };
-        setConnections(prev => prev.map(item => item.id === currentConn.id ? currentConn : item));
-      }
       const res = await request<{ data: VendorOnboardingJob }>(
         token,
-        `/api/v1/admin/providers/connections/${encodeURIComponent(currentConn.id)}/rotate`,
+        `/api/v1/admin/providers/connections/${encodeURIComponent(connection.id)}/rotate`,
         'POST',
         {
           api_key: candidateSecret,
-          expected_revision: currentConn.revision,
+          expected_revision: connection.revision,
           probe_budget_authorized: true,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_currency: probeCurrency,
+          probe_budget_cap_nanos: capNanos,
         },
         signal,
       );
       if (signal.aborted || generation !== authGeneration.current) return;
       setEditKeySecret('');
       setRotateJob(res.data);
+      invalidateForMutation(token, '/api/v1/admin/providers','POST');
+      void reloadConnections(signal,true).catch(explainError);
       setEditMode('rotate');
       if (res.data.status === 'succeeded') {
         setEditMode(null);
@@ -890,6 +854,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       if (signal.aborted || generation !== authGeneration.current) return;
       setEditMode(null);
       setRotateJob(null);
+      invalidateForMutation(token,'/api/v1/admin/providers','POST');
+      await reloadConnections(signal,true);
       setNotice(uiT('Replacement cancelled. Current active key remains in service.', '已取消本次替换，原密钥继续提供服务。'));
     }).catch(() => { /* mutate handler records and displays error */ });
   }
@@ -929,7 +895,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           api_key: secret,
           key_alias: quickAddAlias.trim() || null,
           probe_budget_authorized: true,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_currency: probeCurrency,
+          probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: false,
           retail_publication_consent: false,
           idempotency_key: quickAddIdemRef.current,
@@ -947,6 +914,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       await reloadConnections(signal, true);
       if (signal.aborted || generation !== authGeneration.current) return;
+      setConnected(res.data);
       setNotice(
         res.data.deduplicated
           ? uiT('This API key is already saved. Located existing record without changing its status.', '同一把密钥已存在，已定位到原记录（未改变原状态）。')
@@ -979,7 +947,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
         'POST',
         {
           expected_revision: connection.revision,
-          probe_budget_cap_nanos: DEFAULT_PROBE_CAP_NANOS,
+          probe_budget_currency: probeCurrency,
+          probe_budget_cap_nanos: capNanos,
           auto_publish_standard_price: authorizeRetailPublish,
           retail_publication_consent: authorizeRetailPublish,
           idempotency_key: crypto.randomUUID(),
@@ -1097,9 +1066,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       : 0;
   const disableRemaining = remainingActiveSiblings(disableTarget);
   const disconnectRemaining = remainingActiveSiblings(disconnectTarget);
-  const editKeyUnchanged = Boolean(
-    activeConnection && editKeyName.trim() === activeConnection.name && !editKeySecret.trim(),
-  );
   const editEndpointUnchanged = Boolean(
     activeConnection && editEndpointBase.trim() === activeConnection.api_base,
   );
@@ -1279,7 +1245,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      {badge.shortLabel && <Badge variant="secondary" className="font-mono text-xs">{badge.shortLabel}</Badge>}
+                      {badge.shortLabel && !connection.name.endsWith(badge.shortLabel) && <Badge variant="secondary" className="font-mono text-xs">{badge.shortLabel}</Badge>}
                       <h2 className="font-semibold break-words">{connection.name}</h2>
                       {badge.maskedLast4 && <span className="font-mono text-xs text-muted-foreground">{badge.maskedLast4}</span>}
                       {badge.disambiguator && <Badge variant="outline" className="font-mono text-xs">{badge.disambiguator}</Badge>}
@@ -1378,7 +1344,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onClick={event => openRotateKeyDialog(connection, event.currentTarget)}
                     >
                       <IconKey size={14} aria-hidden="true" />
-                      <span>{uiT("Replace key", "替换密钥")}</span>
+                      <span>{connection.rotation_pending ? uiT('Review replacement','查看待处理的换钥') : uiT("Replace key", "替换密钥")}</span>
                     </Button>
                   )}
                   {!legacyAdapter && !needsKey && (
@@ -1396,7 +1362,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   {!legacyAdapter && !needsKey && (providerSlug || providerId) && (
                     <Button asChild type="button" size="sm" variant="outline">
                       <Link
-                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?vendor=${encodeURIComponent(connection.id)}&action=edit-agreement`}
+                        to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
                       >
                         <span>{uiT("Procurement terms", "采购约定")}</span>
                       </Link>
@@ -1429,16 +1395,13 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         {!needsKey && <DropdownMenuItem onSelect={() => setRateLimitTarget(connection)}>
                           {uiT("Limits & health", "限流与健康")}
                         </DropdownMenuItem>}
-                        {!needsKey && <DropdownMenuItem onSelect={() => openEditKeyDialog(connection, rateLimitTriggerRef.current)}>
-                          {uiT("Edit key")}
-                        </DropdownMenuItem>}
                         {!needsKey && <DropdownMenuItem onSelect={() => openEditEndpointDialog(connection, rateLimitTriggerRef.current)}>
                           {uiT("Edit endpoint", "修改接口地址")}
                         </DropdownMenuItem>}
                         {isReady && <DropdownMenuItem onSelect={() => { setError(''); setDisableTarget(connection); }}>
                           {uiT("Disable", "停用")}
                         </DropdownMenuItem>}
-                        {connection.enabled && <DropdownMenuItem variant="destructive" onSelect={() => { setError(''); setDisconnectTarget(connection); }}>
+                        {connection.has_credential && <DropdownMenuItem variant="destructive" onSelect={() => { setError(''); setDisconnectTarget(connection); }}>
                           {uiT("Disconnect")}
                         </DropdownMenuItem>}
                       </DropdownMenuContent>
@@ -1503,9 +1466,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     {(providerSlug || providerId) && (
                       <Button asChild size="xs" variant="outline">
                         <Link
-                          to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?vendor=${encodeURIComponent(connection.id)}&action=edit-agreement`}
+                          to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?scope=1&key=${encodeURIComponent(connection.identity?.short_label ?? '')}`}
                         >
-                          {uiT('Set procurement terms', '补充采购约定')}
+                          {uiT('Review models and costs', '查看模型与成本')}
                         </Link>
                       </Button>
                     )}
@@ -1577,6 +1540,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={event => void submitReconnect(event)} className="space-y-4">
+              {budgetFields(busy)}
           <div className="space-y-2">
             <Label htmlFor="reconnect-api-key">{uiT("Provider API key")}</Label>
             <Input
@@ -1639,66 +1603,6 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       </DialogContent>
     </Dialog>
 
-    {/* Dedicated Edit key modal (strictly key name + optional key replacement) */}
-    <Dialog open={editMode === 'key' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
-      <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
-        {activeConnection && (
-          <>
-            <DialogHeader>
-              <DialogTitle>{uiT("Edit key")}</DialogTitle>
-              <DialogDescription>
-                {uiT(providerAdapterApiLabels[activeConnection.adapter])} · <span className="font-mono break-all">{activeConnection.api_base}</span>
-              </DialogDescription>
-            </DialogHeader>
-            <form onSubmit={event => void submitEditKey(event)} className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="edit-key-name">{uiT("API key name")}</Label>
-                <Input
-                  id="edit-key-name"
-                  value={editKeyName}
-                  onChange={event => setEditKeyName(event.target.value)}
-                  maxLength={100}
-                  autoComplete="off"
-                  required
-                  disabled={busy}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-key-secret">{uiT("Replace provider API key (optional)")}</Label>
-                <Input
-                  id="edit-key-secret"
-                  type="password"
-                  autoFocus
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  value={editKeySecret}
-                  onChange={event => setEditKeySecret(event.target.value)}
-                  placeholder={uiT("Leave blank to keep the current credential")}
-                  disabled={busy}
-                />
-                <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
-                {editKeySecret.trim().length > 0 && (
-                  <p className="text-xs text-muted-foreground">
-                    {uiT(
-                      "The new key will be staged and verified before switching over. Current serving routes, active offers, and any upstream health or Retry-After isolation stay unchanged until the candidate key passes verification.",
-                      "新密钥会先在后台完成候选验证后再切换生效；在通过实测验证前，现有路由、生效报价及上游健康或 Retry-After 隔离状态保持不变，不会自动清空标记。",
-                    )}
-                  </p>
-                )}
-              </div>
-              {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
-              <DialogFooter>
-                <Button type="button" variant="outline" disabled={busy} onClick={closeEditDialog}>{uiT("Cancel")}</Button>
-                <Button type="submit" disabled={busy || !editKeyName.trim() || editKeyUnchanged}>
-                  {busy ? uiT("Saving…") : uiT("Save changes")}
-                </Button>
-              </DialogFooter>
-            </form>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
-
     {/* Dedicated Edit endpoint modal (separated from key editing) */}
     <Dialog open={editMode === 'endpoint' && Boolean(activeConnection)} onOpenChange={open => { if (!open) closeEditDialog(); }}>
       <DialogContent className="sm:max-w-md" onCloseAutoFocus={restoreCredentialFocus}>
@@ -1747,6 +1651,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     </Dialog>
 
     {/* Add API key / provider modal */}
+    {connected && <ProviderConnectDialog initialResult={connected} onClose={()=>setConnected(undefined)} onSaved={()=>{void reloadConnections(undefined,true);window.dispatchEvent(new Event('niu:provider-connections-updated'));}}/>}
     <Dialog open={addingConnection} onOpenChange={open => {
       if (!open && !busy) {
         setAddingConnection(false);
@@ -1760,14 +1665,15 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <DialogTitle>{providerId ? uiT("Add API key", "添加密钥") : uiT("Add provider")}</DialogTitle>
           <DialogDescription>
             {providerId && !quickAddCustomMode
-              ? uiT("Duplicate keys automatically locate the existing record. Platform pays verification cost, up to $0.002 this run.", "同一把密钥会自动定位到已有记录。由平台支付验证费用，本次最多 $0.002。")
-              : uiT("Saving starts model discovery.", "保存后会尝试获取模型列表。")}
+              ? uiT(`Duplicate keys automatically locate the existing record. Platform pays verification cost, up to ${capLabel} this run.`, `同一把密钥会自动定位到已有记录。由平台支付验证费用，本次最多 ${capLabel}。`)
+              : uiT(`Save and verify models for up to ${capLabel}. No prices will be published.`, `保存后验证模型，平台最多支付 ${capLabel}。不会发布售价。`)}
           </DialogDescription>
         </DialogHeader>
         {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
         {addingConnection ? (
           providerId && !quickAddCustomMode && (resolvedBrand || connections.length > 0) ? (
             <form onSubmit={event => void submitQuickAddKey(event)} className="space-y-4">
+              {budgetFields(busy)}
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-key">{uiT("API key", "密钥")}</Label>
                 <Input
@@ -1834,18 +1740,19 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           <DialogTitle>{uiT("Re-verify & resume API key", "重新验证并恢复密钥")}</DialogTitle>
           <DialogDescription>
             {uiT(
-              "Re-checks upstream access, models, pricing, and availability before restoring traffic (platform pays verification cost, up to $0.002 this run). Stays paused if any check fails.",
-              "恢复前会重新核验上游访问、模型、报价与可用性（由平台支付验证费用，本次最多 $0.002）；任一环节未通过则继续保持停用与隔离。",
+              `Re-checks upstream access, models, pricing, and availability before restoring traffic (platform pays verification cost, up to ${capLabel} this run). Stays paused if any check fails.`,
+              `恢复前会重新核验上游访问、模型、报价与可用性（由平台支付验证费用，本次最多 ${capLabel}）；任一环节未通过则继续保持停用与隔离。`,
             )}
           </DialogDescription>
         </DialogHeader>
         {resumeTarget && (
           <p className="text-sm font-medium">
-            {resumeTarget.identity?.short_label ? `${resumeTarget.identity.short_label} · ` : ''}
+            {resumeTarget.identity?.short_label && !resumeTarget.name.endsWith(resumeTarget.identity.short_label) ? `${resumeTarget.identity.short_label} · ` : ''}
             {resumeTarget.name}
             {resumeTarget.identity?.key_last4 ? ` (••••${resumeTarget.identity.key_last4})` : ''}
           </p>
         )}
+        {(!resumeJob || resumeJob.status === 'failed' || resumeJob.status === 'waiting_pricing') && budgetFields(busy)}
         {(!resumeJob || (resumeJob.status === 'failed' && isRetailPendingJob(resumeJob))) && (
           <div className="space-y-2 rounded-[var(--radius-panel)] border border-border/70 p-3.5 text-sm">
             <div className="flex items-start gap-2.5">
@@ -1913,7 +1820,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               {resumeTarget && (providerSlug || providerId) && resumeJob.status === 'waiting_pricing' && (
                 <Button asChild size="sm" variant="outline">
                   <Link
-                    to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?vendor=${encodeURIComponent(resumeTarget.id)}&action=edit-agreement`}
+                    to={`/admin/providers/${encodeURIComponent(providerSlug ?? providerId ?? '')}/models?view=text&key=${encodeURIComponent(resumeTarget.identity?.short_label ?? '')}`}
                     onClick={() => { setResumeTarget(null); setResumeJob(null); setResumeAutoPublishRetail(false); }}
                   >
                     {uiT("Set procurement terms", "补充采购约定")}
@@ -1963,7 +1870,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             <DialogHeader>
               <DialogTitle>{uiT("Verify available models", "核验可用模型")}</DialogTitle>
               <DialogDescription>
-                {activeConnection.identity?.short_label ? `${activeConnection.identity.short_label} · ` : ''}
+                {activeConnection.identity?.short_label && !activeConnection.name.endsWith(activeConnection.identity.short_label) ? `${activeConnection.identity.short_label} · ` : ''}
                 {activeConnection.name}
                 {activeConnection.identity?.key_last4 ? ` (••••${activeConnection.identity.key_last4})` : ''}
               </DialogDescription>
@@ -1972,7 +1879,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
             {!verifyJob ? (
               <div className="space-y-4">
                 <div className="space-y-1.5 rounded-[var(--radius-panel)] border border-border/70 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
-                  <p>{uiT("Platform pays verification cost, up to $0.002 this run.", "由平台支付验证费用，本次最多 $0.002。")}</p>
+                  {budgetFields(busy)}
+                  <p>{uiT(`Platform pays verification cost, up to ${capLabel} this run.`, `由平台支付验证费用，本次最多 ${capLabel}。`)}</p>
                   <p>
                     {uiT(
                       "Publishes verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.",
@@ -2047,6 +1955,8 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
           const lostModels = Array.isArray(rotateJob?.coverage_diff?.lost_models)
             ? (rotateJob.coverage_diff.lost_models as string[])
             : [];
+          const unverified = Array.isArray(rotateJob?.coverage_diff?.unverified_models)
+            ? (rotateJob.coverage_diff.unverified_models as string[]) : [];
           const unprovenOffers = Array.isArray(rotateJob?.coverage_diff?.unproven_account_offers)
             ? (rotateJob.coverage_diff.unproven_account_offers as string[])
             : [];
@@ -2055,7 +1965,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               <DialogHeader>
                 <DialogTitle>{uiT("Replace API key", "替换 API 密钥")}</DialogTitle>
                 <DialogDescription>
-                  {activeConnection.identity?.short_label ? `${activeConnection.identity.short_label} · ` : ''}
+                  {activeConnection.identity?.short_label && !activeConnection.name.endsWith(activeConnection.identity.short_label) ? `${activeConnection.identity.short_label} · ` : ''}
                   {activeConnection.name}
                   {activeConnection.identity?.key_last4 ? ` (••••${activeConnection.identity.key_last4})` : ''}
                 </DialogDescription>
@@ -2084,11 +1994,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onChange={event => setEditKeySecret(event.target.value)}
                       placeholder={uiT("Paste the replacement API key", "粘贴替换用的新 API 密钥")}
                     />
+                    {budgetFields(busy)}
                     <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {uiT(
-                        "Niu verifies the replacement key with a bounded probe (up to $0.002, paid by platform) BEFORE switching. Your current key stays in service if verification fails.",
-                        "牛元会在切换前对新密钥执行受限实测验证（上限 $0.002，由平台承担）。若验证失败，当前生效密钥不受影响并继续提供服务。",
+                        `Niu verifies the replacement key with a bounded probe (up to ${capLabel}, paid by platform) BEFORE switching. Your current key stays in service if verification fails.`,
+                        `牛元会在切换前对新密钥执行受限实测验证（上限 ${capLabel}，由平台承担）。若验证失败，当前生效密钥不受影响并继续提供服务。`,
                       )}
                     </p>
                   </div>
@@ -2114,6 +2025,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         <p className="text-destructive">
                           {describeJobFailure(rotateJob, 'rotate', uiT)}
                         </p>
+                        {unverified.length > 0 && <p className="break-all">{unverified.join(" · ")}</p>}
                       </div>
                     )}
                     {rotateJob.status === 'waiting_confirmation' && (
@@ -2121,7 +2033,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                         <p className="font-medium text-amber-700 dark:text-amber-400">
                           {uiT("Confirmation required before switching", "切换前需要您明确确认")}
                         </p>
-                        {rotateJob.error_message && <p className="text-xs text-muted-foreground">{rotateJob.error_message}</p>}
+                        <p className="text-xs text-muted-foreground">{uiT('The current key stays active until you confirm.', '确认切换前，原密钥继续提供服务。')}</p>
                         {lostModels.length > 0 && (
                           <div className="space-y-1 text-xs">
                             <p className="font-medium">{uiT("Models not verified on the new key:", "新密钥未能覆盖的模型：")}</p>
@@ -2142,8 +2054,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                             <Label htmlFor="allow-unproven-deactivation" className="cursor-pointer text-xs leading-snug">
                               {uiT(
                                 "Deactivate private contract offers whose procurement account differs from the previous key.",
-                                "停用无法证明属于同一采购账户的私约报价（绝不跨账户沿用旧私约）。",
+                                "新密钥的采购账户尚未核实。切换后将停用以下报价，需要重新确认成本才能恢复服务。",
                               )}
+                              <span className="block break-all">{unprovenOffers.join(' · ')}</span>
                             </Label>
                           </div>
                         )}
@@ -2209,6 +2122,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               : uiT("This is the last enabled key for this endpoint. Models using it will stop receiving new requests until another key is enabled. The stored API key is kept and can be re-enabled anytime.", "这是此接口地址的最后一个已启用密钥。停用后相关模型将暂停接收新请求，密钥会保留并可随时重新启用。")}
           </DialogDescription>
         </DialogHeader>
+        {disableTarget?.rotation_pending && <p className="text-sm">{uiT('Pausing also cancels the pending key replacement.', '暂停也会取消待处理的密钥替换。')}</p>}
         {pauseImpactLoading && (
           <p className="text-xs text-muted-foreground" role="status">{uiT("Checking affected models…", "正在核对受影响模型…")}</p>
         )}

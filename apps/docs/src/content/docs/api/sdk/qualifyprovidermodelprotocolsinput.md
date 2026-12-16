@@ -9,6 +9,7 @@ description: "Generated TypeScript declaration for QualifyProviderModelProtocols
 
 ```typescript
 export type QualifyProviderModelProtocolsInput = {
+    probe_budget_currency?: 'USD' | 'CNY';
     alias: string;
     protocols?: NativeProtocolKind[];
     apply_verified?: boolean;

@@ -586,14 +586,20 @@ impl Store {
                 'cooldown_until',(SELECT c.cooldown_until FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
                 'cooldown_awaiting_verification',niu_vendor_cooldown_isolated(v.id) AND NOT EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
                 'unhealthy_model_count',(SELECT COUNT(*) FROM vendor_model_health mh WHERE mh.vendor_id=v.id AND niu_vendor_model_health_isolated(v.id, mh.model_alias)),\
-                'served_models_count',(SELECT COUNT(*) FROM vendor_models vm WHERE vm.enabled AND niu_vendor_serves_model(v.id, vm.alias)),\
-                'healthy_served_models_count',(SELECT COUNT(*) FROM vendor_models vm WHERE vm.enabled AND niu_vendor_serves_model(v.id, vm.alias) AND NOT niu_vendor_cooldown_isolated(v.id) AND NOT niu_vendor_model_health_isolated(v.id, vm.alias)),\
+                'rotation_pending',EXISTS (SELECT FROM vendor_onboarding_jobs j WHERE j.vendor_id=v.id AND j.job_kind='rotate_candidate' AND j.status IN ('queued','running','waiting_pricing','waiting_confirmation')),\
+                'served_models_count',serving.total,\
+                'healthy_served_models_count',serving.healthy,\
                 'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
              ) \
              FROM vendors v \
              LEFT JOIN vendor_credential_metadata m ON m.vendor_id=v.id \
              LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id \
              LEFT JOIN provider_businesses p ON p.id=o.provider_id \
+             CROSS JOIN LATERAL ( \
+                SELECT count(*) AS total, count(*) FILTER (WHERE NOT niu_vendor_cooldown_isolated(v.id) \
+                    AND NOT niu_vendor_model_health_isolated(v.id, vm.alias)) AS healthy \
+                FROM niu_model_serving_keys vm WHERE vm.enabled AND vm.vendor_id=v.id \
+             ) serving \
              WHERE ($1::uuid IS NULL OR p.id=$1) \
              ORDER BY p.name NULLS LAST,COALESCE(NULLIF(m.key_alias,''),v.name),v.id",
         )
@@ -1288,7 +1294,11 @@ impl Store {
         id: Uuid,
     ) -> Result<Vec<Value>, StoreError> {
         Ok(sqlx::query_scalar::<_, Value>(concat!(
-            "SELECT jsonb_build_object(
+            "WITH scoped AS MATERIALIZED (
+               SELECT vm.*, niu_model_has_enabled_vendor(vm.alias) AS has_key,
+                      niu_model_has_healthy_vendor(vm.alias) AS has_healthy_key
+               FROM vendor_models vm WHERE vm.vendor_id=$1
+             ) SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
                 'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
                     AND NOT (m.capabilities ? 'video_schema') THEN COALESCE(
@@ -1306,13 +1316,13 @@ impl Store {
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",
                 'capabilities',m.capabilities,'pricing',m.pricing,'revision',m.revision,
-                'configured_enabled',m.enabled AND niu_model_has_enabled_vendor(m.alias),
-                'upstream_isolated',m.enabled AND niu_model_has_enabled_vendor(m.alias) AND NOT niu_model_has_healthy_vendor(m.alias),
-                'health_issue',niu_model_health_issue(m.alias),
-                'available',m.enabled AND niu_model_has_healthy_vendor(m.alias)
+                'configured_enabled',m.enabled AND m.has_key,
+                'upstream_isolated',m.enabled AND m.has_key AND NOT m.has_healthy_key,
+                'health_issue',CASE WHEN m.has_key AND NOT m.has_healthy_key THEN niu_model_health_issue(m.alias) END,
+                'available',m.enabled AND m.has_healthy_key
                     AND (EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id)
                          OR niu_supplier_model_route_available(m.alias)))
-             FROM vendor_models m JOIN vendors v ON v.id=m.vendor_id
+             FROM scoped m JOIN vendors v ON v.id=m.vendor_id
              WHERE m.vendor_id=$1 ORDER BY m.alias",
         ))
         .bind(id)
@@ -2805,6 +2815,13 @@ impl Store {
                 .await?;
         if revision != Some(expected_revision) {
             return Err(StoreError::Conflict);
+        }
+
+        // A running job checks each model revision after upstream I/O. Descriptive
+        // refreshes can wait until the next pass instead of invalidating those checks.
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM vendor_onboarding_jobs WHERE vendor_id=$1 AND status IN ('queued','running'))")
+            .bind(vendor_id).fetch_one(&mut *tx).await? {
+            return Ok(0);
         }
 
         // Preserve active commercial offers when refreshing descriptive-only

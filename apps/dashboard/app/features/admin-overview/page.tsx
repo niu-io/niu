@@ -351,8 +351,8 @@ export default function AdminOverviewPage() {
         detail: modelPreview
           ? format('{0} discovered models awaiting purchase agreement ({1})', [item.model_count, modelPreview])
           : format('{0} discovered models awaiting purchase agreement.', [item.model_count]),
-        actionLabel: t('Set procurement terms', '设置采购约定'),
-        to: `/admin/providers/${encodeURIComponent(item.provider_slug || item.provider_id)}/models?vendor=${encodeURIComponent(item.vendor_id)}&action=edit-agreement`,
+        actionLabel: t('Review models and costs', '查看模型与成本'),
+        to: `/admin/providers/${encodeURIComponent(item.provider_slug || item.provider_id)}/models?scope=1&key=${encodeURIComponent(item.short_label ?? '')}`,
       });
     }
     if (pendingRegistrations > 0) {
@@ -375,7 +375,7 @@ export default function AdminOverviewPage() {
             '待切换的新密钥在模型覆盖或账户范围上存在变化，需要您确认后才会生效。',
           ),
           actionLabel: t('Review change', '确认切换'),
-          to: providerSlug ? `/admin/providers/${encodeURIComponent(providerSlug)}` : '/admin/providers',
+          to: providerSlug ? `/admin/providers/${encodeURIComponent(providerSlug)}/keys` : '/admin/providers',
         });
       }
     }
