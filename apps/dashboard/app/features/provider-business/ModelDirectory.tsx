@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale } from '@/shell/ui-locale';
 import type { ProviderModel } from '@/features/providers/api';
-import { inventory, type Inventory } from '@/features/providers/model-inventory';
+import { inventory, publishedRoute, type Inventory } from '@/features/providers/model-inventory';
 
 export default function ModelDirectory() {
   const {
@@ -98,7 +98,7 @@ export default function ModelDirectory() {
       (record?.operator_disabled ?? !(model.configured_enabled ?? model.enabled))
     )
       return 'paused';
-    return record?.callable_ready ? 'ready' : 'review';
+    return (record ? record.callable_ready : publishedRoute(c, model, publicIds)) ? 'ready' : 'review';
   }
   const rank = { new: 0, ready: 1, review: 2, paused: 3 };
   items.sort((a, b) => rank[group(a)] - rank[group(b)] || a.name.localeCompare(b.name));
@@ -236,7 +236,7 @@ export default function ModelDirectory() {
               {which === 'all'
                 ? t('All', '全部')
                 : which === 'ready'
-                  ? t('Verified routes', '已验证渠道')
+                  ? t('Available routes', '可调用渠道')
                   : which === 'review'
                     ? t('Needs attention', '待处理')
                     : t('Paused', '已停用')}{' '}
@@ -249,8 +249,8 @@ export default function ModelDirectory() {
         <p className="text-sm">
           {filter === 'ready'
             ? t(
-                'No individually verified sources here. Check a connection under Needs attention.',
-                '暂无单独验证通过的渠道。可在「待处理」中检查连接。',
+                'No callable routes here. Check a connection under Needs attention.',
+                '暂无可调用渠道。可在「待处理」中检查连接。',
               )
             : t('No sources in this group.', '此分类下暂无渠道。')}
         </p>
@@ -318,8 +318,10 @@ export default function ModelDirectory() {
                   ? t('Available to add', '可添加')
                   : paused
                     ? t('Disabled', '已停用')
-                    : record?.callable_ready
-                      ? t('Verified routes', '已验证渠道')
+                    : group(item) === 'ready'
+                      ? record
+                        ? t('Verified routes', '已验证渠道')
+                        : t('Callable model', '模型可调用')
                       : model.upstream_isolated || record?.health_isolated
                         ? t('Upstream unavailable', '上游暂不可用')
                         : record?.pricing_status === 'missing_agreement'
@@ -337,7 +339,7 @@ export default function ModelDirectory() {
                       ? t('Add model', '添加模型')
                       : paused
                         ? t('Manage model', '管理模型')
-                        : record?.callable_ready
+                        : group(item) === 'ready'
                           ? t('Cost and trial', '查看成本与试用')
                           : model.upstream_isolated || record?.health_isolated
                             ? t('Review connection', '查看连接')

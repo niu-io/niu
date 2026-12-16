@@ -2050,8 +2050,18 @@ pub(crate) async fn read_vendor_catalog_internal(
     let models = catalog_models(&catalog, catalog_adapter).ok_or_else(|| {
         ApiError::upstream_message("The provider returned an invalid model catalog.")
     })?;
-    let pricing = crate::providers::adapters::find(&integration.effective_type).map(|adapter| {
-        if integration.effective_type == "openrouter" {
+    // Legacy connections may predate integration settings. The exact official
+    // endpoint establishes advertised units, never credential scope or entitlement.
+    let price_adapter = if vendor.api_base.trim_end_matches('/') == "https://openrouter.ai/api/v1"
+        && vendor.adapter == "openrouter"
+        && integration.source == "unspecified"
+    {
+        "openrouter"
+    } else {
+        integration.effective_type.as_str()
+    };
+    let pricing = crate::providers::adapters::find(price_adapter).map(|adapter| {
+        if price_adapter == "openrouter" {
             let mut pricing = adapter.pricing(&catalog);
             pricing.observed_at_ms = crate::providers::adapters::now_ms();
             pricing

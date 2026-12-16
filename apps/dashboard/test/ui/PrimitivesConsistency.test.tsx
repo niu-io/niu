@@ -1032,3 +1032,15 @@ it('keeps key actions and agreement edits scoped to the selected record', () => 
   expect(terms).not.toContain('openEditor(existingForVendor');
   expect(terms).toContain('openEditor(row)');
 });
+
+it('uses the same legacy route evidence across model surfaces and separates quotes from verification budgets', () => {
+  for (const file of ['ModelCosts','ModelDirectory']) {
+    expect(readFileSync(resolve('app/features/provider-business', file + '.tsx'), 'utf8')).toContain('publishedRoute(');
+  }
+  const inventory = readFileSync(resolve('app/features/providers/model-inventory.ts'), 'utf8');
+  expect(inventory).toContain('model.available === true');
+  expect(inventory).toContain('publicIds?.includes(model.public_model_id || model.alias)');
+  const add = readFileSync(resolve('app/features/provider-business/AddChannelModels.tsx'), 'utf8');
+  expect(add).toContain('min_prompt_tokens');
+  expect(add).toContain('perMillion');
+});
