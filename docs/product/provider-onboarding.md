@@ -54,7 +54,9 @@ The platform-administrator authorization boundary remains in force. End-user BYO
 
 Distinguish credential saved, upstream authentication/catalog discovery, selected model routes, pool readiness, and actual inference verification. A saved key alone does not make a model usable. The explicit “Connect and import models” action imports the bounded catalog as private owner-funded mappings. This does not publish a public catalog, grant access to unrelated accounts or keys, configure resale, or initiate paid inference. Existing disabled routes and user edits survive repeated imports.
 
-Default readiness should explain the next connection or model action. Commercial approval and offer readiness belong to the optional commercial workflow, not the primary Internal use status. Missing or expired credentials, depleted balances, missing model entitlement, catalog failures and unavailable prices need distinct, recoverable states where evidence permits. Otherwise state that the upstream cause is unknown.
+When an administrator enters a missing procurement cost, **Verify only** saves the cost and checks the selected model. **Verify and publish at cost** uses the same check to publish a missing standard price on success. Neither action replaces existing selling prices or grants customer access. Each check has a platform budget of 0.002 in the agreement currency (USD or CNY). API clients must explicitly set both `verify_model` and `publish_at_cost_consent` for this combined action. Both default to false.
+
+Readiness should explain the next connection or model action. Missing or expired credentials, depleted balances, missing model entitlement, catalog failures and unavailable prices need distinct, recoverable states where evidence permits. Otherwise state that the upstream cause is unknown.
 
 Allow people and agents to revisit, replace or disable a key without losing historical requests or their original ownership and cost attribution. Keep secrets write-only and out of URLs, logs, browser persistence and evidence artifacts.
 

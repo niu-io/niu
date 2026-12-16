@@ -353,6 +353,8 @@ Provider detail has four sections. Keep Models and costs, API keys and health, U
 
 Verification consent covers one run in one currency. Show the total cap and currency alongside the action, reset any increased limit when leaving the task, and use the known procurement currency for a single-model retry. A currency mismatch must lead to a corrected verification decision without forcing the operator to edit the model's prices. Never silently exchange currencies or increase the limit.
 
+A missing cost can be verified and published at cost in one explicitly authorized check. Show the verification cap, keep verification without publication available and preserve existing selling prices and customer access.
+
 Keep the connection result open through discovery, verification, and publication. Provide a direct link to the models discovered by that key. Count each mapped model route once even when multiple keys discover it. Only the owner of a shared offer can edit it. Discovery by another key does not confirm a separate purchase price. Keep disconnected providers searchable with their billing history intact.
 
 A key action opens its filtered procurement agreement list. Editing starts from the specific agreement row. A new agreement must not inherit an unrelated key, account or model scope. Keep rename and verified replacement separate and do not expose a duplicate combined key editor.

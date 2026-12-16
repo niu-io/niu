@@ -469,23 +469,7 @@ pub async fn onboard(
             "Publishing standard selling prices requires authorized live model verification.",
         ));
     }
-    let retail_policy = if input.auto_publish_standard_price {
-        json!({
-            "mode": if margin_bps == 0 { "pass_through_at_cost" } else { "approved_margin_bps" },
-            "margin_bps": margin_bps,
-            "same_currency_only": true,
-            "verified_models_only": true,
-            "skip_existing_prices": true,
-            "block_below_cost_conflicts": true,
-            "no_all_customer_grant": true,
-            "consent_recorded": true,
-        })
-    } else {
-        json!({
-            "mode": "manual_pending",
-            "consent_recorded": false,
-        })
-    };
+    let retail_policy = publication_policy(input.auto_publish_standard_price, margin_bps);
 
     let result = state
         .store
@@ -760,23 +744,7 @@ pub async fn start_verify_credential(
     };
     let probe_cap =
         effective_probe_cap_nanos(input.probe_budget_authorized, input.probe_budget_cap_nanos);
-    let mut retail_policy = if input.auto_publish_standard_price {
-        json!({
-            "mode": if margin_bps == 0 { "pass_through_at_cost" } else { "approved_margin_bps" },
-            "margin_bps": margin_bps,
-            "same_currency_only": true,
-            "verified_models_only": true,
-            "skip_existing_prices": true,
-            "block_below_cost_conflicts": true,
-            "no_all_customer_grant": true,
-            "consent_recorded": true,
-        })
-    } else {
-        json!({
-            "mode": "manual_pending",
-            "consent_recorded": false,
-        })
-    };
+    let mut retail_policy = publication_policy(input.auto_publish_standard_price, margin_bps);
 
     if let Some(ids) = input.upstream_models {
         if ids.is_empty()
@@ -1592,23 +1560,7 @@ pub async fn resume_credential(
     }
 
     let probe_cap = effective_probe_cap_nanos(true, input.probe_budget_cap_nanos);
-    let retail_policy = if input.auto_publish_standard_price {
-        json!({
-            "mode": if margin_bps == 0 { "pass_through_at_cost" } else { "approved_margin_bps" },
-            "margin_bps": margin_bps,
-            "same_currency_only": true,
-            "verified_models_only": true,
-            "skip_existing_prices": true,
-            "block_below_cost_conflicts": true,
-            "no_all_customer_grant": true,
-            "consent_recorded": true,
-        })
-    } else {
-        json!({
-            "mode": "manual_pending",
-            "consent_recorded": false,
-        })
-    };
+    let retail_policy = publication_policy(input.auto_publish_standard_price, margin_bps);
     // Resuming never imports the rest of the upstream catalog.
     let mut retail_policy = retail_policy;
     retail_policy["configured_only"] = json!(true);
@@ -1657,22 +1609,39 @@ pub async fn resume_credential(
     ))
 }
 
+fn publication_policy(publish: bool, margin_bps: i32) -> Value {
+    if publish {
+        json!({
+            "mode": if margin_bps == 0 { "pass_through_at_cost" } else { "approved_margin_bps" },
+            "margin_bps": margin_bps,
+            "same_currency_only": true,
+            "verified_models_only": true,
+            "skip_existing_prices": true,
+            "block_below_cost_conflicts": true,
+            "no_all_customer_grant": true,
+            "consent_recorded": true,
+        })
+    } else {
+        json!({
+            "mode": "manual_pending",
+            "consent_recorded": false,
+        })
+    }
+}
+
 /// One explicitly authorized model on the exact revision that was priced.
 /// The saved agreement ID also fences retries of the original save.
 pub(crate) async fn trigger_reverify_for_agreement(
     state: &AppState,
     record: &niu_storage::ProcurementAgreementRecord,
     actor: niu_storage::OperatorAuditActor,
+    publish_at_cost: bool,
 ) -> Vec<Value> {
     let (Some(vid), Some(rev)) = (record.vendor_id, record.vendor_revision) else {
         return vec![];
     };
     let model_aliases = &record.model_aliases;
-    let retail_policy = json!({
-        "mode": "manual_pending",
-        "consent_recorded": false,
-    });
-    let mut retail_policy = retail_policy;
+    let mut retail_policy = publication_policy(publish_at_cost, 0);
     retail_policy["configured_only"] = json!(true);
     if !model_aliases.is_empty() {
         retail_policy["model_aliases"] = json!(model_aliases);
@@ -1690,8 +1659,8 @@ pub(crate) async fn trigger_reverify_for_agreement(
             probe_budget_cap_nanos: DEFAULT_PROBE_BUDGET_CAP_NANOS,
             probe_budget_currency: &record.currency,
             probe_payer: "platform",
-            auto_publish_standard_price: false,
-            retail_publication_consent: false,
+            auto_publish_standard_price: publish_at_cost,
+            retail_publication_consent: publish_at_cost,
             auto_publish_retail_margin_bps: 0,
             retail_publication_policy: &retail_policy,
             idempotency_key: record.id,
