@@ -566,6 +566,8 @@ impl Store {
         &self,
         supplier: Option<Uuid>,
     ) -> Result<Vec<Value>, StoreError> {
+        // Group the scoped serving keys once. A correlated lateral aggregate
+        // can walk the entire sibling mapping branch for every connection.
         Ok(sqlx::query_scalar(
             "SELECT jsonb_build_object(\
                 'id',v.id,'name',COALESCE(NULLIF(m.key_alias,''),v.name),'vendor_name',v.name,'key_alias',m.key_alias,\
@@ -587,19 +589,24 @@ impl Store {
                 'cooldown_awaiting_verification',niu_vendor_cooldown_isolated(v.id) AND NOT EXISTS (SELECT 1 FROM vendor_cooldowns c WHERE c.vendor_id=v.id AND c.cooldown_until>statement_timestamp()),\
                 'unhealthy_model_count',(SELECT COUNT(*) FROM vendor_model_health mh WHERE mh.vendor_id=v.id AND niu_vendor_model_health_isolated(v.id, mh.model_alias)),\
                 'rotation_pending',EXISTS (SELECT FROM vendor_onboarding_jobs j WHERE j.vendor_id=v.id AND j.job_kind='rotate_candidate' AND j.status IN ('queued','running','waiting_pricing','waiting_confirmation')),\
-                'served_models_count',serving.total,\
-                'healthy_served_models_count',serving.healthy,\
+                'served_models_count',COALESCE(serving.total,0),\
+                'healthy_served_models_count',COALESCE(serving.healthy,0),\
                 'supplier',CASE WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('id',p.id,'slug',p.slug,'name',p.name) END\
              ) \
              FROM vendors v \
              LEFT JOIN vendor_credential_metadata m ON m.vendor_id=v.id \
              LEFT JOIN vendor_supplier_ownership o ON o.vendor_id=v.id \
              LEFT JOIN provider_businesses p ON p.id=o.provider_id \
-             CROSS JOIN LATERAL ( \
-                SELECT count(*) AS total, count(*) FILTER (WHERE NOT niu_vendor_cooldown_isolated(v.id) \
-                    AND NOT niu_vendor_model_health_isolated(v.id, vm.alias)) AS healthy \
-                FROM niu_model_serving_keys vm WHERE vm.enabled AND vm.vendor_id=v.id \
-             ) serving \
+             LEFT JOIN (
+                SELECT vm.vendor_id, count(*) AS total,
+                       count(*) FILTER (WHERE NOT niu_vendor_cooldown_isolated(vm.vendor_id)
+                                    AND NOT niu_vendor_model_health_isolated(vm.vendor_id,vm.alias)) AS healthy
+                FROM niu_model_serving_keys vm
+                WHERE vm.enabled AND ($1::uuid IS NULL OR vm.vendor_id IN (
+                    SELECT vendor_id FROM vendor_supplier_ownership WHERE provider_id=$1
+                ))
+                GROUP BY vm.vendor_id
+             ) serving ON serving.vendor_id=v.id
              WHERE ($1::uuid IS NULL OR p.id=$1) \
              ORDER BY p.name NULLS LAST,COALESCE(NULLIF(m.key_alias,''),v.name),v.id",
         )
