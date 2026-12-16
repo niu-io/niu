@@ -4,6 +4,7 @@ import babelark from '@/assets/providers/babelark.png';
 import qiniu from '@/assets/providers/qiniu-color.svg';
 import deepseek from '@/assets/providers/deepseek-color.svg';
 import gemini from '@/assets/providers/gemini-color.svg';
+import typesafe from '@/assets/providers/typesafe.svg';
 import openai from '@/assets/providers/openai.svg';
 import anthropic from '@/assets/providers/anthropic.svg';
 import qwen from '@/assets/providers/qwen-color.svg';
@@ -21,7 +22,7 @@ const brands: Record<string, {logo?: string; monochrome?: boolean; searchAliases
   qiniu: {logo: qiniu, searchAliases: ['qiniu', '七牛', '七牛云']},
   deepseek: {logo: deepseek, searchAliases: ['deepseek', '深度求索']},
   google: {logo: gemini, searchAliases: ['google', '谷歌', 'google ai studio', 'gemini', '双子座']},
-  typesafe: {searchAliases: ['typesafe', 'jev', 'system one', 'systemone', '系统一', '判断']},
+  typesafe: {logo: typesafe, monochrome: true, searchAliases: ['typesafe', 'typesafeai', 'jev', 'system one', 'systemone', '系统一', '判断']},
   openai: {logo: openai, monochrome: true, searchAliases: ['openai', 'gpt', 'chatgpt']},
   anthropic: {logo: anthropic, monochrome: true, searchAliases: ['anthropic', 'claude', '克劳德']},
   qwen: {logo: qwen, searchAliases: ['qwen', 'qianwen', 'qianwenai', '千问', '千问平台', '千问ai平台', '通义', '通义千问', '百炼', '阿里云', 'dashscope', '国内']},

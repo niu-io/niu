@@ -15,6 +15,8 @@ export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[numb
 const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
   'google-ai-studio': 'google',
   'google-gemini': 'google',
+  'typesafe-ai': 'typesafe',
+  'typesafeai': 'typesafe',
   'qwen-qianwen-ai': 'qwen',
   'qwen-qwencloud': 'qwen-intl',
   'qwen-alibaba-cloud-model-studio': 'qwen',
