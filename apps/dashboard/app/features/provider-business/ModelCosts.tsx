@@ -2,7 +2,12 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { IconCheck, IconRefresh } from '@tabler/icons-react';
 import type { ProviderOffer } from '@niu-io/sdk/admin';
-import { request, VendorRequestError } from '@/features/providers/api';
+import {
+  request,
+  VendorRequestError,
+  type ProviderConnection,
+  type ProviderModel,
+} from '@/features/providers/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -40,6 +45,7 @@ type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & 
   source_rules?: { source?: string; snapshot_date?: string; model?: string; write_ceiling?: boolean };
 };
 type Candidate = {
+  configuredOnly?: boolean;
   vendor_id: string;
   vendor_revision: number;
   short_label?: string;
@@ -426,6 +432,35 @@ function EditCost({
   );
 }
 
+// Configured routes can predate key discovery. Keep their quotes visible
+// without turning configuration or a price alone into proof of availability.
+async function configuredModels(token: string, providerId: string, signal: AbortSignal) {
+  const connections = await request<{ data: ProviderConnection[] }>(
+    token,
+    `${api}/connections?supplier=${encodeURIComponent(providerId)}`,
+    'GET',
+    undefined,
+    signal,
+  );
+  const scoped = connections.data.filter(
+    (c) =>
+      (c.provider ?? c.supplier)?.id === providerId && c.access_scope !== 'personal' && !c.identity?.retired_at,
+  );
+  const groups = await Promise.all(
+    scoped.map(async (c) => {
+      const response = await request<{ data: ProviderModel[] }>(
+        token,
+        `${api}/connections/${encodeURIComponent(c.id)}/models`,
+        'GET',
+        undefined,
+        signal,
+      );
+      return response.data.filter((m) => m.vendor_id === c.id && !m.owner_funded).map((m) => ({ c, m }));
+    }),
+  );
+  return groups.flat();
+}
+
 export default function ModelCosts({ token, providerId, path, catalog }: Props) {
   const { t } = useLocale();
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -450,6 +485,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     const controller = new AbortController();
     let timer: number | undefined;
     let rounds = 0;
+    let configured: ReturnType<typeof configuredModels> | undefined;
     const get = <T,>(suffix: string) =>
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
@@ -465,7 +501,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           after = page.next_after || '';
         } while (after && !controller.signal.aborted);
         if (controller.signal.aborted) return;
-        const next = result.discovered_candidates.map((model) => ({
+        const next: Row[] = result.discovered_candidates.map((model) => ({
           model,
           offer: offers.get(model.model_alias),
           editableRevision: result.data.find(
@@ -481,10 +517,54 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               a.terms_json.every((t) => t.term_kind === 'fixed_fee'),
           )?.revision,
         }));
+        const discovered = new Set(next.map(({ model }) => JSON.stringify([model.vendor_id, model.model_alias])));
+        let inventoryError = false;
+        configured ??= configuredModels(token, providerId, controller.signal);
+        try {
+          for (const { c, m } of await configured) {
+            if (discovered.has(JSON.stringify([c.id, m.alias]))) continue;
+            const offer = offers.get(m.alias);
+            const enabled = c.enabled && c.has_credential && !c.identity?.paused_at;
+            const isolated = !!m.upstream_isolated || !!offer?.upstream_isolated;
+            next.push({
+              model: {
+                configuredOnly: true,
+                vendor_id: c.id,
+                vendor_revision: c.revision,
+                short_label: c.identity?.short_label,
+                key_last4: c.identity?.key_last4 ?? undefined,
+                model_alias: m.alias,
+                upstream_model: m.upstream_model,
+                probe_status: 'not_run',
+                pricing_status: offer ? 'configured' : 'missing_agreement',
+                callable_ready: false,
+                pricing_details: null,
+                health_isolated: isolated,
+                operator_disabled: !(m.configured_enabled ?? m.enabled),
+                vendor_enabled: enabled,
+              },
+              offer,
+            });
+          }
+        } catch {
+          inventoryError = true;
+          configured = undefined;
+        }
+        if (controller.signal.aborted) return;
+        next.sort(
+          (a, b) =>
+            Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
+            Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
+            Number(!!b.offer) - Number(!!a.offer),
+        );
         setRows(next);
-        setError('');
+        setError(
+          inventoryError
+            ? t('Configured models could not be loaded. Refresh to retry.', '已配置的模型读取失败，请刷新重试。')
+            : '',
+        );
         const pending = next.some(({ model }) => ['queued', 'running', 'pending'].includes(model.probe_status));
-        const repeat = rounds++ < (pending || !next.length ? 12 : revision ? 5 : 1);
+        const repeat = rounds++ < (pending || !discovered.size ? 12 : revision ? 5 : 1);
         setChecking(repeat && (pending || !next.length));
         if (repeat) timer = window.setTimeout(() => void load(), 1800);
       } catch {
@@ -532,6 +612,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       setBusy(false);
     }
   }
+  const priced = rows?.filter((r) => r.offer).length ?? 0;
   const ready = rows?.filter((r) => r.model.callable_ready).length ?? 0;
   const filtered = (rows || []).filter(({ model: m }) =>
     [m.model_alias, m.upstream_model, m.short_label].some((v) =>
@@ -546,10 +627,20 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <h2 className="text-lg font-semibold">{t('Models and costs', '模型与成本')}</h2>
           <p className="text-sm text-muted-foreground" role="status">
             {rows?.length
-              ? t(`${ready} of ${rows.length} ready`, `${rows.length} 个模型中，${ready} 个可用`)
-              : rows === null || checking
-                ? t('Finding models…', '正在查找模型…')
-                : t('No models found', '未发现模型')}
+              ? rows.every((row) => row.model.configuredOnly)
+                ? t(
+                    `${rows.length} configured · ${priced} priced`,
+                    `已配置 ${rows.length} 个模型，${priced} 个有报价`,
+                  )
+                : t(
+                    `${ready} of ${rows.length} verified and ready`,
+                    `${rows.length} 个模型中，${ready} 个已验证可用`,
+                  )
+              : error
+                ? t('Model inventory unavailable', '暂时无法读取模型')
+                : rows === null || checking
+                  ? t('Finding models…', '正在查找模型…')
+                  : t('No models found', '未发现模型')}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -637,34 +728,38 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   ? t('Disabled', '已停用')
                   : m.health_isolated
                     ? t('Upstream unavailable', '上游暂不可用')
-                    : missing.length > 0
-                      ? t('Missing usage for ', '未返回用量：') +
-                        missing
-                          .map((k) =>
-                            k === 'cached_prompt_rate'
-                              ? t('Cache read', '缓存读取')
-                              : k === 'cache_write_prompt_rate'
-                                ? t('Cache write', '缓存写入')
-                                : t('Reasoning', '推理输出'),
-                          )
-                          .join(' / ')
-                      : blocked === 'below_cost_retail_conflict'
-                        ? t('Selling price below cost', '售价低于成本')
-                        : q?.probe_skip_reason
-                          ? t('Check verification limit or currency', '需核对验证限额或币种')
-                          : needsReview
-                            ? t('Check selling currency and price', '核对售价与币种')
-                            : !cost
-                              ? ref
-                                ? t('Confirm the direct rate', '待确认直连报价')
-                                : t('No confirmed price', '缺少可靠报价')
-                              : manual
-                                ? t('Verified · no selling price', '验证通过，待发布售价')
-                                : pending
-                                  ? t('Verifying…', '验证中…')
-                                  : m.probe_status === 'capability_unconfirmed'
-                                    ? t('Cost saved. No usable reply.', '成本已确认，未收到有效回答')
-                                    : t('Cost saved. Verification needed.', '成本已确认，待验证');
+                    : m.configuredOnly && offer?.active
+                      ? offer.route_ready
+                        ? t('Route connected', '渠道已连通')
+                        : t('Configured · verify availability', '已配置，待核实可用性')
+                      : missing.length > 0
+                        ? t('Missing usage for ', '未返回用量：') +
+                          missing
+                            .map((k) =>
+                              k === 'cached_prompt_rate'
+                                ? t('Cache read', '缓存读取')
+                                : k === 'cache_write_prompt_rate'
+                                  ? t('Cache write', '缓存写入')
+                                  : t('Reasoning', '推理输出'),
+                            )
+                            .join(' / ')
+                        : blocked === 'below_cost_retail_conflict'
+                          ? t('Selling price below cost', '售价低于成本')
+                          : q?.probe_skip_reason
+                            ? t('Check verification limit or currency', '需核对验证限额或币种')
+                            : needsReview
+                              ? t('Check selling currency and price', '核对售价与币种')
+                              : !cost
+                                ? ref
+                                  ? t('Confirm the direct rate', '待确认直连报价')
+                                  : t('No confirmed price', '缺少可靠报价')
+                                : manual
+                                  ? t('Verified · no selling price', '验证通过，待发布售价')
+                                  : pending
+                                    ? t('Verifying…', '验证中…')
+                                    : m.probe_status === 'capability_unconfirmed'
+                                      ? t('Cost saved. No usable reply.', '成本已确认，未收到有效回答')
+                                      : t('Cost saved. Verification needed.', '成本已确认，待验证');
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
@@ -747,6 +842,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         <Button size="sm" variant="outline" asChild>
                           <Link to={`${path}?manage=keys`}>{t('Check connection', '检查连接')}</Link>
                         </Button>
+                      ) : m.configuredOnly ? (
+                        <Button size="sm" variant="outline" asChild>
+                          <Link to={`${path}/models`}>{t('Review model', '核对模型')}</Link>
+                        </Button>
                       ) : canCorrect ? (
                         <Button size="sm" onClick={() => setEdit(row)}>
                           {t('Review meters', '核对计费项')}
@@ -784,7 +883,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           )}
         </>
       )}
-      {rows && !rows.length && !checking && (
+      {rows && !rows.length && !checking && !error && (
         <p className="text-sm">
           {t('Check your endpoint and key, or add a model manually.', '检查接口地址和密钥，或手动添加模型。')}
         </p>

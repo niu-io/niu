@@ -891,3 +891,11 @@ describe('Provider first connection', () => {
     expect(costs).not.toContain('localStorage');
   });
 });
+
+it('includes configured commercial models without equating a saved quote with verified availability', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('configuredModels(token, providerId, controller.signal)');
+  expect(costs).toContain('m.vendor_id === c.id && !m.owner_funded');
+  expect(costs).toContain('discovered.has(JSON.stringify([c.id, m.alias]))');
+  expect(costs).toContain('callable_ready: false');
+});
