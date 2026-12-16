@@ -32,6 +32,7 @@ type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & 
   public_reference?: Quote;
   openrouter?: Quote;
   agreement_id?: string;
+  missing_meters?: Field[];
   currency?: string;
   context_tiers?: Rates[];
   activation_held_reason?: string;
@@ -55,7 +56,18 @@ type Candidate = {
   vendor_enabled: boolean;
   paused_at?: string;
 };
-type Row = { model: Candidate; offer?: ProviderOffer };
+type Agreement = {
+  id: string;
+  scope_kind: string;
+  model_aliases: string[];
+  basis_kind: string;
+  revision: number;
+  vendor_id: string;
+  status: string;
+  effective_until?: string;
+  terms_json: { term_kind: string }[];
+};
+type Row = { model: Candidate; offer?: ProviderOffer; editableRevision?: number };
 type Props = { token: string; providerId: string; path: string; catalog: string };
 const api = '/api/v1/admin/providers';
 const cap = 2_000_000;
@@ -116,11 +128,12 @@ function EditCost({
     );
   const original = comparable ? quoted : current;
   const editing = !!offer;
+  const missing = m.pricing_details?.missing_meters ?? [];
   const currency = offer?.currency || m.pricing_details?.currency || platform;
   const [mode, setMode] = useState<'discount' | 'detail'>(editing ? 'discount' : 'detail');
   const [percent, setPercent] = useState('');
   const [draft, setDraft] = useState<Rates[]>(() =>
-    editing
+    editing || missing.length > 0
       ? current.map((r) => Object.fromEntries(fields.map((k) => [k, r[k] != null ? decimal(r[k]) : null])))
       : [{ prompt_rate: '', completion_rate: '' }],
   );
@@ -222,7 +235,7 @@ function EditCost({
           effective_from: start,
           status: 'active',
           pricing_wait_status: 'resolved',
-          expected_revision: null,
+          expected_revision: row.editableRevision ?? null,
           raw_expression: expression,
           terms,
           idempotency_key: id,
@@ -314,7 +327,10 @@ function EditCost({
             <div key={original[i]?.minimum_input_tokens ?? 'base'} className="space-y-2">
               <div className="text-xs font-medium text-muted-foreground">
                 {i
-                  ? t(`From ${original[i].minimum_input_tokens} tokens · `, `输入达到 ${original[i].minimum_input_tokens} Token · `)
+                  ? t(
+                      `From ${original[i].minimum_input_tokens} tokens · `,
+                      `输入达到 ${original[i].minimum_input_tokens} Token · `,
+                    )
                   : draft.length > 1
                     ? t('Base · ', '基础价 · ')
                     : ''}
@@ -378,6 +394,16 @@ function EditCost({
             )}
           </p>
         )}
+        {missing.length > 0 && (
+          <p role="status" className="text-sm">
+            {t('Usage was missing for ', '上游未返回以下用量：')}
+            {missing.map((k) => labels[k]).join(' / ')}
+            {t(
+              '. Remove a separate rate only if standard input or output rates apply.',
+              '。仅在确认按普通输入或输出计价时，才移除对应单价。',
+            )}
+          </p>
+        )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
@@ -428,7 +454,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
       try {
-        const result = await get<{ discovered_candidates: Candidate[] }>('/agreements');
+        const result = await get<{ data: Agreement[]; discovered_candidates: Candidate[] }>('/agreements');
         const offers = new Map<string, ProviderOffer>();
         let after = '';
         do {
@@ -442,6 +468,18 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const next = result.discovered_candidates.map((model) => ({
           model,
           offer: offers.get(model.model_alias),
+          editableRevision: result.data.find(
+            (a) =>
+              a.id === model.pricing_details?.agreement_id &&
+              a.scope_kind === 'model' &&
+              a.basis_kind === 'custom_net' &&
+              a.status === 'active' &&
+              a.vendor_id === model.vendor_id &&
+              !a.effective_until &&
+              a.model_aliases.length === 1 &&
+              a.model_aliases[0] === model.model_alias &&
+              a.terms_json.every((t) => t.term_kind === 'fixed_fee'),
+          )?.revision,
         }));
         setRows(next);
         setError('');
@@ -584,6 +622,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const blocked = q?.activation_held_reason;
               const paused = m.paused_at || !m.vendor_enabled || m.operator_disabled;
               const manual = blocked === 'manual_retail_pending';
+              const missing = q?.missing_meters ?? [];
+              const canCorrect =
+                missing.length > 0 &&
+                !offer &&
+                rates.length === 1 &&
+                (!q?.agreement_id || row.editableRevision != null);
               const needsReview = (!!blocked && !manual) || !!q?.probe_skip_reason;
               const canEdit = offer?.rate_kind !== 'media' && !!offer && offer.active && !!cost;
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
@@ -593,23 +637,34 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   ? t('Disabled', '已停用')
                   : m.health_isolated
                     ? t('Upstream unavailable', '上游暂不可用')
-                    : blocked === 'below_cost_retail_conflict'
-                      ? t('Selling price below cost', '售价低于成本')
-                      : q?.probe_skip_reason
-                        ? t('Check verification limit or currency', '需核对验证限额或币种')
-                        : needsReview
-                          ? t('Check selling currency and price', '核对售价与币种')
-                          : !cost
-                            ? ref
-                              ? t('Confirm the direct rate', '待确认直连报价')
-                              : t('No confirmed price', '缺少可靠报价')
-                            : manual
-                              ? t('Verified · no selling price', '验证通过，待发布售价')
-                              : pending
-                                ? t('Verifying…', '验证中…')
-                                : m.probe_status === 'capability_unconfirmed'
-                                  ? t('Cost saved. No usable reply.', '成本已确认，未收到有效回答')
-                                  : t('Cost saved. Verification needed.', '成本已确认，待验证');
+                    : missing.length > 0
+                      ? t('Missing usage for ', '未返回用量：') +
+                        missing
+                          .map((k) =>
+                            k === 'cached_prompt_rate'
+                              ? t('Cache read', '缓存读取')
+                              : k === 'cache_write_prompt_rate'
+                                ? t('Cache write', '缓存写入')
+                                : t('Reasoning', '推理输出'),
+                          )
+                          .join(' / ')
+                      : blocked === 'below_cost_retail_conflict'
+                        ? t('Selling price below cost', '售价低于成本')
+                        : q?.probe_skip_reason
+                          ? t('Check verification limit or currency', '需核对验证限额或币种')
+                          : needsReview
+                            ? t('Check selling currency and price', '核对售价与币种')
+                            : !cost
+                              ? ref
+                                ? t('Confirm the direct rate', '待确认直连报价')
+                                : t('No confirmed price', '缺少可靠报价')
+                              : manual
+                                ? t('Verified · no selling price', '验证通过，待发布售价')
+                                : pending
+                                  ? t('Verifying…', '验证中…')
+                                  : m.probe_status === 'capability_unconfirmed'
+                                    ? t('Cost saved. No usable reply.', '成本已确认，未收到有效回答')
+                                    : t('Cost saved. Verification needed.', '成本已确认，待验证');
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
@@ -691,6 +746,10 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       (paused || m.health_isolated ? (
                         <Button size="sm" variant="outline" asChild>
                           <Link to={`${path}?manage=keys`}>{t('Check connection', '检查连接')}</Link>
+                        </Button>
+                      ) : canCorrect ? (
+                        <Button size="sm" onClick={() => setEdit(row)}>
+                          {t('Review meters', '核对计费项')}
                         </Button>
                       ) : offer?.rate_kind === 'media' || needsReview ? (
                         <Button size="sm" variant="outline" asChild>

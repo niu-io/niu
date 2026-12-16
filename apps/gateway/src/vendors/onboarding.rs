@@ -2601,6 +2601,69 @@ impl VerifiedProbeRates {
     }
 }
 
+// A successful answer only qualifies a rate schedule when its required
+// usage subsets are observable by the billing parser. Absent is not zero.
+fn missing_price_meters(
+    adapter: &str,
+    usage: &Value,
+    rates: &VerifiedProbeRates,
+) -> Vec<&'static str> {
+    let (read, write, reasoning) = match adapter {
+        "anthropic" => (
+            usage["cache_read_input_tokens"].as_u64().is_some(),
+            usage["cache_creation_input_tokens"].as_u64().is_some(),
+            false,
+        ),
+        "gemini" => (
+            usage["cachedContentTokenCount"].as_u64().is_some(),
+            false,
+            usage["thoughtsTokenCount"].as_u64().is_some(),
+        ),
+        _ => {
+            let reported = usage["prompt_tokens"]
+                .as_u64()
+                .zip(usage["completion_tokens"].as_u64())
+                .and_then(|totals| {
+                    niu_storage::RequestTokenCategories::from_openai_usage(usage, totals)
+                });
+            (
+                reported.is_some_and(|v| v.cached_input_tokens.is_some()),
+                reported.is_some_and(|v| v.cache_write_input_tokens.is_some()),
+                reported.is_some_and(|v| v.reasoning_output_tokens.is_some()),
+            )
+        }
+    };
+    let mut missing = Vec::new();
+    if !read
+        && (rates.cached_prompt_rate_per_1m_nanos.is_some()
+            || rates
+                .context_tiers
+                .iter()
+                .any(|t| t.cached_prompt_rate.is_some()))
+    {
+        missing.push("cached_prompt_rate");
+    }
+    if !write
+        && (rates.rate_snapshot["cache_write_prompt_rate_per_1m_nanos"].is_i64()
+            || rates
+                .context_tiers
+                .iter()
+                .any(|t| t.cache_write_prompt_rate.is_some()))
+    {
+        missing.push("cache_write_prompt_rate");
+    }
+    if !reasoning
+        && (rates.rate_snapshot["reasoning_completion_rate_per_1m_nanos"].is_i64()
+            || rates
+                .context_tiers
+                .iter()
+                .any(|t| t.reasoning_completion_rate.is_some()))
+    {
+        missing.push("reasoning_completion_rate");
+    }
+    missing
+}
+
 fn extract_probe_usage(adapter: &str, parsed: &Value) -> Option<ExtractedProbeUsage> {
     match adapter {
         "gemini" => {
@@ -4239,6 +4302,23 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
                 ("not_run", None, None, None, 0)
             };
 
+        let probe_status = if probe_status == "verified"
+            && let Some(rates) = verified_rates.as_ref()
+            && let missing = missing_price_meters(
+                &vendor.adapter,
+                probe_usage.as_ref().unwrap_or(&Value::Null),
+                rates,
+            )
+            && !missing.is_empty()
+        {
+            pricing_details["activation_held_reason"] = json!("missing_usage_meters");
+            pricing_details["missing_meters"] = json!(missing);
+            verified_count -= 1;
+            verified_aliases.remove(&alias);
+            "capability_unconfirmed"
+        } else {
+            probe_status
+        };
         let scheduled_recheck_secs = verified_rates
             .as_ref()
             .and_then(|r| r.effective_until_epoch)
