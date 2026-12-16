@@ -68,7 +68,7 @@ const exact = (raw: string) => {
 function decimal(n: string) {
   return (
     (BigInt(n) / 1000000000n).toString() +
-    ('.' + (BigInt(n) % 1000000000n).toString().padStart(9, '0')).replace(/0+$/, '').replace(/\.$/, '')
+    `.${(BigInt(n) % 1000000000n).toString().padStart(9, '0')}`.replace(/0+$/, '').replace(/\.$/, '')
   );
 }
 function schedule({ model, offer }: Row): Rates[] {
@@ -158,7 +158,7 @@ function EditCost({
     if (
       sale &&
       sale.currency === currency &&
-      fields.some((k) => sale[k] != null && rates[0][k] != null && BigInt(rates[0][k]!) > BigInt(sale[k]!))
+      fields.some((k) => sale[k] != null && rates[0][k] != null && BigInt(rates[0][k]) > BigInt(sale[k]))
     ) {
       setError(
         t(
@@ -173,7 +173,7 @@ function EditCost({
     try {
       const [base, ...tiers] = rates;
       if (editing) {
-        await request(token, api + '/' + providerId + '/offers', 'POST', {
+        await request(token, `${api}/${providerId}/offers`, 'POST', {
           model_alias: m.model_alias,
           currency,
           ...base,
@@ -184,13 +184,13 @@ function EditCost({
       } else {
         const parts = ['input', 'output', 'cached input', 'cache write', 'reasoning'].flatMap((name, i) => {
           const n = base[fields[i]];
-          return n == null ? [] : [currency + ' ' + decimal(n) + ' per 1M ' + name + ' tokens'];
+          return n == null ? [] : [`${currency} ${decimal(n)} per 1M ${name} tokens`];
         });
         const expression = parts.join(', ');
         const start = new Date().toISOString();
         const parsed = await request<{
           data: { parse_status: string; terms: { applies_to_dimension: string; extra_amount_nanos: number }[] };
-        }>(token, api + '/agreements/parse', 'POST', { expression, effective_from: start });
+        }>(token, `${api}/agreements/parse`, 'POST', { expression, effective_from: start });
         const terms = parsed.data.terms;
         if (
           parsed.data.parse_status !== 'deterministic' ||
@@ -211,7 +211,7 @@ function EditCost({
           )
         )
           throw new Error();
-        await request(token, api + '/' + providerId + '/agreements', 'POST', {
+        await request(token, `${api}/${providerId}/agreements`, 'POST', {
           vendor_id: m.vendor_id,
           vendor_revision: m.vendor_revision,
           scope_kind: 'model',
@@ -294,7 +294,7 @@ function EditCost({
                   disabled={busy}
                   onClick={() => setPercent(v)}
                 >
-                  {v === '0' ? t('Base rate', '原价') : t(v + '% off', String((100 - Number(v)) / 10) + ' 折')}
+                  {v === '0' ? t('Base rate', '原价') : t(`${v}% off`, `${String((100 - Number(v)) / 10)} 折`)}
                 </Button>
               ))}
               <Input
@@ -311,10 +311,10 @@ function EditCost({
         )}
         <div className="space-y-4">
           {draft.map((r, i) => (
-            <div key={i} className="space-y-2">
+            <div key={original[i]?.minimum_input_tokens ?? 'base'} className="space-y-2">
               <div className="text-xs font-medium text-muted-foreground">
                 {i
-                  ? t('From ', '输入达到 ') + original[i].minimum_input_tokens + ' tokens · '
+                  ? t(`From ${original[i].minimum_input_tokens} tokens · `, `输入达到 ${original[i].minimum_input_tokens} Token · `)
                   : draft.length > 1
                     ? t('Base · ', '基础价 · ')
                     : ''}
@@ -329,7 +329,7 @@ function EditCost({
                     >
                       <Label htmlFor={i + k}>{labels[k]}</Label>
                       <span className="text-muted-foreground">
-                        {original[i]?.[k] != null ? money(original[i][k]!, currency || '') : ''}
+                        {original[i]?.[k] != null ? money(original[i][k], currency || '') : ''}
                       </span>
                       {mode === 'detail' ? (
                         <Input
@@ -344,7 +344,7 @@ function EditCost({
                         />
                       ) : (
                         <output className="text-right font-medium">
-                          {rates[i][k] != null ? money(rates[i][k]!, currency || '') : '—'}
+                          {rates[i][k] != null ? money(rates[i][k], currency || '') : '—'}
                         </output>
                       )}
                     </div>
@@ -425,7 +425,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     let timer: number | undefined;
     let rounds = 0;
     const get = <T,>(suffix: string) =>
-      request<T>(token, api + '/' + providerId + suffix, 'GET', undefined, controller.signal);
+      request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
       try {
         const result = await get<{ discovered_candidates: Candidate[] }>('/agreements');
@@ -433,7 +433,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         let after = '';
         do {
           const page = await get<{ data: ProviderOffer[]; next_after?: string }>(
-            '/offers?limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''),
+            `/offers?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,
           );
           for (const offer of page.data) offers.set(offer.model_alias, offer);
           after = page.next_after || '';
@@ -475,7 +475,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setBusy(true);
     setError('');
     try {
-      await request(token, api + '/connections/' + verify.vendor_id + '/verify', 'POST', {
+      await request(token, `${api}/connections/${verify.vendor_id}/verify`, 'POST', {
         expected_revision: verify.vendor_revision,
         probe_budget_authorized: true,
         probe_budget_cap_nanos: cap,
@@ -508,7 +508,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <h2 className="text-lg font-semibold">{t('Models and costs', '模型与成本')}</h2>
           <p className="text-sm text-muted-foreground" role="status">
             {rows?.length
-              ? t(ready + ' of ' + rows.length + ' ready', rows.length + ' 个模型中，' + ready + ' 个可用')
+              ? t(`${ready} of ${rows.length} ready`, `${rows.length} 个模型中，${ready} 个可用`)
               : rows === null || checking
                 ? t('Finding models…', '正在查找模型…')
                 : t('No models found', '未发现模型')}
@@ -519,7 +519,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             <IconRefresh size={16} />
           </Button>
           <Button asChild size="sm" variant="outline">
-            <Link to={path + '?manage=keys'}>{t('Manage keys', '管理密钥')}</Link>
+            <Link to={`${path}?manage=keys`}>{t('Manage keys', '管理密钥')}</Link>
           </Button>
           {ready > 0 && (
             <Button asChild size="sm">
@@ -577,7 +577,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 ref &&
                 currency === reference?.currency &&
                 ['prompt_rate', 'completion_rate'].some(
-                  (k) => BigInt(cost[k as Field]!) > BigInt(ref[k as Field]!),
+                  (k) => BigInt(cost[k as Field] ?? '0') > BigInt(ref[k as Field] ?? '0'),
                 );
               const source = q?.public_reference?.source_rules;
               const router = source?.source?.startsWith('https://openrouter.ai/');
@@ -619,7 +619,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     <h3 className="break-all text-sm font-semibold">{m.upstream_model}</h3>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <span>
-                        {m.short_label} {m.key_last4 ? '••••' + m.key_last4 : ''}
+                        {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
                       </span>
                       <span
                         className={
@@ -634,19 +634,19 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     </div>
                   </div>
                   <div className="space-y-1 text-sm">
-                    {cost && currency ? (
+                    {cost?.prompt_rate && cost.completion_rate && currency ? (
                       <>
                         <p className="font-medium tabular-nums">
-                          {money(cost.prompt_rate!, currency)} / {money(cost.completion_rate!, currency)}{' '}
+                          {money(cost.prompt_rate, currency)} / {money(cost.completion_rate, currency)}{' '}
                           <span className="text-xs text-muted-foreground">{currency}</span>
                         </p>
                         <p className="text-xs text-muted-foreground">
                           {m.pricing_status === 'verified_official' && !router
                             ? t('Direct cost', '厂商直连成本')
                             : t('Purchase cost', '采购成本')}
-                          {rates.length > 1 ? ' · ' + rates.length + t(' tiers', ' 档') : ''}
+                          {rates.length > 1 ? ` · ${rates.length}${t(' tiers', ' 档')}` : ''}
                           {cost.cached_prompt_rate != null
-                            ? ' · ' + t('Cache read ', '缓存读取 ') + money(cost.cached_prompt_rate, currency)
+                            ? ` · ${t('Cache read ', '缓存读取 ')}${money(cost.cached_prompt_rate, currency)}`
                             : ''}
                         </p>
                       </>
@@ -663,10 +663,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {m.selling_price.currency}
                       </p>
                     )}
-                    {ref && reference?.currency && (
+                    {ref?.prompt_rate && ref.completion_rate && reference?.currency && (
                       <p className="text-xs text-muted-foreground break-words">
-                        OpenRouter · {money(ref.prompt_rate!, reference.currency)} /{' '}
-                        {money(ref.completion_rate!, reference.currency)} {reference.currency}
+                        {t('OpenRouter reference', 'OpenRouter 参考价')} ·{' '}
+                        {money(ref.prompt_rate, reference.currency)} /{' '}
+                        {money(ref.completion_rate, reference.currency)} {reference.currency}
                       </p>
                     )}
                     {higher && (
@@ -689,11 +690,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     {!m.callable_ready &&
                       (paused || m.health_isolated ? (
                         <Button size="sm" variant="outline" asChild>
-                          <Link to={path + '?manage=keys'}>{t('Check connection', '检查连接')}</Link>
+                          <Link to={`${path}?manage=keys`}>{t('Check connection', '检查连接')}</Link>
                         </Button>
                       ) : offer?.rate_kind === 'media' || needsReview ? (
                         <Button size="sm" variant="outline" asChild>
-                          <Link to={path + '/models'}>{t('Review rates', '核对价格')}</Link>
+                          <Link to={`${path}/models`}>{t('Review rates', '核对价格')}</Link>
                         </Button>
                       ) : !cost ? (
                         <Button size="sm" onClick={() => setEdit(row)}>
@@ -731,7 +732,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       )}
       <div className="flex flex-wrap gap-2">
         <Button asChild variant="link" size="sm">
-          <Link to={path + '/models'}>{t('Manage agreements and model rules', '管理采购约定与模型规则')}</Link>
+          <Link to={`${path}/models`}>{t('Manage agreements and model rules', '管理采购约定与模型规则')}</Link>
         </Button>
       </div>
       {edit && (

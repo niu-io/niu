@@ -162,7 +162,7 @@ export default function ProviderConnectDialog({
       setResult(res.data);
       if (res.data.provider_slug && !res.data.deduplicated) {
         onClose();
-        navigate('/admin/providers/'+encodeURIComponent(res.data.provider_slug));
+        navigate(`/admin/providers/${encodeURIComponent(res.data.provider_slug)}`);
       }
       onSaved();
       void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });

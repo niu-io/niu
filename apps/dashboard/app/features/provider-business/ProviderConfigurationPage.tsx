@@ -165,10 +165,10 @@ export default function ProviderConfigurationPage({
 
       {search.get('manage') !== 'keys' && !search.has('action') && !search.has('create') && !search.has('vendor') && canonicalId && context.token ? (
         <ModelCosts key={canonicalId} token={context.token} providerId={canonicalId}
-          path={'/admin/providers/'+encodeURIComponent(activeSlug)}
+          path={`/admin/providers/${encodeURIComponent(activeSlug)}`}
           catalog={workspaceModelsHref(context.workspace, context.workspaces)}/>
       ) : <>
-        <Button asChild variant="link" size="sm"><Link to={'/admin/providers/'+encodeURIComponent(activeSlug)}>{uiT('Models and costs','模型与成本')}</Link></Button>
+        <Button asChild variant="link" size="sm"><Link to={`/admin/providers/${encodeURIComponent(activeSlug)}`}>{uiT('Models and costs','模型与成本')}</Link></Button>
       <ConnectGate>
         {({ token, session, refreshWorkspace }) =>
           session ? (
