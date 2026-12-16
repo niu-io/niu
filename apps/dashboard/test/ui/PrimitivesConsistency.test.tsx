@@ -655,6 +655,13 @@ describe('Shared UI primitives layout safeguards', () => {
   });
 });
 
+it('keeps the model usage CSV and summary grouped across offer revisions without pooling currencies', () => {
+  const source = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
+  expect(source.match(/textUsageByModel\(data\)\.map/g)).toHaveLength(2);
+  expect(source).toContain('JSON.stringify([model_alias, currency])');
+  expect(source).toContain('BigInt(total[k]) + BigInt(row[k])');
+});
+
 it('requires complete empty usage and ledger lists for the shared provider placeholder', () => {
   const source = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
   expect(source).toContain('data?.balances?.length === 0 && data?.settlements?.length === 0');

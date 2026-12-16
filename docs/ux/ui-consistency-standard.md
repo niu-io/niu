@@ -356,3 +356,5 @@ Keep the connection result open through discovery, verification, and publication
 A key action opens its filtered procurement agreement list. Editing starts from the specific agreement row. A new agreement must not inherit an unrelated key, account or model scope. Keep rename and verified replacement separate and do not expose a duplicate combined key editor.
 
 For routes created before per-key verification records, show a model as callable only when its enabled, healthy route is available and its exact public ID is callable in the live catalog. Never infer new per-key verification from the public listing. A per-key record takes precedence. Preview OpenRouter advertised base and conditional token rates separately from the total verification budget. Unknown rates stay unknown.
+
+Provider usage summaries and their CSV exports show one text row per model and currency across offer revisions. Sum the recorded amounts at integer precision. Keep revision details available in the ledger and never reprice historical usage at current rates.
