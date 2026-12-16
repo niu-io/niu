@@ -1,13 +1,6 @@
-WITH supplier AS MATERIALIZED (
-    SELECT id FROM provider_businesses WHERE id=$1 AND deleted_at IS NULL
-), anchor AS MATERIALIZED (
-    SELECT model_alias FROM provider_offers WHERE provider_id=$1 AND model_alias=$2
-), windowed AS MATERIALIZED (
-    SELECT o.* FROM provider_offers o JOIN supplier s ON s.id=o.provider_id
-    WHERE $2::text IS NULL OR o.model_alias>(SELECT model_alias FROM anchor)
-    ORDER BY o.model_alias LIMIT ($3+1)
-), page AS MATERIALIZED (
-    SELECT * FROM windowed ORDER BY model_alias LIMIT $3
+, qualified_page AS MATERIALIZED (
+    SELECT o.*, niu_offer_qualification_current(o.provider_id,o.id,o.current_revision) AS qualified
+    FROM page o
 )
 SELECT ($2::text IS NULL OR EXISTS(SELECT 1 FROM anchor)),
     jsonb_build_object(
@@ -26,21 +19,21 @@ SELECT ($2::text IS NULL OR EXISTS(SELECT 1 FROM anchor)),
                      ORDER BY p.alias ASC
                      LIMIT 1)
                 ) END,
-            'qualified',q.qualified,
+            'qualified',o.qualified,
             'revision',r.id,'rate_kind',r.rate_kind,'currency',r.currency,
             'prompt_rate',r.prompt_rate::text,'completion_rate',r.completion_rate::text,
             'cached_prompt_rate',r.cached_prompt_rate::text,'reasoning_completion_rate',r.reasoning_completion_rate::text,'cache_write_prompt_rate',r.cache_write_prompt_rate::text,'context_tiers',r.context_tiers,
-            'route_ready',m.enabled AND niu_model_has_healthy_vendor(m.alias) AND m.vendor_id=o.vendor_id
-                AND q.qualified,
-            'route_configured_enabled',m.enabled AND niu_model_has_enabled_vendor(m.alias) AND m.vendor_id=o.vendor_id
-                AND q.qualified,
-            'upstream_isolated',m.enabled AND niu_model_has_enabled_vendor(m.alias) AND NOT niu_model_has_healthy_vendor(m.alias),
-            'health_issue',niu_model_health_issue(m.alias)
-        ) ORDER BY o.model_alias) FROM page o
+            'route_ready',m.enabled AND h.healthy AND m.vendor_id=o.vendor_id
+                AND o.qualified,
+            'route_configured_enabled',m.enabled AND h.has_key AND m.vendor_id=o.vendor_id
+                AND o.qualified,
+            'upstream_isolated',m.enabled AND h.has_key AND NOT h.healthy,
+            'health_issue',CASE WHEN h.has_key AND NOT h.healthy THEN h.isolation_reason END
+        ) ORDER BY o.model_alias) FROM qualified_page o
         JOIN provider_offer_revisions r ON r.id=o.current_revision
         JOIN vendor_models m ON m.alias=o.model_alias
         JOIN vendors v ON v.id=m.vendor_id
-        CROSS JOIN LATERAL (SELECT niu_offer_qualification_current(o.provider_id,o.id,o.current_revision) AS qualified) q),'[]'::jsonb),
+        JOIN model_health h ON h.alias=m.alias),'[]'::jsonb),
         'next_after',CASE WHEN (SELECT count(*) FROM windowed)>$3
             THEN (SELECT model_alias FROM page ORDER BY model_alias DESC LIMIT 1) ELSE NULL END
     ) FROM supplier;

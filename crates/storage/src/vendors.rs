@@ -1301,11 +1301,9 @@ impl Store {
         id: Uuid,
     ) -> Result<Vec<Value>, StoreError> {
         Ok(sqlx::query_scalar::<_, Value>(concat!(
-            "WITH scoped AS MATERIALIZED (
-               SELECT vm.*, niu_model_has_enabled_vendor(vm.alias) AS has_key,
-                      niu_model_has_healthy_vendor(vm.alias) AS has_healthy_key
-               FROM vendor_models vm WHERE vm.vendor_id=$1
-             ) SELECT jsonb_build_object(
+            "WITH model_scope AS MATERIALIZED (SELECT alias FROM vendor_models WHERE vendor_id=$1)",
+            include_str!("provider_model_health.sql"),
+            "SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
                 'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
                     AND NOT (m.capabilities ? 'video_schema') THEN COALESCE(
@@ -1323,13 +1321,13 @@ impl Store {
                 'owner_funded',EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id),
                 'has_text_offer',",include_str!("route_has_text_offer.sql"),",
                 'capabilities',m.capabilities,'pricing',m.pricing,'revision',m.revision,
-                'configured_enabled',m.enabled AND m.has_key,
-                'upstream_isolated',m.enabled AND m.has_key AND NOT m.has_healthy_key,
-                'health_issue',CASE WHEN m.has_key AND NOT m.has_healthy_key THEN niu_model_health_issue(m.alias) END,
-                'available',m.enabled AND m.has_healthy_key
+                'configured_enabled',m.enabled AND h.has_key,
+                'upstream_isolated',m.enabled AND h.has_key AND NOT h.healthy,
+                'health_issue',CASE WHEN h.has_key AND NOT h.healthy THEN h.isolation_reason END,
+                'available',m.enabled AND h.healthy
                     AND (EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id)
                          OR niu_supplier_model_route_available(m.alias)))
-             FROM scoped m JOIN vendors v ON v.id=m.vendor_id
+             FROM vendor_models m JOIN model_health h ON h.alias=m.alias JOIN vendors v ON v.id=m.vendor_id
              WHERE m.vendor_id=$1 ORDER BY m.alias",
         ))
         .bind(id)

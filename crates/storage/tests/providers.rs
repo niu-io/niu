@@ -1315,6 +1315,31 @@ async fn key_only_rotation_preserves_offers_and_clears_model_health_while_endpoi
     assert_eq!(health.len(), 1);
     assert!(health[0].active_unhealthy);
 
+    // All inventory views must agree while the offer is still qualified.
+    let directory = store.provider_businesses().await.unwrap();
+    let row = directory
+        .iter()
+        .find(|p| p["id"] == json!(supplier))
+        .unwrap();
+    assert_eq!(row["ready_offers"], 0);
+    assert_eq!(row["isolated_offers"], 1);
+    let page = store
+        .provider_offer_page(supplier, None, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    let models = store
+        .vendor_models_with_availability(vendor.id)
+        .await
+        .unwrap();
+    let item = &page["data"][0];
+    assert_eq!(item["route_configured_enabled"], true);
+    assert_eq!(item["route_ready"], false);
+    assert_eq!(item["health_issue"], "upstream_refused");
+    assert_eq!(item["health_issue"], models[0]["health_issue"]);
+    assert_eq!(item["upstream_isolated"], true);
+    assert_eq!(models[0]["available"], false);
+
     // Direct api_key overwrite via update_vendor_with_actor on an active connection
     // MUST be rejected (SafeKeyRotationRequired) without deleting health isolation
     // or re-authorizing commercial offers!

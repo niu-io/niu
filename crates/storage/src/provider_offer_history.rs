@@ -60,12 +60,16 @@ pub(crate) async fn read_offer_page(
     after: Option<&str>,
     limit: i64,
 ) -> Result<Option<Value>, StoreError> {
-    let result: Option<(bool, Value)> = sqlx::query_as(include_str!("provider_offer_page.sql"))
-        .bind(provider)
-        .bind(after)
-        .bind(limit)
-        .fetch_optional(connection)
-        .await?;
+    let result: Option<(bool, Value)> = sqlx::query_as(concat!(
+        include_str!("provider_offer_scope.sql"),
+        include_str!("provider_model_health.sql"),
+        include_str!("provider_offer_page.sql"),
+    ))
+    .bind(provider)
+    .bind(after)
+    .bind(limit)
+    .fetch_optional(connection)
+    .await?;
     match result {
         Some((false, _)) => Err(StoreError::Conflict),
         Some((true, page)) => Ok(Some(page)),
