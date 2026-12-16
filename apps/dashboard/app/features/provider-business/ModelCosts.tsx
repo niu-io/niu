@@ -1,3 +1,4 @@
+import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { AddChannelModels } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
@@ -300,6 +301,7 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        {!currency && <PricingCurrencyNotice />}
         {editing && (
           <div className="flex gap-2">
             {(['discount', 'detail'] as const).map((k) => (
@@ -363,7 +365,11 @@ function EditCost({
                   : draft.length > 1
                     ? t('Base · ', '基础价 · ')
                     : ''}
-                {currency} / {t('1M tokens', '百万 Token')}
+                {currency && (
+                  <>
+                    {currency} / {t('1M tokens', '百万 Token')}
+                  </>
+                )}
               </div>
               {fields.map(
                 (k) =>
@@ -379,7 +385,7 @@ function EditCost({
                       {mode === 'detail' ? (
                         <Input
                           id={i + k}
-                          disabled={busy}
+                          disabled={busy || !currency}
                           className="text-right"
                           inputMode="decimal"
                           value={r[k] ?? ''}

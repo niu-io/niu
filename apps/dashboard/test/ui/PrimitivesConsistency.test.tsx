@@ -949,6 +949,10 @@ describe('Model onboarding decisions', () => {
     expect(directory).toContain('m.callable === true');
     expect(directory).toContain('workspaceModelsHref(workspace, workspaces)');
     expect(directory).toContain('upstream_model');
+    expect(directory).toContain('record?.operator_disabled ??');
+    for (const file of ['ModelCosts', 'BatchOfficialPricingDialog', 'ModelDiscountDialog', 'MediaRatePublisher']) {
+      expect(feature(`provider-business/${file}.tsx`)).toContain('<PricingCurrencyNotice');
+    }
     expect(directory).toContain('search.set(\'key\'');
   });
   it('keeps the requested upstream ID and initial pricing scope across screens', () => {

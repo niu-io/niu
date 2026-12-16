@@ -92,7 +92,12 @@ export default function ModelDirectory() {
   });
   function group({ model, record, c }: (typeof items)[number]) {
     if (!model) return 'new';
-    if (!c.enabled || c.identity?.paused_at || !(model.configured_enabled ?? model.enabled)) return 'paused';
+    if (
+      !c.enabled ||
+      c.identity?.paused_at ||
+      (record?.operator_disabled ?? !(model.configured_enabled ?? model.enabled))
+    )
+      return 'paused';
     return record?.callable_ready ? 'ready' : 'review';
   }
   const rank = { new: 0, ready: 1, review: 2, paused: 3 };
@@ -288,7 +293,9 @@ export default function ModelDirectory() {
         </div>
       )}
       <div className="divide-y">
-        {visible.slice(0, limit).map(({ id, name, c, provider, path, model, record }) => {
+        {visible.slice(0, limit).map((item) => {
+          const { id, name, c, provider, path, model, record } = item;
+          const paused = group(item) === 'paused';
           const key = c.identity?.short_label;
           const search = new URLSearchParams({ q: model?.alias || id });
           if (!model) search.set('add', '1');
@@ -309,24 +316,26 @@ export default function ModelDirectory() {
               <Badge variant="secondary">
                 {!model
                   ? t('Available to add', '可添加')
-                  : !c.enabled || c.identity?.paused_at || !(model.configured_enabled ?? model.enabled)
+                  : paused
                     ? t('Disabled', '已停用')
                     : record?.callable_ready
                       ? t('Verified routes', '已验证渠道')
                       : model.upstream_isolated || record?.health_isolated
                         ? t('Upstream unavailable', '上游暂不可用')
-                        : record
-                          ? t('Check cost or verification', '待核价或验证')
-                          : loading
-                            ? t('Checking status…', '正在核对状态…')
-                            : t('Configured', '已添加')}
+                        : record?.pricing_status === 'missing_agreement'
+                          ? t('Needs a cost', '待填写成本')
+                          : record
+                            ? t('Check cost or verification', '待核价或验证')
+                            : loading
+                              ? t('Checking status…', '正在核对状态…')
+                              : t('Configured', '已添加')}
               </Badge>
               {path && (
                 <Button asChild size="sm" variant={model ? 'outline' : 'default'}>
                   <Link to={`${path}?${search}`}>
                     {!model
                       ? t('Add model', '添加模型')
-                      : !c.enabled || c.identity?.paused_at || !(model.configured_enabled ?? model.enabled)
+                      : paused
                         ? t('Manage model', '管理模型')
                         : record?.callable_ready
                           ? t('Cost and trial', '查看成本与试用')

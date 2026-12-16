@@ -1,3 +1,4 @@
+import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { Empty, EmptyHeader, EmptyMedia, EmptyDescription } from '@/components/ui/empty';
 import { IconSparkles } from '@tabler/icons-react';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
@@ -394,6 +395,7 @@ export default function MediaRatePublisher({ token, supplier, organization, prev
         <Label htmlFor="media-rate-price">{uiT("Price")}</Label>
         <div className="flex min-w-0 items-center gap-3">
           <Input id="media-rate-price" required inputMode="decimal" autoComplete="off" className="min-w-0 flex-1" value={price} onChange={event => setPrice(event.target.value)} disabled={Boolean(frozen) || busy} aria-describedby="media-rate-price-basis" />
+          {!currencyConfigured && <PricingCurrencyNotice />}
           <p id="media-rate-price-basis" className="shrink-0 text-sm text-muted-foreground">{currencyConfigured ? `${currency} ${basisLabel}` : uiT("Configure the platform currency in Admin before publishing a rate.")}</p>
         </div>
         {previous && base && price === formatMediaAmount(base.amount_units, base.decimal_places) ? <p className="text-xs text-muted-foreground">{uiT("Exact stored amount")}{" "}{currency} {formatMediaAmount(base.amount_units, base.decimal_places)}.</p> : null}

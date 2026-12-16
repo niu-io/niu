@@ -1,3 +1,4 @@
+import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { IconCheck, IconChevronDown, IconExternalLink, IconSparkles } from '@tabler/icons-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -121,7 +122,11 @@ function buildInitialDrafts(
   });
 }
 
-export function BatchOfficialPricingDialog({
+export function BatchOfficialPricingDialog(props: Parameters<typeof PriceReview>[0]) {
+  return <PriceReview key={props.currency} {...props} />;
+}
+
+function PriceReview({
   open,
   inline = false,
   token,
@@ -443,7 +448,9 @@ export function BatchOfficialPricingDialog({
     reasoningOutput: uiT('Reasoning', '推理输出'),
   };
   const selectedMarkupLabel = MARKUP_PRESETS.find((item) => item.value === markupPreset);
-  const body = (
+  const body = !currency ? (
+    <PricingCurrencyNotice />
+  ) : (
     <div className="space-y-4">
       {!review && catalog ? (
         <Alert>
@@ -515,7 +522,13 @@ export function BatchOfficialPricingDialog({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
-                <DropdownMenuRadioGroup value={discountInput} onValueChange={v => { setDiscountInput(v); setError(''); }}>
+                <DropdownMenuRadioGroup
+                  value={discountInput}
+                  onValueChange={(v) => {
+                    setDiscountInput(v);
+                    setError('');
+                  }}
+                >
                   <DropdownMenuRadioItem value="100">{uiT('List price', '原价')}</DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="90">{uiT('10% off', '九折')}</DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="80">{uiT('20% off', '八折')}</DropdownMenuRadioItem>

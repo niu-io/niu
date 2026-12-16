@@ -1,3 +1,4 @@
+import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { IconAlertTriangle, IconExternalLink, IconSparkles } from '@tabler/icons-react';
 import type { RetailPriceRecord } from '@niu-io/sdk/admin';
@@ -233,7 +234,7 @@ export function ModelDiscountDialog({
     : uiT('Set discount & pricing', '设置模型折扣与价格');
   const subtitleNode = <span className="font-mono text-foreground">{upstreamModel ?? alias}</span>;
 
-  const formContent = (
+  const formContent = !currency ? <PricingCurrencyNotice /> : (
     <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
           {officialReference && (
             <Alert>
@@ -535,7 +536,7 @@ export function BatchDiscountDialog({
 
   if (!open) return null;
 
-  const batchForm = (
+  const batchForm = !currency ? <PricingCurrencyNotice /> : (
         <form onSubmit={event => void handleSubmit(event)} className="space-y-4">
           {skippedCount > 0 && (
             <Alert>
