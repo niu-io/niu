@@ -121,7 +121,7 @@ export type DashboardContext = {
   signOut: () => void;
   connect: (event: FormEvent<HTMLFormElement>) => Promise<void>;
   connectWithToken: (credential: string) => Promise<void>;
-  refreshModels: () => Promise<void>;
+  refreshModels: (force?: boolean) => Promise<void>;
   refreshWorkspace: () => Promise<void>;
 };
 

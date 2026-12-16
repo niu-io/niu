@@ -64,6 +64,8 @@ export default function ProviderList() {
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([]);
   const [presetError, setPresetError] = useState('');
   const [presetsLoading, setPresetsLoading] = useState(true);
+  const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
+  const [showDisconnected,setShowDisconnected]=useState(false);
   const [preset, setPreset] = useState<ProviderPreset | null>(null);
   const [presetQuery, setPresetQuery] = useState('');
   const [dialog, setDialog] = useState<'add' | 'delete' | ''>('');
@@ -173,12 +175,8 @@ export default function ProviderList() {
         setCustomApiKey('');
         window.dispatchEvent(new Event('niu:provider-profile-updated'));
         window.dispatchEvent(new Event('niu:provider-connections-updated'));
-        const segment = onboarded?.data?.provider_slug || onboarded?.data?.provider_id;
-        if (segment) {
-          navigate('/admin/providers/' + encodeURIComponent(segment));
-        } else {
-          setRevision(value => value + 1);
-        }
+        setConnected(onboarded.data);
+        setRevision(value => value + 1);
         return;
       }
       const result = await request<{ data?: { id?: string; slug?: string } }>(
@@ -225,11 +223,12 @@ export default function ProviderList() {
   }
 
   const visible = providers ?? [];
+  const disconnected = visible.filter(p=>p.configured_api_keys===0 && (p.api_keys??0)>0);
   const filteredConfigured = useMemo(() => {
     const q = presetQuery.trim().toLowerCase();
-    if (!q) return visible;
+    if (!q) return showDisconnected ? visible : visible.filter(p=>!disconnected.includes(p));
     return visible.filter(p => p.name.toLowerCase().includes(q) || (p.slug ?? '').toLowerCase().includes(q));
-  }, [visible, presetQuery]);
+  }, [visible, presetQuery,showDisconnected,disconnected]);
 
   const availablePresets = useMemo(
     () =>
@@ -237,6 +236,8 @@ export default function ProviderList() {
         item =>
           !visible.some(
             p =>
+              p.slug?.toLowerCase() === item.id ||
+              identifyProvider(p.slug ?? '')?.id === item.id ||
               p.name.toLowerCase() === item.name.toLowerCase() ||
               identifyProvider(p.name)?.id === item.id,
           ) && matchesProviderPresetQuery(item, presetQuery),
@@ -246,15 +247,16 @@ export default function ProviderList() {
 
   return (
     <>
-      {preset && (
+      {(preset || connected) && (
         <ProviderConnectDialog
-          key={preset.id}
-          preset={preset}
+          key={preset?.id ?? connected?.vendor.id}
+          preset={preset ?? undefined}
+          initialResult={connected}
           onCloseAutoFocus={event => {
             const target = dialogTrigger.current?.isConnected ? dialogTrigger.current : addTrigger.current;
             if (target?.isConnected) { event.preventDefault(); target.focus(); }
           }}
-          onClose={() => setPreset(null)}
+          onClose={() => { setPreset(null);setConnected(undefined); }}
           onSaved={() => {
             invalidateForMutation(token, PROVIDERS_PATH, 'POST');
             setRevision(value => value + 1);
@@ -306,8 +308,12 @@ export default function ProviderList() {
             {visible.length > 0 && (
               <section aria-labelledby="configured-providers-title" className="space-y-2.5">
                 <h2 id="configured-providers-title" className="text-sm font-medium text-muted-foreground">
-                  {uiT('Connected', '已接入')}
+                  {uiT('My providers', '我的供应商')}
                 </h2>
+                {disconnected.length>0 && !presetQuery.trim() && <Label>
+                  <Checkbox checked={showDisconnected} onCheckedChange={v=>setShowDisconnected(v===true)}/>
+                  {uiT('Show disconnected providers','显示已断开的供应商')} ({disconnected.length})
+                </Label>}
                 {filteredConfigured.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{uiT('No connected providers match your search.', '没有匹配的已接入供应商。')}</p>
                 ) : (
@@ -550,6 +556,8 @@ export default function ProviderList() {
                     placeholder={uiT('Paste your API key', '粘贴您的 API 密钥')}
                   />
                 </div>
+                {customApiBase.trim() && !customApiKey.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the key to connect, or clear the endpoint to save only the provider name.', '填写 API 密钥即可接入。只保存供应商名称时，请清空接口地址。')}</p>}
+                {customApiKey.trim() && !customApiBase.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the API base URL to connect.', '请填写 API 接口地址。')}</p>}
                 {customApiBase.trim() && customApiKey.trim() && (
                   <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border/70 p-3 text-sm">
                     <div className="flex items-start gap-2.5">

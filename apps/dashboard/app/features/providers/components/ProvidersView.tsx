@@ -1,3 +1,4 @@
+import ProviderConnectDialog from './ProviderConnectDialog';
 import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useProviderParams } from '@/shell/provider-route';
@@ -246,6 +247,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
   const [activeConnectionId, setActiveConnectionId] = useState(() => initialConnections?.[0]?.id ?? '');
   const [loadingConnections, setLoadingConnections] = useState(() => Boolean(canManage && token && !initialConnections));
   const [busy, setBusy] = useState(false);
+  const [connected,setConnected]=useState<OnboardProviderCredentialResult>();
   const [addingConnection, setAddingConnection] = useState(false);
   const [editMode, setEditMode] = useState<'key' | 'rename' | 'endpoint' | 'rotate' | 'verify' | null>(null);
   const [quickAddSecret, setQuickAddSecret] = useState('');
@@ -489,7 +491,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       invalidateForMutation(token,'/api/v1/admin/providers','POST');
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       await reloadConnections(signal,true);
-      setNotice(data.deduplicated ? uiT('This key is already connected.','这把密钥已接入。') : uiT('Key saved. Check progress in Models and costs.','已保存密钥，可在模型与成本查看验证进度。'));
+      setConnected(data);
     });
   }
 
@@ -952,6 +954,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       await reloadConnections(signal, true);
       if (signal.aborted || generation !== authGeneration.current) return;
+      setConnected(res.data);
       setNotice(
         res.data.deduplicated
           ? uiT('This API key is already saved. Located existing record without changing its status.', '同一把密钥已存在，已定位到原记录（未改变原状态）。')
@@ -1754,6 +1757,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
     </Dialog>
 
     {/* Add API key / provider modal */}
+    {connected && <ProviderConnectDialog initialResult={connected} onClose={()=>setConnected(undefined)} onSaved={()=>{void reloadConnections(undefined,true);window.dispatchEvent(new Event('niu:provider-connections-updated'));}}/>}
     <Dialog open={addingConnection} onOpenChange={open => {
       if (!open && !busy) {
         setAddingConnection(false);

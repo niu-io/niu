@@ -1,3 +1,4 @@
+import { useDashboardContext } from '@/shell/dashboard-context';
 import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
@@ -80,7 +81,12 @@ type Agreement = {
   effective_until?: string;
   terms_json: { term_kind: string }[];
 };
-type Row = { model: Candidate; offer?: ProviderOffer; editableRevision?: number };
+type Row = {
+  model: Candidate;
+  alsoDiscovered?: Candidate[];
+  offer?: ProviderOffer;
+  editableRevision?: number;
+};
 type Props = { token: string; providerId: string; path: string; catalog: string };
 const api = '/api/v1/admin/providers';
 const exact = (raw: string) => {
@@ -485,6 +491,7 @@ async function configuredModels(token: string, providerId: string, signal: Abort
 }
 
 export default function ModelCosts({ token, providerId, path, catalog }: Props) {
+  const { refreshModels } = useDashboardContext();
   const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
@@ -618,13 +625,28 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           setEntries([]);
         }
         if (controller.signal.aborted) return;
-        next.sort(
+        // A mapped route has one purchase offer. Other keys may discover the
+        // same alias without independently verifying or owning that price.
+        const owner = new Map(inventory?.entries.map(({ c, m }) => [m.alias, c.id]));
+        const mapped = new Map(
+          next
+            .filter((r) => owner.get(r.model.model_alias) === r.model.vendor_id)
+            .map((r) => [r.model.model_alias, r]),
+        );
+        const routes = next.filter((row) => {
+          const primary = mapped.get(row.model.model_alias);
+          if (!primary || primary === row) return true;
+          primary.alsoDiscovered ??= [];
+          primary.alsoDiscovered.push(row.model);
+          return false;
+        });
+        routes.sort(
           (a, b) =>
             Number(b.model.callable_ready) - Number(a.model.callable_ready) ||
             Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
             Number(!!b.offer) - Number(!!a.offer),
         );
-        setRows(next);
+        setRows(routes);
         setError(
           !inventory
             ? t(
@@ -645,13 +667,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const saved = useCallback(
     (text: string) => {
       invalidateForMutation(token, api, 'POST');
+      void refreshModels(true).catch(() => {
+        /* Workspace catalog errors are surfaced by the catalog. */
+      });
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       setEdit(null);
       setVerify(null);
       setNotice(text);
       setRevision((n) => n + 1);
     },
-    [token],
+    [token, refreshModels],
   );
   const eligible = keys
     .filter((c) => c.enabled && c.has_credential && !c.identity?.paused_at)
@@ -788,16 +813,23 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     rows?.filter(({ model }) => model.callable_ready || model.probe_status === 'verified').length ?? 0;
   const ready = rows?.filter((r) => r.model.callable_ready).length ?? 0;
   const filtered = (rows || []).filter(
-    ({ model: m }) =>
-      (!recent || (m.vendor_id === recent.key && recent.models.includes(m.upstream_model))) &&
+    ({ model: m, alsoDiscovered = [] }) =>
+      (!recent ||
+        [m, ...alsoDiscovered].some(
+          (item) => item.vendor_id === recent.key && recent.models.includes(item.upstream_model),
+        )) &&
       (view === 'all' || (view === 'ready') === m.callable_ready) &&
       (!focusKey ||
-        !params.has('q') ||
+        (!params.has('q') && !params.has('scope')) ||
+        alsoDiscovered.some((other) => other.short_label === focusKey) ||
         m.short_label === focusKey ||
         keys.some((c) => c.id === m.vendor_id && c.identity?.short_label === focusKey)) &&
-      [m.model_alias, m.upstream_model, m.short_label].some((v) =>
-        v?.toLowerCase().includes(query.trim().toLowerCase()),
-      ),
+      [
+        m.model_alias,
+        m.upstream_model,
+        m.short_label,
+        ...alsoDiscovered.map((item) => item.short_label),
+      ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
 
   return (
@@ -847,6 +879,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         <p className="text-sm" role="status">
           {notice}
         </p>
+      )}
+      {focusKey && params.has('scope') && !recent && (
+        <div className="flex items-center gap-2 text-sm">
+          {t('Discovered with', '仅显示此密钥发现的模型')}{' '}
+          {keys.find((c) => c.identity?.short_label === focusKey)?.identity?.short_label}
+          <Button size="sm" variant="outline" onClick={() => setQuery('')}>
+            {t('View all models', '查看全部模型')}
+          </Button>
+        </div>
       )}
       {recent && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
@@ -1020,6 +1061,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         {state}
                       </span>
                     </div>
+                    {!!row.alsoDiscovered?.length && (
+                      <p className="text-xs text-muted-foreground break-words">
+                        {t('Also discovered by', '同样发现此模型的密钥')}{' '}
+                        {row.alsoDiscovered
+                          .map((other) => other.short_label)
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1 text-sm">
                     {cost?.prompt_rate && cost.completion_rate && currency ? (
@@ -1216,7 +1266,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           initialQuery={query}
           requestedModel={autoAdd && focusKey ? (params.get('q') ?? undefined) : undefined}
           connections={eligible}
-          existing={(rows ?? []).map((r) => r.model)}
+          existing={(rows ?? []).flatMap((r) => [r.model, ...(r.alsoDiscovered ?? [])])}
           onClose={closeAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
           onAdd={(c, models, publish, limit) => start(c.id, c.revision, models, publish, limit)}

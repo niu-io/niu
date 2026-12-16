@@ -1014,3 +1014,12 @@ it('uses the reviewed single-run limit for provider operations', () => {
   expect(keys).not.toContain('DEFAULT_PROBE_CAP_NANOS');
   expect(keys).toContain('probe_budget_cap_nanos: capNanos');
 });
+
+it('keeps the connection result and groups discoveries under the mapped price', () => {
+  const connect = readFileSync(resolve('app/features/providers/components/ProviderConnectDialog.tsx'), 'utf8');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(connect).not.toContain('navigate(');
+  expect(connect).toContain('activeJob.probe_budget_currency');
+  expect(costs).toContain('alsoDiscovered');
+  expect(costs).toContain('refreshModels(true)');
+});
