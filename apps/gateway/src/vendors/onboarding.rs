@@ -4318,7 +4318,19 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         ) = if let Some(contract) = existing_contract {
             priced_count += 1;
             let vr = VerifiedProbeRates::from_existing_contract(contract);
-            ("verified_contract", vr.rate_snapshot.clone(), Some(vr))
+            let mut details = vr.rate_snapshot.clone();
+            // A recheck verifies the net offer. Retain the independently resolved
+            // agreement for the editor without changing the probe or billing rate.
+            if !is_rotation
+                && let Some(ag) = agreement_verified_rates.as_ref()
+                && ag.currency == vr.currency
+                && active_agreement
+                    .as_ref()
+                    .is_some_and(|a| a.basis_kind == "custom_net")
+            {
+                details["agreement_reference"] = ag.rate_snapshot.clone();
+            }
+            ("verified_contract", details, Some(vr))
         } else if let Some(vr) = agreement_verified_rates {
             priced_count += 1;
             ("verified_contract", vr.rate_snapshot.clone(), Some(vr))

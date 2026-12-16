@@ -47,6 +47,7 @@ type Quote = Partial<Record<`${Field}_per_1m_nanos`, number | string | null>> & 
   public_reference?: Quote;
   openrouter?: Quote;
   agreement_id?: string;
+  agreement_reference?: Quote;
   missing_meters?: Field[];
   currency?: string;
   context_tiers?: Rates[];
@@ -136,7 +137,8 @@ function EditCost({
   const { model: m, offer } = row;
   const current = schedule(row);
   const published = m.pricing_details?.public_reference;
-  const baseline = published ?? (m.pricing_details?.agreement_id ? m.pricing_details : null);
+  const agreed = m.pricing_details?.agreement_reference ?? (m.pricing_details?.agreement_id ? m.pricing_details : null);
+  const baseline = published ?? agreed;
   const quoted = schedule({
     model: { ...m, pricing_status: 'verified_official', pricing_details: baseline },
   });
@@ -325,8 +327,8 @@ function EditCost({
               {comparable
                 ? published
                   ? t('Pay this percentage of public price', '采购成本占公开报价（%，90 表示九折）')
-                  : t('Pay this percentage of agreed price', '采购成本占首次报价（%，90 表示九折）')
-                : t('Pay this percentage of current cost', '采购成本占当前成本（%，90 表示九折）')}
+                  : t('Pay this percentage of agreed price', '采购成本占约定报价（%，90 表示九折）')
+                : t('Additional discount on current cost (%)', '按当前成本继续打折（%，会叠加已有折扣）')}
             </Label>
             <div className="flex gap-2 flex-wrap">
               {['100', '95', '90', '80'].map((v) => (
@@ -338,7 +340,7 @@ function EditCost({
                   disabled={busy}
                   onClick={() => setPercent(v)}
                 >
-                  {v === '100' ? t('Base rate', '原价') : t(`${v}% of base`, `${String(Number(v) / 10)} 折`)}
+                  {v === '100' ? (comparable ? t('Base rate', '原价') : t('Keep current cost', '维持现价')) : t(`${v}% of base`, `${String(Number(v) / 10)} 折`)}
                 </Button>
               ))}
               <Input
