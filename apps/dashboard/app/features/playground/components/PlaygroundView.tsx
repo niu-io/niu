@@ -292,6 +292,14 @@ async function runModel(
         window.location.assign(`${import.meta.env.BASE_URL}login`);
         throw new Error('Your session expired. Redirecting to sign in…');
       }
+      if(session.ok) {
+        const denied=result('failed', readUILocale()==='zh-CN'
+          ? '登录仍然有效。请检查工作空间密钥是否已过期、被撤销或无权调用该模型。'
+          : 'You are signed in. Check whether the workspace key is expired, revoked or missing model access.');
+        denied.httpStatus=401;
+        onUpdate(denied);
+        return denied;
+      }
     }
     if (!response.ok) {
       const payload = await response.json().catch(() => null);

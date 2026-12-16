@@ -1,3 +1,4 @@
+import { alternateSources, inventory } from '../model-inventory';
 import { DialogFooter } from '@/components/ui/dialog';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
@@ -71,7 +72,8 @@ export type NativeProtocolQualificationResponse = {
   capabilities: Partial<ModelCapabilities>;
 };
 
-export default function ModelMappingForm({ connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+export default function ModelMappingForm({ impactToken, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+  impactToken?: string;
   connectionField?: ReactNode;
   ownerFunded?: boolean;
   accessScope?: 'commercial' | 'personal' | 'internal';
@@ -229,6 +231,17 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
   }
 
   const stopping=Boolean(model && (model.configured_enabled??model.enabled) && !enabled);
+  const [impact,setImpact]=useState<ReturnType<typeof alternateSources>|null>(null);
+  useEffect(()=>{
+    setImpact(null);
+    setStopConfirmed(false);
+    if(!stopping||!model||personal||!impactToken) return;
+    const controller=new AbortController();
+    inventory(impactToken,false,controller.signal)
+      .then(rows=>{if(!controller.signal.aborted)setImpact(alternateSources(rows,model))})
+      .catch(()=>{if(!controller.signal.aborted)setImpact({names:[],incomplete:true})});
+    return ()=>controller.abort();
+  },[stopping,model,personal,impactToken]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if ((stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
@@ -309,6 +322,10 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     {model&&stopping&&<div className="space-y-2 rounded-lg border p-3 text-sm">
       <p className="break-all font-medium">{model.public_model_id||model.alias} · {model.upstream_model}</p>
       <p>{uiT('This route will stop accepting new requests. Without a verified alternative, callers will lose access. You can re-enable the route here.', '这条渠道将停止接受新请求。如果没有已验证的备用渠道，调用此模型的用户将无法继续使用。可在这里重新启用。')}</p>
+      {impactToken&&!personal&&<p role="status">{!impact ? uiT('Checking other sources…','正在查询其他渠道…') : <>
+        {impact.names.length ? uiT('Other verified sources','其他已验证渠道') : uiT('No verified alternative found.','未找到已验证的备用渠道。')} {impact.names.join(' / ')}
+        {impact.incomplete&&uiT(' Some sources could not be checked.',' 部分渠道未能核实。')}
+      </>}</p>}
       <Label><Checkbox checked={stopConfirmed} disabled={disabled} onCheckedChange={v=>setStopConfirmed(v===true)}/>{uiT('Confirm stopping this route','确认停用这条渠道')}</Label>
     </div>}
     {model&&publicCatalog!==model.public_catalog&&!personal&&<p className="text-sm">{uiT('Catalog visibility does not grant or revoke workspace access.','这里只改变公开目录展示，不会授予或撤销工作空间权限。')}</p>}
@@ -321,7 +338,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
       {model && JSON.stringify(model.capabilities.catalog) !== JSON.stringify(capabilities.catalog) && <p>{personal || internalShared ? uiT("This replaces the saved catalog metadata for this route.") : uiT("This replaces the saved catalog metadata for this route. Existing purchase rates and customer prices are preserved.")}</p>}
     </div>}
     {showVideoSettings && <div className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-semibold">{uiT("Video configuration")}</h3><p className="text-sm text-muted-foreground">{capabilities.video_schema ? uiF("Configured · {0}", [capabilities.video_schema.channel]) : uiT("No video schema configured")}</p></div><Button ref={videoTriggerRef} type="button" variant="outline" disabled={disabled || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()} onClick={() => setVideoEditing(true)}>{capabilities.video_schema ? uiT("Edit video configuration") : uiT("Configure video")}</Button></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-semibold">{uiT("Video configuration")}</h3><p className="text-sm text-muted-foreground">{capabilities.video_schema ? uiF("Configured · {0}", [capabilities.video_schema.channel]) : uiT("No video schema configured")}</p></div><Button ref={videoTriggerRef} type="button" variant="outline" disabled={disabled || !alias.trim() || !upstreamModel.trim()} onClick={() => setVideoEditing(true)}>{capabilities.video_schema ? uiT("Edit video configuration") : uiT("Configure video")}</Button></div>
       {!ownerFunded && !internalShared && capabilities.video_schema && <p className="text-sm text-muted-foreground">{uiT("Changes can pause affected offers. Review the rates and enable them again after updating the connection.")}</p>}
     </div>}
     <fieldset className="model-capabilities" disabled={disabled}>
@@ -401,7 +418,7 @@ export default function ModelMappingForm({ connectionField, ownerFunded = false,
     </div>
     <DialogFooter className="shrink-0">
         <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{uiT("Cancel")}</Button>
-        <Button type="submit" disabled={disabled || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : model ? uiT("Save changes") : uiT("Add model")}</Button>
+        <Button type="submit" disabled={disabled || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : model ? uiT("Save changes") : uiT("Add model")}</Button>
     </DialogFooter>
   </form>
   {videoEditing && <VideoSchemaEditor inline={withinModal} modelAlias={alias.trim()} upstreamModel={upstreamModel.trim()} schema={capabilities.video_schema} onClose={() => setVideoEditing(false)} onApply={schema => { setCapabilities(current => { const next = {...current}; if (schema) next.video_schema = schema; else delete next.video_schema; return next; }); setVideoEditing(false); }} />}

@@ -7,85 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useLocale } from '@/shell/ui-locale';
-import {
-  request,
-  type ProviderCredentialOnboardingState,
-  type ProviderConnection,
-  type ProviderModel,
-  type ProviderCatalogModel,
-} from '@/features/providers/api';
-
-const base = '/api/v1/admin/providers/connections';
-type Inventory = {
-  connection: ProviderConnection;
-  models?: ProviderModel[];
-  readiness?: ProviderCredentialOnboardingState['models'];
-  catalog?: ProviderCatalogModel[];
-  failed?: boolean;
-};
-
-// A catalog read is explicit. Never send the operator's search text to upstreams.
-async function inventory(token: string, discover: boolean, signal: AbortSignal) {
-  const { data } = await request<{ data: ProviderConnection[] }>(token, base, 'GET', undefined, signal);
-  const keys = data.filter(
-    (c) =>
-      !c.owner_funded &&
-      c.access_scope !== 'personal' &&
-      !c.identity?.retired_at &&
-      (c.provider || c.supplier),
-  );
-  let cursor = 0;
-  const results: Inventory[] = [];
-  await Promise.all(
-    Array.from({ length: Math.min(3, keys.length) }, async () => {
-      while (!signal.aborted && cursor < keys.length) {
-        const connection = keys[cursor++];
-        const item: Inventory = { connection };
-        results.push(item);
-        const path = `${base}/${encodeURIComponent(connection.id)}`;
-        try {
-          item.models = (
-            await request<{ data: ProviderModel[] }>(token, `${path}/models`, 'GET', undefined, signal)
-          ).data.filter((m) => m.vendor_id === connection.id && !m.owner_funded);
-          if (item.models.length) {
-            try {
-              item.readiness = (
-                await request<{ data: ProviderCredentialOnboardingState }>(
-                  token,
-                  `${path}/onboarding`,
-                  'GET',
-                  undefined,
-                  signal,
-                )
-              ).data.models;
-            } catch {
-              item.failed = true;
-            }
-          }
-          if (
-            discover &&
-            connection.enabled &&
-            connection.has_credential &&
-            !connection.identity?.paused_at
-          ) {
-            item.catalog = (
-              await request<{ data: ProviderCatalogModel[] }>(
-                token,
-                `${path}/catalog`,
-                'GET',
-                undefined,
-                signal,
-              )
-            ).data;
-          }
-        } catch {
-          item.failed = true;
-        }
-      }
-    }),
-  );
-  return results;
-}
+import type { ProviderModel } from '@/features/providers/api';
+import { inventory, type Inventory } from '@/features/providers/model-inventory';
 
 export default function ModelDirectory() {
   const {

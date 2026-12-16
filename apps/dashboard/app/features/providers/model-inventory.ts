@@ -1,0 +1,107 @@
+import {
+  request,
+  type ProviderCredentialOnboardingState,
+  type ProviderConnection,
+  type ProviderModel,
+  type ProviderCatalogModel,
+} from '@/features/providers/api';
+
+const base = '/api/v1/admin/providers/connections';
+export type Inventory = {
+  connection: ProviderConnection;
+  models?: ProviderModel[];
+  readiness?: ProviderCredentialOnboardingState['models'];
+  catalog?: ProviderCatalogModel[];
+  failed?: boolean;
+};
+
+// A catalog read is explicit. Never send the operator's search text to upstreams.
+export async function inventory(token: string, discover: boolean, signal: AbortSignal) {
+  const { data } = await request<{ data: ProviderConnection[] }>(token, base, 'GET', undefined, signal);
+  const keys = data.filter(
+    (c) =>
+      !c.owner_funded &&
+      c.access_scope !== 'personal' &&
+      !c.identity?.retired_at &&
+      (c.provider || c.supplier),
+  );
+  let cursor = 0;
+  const results: Inventory[] = [];
+  await Promise.all(
+    Array.from({ length: Math.min(3, keys.length) }, async () => {
+      while (!signal.aborted && cursor < keys.length) {
+        const connection = keys[cursor++];
+        const item: Inventory = { connection };
+        results.push(item);
+        const path = `${base}/${encodeURIComponent(connection.id)}`;
+        try {
+          item.models = (
+            await request<{ data: ProviderModel[] }>(token, `${path}/models`, 'GET', undefined, signal)
+          ).data.filter((m) => m.vendor_id === connection.id && !m.owner_funded);
+          if (item.models.length) {
+            try {
+              item.readiness = (
+                await request<{ data: ProviderCredentialOnboardingState }>(
+                  token,
+                  `${path}/onboarding`,
+                  'GET',
+                  undefined,
+                  signal,
+                )
+              ).data.models;
+            } catch {
+              item.failed = true;
+            }
+          }
+          if (
+            discover &&
+            connection.enabled &&
+            connection.has_credential &&
+            !connection.identity?.paused_at
+          ) {
+            item.catalog = (
+              await request<{ data: ProviderCatalogModel[] }>(
+                token,
+                `${path}/catalog`,
+                'GET',
+                undefined,
+                signal,
+              )
+            ).data;
+          }
+        } catch {
+          item.failed = true;
+        }
+      }
+    }),
+  );
+  return results;
+}
+
+export function alternateSources(rows: Inventory[], current: ProviderModel) {
+  const publicId = current.public_model_id || current.alias;
+  const candidates = new Set<string>();
+  for (const { connection, models, readiness } of rows) {
+    for (const model of models ?? []) {
+      if (connection.id === current.vendor_id && model.alias === current.alias) continue;
+      if ((model.public_model_id || model.alias) !== publicId) continue;
+      if (
+        readiness?.some(
+          (r) =>
+            r.vendor_id === connection.id &&
+            r.model_alias === model.alias &&
+            r.upstream_model === model.upstream_model &&
+            r.callable_ready,
+        )
+      ) {
+        candidates.add(
+          [
+            connection.provider?.name || connection.supplier?.name,
+            connection.identity?.short_label || connection.name,
+          ].join(' · '),
+        );
+      }
+    }
+  }
+  return { names: [...candidates], incomplete: rows.some((row) => row.failed) };
+}
