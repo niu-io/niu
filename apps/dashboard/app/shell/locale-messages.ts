@@ -5137,6 +5137,7 @@ export const UI_MESSAGES_ZH: Record<string, string> = {
   "Choose models to enable and set optional discounts.": "选择可用模型并按需设置折扣。",
   "Internal use. Upstream fees are paid directly.": "自用模式，由你直接向供应商付费。",
   "Select models": "选择模型",
+  "{0} routes connected": "{0} 条渠道已连通",
   "{0} models active": "{0} 个模型可用",
   "{0} models discovered. Next, choose which models to enable and set optional discounts.": "已发现 {0} 个模型。下一步选择要启用的模型并按需设置折扣。",
   "Add an API key to connect this Provider.": "添加 API 密钥以连接此供应商。",

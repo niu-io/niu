@@ -29,6 +29,7 @@ import {
 
 type Props = {
   initialQuery: string;
+  requestedModel?: string;
   token: string;
   connections: ProviderConnection[];
   existing: { vendor_id: string; upstream_model: string }[];
@@ -39,6 +40,7 @@ type Props = {
 
 export function AddChannelModels({
   initialQuery,
+  requestedModel,
   token,
   connections,
   existing,
@@ -52,7 +54,8 @@ export function AddChannelModels({
   const connection = connections.find((c) => c.id === key);
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(() => requestedModel ? [requestedModel] : []);
+  const [exact, setExact] = useState(requestedModel);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -89,7 +92,7 @@ export function AddChannelModels({
   const available = (catalog ?? []).filter((m) => !added.has(m.id));
   const changed = selected.some((id) => !available.some((model) => model.id === id));
   const visible = available.filter((m) =>
-    [m.name, m.id].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
+    exact ? m.id === exact : [m.name, m.id].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
   const label = (c: ProviderConnection) =>
     [c.identity?.short_label || c.name, c.identity?.key_last4 ? `••••${c.identity.key_last4}` : '']
@@ -145,6 +148,7 @@ export function AddChannelModels({
                       setCatalog(null);
                       setRequestKey({ id: v });
                       setSelected([]);
+                      setExact(undefined);
                       setQuery('');
                     }
                   }}
@@ -177,7 +181,10 @@ export function AddChannelModels({
             value={query}
             aria-label={t('Search upstream models', '搜索上游模型')}
             placeholder={t('Search by model name or ID', '搜索模型名称或 ID')}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setExact(undefined);
+              setQuery(e.target.value);
+            }}
           />
           <p role="status" className="text-xs text-muted-foreground">
             {catalog

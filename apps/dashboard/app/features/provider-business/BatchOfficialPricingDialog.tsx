@@ -34,6 +34,7 @@ import {
   activateProviderModel,
   fetchUnitBillingPlatformInfo,
   hasEnabledPoolKey,
+  needsInitialPrice,
   type UnitBillingPlatformInfo,
 } from './provider-model-actions';
 import type { ResolvedModelRow } from './ProviderModelsTable';
@@ -175,7 +176,11 @@ export function BatchOfficialPricingDialog({
   );
   const [markupPreset, setMarkupPreset] = useState<MarkupPreset>('100');
   const [discountInput, setDiscountInput] = useState(() => String(defaultDiscountPercent || 100));
-  const [onlyUnpriced, setOnlyUnpriced] = useState(() => candidateRows.some((r) => !r.isActive));
+  const unpriced = useMemo(
+    () => new Set(candidateRows.filter(row => needsInitialPrice(row, connections)).map(row => row.alias)),
+    [candidateRows, connections],
+  );
+  const [onlyUnpriced, setOnlyUnpriced] = useState(() => unpriced.size > 0);
   const [unitInfo, setUnitInfo] = useState<UnitBillingPlatformInfo | null>(null);
   const [creditsPerCurrency, setCreditsPerCurrency] = useState('100');
   const [publishing, setPublishing] = useState(false);
@@ -204,7 +209,7 @@ export function BatchOfficialPricingDialog({
     ? selected
     : drafts.filter(
         (d) =>
-          (!onlyUnpriced || !rowByAlias.get(d.alias)?.isActive) &&
+          (!onlyUnpriced || unpriced.has(d.alias)) &&
           [d.alias, d.upstreamModel].some((name) => name.toLowerCase().includes(query.trim().toLowerCase())),
       );
   function valid(d: DraftRow) {
@@ -570,7 +575,7 @@ export function BatchOfficialPricingDialog({
       {!review && !creditsModeActive && (
         <Label className="text-xs">
           <Checkbox checked={onlyUnpriced} onCheckedChange={(v) => setOnlyUnpriced(v === true)} />
-          {uiT('Only unpriced / inactive models', '仅显示未定价或未启用模型')}
+          {uiT('Only models awaiting initial pricing', '仅显示待首次定价的模型')}
         </Label>
       )}
       {creditsModeActive && unitInfo?.definition && (
@@ -591,7 +596,7 @@ export function BatchOfficialPricingDialog({
               disabled={publishing}
               onCheckedChange={(v) => setOnlyUnpriced(v === true)}
             />
-            <span>{uiT('Only unpriced / inactive models', '仅显示未定价或未启用模型')}</span>
+            <span>{uiT('Only models awaiting initial pricing', '仅显示待首次定价的模型')}</span>
           </Label>
         </div>
       )}
