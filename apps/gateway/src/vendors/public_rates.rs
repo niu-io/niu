@@ -23,11 +23,15 @@ pub(super) fn direct(host: &str) -> bool {
             | "api.minimax.cn"
             | "open.bigmodel.cn"
             | "ark.cn-beijing.volces.com"
+            | "maas.qianwenaiapi.com"
+            | "maas.qwencloudapi.com"
             | "dashscope.aliyuncs.com"
             | "dashscope-intl.aliyuncs.com"
             | "dashscope-us.aliyuncs.com"
             | "api.typesafe.ai"
-    )
+    ) || host.ends_with(".maas.qianwenaiapi.com")
+        || host.ends_with(".maas.qwencloudapi.com")
+        || host.ends_with(".maas.aliyuncs.com")
 }
 
 // Reviewed standard synchronous USD prices per million tokens, 2026-12-16.
@@ -224,6 +228,13 @@ mod tests {
     #[test]
     fn direct_quote_stays_in_its_region_and_band() {
         let model = "qwen3.6-plus";
+        assert!(direct("maas.qianwenaiapi.com"));
+        assert!(direct("cn-beijing.maas.qianwenaiapi.com"));
+        assert!(direct("maas.qwencloudapi.com"));
+        assert!(direct("ap-southeast-1.maas.qwencloudapi.com"));
+        assert!(direct("ws-123.cn-beijing.maas.aliyuncs.com"));
+        assert!(!direct("openrouter.ai"));
+        assert!(reviewed("maas.qianwenaiapi.com", model).is_none());
         assert!(reviewed("dashscope.aliyuncs.com", model).is_none());
         let quote = reviewed("dashscope-intl.aliyuncs.com", model).unwrap();
         let price = parse(&quote, 1_000_000).unwrap();

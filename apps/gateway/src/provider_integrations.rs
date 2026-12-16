@@ -70,7 +70,7 @@ pub struct IntegrationInput {
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -81,7 +81,7 @@ pub struct IntegrationInput {
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -203,7 +203,7 @@ pub async fn read_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -214,7 +214,7 @@ pub async fn read_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -276,7 +276,7 @@ pub async fn read_provider(
 ///                   "openrouter",
 ///                   "newapi",
 ///                   "litellm",
-///                   "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine",
+///                   "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                   "custom"
 ///                 ]
 ///               },
@@ -323,6 +323,7 @@ pub async fn save_provider(
                     | "openai"
                     | "anthropic"
                     | "qwen"
+                    | "qwen-intl"
                     | "glm"
                     | "volcengine"
                     | "minimax"
@@ -407,7 +408,7 @@ pub async fn save_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -418,7 +419,7 @@ pub async fn save_provider(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -540,7 +541,7 @@ pub async fn read_vendor(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom",
 ///                         null
 ///                       ]
@@ -551,7 +552,7 @@ pub async fn read_vendor(
 ///                         "openrouter",
 ///                         "newapi",
 ///                         "litellm",
-///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine", "minimax", "minimax-cn",
+///                         "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                         "custom"
 ///                       ]
 ///                     },
@@ -616,7 +617,7 @@ pub async fn read_vendor(
 ///                   "openrouter",
 ///                   "newapi",
 ///                   "litellm",
-///                   "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "glm", "volcengine",
+///                   "fastrouter", "babelark", "qiniu", "deepseek", "google", "openai", "anthropic", "qwen", "qwen-intl", "glm", "volcengine", "minimax", "minimax-cn",
 ///                   "custom",
 ///                   null
 ///                 ]
@@ -664,6 +665,7 @@ pub async fn save_vendor(
                     | "openai"
                     | "anthropic"
                     | "qwen"
+                    | "qwen-intl"
                     | "glm"
                     | "volcengine"
                     | "minimax"

@@ -81,8 +81,11 @@ Location: **path**. **Required.**
         "openai",
         "anthropic",
         "qwen",
+        "qwen-intl",
         "glm",
         "volcengine",
+        "minimax",
+        "minimax-cn",
         "custom",
         null
       ]
@@ -138,6 +141,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",
@@ -160,6 +164,7 @@ Content type: `application/json`.
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",

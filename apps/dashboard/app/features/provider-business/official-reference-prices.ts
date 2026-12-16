@@ -149,8 +149,8 @@ export const OFFICIAL_PROVIDER_CATALOGS: Record<OfficialProviderId, OfficialRefe
   },
   qwen: {
     providerId: 'qwen',
-    providerLabel: 'Qwen (Alibaba Cloud Model Studio)',
-    sourceUrl: 'https://help.aliyun.com/zh/model-studio/models',
+    providerLabel: 'Qwen (Qianwen AI)',
+    sourceUrl: 'https://www.qianwenai.com/pricing',
     snapshotDate: OFFICIAL_REFERENCE_SNAPSHOT_DATE,
     defaultCurrency: 'CNY',
     models: [
@@ -338,7 +338,14 @@ export const OFFICIAL_PROVIDER_CATALOGS: Record<OfficialProviderId, OfficialRefe
 
 export const OFFICIAL_PROVIDER_IDS = new Set<string>(Object.keys(OFFICIAL_PROVIDER_CATALOGS));
 
-const OFFICIAL_MANUAL_PRICING_IDS = new Set<string>([...OFFICIAL_PROVIDER_IDS, 'minimax', 'minimax-cn']);
+const OFFICIAL_MANUAL_PRICING_IDS = new Set<string>([...OFFICIAL_PROVIDER_IDS, 'qwen-intl', 'minimax', 'minimax-cn']);
+
+const QWEN_INTL_REFERENCE_CATALOG: OfficialReferenceCatalog = {
+  ...OFFICIAL_PROVIDER_CATALOGS.qwen,
+  providerLabel: 'Qwen (QwenCloud)',
+  sourceUrl: 'https://www.qwencloud.com/pricing',
+  defaultCurrency: 'USD',
+};
 
 export function isOfficialManualPricingProvider(idOrSlug: string | null | undefined): boolean {
   if (!idOrSlug) return false;
@@ -357,6 +364,7 @@ export function resolveOfficialProviderCatalog({
 }): OfficialReferenceCatalog | null {
   for (const candidate of [integrationType, providerSlug]) {
     const normalized = candidate?.trim().toLowerCase();
+    if (normalized === 'qwen-intl') return QWEN_INTL_REFERENCE_CATALOG;
     if (normalized && isOfficialManualPricingProvider(normalized)) {
       return OFFICIAL_PROVIDER_CATALOGS[normalized as OfficialProviderId] ?? null;
     }
@@ -366,7 +374,10 @@ export function resolveOfficialProviderCatalog({
     if (base.includes('api.openai.com')) return OFFICIAL_PROVIDER_CATALOGS.openai;
     if (base.includes('api.anthropic.com')) return OFFICIAL_PROVIDER_CATALOGS.anthropic;
     if (base.includes('generativelanguage.googleapis.com')) return OFFICIAL_PROVIDER_CATALOGS.google;
-    if (base.includes('dashscope')) return OFFICIAL_PROVIDER_CATALOGS.qwen;
+    if (base.includes('qwencloudapi.com') || base.includes('dashscope-intl')) return QWEN_INTL_REFERENCE_CATALOG;
+    if (base.includes('qianwenaiapi.com') || base.includes('dashscope') || base.includes('maas.aliyuncs.com')) {
+      return OFFICIAL_PROVIDER_CATALOGS.qwen;
+    }
     if (base.includes('open.bigmodel.cn') || base.includes('api.z.ai')) return OFFICIAL_PROVIDER_CATALOGS.glm;
     if (base.includes('volces.com')) return OFFICIAL_PROVIDER_CATALOGS.volcengine;
   }

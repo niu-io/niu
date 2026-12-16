@@ -2,6 +2,7 @@ import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { IconChevronDown as ChevronDown, IconPlus as Plus } from '@tabler/icons-react';
+import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
 import { Button } from '@/components/ui/button';
 import { DialogClose, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -247,6 +248,7 @@ export default function ProviderEditor({ token, initialProviderId, initialSuppli
         <div className="space-y-2">
           <Label htmlFor="vendor-api-key">{activeConnection ? uiT("Replace provider API key (optional)") : uiT("Provider API key")}</Label>
           <Input id="vendor-api-key" type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={activeConnection ? uiT("Leave blank to keep the current credential") : uiT("Paste a provider key")} required={!activeConnection} disabled={disabled} />
+          <QwenTokenPlanKeyHint apiKey={apiKey} apiBase={apiBase} integrationOrPresetId={resolvedBrand} />
           {activeConnection && apiKey.trim().length > 0 && (
             <p className="text-xs text-muted-foreground">
               {uiT(

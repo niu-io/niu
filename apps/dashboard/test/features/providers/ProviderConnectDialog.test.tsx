@@ -61,7 +61,7 @@ it('shows concise 2-line disclosure without 0.008 or bounded-probe jargon and co
   expect(within(dialog).getByText('Platform pays verification cost, up to $0.002 this run.')).toBeTruthy();
   expect(
     within(dialog).getByText(
-      'Publishes verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.',
+      'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Existing prices and access stay unchanged. Review models without a reliable quote separately.',
     ),
   ).toBeTruthy();
   expect(dialog.textContent).not.toMatch(/0\.008|bounded live/i);
@@ -371,4 +371,31 @@ it('supports discovery-only mode without spend authorization and handles dedupli
       retail_publication_consent: false,
     }),
   );
+});
+
+it('shows an inline Token Plan hint when pasting an sk-sp- key on the pay-as-you-go Qwen preset and clears it on the Token Plan endpoint', async () => {
+  const { user } = show({
+    id: 'qwen',
+    name: 'Qwen (Qianwen AI)',
+    protocol: 'openai',
+    api_base: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    website: 'https://platform.qianwenai.com/api-key',
+    price_source: 'https://www.qianwenai.com/pricing',
+    price_support: 'official_catalog_unqualified',
+    price_currency: null,
+  });
+  const keyInput = screen.getByLabelText('Provider API key');
+  await user.type(keyInput, 'sk-ws-standard-key');
+  expect(screen.queryByText(/Token Plan subscription/i)).toBeNull();
+
+  await user.clear(keyInput);
+  await user.type(keyInput, 'sk-sp-plan-key');
+  expect(screen.getByText(/Token Plan subscription/i)).toBeTruthy();
+  expect(screen.getByText('https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1')).toBeTruthy();
+
+  await user.click(screen.getByText('Details & connection settings'));
+  const baseInput = screen.getByLabelText('API base URL');
+  await user.clear(baseInput);
+  await user.type(baseInput, 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1');
+  expect(screen.queryByText(/Token Plan subscription/i)).toBeNull();
 });

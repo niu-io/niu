@@ -29,7 +29,7 @@ pub(crate) trait ProviderAdapter: Sync {
     }
     fn pricing(&self, document: &Value) -> Pricing;
 }
-pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 14] {
+pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 15] {
     [
         &openrouter::ADAPTER,
         &fastrouter::ADAPTER,
@@ -41,6 +41,7 @@ pub(crate) fn registry() -> [&'static dyn ProviderAdapter; 14] {
         &official::OPENAI,
         &official::ANTHROPIC,
         &official::QWEN,
+        &official::QWEN_INTL,
         &official::GLM,
         &official::VOLCENGINE,
         &official::MINIMAX,
@@ -358,6 +359,7 @@ mod tests {
             "openai",
             "anthropic",
             "qwen",
+            "qwen-intl",
             "glm",
             "volcengine",
             "minimax",

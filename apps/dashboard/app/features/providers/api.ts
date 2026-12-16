@@ -1,6 +1,6 @@
 import type { VideoSchema } from './video-schema';
 import type { CatalogMetadata } from '@/shell/dashboard-context';
-export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'typesafe' | 'openai' | 'anthropic' | 'qwen' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
+export type ProviderIntegrationType = 'openrouter' | 'newapi' | 'litellm' | 'custom' | 'fastrouter' | 'babelark' | 'qiniu' | 'deepseek' | 'google' | 'typesafe' | 'openai' | 'anthropic' | 'qwen' | 'qwen-intl' | 'glm' | 'volcengine' | 'minimax' | 'minimax-cn';
 export type ProviderIntegration = {
   integration_type: ProviderIntegrationType | null;
   effective_type: ProviderIntegrationType;
@@ -8,13 +8,15 @@ export type ProviderIntegration = {
   revision: number;
 };
 export const integrationLabels: Record<ProviderIntegrationType, string> = {
-  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', typesafe: 'TypeSafe', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen', glm: 'GLM', volcengine: 'Volcengine Ark', minimax: 'MiniMax (minimax.io)', 'minimax-cn': 'MiniMax (minimax.cn)',
+  openrouter: 'OpenRouter', newapi: 'New API', litellm: 'LiteLLM', custom: 'Custom', fastrouter: 'FastRouter', babelark: 'BabelArk', qiniu: 'Qiniu', deepseek: 'DeepSeek', google: 'Google AI Studio', typesafe: 'TypeSafe', openai: 'OpenAI', anthropic: 'Anthropic', qwen: 'Qwen (Qianwen AI)', 'qwen-intl': 'Qwen (QwenCloud)', glm: 'GLM', volcengine: 'Volcengine Ark', minimax: 'MiniMax (minimax.io)', 'minimax-cn': 'MiniMax (minimax.cn)',
 };
-export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'typesafe', 'openai', 'anthropic', 'qwen', 'glm', 'volcengine', 'minimax', 'minimax-cn', 'babelark', 'fastrouter'] as const;
+export const builtinBrandIntegrations = ['openrouter', 'qiniu', 'deepseek', 'google', 'typesafe', 'openai', 'anthropic', 'qwen', 'qwen-intl', 'glm', 'volcengine', 'minimax', 'minimax-cn', 'babelark', 'fastrouter'] as const;
 export type BuiltinBrandIntegrationType = (typeof builtinBrandIntegrations)[number];
 const builtinBrandSlugAliases: Record<string, BuiltinBrandIntegrationType> = {
   'google-ai-studio': 'google',
   'google-gemini': 'google',
+  'qwen-qianwen-ai': 'qwen',
+  'qwen-qwencloud': 'qwen-intl',
   'qwen-alibaba-cloud-model-studio': 'qwen',
   'glm-zhipu-ai': 'glm',
   'volcengine-ark': 'volcengine',

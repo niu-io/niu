@@ -35,6 +35,7 @@ import {
   type VendorOnboardingJob,
 } from '../api';
 import ProviderEditor, { type ProviderConnectionCreate } from './ProviderEditor';
+import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
 import CredentialRequestLimit from './CredentialRequestLimit';
 import CredentialCooldown from './CredentialCooldown';
 import ConnectionModelHealth from './ConnectionModelHealth';
@@ -1589,6 +1590,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
               onChange={event => setReconnectApiKey(event.target.value)}
               placeholder={uiT("Paste a provider key")}
             />
+            <QwenTokenPlanKeyHint apiKey={reconnectApiKey} apiBase={reconnectingConnection?.api_base} integrationOrPresetId={resolvedBrand} />
           </div>
           {error && <p className="text-sm text-destructive" role="alert">{uiT(error)}</p>}
           <DialogFooter>
@@ -1674,6 +1676,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   placeholder={uiT("Leave blank to keep the current credential")}
                   disabled={busy}
                 />
+                <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
                 {editKeySecret.trim().length > 0 && (
                   <p className="text-xs text-muted-foreground">
                     {uiT(
@@ -1779,6 +1782,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   onChange={event => setQuickAddSecret(event.target.value)}
                   placeholder={uiT("Paste a provider key")}
                 />
+                <QwenTokenPlanKeyHint apiKey={quickAddSecret} apiBase={connections[0]?.api_base} integrationOrPresetId={resolvedBrand} />
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="quick-add-provider-alias">{uiT("Display label (optional)", "显示名称（选填）")}</Label>
@@ -2080,6 +2084,7 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                       onChange={event => setEditKeySecret(event.target.value)}
                       placeholder={uiT("Paste the replacement API key", "粘贴替换用的新 API 密钥")}
                     />
+                    <QwenTokenPlanKeyHint apiKey={editKeySecret} apiBase={activeConnection.api_base} integrationOrPresetId={resolvedBrand} />
                     <p className="text-xs leading-relaxed text-muted-foreground">
                       {uiT(
                         "Niu verifies the replacement key with a bounded probe (up to $0.002, paid by platform) BEFORE switching. Your current key stays in service if verification fails.",

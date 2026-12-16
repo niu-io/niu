@@ -135,6 +135,15 @@ describe('official reference price matching & Credits conversion', () => {
     expect(isOfficialManualPricingProvider('openrouter')).toBe(false);
   });
 
+  it('resolves Qianwen AI, QwenCloud, and legacy DashScope endpoints to the Qwen reference catalog', () => {
+    expect(isOfficialManualPricingProvider('qwen')).toBe(true);
+    expect(isOfficialManualPricingProvider('qwen-intl')).toBe(true);
+    expect(resolveOfficialProviderCatalog({ integrationType: 'qwen-intl' })?.defaultCurrency).toBe('USD');
+    expect(resolveOfficialProviderCatalog({ apiBases: ['https://maas.qianwenaiapi.com/compatible-mode/v1'] })?.defaultCurrency).toBe('CNY');
+    expect(resolveOfficialProviderCatalog({ apiBases: ['https://maas.qwencloudapi.com/compatible-mode/v1'] })?.defaultCurrency).toBe('USD');
+    expect(resolveOfficialProviderCatalog({ apiBases: ['https://ws-123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'] })?.defaultCurrency).toBe('CNY');
+  });
+
   it('converts currency nanounits to Credits atoms cleanly', () => {
     // $3.00 / 1M tokens at 100 Credits per $1 USD => 300 Credits / 1M => 300_000_000_000 atoms
     expect(convertCurrencyNanosToCreditAtoms('3000000000', '100', '1000000000')).toBe('300000000000');

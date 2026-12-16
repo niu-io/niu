@@ -1,4 +1,5 @@
 import ProviderMark from './ProviderMark';
+import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useLocale } from '@/shell/ui-locale';
@@ -286,6 +287,7 @@ export default function ProviderConnectDialog({
                   disabled={busy}
                   placeholder={t('Paste your API key', '粘贴您的 API 密钥')}
                 />
+                <QwenTokenPlanKeyHint apiKey={key} apiBase={base} integrationOrPresetId={preset.id} />
               </div>
 
               <div className="space-y-1.5 rounded-[var(--radius-panel)] border border-border/70 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground">
