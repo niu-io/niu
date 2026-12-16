@@ -645,9 +645,12 @@ async fn supplier_supports_independent_credentials_and_model_subsets(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(owned.len(), 2);
+    let all = reopened.vendors_with_supplier(None).await.unwrap();
     for configuration in owned {
         assert_eq!(configuration["supplier"], owner);
-        assert_eq!(configuration.as_object().unwrap().len(), 10);
+        assert_eq!(configuration["served_models_count"], 4);
+        assert_eq!(configuration["healthy_served_models_count"], 4);
+        assert!(all.contains(&configuration));
         assert_eq!(configuration["owner_funded"], false);
         assert_eq!(configuration["access_scope"], "commercial");
         assert!(configuration.get("credential_ciphertext").is_none());
