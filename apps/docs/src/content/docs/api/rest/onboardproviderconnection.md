@@ -104,6 +104,14 @@ No path, query, or header parameters are declared.
     "probe_budget_authorized": {
       "type": "boolean"
     },
+    "probe_budget_currency": {
+      "type": "string",
+      "enum": [
+        "USD",
+        "CNY"
+      ],
+      "default": "USD"
+    },
     "probe_budget_cap_nanos": {
       "type": [
         "integer",

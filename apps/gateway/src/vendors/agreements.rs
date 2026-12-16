@@ -36,6 +36,8 @@ pub struct ListAgreementsQuery {
 #[serde(deny_unknown_fields)]
 pub struct UpsertAgreementInput {
     #[serde(default)]
+    pub verify_model: bool,
+    #[serde(default)]
     pub vendor_id: Option<Uuid>,
     #[serde(default)]
     pub vendor_revision: Option<i64>,
@@ -80,6 +82,7 @@ pub struct OpenRouterEndpointsQuery {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettlementBreakdownsQuery {
+    pub after: Option<Uuid>,
     #[serde(default)]
     pub only_pending: bool,
     #[serde(default = "default_breakdown_limit")]
@@ -497,6 +500,7 @@ pub async fn list(
 ///               "status": { "type": "string", "enum": ["draft", "active", "scheduled"] },
 ///               "pricing_wait_status": { "type": "string" },
 ///               "expected_revision": { "type": ["integer", "null"] },
+///               "verify_model": {"type":"boolean","default":false,"description":"Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."},
 ///               "raw_expression": { "type": ["string", "null"] },
 ///               "terms": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
 ///               "idempotency_key": { "type": ["string", "null"], "format": "uuid" }
@@ -598,6 +602,17 @@ pub async fn upsert(
             "Model-scoped procurement agreements require at least one model alias",
         ));
     }
+    if input.verify_model
+        && (input.vendor_id.is_none()
+            || input.vendor_revision.is_none()
+            || input.scope_kind != "model"
+            || input.model_aliases.len() != 1
+            || !matches!(currency.as_str(), "USD" | "CNY"))
+    {
+        return Err(ApiError::invalid_request(
+            "Verification requires one model and one credential revision priced in USD or CNY.",
+        ));
+    }
     for term in &input.terms {
         validate_effective_window(
             term.effective_from.trim(),
@@ -680,24 +695,19 @@ pub async fn upsert(
 
     match outcome {
         niu_storage::UpsertProcurementAgreementOutcome::Saved(record) => {
-            let resumed_verification_jobs =
-                if record.status == "active" && record.parse_status == "deterministic" {
-                    super::onboarding::trigger_reverify_for_agreement(
-                        &state,
-                        provider_id,
-                        record.vendor_id,
-                        record.account_scope_key.as_deref(),
-                        if record.scope_kind == "model" {
-                            &record.model_aliases
-                        } else {
-                            &[]
-                        },
-                        actor,
-                    )
-                    .await
-                } else {
-                    vec![]
-                };
+            let resumed_verification_jobs = if input.verify_model
+                && record.status == "active"
+                && record.parse_status == "deterministic"
+                && record.vendor_id == input.vendor_id
+                && record.vendor_revision == input.vendor_revision
+                && record.currency == currency
+                && record.model_aliases == input.model_aliases
+                && record.provider_id == provider_id
+            {
+                super::onboarding::trigger_reverify_for_agreement(&state, &record, actor).await
+            } else {
+                vec![]
+            };
             Ok((
                 StatusCode::CREATED,
                 Json(json!({
@@ -872,6 +882,7 @@ pub async fn openrouter_endpoints(
 ///     "security": [{ "bearerAuth": [] }],
 ///     "parameters": [
 ///       { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+///       { "name": "after", "in": "query", "required": false, "schema": {"type":"string","format":"uuid"} },
 ///       { "name": "only_pending", "in": "query", "required": false, "schema": { "type": "boolean" } },
 ///       { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 200 } }
 ///     ],
@@ -884,6 +895,7 @@ pub async fn openrouter_endpoints(
 ///               "type": "object",
 ///               "required": ["data"],
 ///               "properties": {
+///                 "next_after":{"type":["string","null"],"format":"uuid"},
 ///                 "data": {
 ///                   "type": "array",
 ///                   "items": {
@@ -921,12 +933,16 @@ pub async fn settlement_breakdowns(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     state.authorize_platform_headers(&headers).await?;
-    let rows = state
+    let limit = query.limit.clamp(1, 200);
+    let mut rows = state
         .store
-        .list_provider_earning_breakdowns(provider_id, query.only_pending, query.limit)
+        .provider_breakdown_page(provider_id, query.only_pending, limit + 1, query.after)
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": rows })))
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next = rows.last().filter(|_| more).map(|r| r.attempt_id);
+    Ok(Json(json!({ "data": rows,"next_after":next })))
 }
 
 /// Audited reconciliation of a pending or uncertain provider payable breakdown

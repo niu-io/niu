@@ -14,7 +14,7 @@ import ProviderAdministration from '@/features/provider-business/admin';
 import ProviderConfigurationPage from '@/features/provider-business/ProviderConfigurationPage';
 import ProviderList from './ProviderList';
 
-const validSections = new Set(["models", "usage", "settlements"]);
+const validSections = new Set(["models", "usage", "settlements", "keys", "settings"]);
 
 function CanonicalProviderRedirect({ to }: { to: string }) {
   const navigate = useNavigate();
@@ -39,6 +39,8 @@ export function clientLoader(args: LoaderFunctionArgs) {
 export const shouldRevalidate = routeShouldRevalidate;
 
 function providerTaskTitle(section: string | undefined, uiT: (en: string, zh?: string) => string): string {
+  if (section === 'keys') return uiT('API keys & health','密钥与健康');
+  if (section === 'settings') return uiT('Settings','设置');
   if (section === 'usage' || section === 'consumption') return uiT('Usage & settlements', '用量与结算');
   if (section === 'settlements') return uiT('Settlements', '结算');
   if (section === 'models' || section === 'offers') return uiT('Models & discounts', '模型与报价');
@@ -170,7 +172,7 @@ export default function ProvidersRoute() {
       </>
     );
   }
-  if (section === "models" || section === "usage" || section === "settlements") {
+  if ((section === "models" && (search.has("view") || search.get('action')==='edit-agreement')) || section === "usage" || section === "settlements") {
     return <ProviderAdministration />;
   }
   return <ProviderConfigurationPage key={resolvedProvider?.id ?? activeProviderId} resolvedProviderId={resolvedProvider?.id} />;

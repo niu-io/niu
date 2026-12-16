@@ -34,7 +34,7 @@ pub(super) fn direct(host: &str) -> bool {
         || host.ends_with(".maas.aliyuncs.com")
 }
 
-// Reviewed standard synchronous USD prices per million tokens, 2026-12-16.
+// Reviewed standard synchronous regional prices per million tokens, 2026-12-16.
 // Region-specific rates never cross hosts. Keep duration-dependent writes distinct.
 pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
     let (source, input, output, read, write, long) = match (host, id) {
@@ -86,13 +86,45 @@ pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
                 None,
             )
         }
-        ("dashscope-intl.aliyuncs.com", "qwen3.6-plus" | "qwen3.6-plus-2026-04-02") => (
-            "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+        (
+            "dashscope-intl.aliyuncs.com"
+            | "ap-southeast-1.maas.qwencloudapi.com"
+            | "maas.qwencloudapi.com",
+            "qwen3.6-plus" | "qwen3.6-plus-2026-04-02",
+        ) => (
+            "https://www.alibabacloud.com/help/en/model-studio/qwen3-6-plus",
             "0.5",
             "3",
-            None,
-            None,
-            Some((256001, "2", "6", None)),
+            Some("0.05"),
+            Some("0.625"),
+            Some((256001, "2", "6", Some("0.2"))),
+        ),
+        (
+            "dashscope.aliyuncs.com" | "cn-beijing.maas.qianwenaiapi.com" | "maas.qianwenaiapi.com",
+            "qwen3.6-plus" | "qwen3.6-plus-2026-04-02",
+        ) => (
+            "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+            "2",
+            "12",
+            Some("0.2"),
+            Some("2.5"),
+            Some((256001, "8", "48", Some("0.8"))),
+        ),
+        ("open.bigmodel.cn", "glm-5") => (
+            "https://docs.bigmodel.cn/cn/guide/start/pricing",
+            "4",
+            "18",
+            Some("1"),
+            Some("0"),
+            Some((32000, "6", "22", Some("1.5"))),
+        ),
+        ("open.bigmodel.cn", "glm-5.1") => (
+            "https://docs.bigmodel.cn/cn/guide/start/pricing",
+            "6",
+            "24",
+            Some("1.3"),
+            Some("0"),
+            Some((32000, "8", "28", Some("2"))),
         ),
         ("api.z.ai", "glm-5") => (
             "https://docs.z.ai/guides/overview/pricing",
@@ -112,6 +144,13 @@ pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
         ),
         _ => return None,
     };
+    let currency = match host {
+        "open.bigmodel.cn"
+        | "dashscope.aliyuncs.com"
+        | "cn-beijing.maas.qianwenaiapi.com"
+        | "maas.qianwenaiapi.com" => "CNY",
+        _ => "USD",
+    };
     let mut rates = vec![];
     for (meter, amount) in [
         ("input_tokens", Some(input)),
@@ -120,12 +159,17 @@ pub(super) fn reviewed(host: &str, id: &str) -> Option<Value> {
         ("cache_write_input_tokens", write),
     ] {
         if let Some(a) = amount {
-            rates.push(json!({"meter":meter,"amount":a,"currency":"USD","per_units":1000000}));
+            rates.push(json!({"meter":meter,"amount":a,"currency":currency,"per_units":1000000}));
         }
     }
-    let tiers=long.map(|(start,i,o,c)|json!({"min_prompt_tokens":start,"prompt":i,"completion":o,"input_cache_read":c})).into_iter().collect::<Vec<_>>();
+    let tier_write = if id.starts_with("qwen3.6-plus") {
+        Some(if currency == "CNY" { "10" } else { "2.5" })
+    } else {
+        None
+    };
+    let tiers=long.map(|(start,i,o,c)|json!({"min_prompt_tokens":start,"prompt":i,"completion":o,"input_cache_read":c,"input_cache_write":tier_write})).into_iter().collect::<Vec<_>>();
     Some(
-        json!({"rates":rates,"source_rules":{"source":source,"snapshot_date":"2026-12-16","model":id,"write_ceiling":write.is_some(),"tiers":tiers}}),
+        json!({"rates":rates,"source_rules":{"source":source,"snapshot_date":"2026-12-16","model":id,"write_ceiling":write.is_some() && host=="api.anthropic.com","tiers":tiers}}),
     )
 }
 
@@ -234,8 +278,17 @@ mod tests {
         assert!(direct("ap-southeast-1.maas.qwencloudapi.com"));
         assert!(direct("ws-123.cn-beijing.maas.aliyuncs.com"));
         assert!(!direct("openrouter.ai"));
-        assert!(reviewed("maas.qianwenaiapi.com", model).is_none());
-        assert!(reviewed("dashscope.aliyuncs.com", model).is_none());
+        let cn = parse(
+            &reviewed("maas.qianwenaiapi.com", model).unwrap(),
+            1_000_000,
+        )
+        .unwrap();
+        assert_eq!(cn.currency, "CNY");
+        assert_eq!(
+            cn.context_tiers[0].cache_write_prompt_rate.as_deref(),
+            Some("10000000000")
+        );
+        assert!(reviewed("dashscope-us.aliyuncs.com", model).is_none());
         let quote = reviewed("dashscope-intl.aliyuncs.com", model).unwrap();
         let price = parse(&quote, 1_000_000).unwrap();
         assert_eq!(price.prompt_rate_per_1m_nanos, 500_000_000);

@@ -9,6 +9,7 @@ description: "Generated TypeScript declaration for UpsertProcurementAgreementInp
 
 ```typescript
 export type UpsertProcurementAgreementInput = {
+    verify_model?: boolean;
     vendor_id?: string | null;
     vendor_revision?: number | null;
     account_scope_key?: string | null;

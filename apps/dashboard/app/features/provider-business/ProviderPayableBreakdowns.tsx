@@ -150,10 +150,7 @@ function humanDimensionName(
   }
 }
 
-function humanUnsupportedReason(
-  reason: string | undefined,
-  t: (en: string, zh?: string) => string,
-): string {
+function humanUnsupportedReason(reason: string | undefined, t: (en: string, zh?: string) => string): string {
   switch (reason) {
     case 'audio_modality_rate_missing':
     case 'cached_audio_modality_rate_missing':
@@ -165,13 +162,22 @@ function humanUnsupportedReason(
     case 'unmapped_modality_rate_missing':
       return t('modality rate unverified', '缺少该模态费率');
     case 'period_end_true_up_not_double_counted_per_request':
-      return t('reconciled at period end', '期末汇总核对');
+      return t(
+        'Review with the provider statement. No automatic adjustment.',
+        '请与供应商账单核对，此项不会自动调账。',
+      );
     case 'rebate_not_offset_against_immediate_payable':
       return t('rebate settled separately', '返利另行核销');
     case 'cumulative_threshold_reconciled_at_period_end':
-      return t('threshold verified at period end', '门槛于期末核对');
+      return t(
+        'Review with the provider statement. No automatic adjustment.',
+        '请与供应商账单核对，此项不会自动调账。',
+      );
     case 'account_cumulative_cap_reconciliation_required':
-      return t('cumulative cap verified at period end', '累计上限需对账核对');
+      return t(
+        'Review with the provider statement. No automatic adjustment.',
+        '请与供应商账单核对，此项不会自动调账。',
+      );
     case 'holiday_calendar_absent_conservative_peak_applied_pending_bill_reconciliation':
       return t('conservative peak bound pending invoice', '暂按高峰上界，待账单核对');
     default:
@@ -212,16 +218,20 @@ export function formatSupportedDimensions(
     const name = humanDimensionName(entry.dimension, entry.modality, t);
     const parts: string[] = [];
     if (entry.tokens != null) {
-      const tok = typeof entry.tokens === 'string' ? parseExactInt64String(entry.tokens) : BigInt(Math.trunc(entry.tokens));
+      const tok =
+        typeof entry.tokens === 'string'
+          ? parseExactInt64String(entry.tokens)
+          : BigInt(Math.trunc(entry.tokens));
       if (tok !== null && tok > 0n) {
         parts.push(`${tok.toLocaleString(locale)} tok`);
       }
     }
-    const amtStr = typeof entry.amount_nanos === 'string'
-      ? entry.amount_nanos
-      : typeof entry.amount_nanos === 'number' && Number.isSafeInteger(entry.amount_nanos)
-        ? String(entry.amount_nanos)
-        : null;
+    const amtStr =
+      typeof entry.amount_nanos === 'string'
+        ? entry.amount_nanos
+        : typeof entry.amount_nanos === 'number' && Number.isSafeInteger(entry.amount_nanos)
+          ? String(entry.amount_nanos)
+          : null;
     if (amtStr && parseExactInt64String(amtStr) !== null) {
       parts.push(money(amtStr, currency));
     }
@@ -230,10 +240,7 @@ export function formatSupportedDimensions(
   return labels;
 }
 
-export function formatUnsupportedDimensions(
-  raw: unknown,
-  t: (en: string, zh?: string) => string,
-): string[] {
+export function formatUnsupportedDimensions(raw: unknown, t: (en: string, zh?: string) => string): string[] {
   if (!Array.isArray(raw)) return [];
   const labels: string[] = [];
   for (const item of raw) {
@@ -252,7 +259,7 @@ export function formatUnsupportedDimensions(
 
 function withUniqueLabels(prefix: string, labels: readonly string[]): Array<{ key: string; label: string }> {
   const seen = new Map<string, number>();
-  return labels.map(label => {
+  return labels.map((label) => {
     const count = (seen.get(label) ?? 0) + 1;
     seen.set(label, count);
     return { key: count === 1 ? `${prefix}:${label}` : `${prefix}:${label}#${count}`, label };
@@ -273,6 +280,7 @@ export default function ProviderPayableBreakdowns({
   const { t, format } = useLocale();
   const tRef = useRef(t);
   tRef.current = t;
+  const [nextAfter, setNextAfter] = useState<string | null>(null);
   const [onlyPending, setOnlyPending] = useState(false);
   const [rows, setRows] = useState<ProviderEarningBreakdown[]>([]);
   const [loading, setLoading] = useState(true);
@@ -288,36 +296,40 @@ export default function ProviderPayableBreakdowns({
   const activeRequestRef = useRef<AbortController | null>(null);
   const lastRefreshSignalRef = useRef(refreshSignal);
 
-  const loadBreakdowns = useCallback(async () => {
-    if (!token || !providerId) return;
-    activeRequestRef.current?.abort();
-    const controller = new AbortController();
-    activeRequestRef.current = controller;
-    setLoading(true);
-    setError('');
-    try {
-      const res = await request<{ data: ProviderEarningBreakdown[] }>(
-        token,
-        `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50`,
-        'GET',
-        undefined,
-        controller.signal,
-      );
-      if (!controller.signal.aborted) {
-        setRows(Array.isArray(res?.data) ? res.data : []);
+  const loadBreakdowns = useCallback(
+    async (after?: string) => {
+      if (!token || !providerId) return;
+      activeRequestRef.current?.abort();
+      const controller = new AbortController();
+      activeRequestRef.current = controller;
+      if (!after) {
+        setRows([]);
+        setNextAfter(null);
       }
-    } catch (cause) {
-      if (!controller.signal.aborted) {
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : tRef.current('Could not load payable breakdowns.', '无法加载应付分项明细。'),
+      setLoading(true);
+      setError('');
+      try {
+        const res = await request<{ data: ProviderEarningBreakdown[]; next_after?: string | null }>(
+          token,
+          `/api/v1/admin/providers/${encodeURIComponent(providerId)}/breakdowns?only_pending=${onlyPending ? 'true' : 'false'}&limit=50${after ? `&after=${encodeURIComponent(after)}` : ''}`,
+          'GET',
+          undefined,
+          controller.signal,
         );
+        if (!controller.signal.aborted) {
+          setRows((current) => (after ? [...current, ...res.data] : res.data));
+          setNextAfter(res.next_after ?? null);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setError(tRef.current('Could not load payable breakdowns.', '无法加载应付分项明细。'));
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }, [token, providerId, onlyPending]);
+    },
+    [token, providerId, onlyPending],
+  );
 
   useEffect(() => {
     void loadBreakdowns();
@@ -335,7 +347,9 @@ export default function ProviderPayableBreakdowns({
     if (!target || saving) return;
     const trimmedReason = reasonInput.trim();
     if (!trimmedReason) {
-      setSaveError(t('Enter a reconciliation reason or invoice reference.', '请填写核对原因或供应商对账单号。'));
+      setSaveError(
+        t('Enter a reconciliation reason or invoice reference.', '请填写核对原因或供应商对账单号。'),
+      );
       return;
     }
     let exactNanosString: string;
@@ -358,7 +372,12 @@ export default function ProviderPayableBreakdowns({
         },
       );
       setTarget(null);
-      setNotice(t('Payable reconciled and synchronized across reports and unpaid totals.', '应付金额已核对入账，报表与未付总额已同步。'));
+      setNotice(
+        t(
+          'Payable reconciled and synchronized across reports and unpaid totals.',
+          '应付金额已核对入账，报表与未付总额已同步。',
+        ),
+      );
       void loadBreakdowns();
       onReconciled();
     } catch (cause) {
@@ -372,20 +391,38 @@ export default function ProviderPayableBreakdowns({
 
   function statusBadge(row: ProviderEarningBreakdown) {
     if (row.reconciliation_status === 'reconciled') {
-      return <Badge variant="secondary" className="font-normal">{t('Reconciled', '已核对')}</Badge>;
+      return (
+        <Badge variant="secondary" className="font-normal">
+          {t('Reconciled', '已核对')}
+        </Badge>
+      );
     }
     if (row.settlement_certainty !== 'verified' || row.settled_payable_nanos === null) {
-      return <Badge variant="destructive" className="font-normal">{t('Uncertain — pending confirmation', '待核金额')}</Badge>;
+      return (
+        <Badge variant="destructive" className="font-normal">
+          {t('Uncertain — pending confirmation', '待核金额')}
+        </Badge>
+      );
     }
     if (row.reconciliation_status === 'pending_reconciliation' || row.reconciliation_status === 'disputed') {
-      return <Badge variant="outline" className="font-normal">{t('Pending reconciliation', '待核对')}</Badge>;
+      return (
+        <Badge variant="outline" className="font-normal">
+          {t('Pending reconciliation', '待核对')}
+        </Badge>
+      );
     }
-    return <Badge variant="secondary" className="font-normal">{t('Verified', '已核定')}</Badge>;
+    return (
+      <Badge variant="secondary" className="font-normal">
+        {t('Verified', '已核定')}
+      </Badge>
+    );
   }
 
   const formatDateTime = (iso: string) => {
     try {
-      return new Intl.DateTimeFormat(readLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso));
+      return new Intl.DateTimeFormat(readLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(
+        new Date(iso),
+      );
     } catch {
       return iso;
     }
@@ -445,7 +482,9 @@ export default function ProviderPayableBreakdowns({
       ) : rows.length === 0 ? (
         <Empty className="min-h-24 bg-transparent py-5">
           <EmptyHeader>
-            <EmptyMedia variant="icon"><IconScale size={18} aria-hidden="true" /></EmptyMedia>
+            <EmptyMedia variant="icon">
+              <IconScale size={18} aria-hidden="true" />
+            </EmptyMedia>
             <EmptyTitle>
               {onlyPending
                 ? t('No pending payable reconciliations', '暂无待核对的应付分项')
@@ -473,7 +512,7 @@ export default function ProviderPayableBreakdowns({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map(row => {
+              {rows.map((row) => {
                 const supported = formatSupportedDimensions(row.supported_dimensions, row.currency, t);
                 const unsupported = formatUnsupportedDimensions(row.unsupported_dimensions, t);
                 const effectiveStr = row.reconciled_amount_nanos ?? row.settled_payable_nanos;
@@ -485,7 +524,8 @@ export default function ProviderPayableBreakdowns({
                     <TableCell className="align-top whitespace-normal">
                       <div className="font-medium">{row.model_alias}</div>
                       <div className="text-xs text-muted-foreground tabular-nums">
-                        {formatDateTime(row.created_at)} · {humanTimeBand(row.applied_time_band, t)} ({row.timezone})
+                        {formatDateTime(row.created_at)} · {humanTimeBand(row.applied_time_band, t)} (
+                        {row.timezone})
                       </div>
                     </TableCell>
                     <TableCell className="align-top">
@@ -543,10 +583,12 @@ export default function ProviderPayableBreakdowns({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={event => {
+                        onClick={(event) => {
                           openerRef.current = event.currentTarget;
                           setSaveError('');
-                          setAmountInput(nanosStringToDecimalInput(effectiveStr ?? row.base_unadjusted_nanos ?? '0'));
+                          setAmountInput(
+                            nanosStringToDecimalInput(effectiveStr ?? row.base_unadjusted_nanos ?? '0'),
+                          );
                           setReasonInput(row.variance_reason ?? '');
                           setTarget(row);
                         }}
@@ -564,9 +606,19 @@ export default function ProviderPayableBreakdowns({
         </div>
       )}
 
+      {nextAfter && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={loading}
+          onClick={() => void loadBreakdowns(nextAfter)}
+        >
+          {t('Load more charges', '加载更多明细')}
+        </Button>
+      )}
       <Dialog
         open={Boolean(target)}
-        onOpenChange={open => {
+        onOpenChange={(open) => {
           if (!saving && !open) {
             setTarget(null);
             setSaveError('');
@@ -574,7 +626,7 @@ export default function ProviderPayableBreakdowns({
         }}
       >
         <DialogContent
-          onCloseAutoFocus={event => {
+          onCloseAutoFocus={(event) => {
             if (openerRef.current?.isConnected) {
               event.preventDefault();
               openerRef.current.focus();
@@ -585,17 +637,22 @@ export default function ProviderPayableBreakdowns({
             <DialogTitle>{t('Reconcile provider payable', '核对确认供应商应付')}</DialogTitle>
             <DialogDescription>
               {target
-                ? format('Confirm the exact billed payable for {0} ({1}). This updates unified payables and financial reports with an audited trail.', [
-                    target.model_alias,
-                    target.currency,
-                  ])
-                : t('Confirm the exact billed payable with an audited variance reason.', '核对并确认实际账单应付金额，系统将留存审计记录并同步报表与未付总额。')}
+                ? format(
+                    'Confirm the exact billed payable for {0} ({1}). This updates unified payables and financial reports with an audited trail.',
+                    [target.model_alias, target.currency],
+                  )
+                : t(
+                    'Confirm the exact billed payable with an audited variance reason.',
+                    '核对并确认实际账单应付金额，系统将留存审计记录并同步报表与未付总额。',
+                  )}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={event => void handleReconcile(event)} className="grid gap-4">
+          <form onSubmit={(event) => void handleReconcile(event)} className="grid gap-4">
             <div className="grid gap-2">
               <Label htmlFor="reconcile-amount">
-                {target ? format('Confirmed payable ({0})', [target.currency]) : t('Confirmed payable', '确认应付金额')}
+                {target
+                  ? format('Confirmed payable ({0})', [target.currency])
+                  : t('Confirmed payable', '确认应付金额')}
               </Label>
               <Input
                 id="reconcile-amount"
@@ -603,23 +660,30 @@ export default function ProviderPayableBreakdowns({
                 required
                 disabled={saving}
                 value={amountInput}
-                onChange={event => setAmountInput(event.target.value)}
+                onChange={(event) => setAmountInput(event.target.value)}
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="reconcile-reason">{t('Invoice reference & variance reason', '账单凭证与差异说明')}</Label>
+              <Label htmlFor="reconcile-reason">
+                {t('Invoice reference & variance reason', '账单凭证与差异说明')}
+              </Label>
               <Input
                 id="reconcile-reason"
                 required
                 maxLength={500}
                 disabled={saving}
                 value={reasonInput}
-                placeholder={t('e.g. Monthly statement INV-2026-12 verified audio tier', '例如：12月对账单 INV-2026-12 核定音频分档价')}
-                onChange={event => setReasonInput(event.target.value)}
+                placeholder={t(
+                  'e.g. Monthly statement INV-2026-12 verified audio tier',
+                  '例如：12月对账单 INV-2026-12 核定音频分档价',
+                )}
+                onChange={(event) => setReasonInput(event.target.value)}
               />
             </div>
             {saveError && (
-              <p role="alert" className="text-sm text-destructive">{saveError}</p>
+              <p role="alert" className="text-sm text-destructive">
+                {saveError}
+              </p>
             )}
             <DialogFooter>
               <Button type="button" variant="outline" disabled={saving} onClick={() => setTarget(null)}>

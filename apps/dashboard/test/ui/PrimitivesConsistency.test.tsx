@@ -331,11 +331,12 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(retailPage).not.toMatch(/<\/DialogHeader>\s*<Button[^>]*>[^<]*Refresh history/);
   });
 
-  it('enforces the three-tab Provider detail (Keys | Terms | Usage & settlements), default-collapsed model policy, and zero Provider member UI', () => {
+  it('enforces four task-based Provider sections, a single default model workspace, and zero Provider member UI', () => {
     const shellSections = readFileSync(join(appDir, 'shell/ShellSections.tsx'), 'utf8');
     expect(shellSections).not.toMatch(/\['members',\s*t\(/);
-    expect(shellSections).toContain("['config', t('Keys', '密钥')]");
-    expect(shellSections).toContain("['models', t('Terms', '采购约定')]");
+    expect(shellSections).toContain("['config', t('Models and costs', '模型与成本')]");
+    expect(shellSections).toContain("['keys', t('API keys & health', '密钥与健康')]");
+    expect(shellSections).toContain("['settings', t('Settings', '设置')]");
     expect(shellSections).toContain("['usage', t('Usage & settlements', '用量与结算')]");
     const providerSettings = readFileSync(join(appDir, 'features/provider-business/ProviderSettings.tsx'), 'utf8');
     expect(providerSettings).not.toContain('../members');
@@ -347,7 +348,8 @@ describe('Shared UI primitives layout safeguards', () => {
     const providerConfig = readFileSync(join(appDir, 'features/provider-business/ProviderConfigurationPage.tsx'), 'utf8');
     expect(providerConfig).toContain('<ProviderSettings');
     expect(providerConfig).toContain('<ProvidersView');
-    expect(providerConfig).toContain('<ProviderModelPolicySection');
+    expect(providerConfig).toContain('<ModelCosts');
+    expect(providerConfig).not.toContain('<ProviderModelPolicySection');
     const providerList = readFileSync(join(appDir, 'features/providers/ProviderList.tsx'), 'utf8');
     expect(providerList).not.toMatch(/API keys, (?:models|offers), or members/);
   });
@@ -360,8 +362,8 @@ describe('Shared UI primitives layout safeguards', () => {
     expect(providerSetup).not.toContain('No API key connected.');
     const providerModels = readFileSync(join(appDir, 'features/provider-business/ProviderModels.tsx'), 'utf8');
     expect(providerModels).toContain('connection.has_credential');
-    const policySection = readFileSync(join(appDir, 'features/provider-business/ProviderModelPolicySection.tsx'), 'utf8');
-    expect(policySection).toContain('connection.has_credential');
+    const policySection = readFileSync(join(appDir, 'features/provider-business/ModelCosts.tsx'), 'utf8');
+    expect(policySection).toContain('c.has_credential');
   });
   it('enforces unmistakable brand-tinted aria-pressed active state on shared Button choice/toggle controls', () => {
     const foundation = readFileSync(resolve(process.cwd(), 'app/styles/foundation.css'), 'utf8');
@@ -959,7 +961,7 @@ describe('Model onboarding decisions', () => {
     const picker = feature('provider-business/AddChannelModels.tsx');
     expect(picker).toContain('requestedModel ? [requestedModel] : []');
     expect(picker).toMatch(/exact\s*\? m.id === exact/);
-    for (const path of ['ProviderModels.tsx', 'useProviderModelPolicy.ts', 'BatchOfficialPricingDialog.tsx']) {
+    for (const path of ['ProviderModels.tsx', 'BatchOfficialPricingDialog.tsx']) {
       expect(feature(`provider-business/${path}`)).toContain('needsInitialPrice(row, connections)');
     }
     expect(feature('provider-business/BatchOfficialPricingDialog.tsx')).toContain('unpriced.has(d.alias)');
@@ -981,4 +983,24 @@ describe('Model onboarding decisions', () => {
     expect(trial).toContain('allowed_models: trialModels');
     expect(trial).toMatch(/trialModels\s*\?\s*3600/);
   });
+});
+
+it('keeps model costs structured, percentage-paid and scoped to a single verification job', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('BigInt(n) * BigInt(bps)');
+  expect(costs).not.toContain('/agreements/parse');
+  expect(costs).toContain('verify_model: true');
+  expect(costs).toContain('resumed_verification_jobs');
+  expect(costs).toContain('probe_budget_currency: probeCurrency');
+  expect(costs).not.toContain('!cost && !m.configuredOnly');
+  expect(costs).not.toContain('setTimeout(() => void load()');
+  expect(costs).toContain('model.probe_status === \'verified\'');
+});
+
+it('keeps the payment preview and submission on the same amount', () => {
+  const page = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
+  expect(page).toContain('remainingNanos.toString()');
+  expect(page).toContain('paymentNanos.toString()');
+  expect(page).not.toContain('<ProviderModels');
+  expect(page).not.toContain('administration?days=90');
 });

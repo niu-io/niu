@@ -375,7 +375,7 @@ export default function AdminOverviewPage() {
             '待切换的新密钥在模型覆盖或账户范围上存在变化，需要您确认后才会生效。',
           ),
           actionLabel: t('Review change', '确认切换'),
-          to: providerSlug ? `/admin/providers/${encodeURIComponent(providerSlug)}` : '/admin/providers',
+          to: providerSlug ? `/admin/providers/${encodeURIComponent(providerSlug)}/keys` : '/admin/providers',
         });
       }
     }

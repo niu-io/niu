@@ -80,6 +80,7 @@ export type ProviderConnection = {
   enabled: boolean;
   revision: number;
   has_credential: boolean;
+  rotation_pending?: boolean;
   cooling_down?: boolean;
   cooldown_awaiting_verification?: boolean;
   cooldown_until?: string | null;

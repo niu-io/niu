@@ -1,3 +1,4 @@
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import type { ProviderServiceDescriptor } from '@niu-io/sdk';
 import { useLocale as useUILocale } from '@/shell/ui-locale';
 import { providerPathSegment } from '@/shell/provider-route';
@@ -50,6 +51,7 @@ function sortPresetsGoogleFirst(items: ProviderPreset[]): ProviderPreset[] {
 
 export default function ProviderList() {
   const { t: uiT, format: uiF } = useUILocale();
+  const { probeCurrency, capLabel } = useProbeBudget();
   const { token } = useDashboardContext();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -161,6 +163,7 @@ export default function ProviderList() {
             api_base: customApiBase.trim(),
             api_key: customApiKey.trim(),
             probe_budget_authorized: customProbeAuthorized,
+            probe_budget_currency: probeCurrency,
             probe_budget_cap_nanos: customProbeAuthorized ? CUSTOM_PROBE_CAP_NANOS : 0,
             auto_publish_standard_price: autoPublish,
             retail_publication_consent: autoPublish,
@@ -341,8 +344,8 @@ export default function ProviderList() {
                               <p className="text-xs text-muted-foreground">
                                 {availability.usable
                                   ? activeCount === 1
-                                    ? uiT('1 route connected', '1 条渠道已连通')
-                                    : uiF('{0} routes connected', [activeCount])
+                                    ? uiT('1 connected model', '1 个模型已连通')
+                                    : uiT(`${activeCount} connected models`, `${activeCount} 个模型已连通`)
                                   : availability.isolated
                                     ? (provider.isolated_offers ?? 0) === 1
                                       ? uiT('1 enabled model isolated by upstream errors; awaiting verification.', '1 个已启用模型因上游异常被隔离，待验证恢复。')
@@ -353,7 +356,7 @@ export default function ProviderList() {
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <Badge variant={availability.isolated ? 'destructive' : availability.usable ? 'secondary' : 'outline'}>
-                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Check model verification', '查看模型验证状态') : uiT(availability.label)}
+                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Connected', '已连接') : uiT(availability.label)}
                             </Badge>
                             <Button
                               asChild={availability.section !== 'refresh'}
@@ -367,14 +370,15 @@ export default function ProviderList() {
                                 <Link
                                   to={
                                     detailHref +
+                                    (!provider.enabled_api_keys || availability.isolated ? '/keys' :
                                     (availability.section === 'config' || availability.section === 'models'
                                       ? ''
-                                      : '/' + availability.section)
+                                      : '/' + availability.section))
                                   }
                                   onMouseEnter={warmProvider}
                                   onFocus={warmProvider}
                                 >
-                                  {uiT(availability.action)}
+                                  {availability.usable ? uiT('Manage models','管理模型') : uiT(availability.action)}
                                 </Link>
                               )}
                             </Button>
@@ -563,8 +567,8 @@ export default function ProviderList() {
                       />
                       <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs leading-snug">
                         {uiT(
-                          'Platform pays verification cost, up to $0.002 this run.',
-                          '由平台支付验证费用，本次最多 $0.002。',
+                          `Platform pays verification cost, up to ${capLabel} this run.`,
+                          `由平台支付验证费用，本次最多 ${capLabel}。`,
                         )}
                       </Label>
                     </div>

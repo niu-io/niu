@@ -13,6 +13,7 @@ export type ProbeVendorModelHealthInput = {
     limit?: number;
     expected_revision?: number;
     probe_budget_authorized: boolean;
+    probe_budget_currency?: 'USD' | 'CNY';
     probe_budget_cap_nanos?: number;
     idempotency_key: string;
 };

@@ -142,6 +142,11 @@ Location: **path**. **Required.**
         "null"
       ]
     },
+    "verify_model": {
+      "type": "boolean",
+      "default": false,
+      "description": "Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."
+    },
     "raw_expression": {
       "type": [
         "string",

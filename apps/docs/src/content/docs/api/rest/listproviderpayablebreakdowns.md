@@ -45,6 +45,17 @@ Location: **path**. **Required.**
 }
 ```
 
+### after
+
+Location: **query**. Optional.
+
+```json
+{
+  "type": "string",
+  "format": "uuid"
+}
+```
+
 ### only_pending
 
 Location: **query**. Optional.
@@ -86,6 +97,13 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "next_after": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
     "data": {
       "type": "array",
       "items": {

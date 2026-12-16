@@ -12,6 +12,7 @@ export type VerifyProviderCredentialInput = {
     upstream_models?: string[];
     expected_revision: number;
     probe_budget_authorized?: boolean;
+    probe_budget_currency?: 'USD' | 'CNY';
     probe_budget_cap_nanos?: number;
     auto_publish_standard_price?: boolean;
     retail_publication_consent?: boolean;

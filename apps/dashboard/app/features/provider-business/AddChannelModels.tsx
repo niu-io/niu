@@ -1,3 +1,4 @@
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import { useEffect, useState } from 'react';
 import { IconChevronDown, IconRefresh } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
@@ -49,6 +50,7 @@ export function AddChannelModels({
   onAdd,
 }: Props) {
   const { t } = useLocale();
+  const { capLabel } = useProbeBudget();
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
@@ -258,13 +260,16 @@ export function AddChannelModels({
         )}
         <div className="space-y-3 rounded-lg border p-3 text-sm">
           <p>
-            {t('Verification costs the platform up to $0.002 total.', '平台承担验证费用，本次最多 $0.002。')}
+            {t(
+              `Verification costs the platform up to ${capLabel} total.`,
+              `平台承担验证费用，本次最多 ${capLabel}。`,
+            )}
           </p>
-          {selected.length > 3 && (
+          {selected.length > 1 && (
             <p>
               {t(
-                'Up to three models will be checked now. The rest stay pending.',
-                '本次最多验证 3 个模型，其余保留待验证。',
+                'Selected models share this budget. Models that exceed the remaining amount stay pending.',
+                '所选模型共用本次预算。余额不足时，未验证的模型保留待验证。',
               )}
             </p>
           )}

@@ -1,3 +1,4 @@
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import { alternateSources, inventory } from '../model-inventory';
 import { DialogFooter } from '@/components/ui/dialog';
 import { readLocale as readUILocale } from '@/shell/ui-locale';
@@ -122,6 +123,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
+  const { capLabel } = useProbeBudget();
   const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
   const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
   const [protocolError, setProtocolError] = useState('');
@@ -349,7 +351,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-medium text-foreground">{uiT("Native protocol verification", "原生协议实测确认")}</p>
-              <p className="text-xs text-muted-foreground">{uiT("Platform pays bounded probe cost (up to $0.002) using verified pricing and records it in probe expenses. Existing procurement agreements and already-verified protocols stay intact.", "由平台支付本次实测费用（上限 $0.002），须先有已核实的采购价并计入平台验证费用台账；不影响既有采购约定与已验证协议。")}</p>
+              <p className="text-xs text-muted-foreground">{uiT(`Platform pays up to ${capLabel} for this check. Existing prices and verified protocols stay unchanged.`, `由平台支付本次验证费用，最多 ${capLabel}。已有报价和已验证协议不变。`)}</p>
             </div>
             <Button
               type="button"

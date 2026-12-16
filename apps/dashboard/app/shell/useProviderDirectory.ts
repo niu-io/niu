@@ -70,7 +70,9 @@ export function useProviderDirectory(
         nextParts[4] = 'usage';
       } else if (seg === 'offers' || seg === 'pricing' || seg === 'terms') {
         nextParts[4] = 'models';
-      } else if (seg !== 'usage' && seg !== 'models') {
+      } else if (seg === 'connections' || seg === 'api-keys' || seg === 'configuration') {
+        nextParts[4] = 'keys';
+      } else if (!['usage', 'models', 'keys', 'settings'].includes(seg)) {
         nextParts.splice(4);
       }
     }

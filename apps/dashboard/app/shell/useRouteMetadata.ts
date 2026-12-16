@@ -160,10 +160,10 @@ export function useRouteMetadata(session: AdminSession | null, brandingDisplayNa
                         overview: t('Overview', '总览'),
                         keys: adminSupplierId ? t('Keys', '密钥') : t('Connections', '上游连接'),
                         connections: t('Connections', '上游连接'),
-                        models: adminSupplierId ? t('Terms', '采购约定') : t('Models', '模型'),
+                        models: adminSupplierId ? t('Models and costs', '模型与成本') : t('Models', '模型'),
                         usage: adminSupplierId ? t('Usage & settlements', '用量与结算') : t('Usage', '调用量'),
                         settlements: adminSupplierId ? t('Usage & settlements', '用量与结算') : t('Settlements', '结算账单'),
-                        settings: adminSupplierId ? t('Keys', '密钥') : t('Settings', '设置'),
+                        settings: t('Settings', '设置'),
                       }[normalizedPath.split('/').pop() ?? ''] ??
                       (normalizedPath.startsWith('/admin/customers/')
                         ? t('Customer', '客户详情')

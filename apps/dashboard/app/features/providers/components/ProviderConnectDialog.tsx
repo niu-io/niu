@@ -1,3 +1,4 @@
+import { useProbeBudget } from '@/features/providers/use-probe-budget';
 import ProviderMark from './ProviderMark';
 import { QwenTokenPlanKeyHint } from './QwenTokenPlanKeyHint';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -34,7 +35,7 @@ function parseCapNanos(raw: string): number | null {
   if (!trimmed) return DEFAULT_PROBE_CAP_NANOS;
   try {
     const nanos = Number(amountToNanos(trimmed, true));
-    if (!Number.isFinite(nanos) || nanos <= 0 || nanos > DEFAULT_PROBE_CAP_NANOS) {
+    if (!Number.isFinite(nanos) || nanos <= 0 || nanos > 100_000_000) {
       return null;
     }
     return Math.trunc(nanos);
@@ -62,6 +63,7 @@ export default function ProviderConnectDialog({
   onSaved: () => void;
 }) {
   const { t, format } = useLocale();
+  const { probeCurrency, capLabel } = useProbeBudget();
   const navigate = useNavigate();
   const { token, organization, refreshWorkspace } = useDashboardContext();
   const [name, setName] = useState(preset.name);
@@ -94,7 +96,7 @@ export default function ProviderConnectDialog({
   const vendorId = result?.vendor?.id ?? null;
   const pollingActive = Boolean(vendorId && !result?.deduplicated && !isTerminalJob(activeJob));
   const resolvedCapNanos = parseCapNanos(probeCapInput);
-  const capDisplay = resolvedCapNanos != null ? `$${amountFromNanos(String(resolvedCapNanos))}` : '$0.002';
+  const capDisplay = resolvedCapNanos != null ? `${probeCurrency} ${amountFromNanos(String(resolvedCapNanos))}` : capLabel;
 
   useEffect(() => {
     if (!pollingActive || !vendorId || !token) return;
@@ -129,7 +131,7 @@ export default function ProviderConnectDialog({
     const probeAuthorized = mode !== 'discover_only';
     const autoPublish = mode === 'verify_and_publish';
     if (probeAuthorized && resolvedCapNanos === null) {
-      setError(t('Verification cap must be greater than 0 and at most $0.002.', '验证上限需大于 0 且不超过 $0.002。'));
+      setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
       return;
     }
     setBusy(true);
@@ -140,6 +142,7 @@ export default function ProviderConnectDialog({
         preset_id: preset.id,
         api_key: trimmedKey,
         probe_budget_authorized: probeAuthorized,
+        probe_budget_currency: probeCurrency,
         probe_budget_cap_nanos: probeAuthorized ? (resolvedCapNanos ?? DEFAULT_PROBE_CAP_NANOS) : 0,
         auto_publish_standard_price: autoPublish,
         retail_publication_consent: autoPublish,
@@ -189,7 +192,7 @@ export default function ProviderConnectDialog({
   async function continueVerification(publishAtCost: boolean) {
     if (busy || !result?.vendor?.id || !token) return;
     if (resolvedCapNanos === null) {
-      setError(t('Verification cap must be greater than 0 and at most $0.002.', '验证上限需大于 0 且不超过 $0.002。'));
+      setError(t(`Verification cap must be greater than 0 and at most ${probeCurrency} 0.10.`, `验证上限需大于 0 且不超过 ${probeCurrency} 0.10。`));
       return;
     }
     setBusy(true);
@@ -204,6 +207,7 @@ export default function ProviderConnectDialog({
         {
           expected_revision: expectedRevision,
           probe_budget_authorized: true,
+          probe_budget_currency: probeCurrency,
           probe_budget_cap_nanos: resolvedCapNanos,
           auto_publish_standard_price: publishAtCost,
           retail_publication_consent: publishAtCost,
@@ -322,7 +326,7 @@ export default function ProviderConnectDialog({
                     </li>
                   </ul>
                   <div className="space-y-2">
-                    <Label htmlFor="preset-probe-cap">{t('Verification cost cap (USD, max 0.002)', '本次验证上限（USD，最高 0.002）')}</Label>
+                    <Label htmlFor="preset-probe-cap">{t(`Verification cost cap (${probeCurrency}, max 0.10)`, `本次验证上限（${probeCurrency}，最高 0.10）`)}</Label>
                     <Input
                       id="preset-probe-cap"
                       inputMode="decimal"
