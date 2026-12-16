@@ -1,3 +1,4 @@
+import type { ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { useEffect, useState } from 'react';
 import { IconChevronDown, IconRefresh } from '@tabler/icons-react';
@@ -27,6 +28,18 @@ import {
   type ProviderCatalogModel,
   type ProviderConnection,
 } from '@/features/providers/api';
+
+type Price = ProviderPriceEvidence['prices'][number];
+
+// OpenRouter's advertised amounts are decimal USD per token. Shift the
+// decimal point as text so even very small cache prices remain visible.
+function perMillion(raw: unknown) {
+  if (typeof raw !== 'string' || !/^\d+(?:\.\d+)?$/.test(raw)) return null;
+  const [whole, part = ''] = raw.split('.');
+  const units = BigInt(whole + part.slice(0, 6).padEnd(6, '0')).toString();
+  const fraction = part.slice(6).replace(/0+$/, '');
+  return fraction ? `${units}.${fraction}` : units;
+}
 
 type Props = {
   initialQuery: string;
@@ -59,6 +72,7 @@ export function AddChannelModels({
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
+  const [prices, setPrices] = useState<Map<string, Price>>(new Map());
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [selected, setSelected] = useState<string[]>(() => (requestedModel ? [requestedModel] : []));
@@ -70,17 +84,21 @@ export function AddChannelModels({
   useEffect(() => {
     const controller = new AbortController();
     setCatalog(null);
+    setPrices(new Map());
     setError('');
-    request<{ data: ProviderCatalogModel[] }>(
+    request<{ data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence | null }>(
       token,
       `/api/v1/admin/providers/connections/${encodeURIComponent(requestKey.id)}/catalog`,
       'GET',
       undefined,
       controller.signal,
     )
-      .then(({ data }) => {
+      .then(({ data, pricing }) => {
         if (controller.signal.aborted) return;
         const unique = new Map(data.filter((m) => m.id).map((m) => [m.id, m]));
+        if (pricing?.source === 'https://openrouter.ai/api/v1/models' && pricing.basis === 'advertised') {
+          setPrices(new Map(pricing.prices.map((price) => [price.model, price])));
+        }
         setCatalog([...unique.values()]);
       })
       .catch(() => {
@@ -108,6 +126,65 @@ export function AddChannelModels({
     [c.identity?.short_label || c.name, c.identity?.key_last4 ? `••••${c.identity.key_last4}` : '']
       .join(' ')
       .trim();
+  function quote(id: string) {
+    const p = prices.get(id);
+    const priceFor = (meter: string) =>
+      perMillion(
+        p?.rates.find(
+          (r) =>
+            r.meter === meter &&
+            r.currency === 'USD' &&
+            r.unit === 'token' &&
+            r.per_units === 1 &&
+            !r.condition,
+        )?.amount,
+      );
+    const input = priceFor('input_tokens'),
+      output = priceFor('output_tokens');
+    if (!p || !input || !output)
+      return (
+        <p className="text-xs text-muted-foreground">
+          {t('No preview. Costs must be confirmed before publication.', '暂无预览，核实成本后才能发布。')}
+        </p>
+      );
+    const read = priceFor('cached_input_tokens'),
+      write = priceFor('cache_write_tokens');
+    return (
+      <div className="space-y-1 text-xs text-muted-foreground">
+        <p>{t('OpenRouter base rates · USD per million tokens', 'OpenRouter 基础报价 · 美元／百万 Token')}</p>
+        <p className="font-medium text-foreground">
+          {t('Input', '输入')} {input} · {t('Output', '输出')} {output}
+          {read && ` · ${t('Cache read', '缓存读')} ${read}`}
+          {write && ` · ${t('Cache write', '缓存写')} ${write}`}
+        </p>
+        {Array.isArray(p.source_rules) &&
+          p.source_rules.map((rule, i) => {
+            const a = perMillion(rule?.prompt),
+              b = perMillion(rule?.completion);
+            return a &&
+              b &&
+              Number.isSafeInteger(rule?.min_prompt_tokens) &&
+              !Object.keys(rule).some((k) => k.startsWith('utc_')) ? (
+              <p key={JSON.stringify(rule)}>
+                {t('Input tokens ≥ ', '输入 Token ≥ ')}
+                {rule.min_prompt_tokens} · {t('Input', '输入')} {a} · {t('Output', '输出')} {b}
+                {perMillion(rule.input_cache_read) &&
+                  ` · ${t('Cache read', '缓存读')} ${perMillion(rule.input_cache_read)}`}
+                {perMillion(rule.input_cache_write) &&
+                  ` · ${t('Cache write', '缓存写')} ${perMillion(rule.input_cache_write)}`}
+              </p>
+            ) : (
+              <p key={JSON.stringify(rule)}>
+                {t('Conditional rate', '有条件报价')} {i + 1}
+              </p>
+            );
+          })}
+        {p.unsupported_dimensions.some((d) => d !== 'conditional_overrides_require_explicit_selection') && (
+          <p>{t('Other meters may apply. Review before publishing.', '另有计费项，请核价后再发布。')}</p>
+        )}
+      </div>
+    );
+  }
   async function save() {
     if (changed || !connection || busy || !selected.length || !catalog) return;
     setBusy(true);
@@ -186,6 +263,7 @@ export function AddChannelModels({
                       onValueChange={(v) => {
                         if (v !== key) {
                           setCatalog(null);
+                          setPrices(new Map());
                           setRequestKey({ id: v });
                           setSelected([]);
                           setExact(undefined);
@@ -263,6 +341,41 @@ export function AddChannelModels({
             </div>
           </>
         )}
+        {changed && catalog && !exact && !error && (
+          <p role="alert">
+            {t(
+              'The catalog changed. Remove unavailable selections to continue.',
+              '目录有变动，请移除已添加或已下架的选项后继续。',
+            )}
+          </p>
+        )}
+        {catalog && selected.length > 0 && (!exact || !changed) && (
+          <div className="max-h-[20dvh] overflow-y-auto divide-y">
+            {selected.map((id) => (
+              <div key={id} className="py-1.5">
+                {!exact && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="break-all text-sm">{id}</span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      aria-label={t('Remove ', '移除 ') + id}
+                      onClick={() => setSelected((ids) => ids.filter((v) => v !== id))}
+                    >
+                      {t('Remove', '移除')}
+                    </Button>
+                  </div>
+                )}
+                {available.some((m) => m.id === id) ? (
+                  quote(id)
+                ) : (
+                  <p className="text-destructive">{t('No longer available to add', '已添加或已下架')}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="space-y-3 rounded-lg border p-3 text-sm">
           <p>
             {t(
@@ -292,35 +405,7 @@ export function AddChannelModels({
               : t('Check costs first. No prices will be published.', '先查看成本，本次不发布售价。')}
           </p>
         </div>
-        {!exact && selected.length > 0 && (
-          <section className="space-y-2">
-            <h3 className="text-sm font-medium">{t('Models to add', '本次添加')}</h3>
-            <div className="max-h-[18dvh] overflow-y-auto divide-y">
-              {selected.map((id) => (
-                <div key={id} className="flex items-center justify-between gap-2 py-1">
-                  <span className="break-all text-sm">{id}</span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    aria-label={t('Remove ', '移除 ') + id}
-                    onClick={() => setSelected((ids) => ids.filter((v) => v !== id))}
-                  >
-                    {t('Remove', '移除')}
-                  </Button>
-                </div>
-              ))}
-            </div>
-            {changed && catalog && !error && (
-              <p role="alert">
-                {t(
-                  'The catalog changed. Remove unavailable selections to continue.',
-                  '目录有变动，请移除已添加或已下架的选项后继续。',
-                )}
-              </p>
-            )}
-          </section>
-        )}
+
         {error && (
           <p className="text-sm text-destructive" role="alert">
             {error}

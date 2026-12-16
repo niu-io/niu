@@ -1,3 +1,5 @@
+import { publishedRoute } from '@/features/providers/model-inventory';
+import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
@@ -555,7 +557,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       request<T>(token, `${api}/${providerId}${suffix}`, 'GET', undefined, controller.signal);
     async function load() {
       try {
-        const [result, offers, inventory] = await Promise.all([
+        const [result, offers, inventory, published] = await Promise.all([
           get<{ data: Agreement[]; discovered_candidates: Candidate[] }>('/agreements'),
           (async () => {
             const offers = new Map<string, ProviderOffer>();
@@ -570,6 +572,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             return offers;
           })(),
           configuredModels(token, providerId, controller.signal).catch(() => null),
+          loadPublicCatalogModels({ signal: controller.signal, force: true })
+            .then(({ models }) => models.filter((m) => m.callable === true).map((m) => m.id))
+            .catch(() => null),
         ]);
         if (controller.signal.aborted) return;
         const next: Row[] = result.discovered_candidates.map((model) => ({
@@ -611,7 +616,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 upstream_model: m.upstream_model,
                 probe_status: 'not_run',
                 pricing_status: offer ? 'configured' : 'missing_agreement',
-                callable_ready: false,
+                callable_ready: !!offer?.active && offer.route_ready && publishedRoute(c, m, published),
                 pricing_details: null,
                 health_isolated: isolated,
                 operator_disabled: !(m.configured_enabled ?? m.enabled),
@@ -653,7 +658,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 'Configured models could not be loaded. Refresh to retry.',
                 '已配置的模型读取失败，请刷新重试。',
               )
-            : '',
+            : !published && next.some((r) => r.model.configuredOnly)
+              ? t(
+                  'Could not check the public catalog. Refresh to retry.',
+                  '暂时无法核对公开目录，刷新后重试。',
+                )
+              : '',
         );
       } catch {
         if (!controller.signal.aborted) {
@@ -810,7 +820,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   }
   const priced = rows?.filter((r) => r.offer).length ?? 0;
   const verified =
-    rows?.filter(({ model }) => model.callable_ready || model.probe_status === 'verified').length ?? 0;
+    rows?.filter(
+      ({ model }) => (!model.configuredOnly && model.callable_ready) || model.probe_status === 'verified',
+    ).length ?? 0;
   const ready = rows?.filter((r) => r.model.callable_ready).length ?? 0;
   const filtered = (rows || []).filter(
     ({ model: m, alsoDiscovered = [] }) =>
@@ -998,7 +1010,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               const canEdit = offer?.rate_kind !== 'media' && !!offer && offer.active && !!cost;
               const pending = ['running', 'queued', 'pending'].includes(m.probe_status);
               const state = m.callable_ready
-                ? t('Ready', '可用')
+                ? m.configuredOnly
+                  ? t('Callable model', '模型可调用')
+                  : t('Ready', '可用')
                 : paused
                   ? t('Disabled', '已停用')
                   : m.health_isolated

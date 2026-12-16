@@ -112,3 +112,22 @@ export function alternateSources(rows: Inventory[], current: ProviderModel) {
   }
   return { names: [...candidates], incomplete: rows.some((row) => row.failed) };
 }
+
+// Before per-key onboarding records existed, callable status was recorded
+// against the public model. Require both route health and the exact public ID.
+export function publishedRoute(
+  connection: ProviderConnection,
+  model: ProviderModel,
+  publicIds?: readonly string[] | null,
+) {
+  return Boolean(
+    connection.enabled &&
+    connection.has_credential &&
+    !connection.identity?.paused_at &&
+    !connection.identity?.retired_at &&
+    model.available === true &&
+    !model.upstream_isolated &&
+    (model.configured_enabled ?? model.enabled) &&
+    publicIds?.includes(model.public_model_id || model.alias),
+  );
+}
