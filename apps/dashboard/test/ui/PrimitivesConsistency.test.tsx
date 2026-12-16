@@ -946,6 +946,16 @@ describe('Model onboarding decisions', () => {
     expect(directory).toContain('upstream_model');
     expect(directory).toContain('search.set(\'key\'');
   });
+  it('keeps the requested upstream ID and initial pricing scope across screens', () => {
+    const picker = feature('provider-business/AddChannelModels.tsx');
+    expect(picker).toContain('requestedModel ? [requestedModel] : []');
+    expect(picker).toContain('exact ? m.id === exact');
+    for (const path of ['ProviderModels.tsx', 'useProviderModelPolicy.ts', 'BatchOfficialPricingDialog.tsx']) {
+      expect(feature(`provider-business/${path}`)).toContain('needsInitialPrice(row, connections)');
+    }
+    expect(feature('provider-business/BatchOfficialPricingDialog.tsx')).toContain('unpriced.has(d.alias)');
+    expect(feature('providers/ProviderList.tsx')).not.toContain('models active');
+  });
   it('preserves explicit selection through price changes and requires review', () => {
     const batch = feature('provider-business/BatchOfficialPricingDialog.tsx');
     expect(batch).not.toMatch(/selected:\s*Boolean\(/);

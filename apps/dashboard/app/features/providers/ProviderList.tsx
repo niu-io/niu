@@ -341,8 +341,8 @@ export default function ProviderList() {
                               <p className="text-xs text-muted-foreground">
                                 {availability.usable
                                   ? activeCount === 1
-                                    ? uiT('1 model active', '1 个模型可用')
-                                    : uiF('{0} models active', [activeCount])
+                                    ? uiT('1 route connected', '1 条渠道已连通')
+                                    : uiF('{0} routes connected', [activeCount])
                                   : availability.isolated
                                     ? (provider.isolated_offers ?? 0) === 1
                                       ? uiT('1 enabled model isolated by upstream errors; awaiting verification.', '1 个已启用模型因上游异常被隔离，待验证恢复。')
@@ -353,7 +353,7 @@ export default function ProviderList() {
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             <Badge variant={availability.isolated ? 'destructive' : availability.usable ? 'secondary' : 'outline'}>
-                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : uiT(availability.label)}
+                              {availability.isolated ? uiT('Upstream isolated', '上游隔离待验证') : availability.usable ? uiT('Check model verification', '查看模型验证状态') : uiT(availability.label)}
                             </Badge>
                             <Button
                               asChild={availability.section !== 'refresh'}

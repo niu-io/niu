@@ -42,6 +42,14 @@ export function hasEnabledPoolKey(
   );
 }
 
+export function needsInitialPrice(row: ResolvedModelRow, connections: ProviderConnection[]): boolean {
+  if (row.isActive || row.isConfiguredEnabled || row.isUpstreamIsolated) return false;
+  if (row.offer?.rate_kind === 'media' || row.routes.some(r => r.model.capabilities?.video_schema)) return false;
+  const priced = row.stdInputNanos !== null && row.stdOutputNanos !== null &&
+    (BigInt(row.stdInputNanos) > 0n || BigInt(row.stdOutputNanos) > 0n);
+  return !priced && row.routes.some(r => hasEnabledPoolKey(r.connection, connections));
+}
+
 function unscaleOfferNanos(offerNanos: string, discountPercent: number | null): string {
   if (!discountPercent || Math.abs(discountPercent - 100) < 0.05 || discountPercent <= 0) {
     return offerNanos;

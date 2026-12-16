@@ -29,6 +29,7 @@ import {
   disableProviderModel,
   enableInternalProviderModel,
   hasEnabledPoolKey,
+  needsInitialPrice,
   syncProviderPolicyModels,
 } from './provider-model-actions';
 import type { ModelRowEntry, ResolvedModelRow } from './ProviderModelsTable';
@@ -295,15 +296,7 @@ export function useProviderModelPolicy(providerId: string) {
         }).length
       : 0;
     const unpricedCount = commercialEnabled
-      ? resolvedRows.filter(r => {
-          const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
-          if (r.isActive || r.isConfiguredEnabled || r.isUpstreamIsolated || isMedia) return false;
-          const hasPositiveStd =
-            r.stdInputNanos !== null &&
-            r.stdOutputNanos !== null &&
-            (BigInt(r.stdInputNanos) > 0n || BigInt(r.stdOutputNanos) > 0n);
-          return !hasPositiveStd && r.routes.some(x => hasEnabledPoolKey(x.connection, connections));
-        }).length
+      ? resolvedRows.filter(row => needsInitialPrice(row, connections)).length
       : 0;
     const customOverrideCount = commercialEnabled
       ? resolvedRows.filter(

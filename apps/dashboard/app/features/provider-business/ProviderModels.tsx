@@ -50,6 +50,7 @@ import {
   disableProviderModel,
   enableInternalProviderModel,
   hasEnabledPoolKey,
+  needsInitialPrice,
   shouldAutoSyncCustomerPrice,
 } from './provider-model-actions';
 
@@ -287,15 +288,7 @@ function ScopedModels({
     const isolatedCount = resolvedRows.filter(r => !r.isActive && r.isUpstreamIsolated && r.isConfiguredEnabled).length;
     const inactiveCount = resolvedRows.filter(r => !r.isActive && !(r.isUpstreamIsolated && r.isConfiguredEnabled)).length;
     const unpricedCount = commercialEnabled
-      ? resolvedRows.filter(r => {
-          const isMedia = r.offer?.rate_kind === 'media' || r.routes.some(x => Boolean(x.model.capabilities?.video_schema));
-          if (r.isActive || r.isConfiguredEnabled || r.isUpstreamIsolated || isMedia) return false;
-          const hasPositiveStd =
-            r.stdInputNanos !== null &&
-            r.stdOutputNanos !== null &&
-            (BigInt(r.stdInputNanos) > 0n || BigInt(r.stdOutputNanos) > 0n);
-          return !hasPositiveStd && r.routes.some(x => hasEnabledPoolKey(x.connection, connections));
-        }).length
+      ? resolvedRows.filter(row => needsInitialPrice(row, connections)).length
       : 0;
     return { total: resolvedRows.length, active: activeCount, isolated: isolatedCount, inactive: inactiveCount, unpricedCount };
   }, [resolvedRows, commercialEnabled, connections]);

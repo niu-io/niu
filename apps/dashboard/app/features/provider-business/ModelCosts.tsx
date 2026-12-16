@@ -1159,6 +1159,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         <AddChannelModels
           token={token}
           initialQuery={query}
+          requestedModel={autoAdd && focusKey ? params.get('q') ?? undefined : undefined}
           connections={eligible}
           existing={(rows ?? []).map((r) => r.model)}
           onClose={closeAdd}
