@@ -362,3 +362,5 @@ For routes created before per-key verification records, show a model as callable
 Provider usage summaries and their CSV exports show one text row per model and currency across offer revisions. Sum the recorded amounts at integer precision. Keep revision details available in the ledger and never reprice historical usage at current rates.
 
 Usage and settlement reads must be independent of route qualification and offer inventory. Keep their caches separate by provider and period. A transient summary read may retry once while the same view remains active. Never retry payment submission automatically.
+
+Provider counts, offer pages and key inventories must agree on configured, isolated and healthy routes. Evaluate serving keys once per scoped inventory read, after applying any page cursor. A failed read must never clear an upstream refusal.
