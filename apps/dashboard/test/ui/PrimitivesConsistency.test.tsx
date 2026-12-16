@@ -942,6 +942,13 @@ it('keeps existing provider model selection scoped and route edits faithful', ()
 
 describe('Model onboarding decisions', () => {
   const feature = (path: string) => readFileSync(resolve('app/features', path), 'utf8');
+  it('keeps a resolved agreement separate from discounted costs after re-verification', () => {
+    const editor = feature('provider-business/ModelCosts.tsx');
+    expect(editor).toContain('m.pricing_details?.agreement_reference');
+    expect(editor).toContain('const baseline = published ?? agreed');
+    expect(editor).toContain('const original = comparable ? quoted : current');
+    expect(editor).toContain('Keep current cost');
+  });
   it('keeps discovery and custom routing reachable and distinguishes live readiness', () => {
     const page = feature('route-pools/page.tsx');
     expect(page).toContain('<ModelDirectory');

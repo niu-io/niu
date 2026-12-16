@@ -318,6 +318,8 @@ Never nest `<form>`, `<Input>`, or `<Textarea>` controls inside an `<Alert>` ban
 
 For a preset, the API key is the only required visible input. State the verification spending limit and what will be published before submission. Keep endpoint overrides, discovery-only mode and key labels under advanced settings. Show the connected models immediately with their availability, purchase cost, standard selling price and separate OpenRouter reference. Never imply a platform-wide incident is specific to the newly connected key.
 
+Preserve the verified public or active agreed price separately from net cost across rechecks and key pause and resume. Reapplying a percentage to that same reference must be idempotent. When only net cost is available, disclose compounding and never label it as list price.
+
 Match the exact model, endpoint region, unit, currency and context band. For direct endpoints use the verified provider schedule. A lower marketplace reference cannot authorize a direct route. Preserve existing selling prices. When no trustworthy cost exists, request only the missing model's rates. Show cache read, cache write, reasoning and context bands when applicable. Show the discount basis and resulting rates before confirmation. Repeated discounts use the original comparable public or agreed schedule. Recheck the selling price and promotions on the server before applying a cost increase.
 
 See [Provider price references](../reference/provider-price-references.md) for the comparison and its scope.
