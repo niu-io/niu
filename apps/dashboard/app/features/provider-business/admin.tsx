@@ -86,6 +86,30 @@ type AdminData = {
   offers: ProviderOffer[];
   offers_has_more?: boolean;
 };
+// The ledger tracks offer revisions. The model summary and CSV share one
+// total per model and currency, even after cost edits or a key change.
+function textUsageByModel(data: AdminData) {
+  const groups = new Map<string, Omit<AdminData['consumption'][number], 'revision'>>();
+  for (const row of data.consumption) {
+    const { model_alias, currency } = row;
+    const key = JSON.stringify([model_alias, currency]);
+    const total = groups.get(key) ?? {
+      model_alias,
+      currency,
+      requests: '0',
+      prompt_tokens: '0',
+      completion_tokens: '0',
+      amount_nanos: '0',
+      unpaid_nanos: '0',
+    };
+    for (const k of ['requests', 'prompt_tokens', 'completion_tokens', 'amount_nanos', 'unpaid_nanos'] as const) {
+      total[k] = (BigInt(total[k]) + BigInt(row[k])).toString();
+    }
+    groups.set(key, total);
+  }
+  return [...groups.values()];
+}
+
 function exportConsumption(data: AdminData, days: number, internal: boolean) {
   const totals = (r: { currency: string; amount_nanos: string; unpaid_nanos: string }) =>
     internal ? [] : [r.currency, r.amount_nanos, r.unpaid_nanos];
@@ -102,7 +126,7 @@ function exportConsumption(data: AdminData, days: number, internal: boolean) {
       'resolution',
       ...(internal ? [] : ['currency', 'amount_nanos', 'unpaid_nanos']),
     ],
-    ...data.consumption.map((r) => [
+    ...textUsageByModel(data).map((r) => [
       days,
       r.model_alias,
       'text_tokens',
@@ -1089,8 +1113,8 @@ function Administration({ token }: { token: string }) {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {data.consumption.map((row) => (
-                        <TableRow key={row.revision}>
+                      {textUsageByModel(data).map((row) => (
+                        <TableRow key={JSON.stringify([row.model_alias, row.currency])}>
                           <TableCell>{row.model_alias}</TableCell>
                           <TableCell className="text-right tabular-nums">
                             {Number(row.requests).toLocaleString(readUILocale())}
