@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { IconPencil, IconShieldCheck as ShieldCheck } from '@tabler/icons-react';
-import { useParams } from 'react-router';
+import ModelCosts from './ModelCosts';
+import { Link, useParams, useSearchParams } from 'react-router';
 import PageHeader from '@/components/PageHeader';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
 import { Button } from '@/components/ui/button';
@@ -32,6 +33,7 @@ export default function ProviderConfigurationPage({
 }) {
   const { t: uiT } = useUILocale();
   const context = useDashboardContext();
+  const [search] = useSearchParams();
   const rawParams = useParams<'providerId' | 'supplierId'>();
   const { providerId, supplierId } = useProviderParams();
   const activeSlugOrId = providerId ?? supplierId ?? '';
@@ -161,6 +163,12 @@ export default function ProviderConfigurationPage({
         </p>
       )}
 
+      {search.get('manage') !== 'keys' && !search.has('action') && !search.has('create') && !search.has('vendor') && canonicalId && context.token ? (
+        <ModelCosts key={canonicalId} token={context.token} providerId={canonicalId}
+          path={'/admin/providers/'+encodeURIComponent(activeSlug)}
+          catalog={workspaceModelsHref(context.workspace, context.workspaces)}/>
+      ) : <>
+        <Button asChild variant="link" size="sm"><Link to={'/admin/providers/'+encodeURIComponent(activeSlug)}>{uiT('Models and costs','模型与成本')}</Link></Button>
       <ConnectGate>
         {({ token, session, refreshWorkspace }) =>
           session ? (
@@ -193,6 +201,7 @@ export default function ProviderConfigurationPage({
         <ProviderSettings key={`profile:${canonicalId}`} />
       </details>
 
+      </>}
       {/* Focused single-level Rename Provider Dialog */}
       <Dialog
         open={renameOpen}

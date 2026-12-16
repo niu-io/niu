@@ -626,6 +626,8 @@ pub enum StoreError {
     InvocationDenied,
     #[error("invalid price, currency or monetary amount")]
     InvalidPrice,
+    #[error("purchase cost exceeds a selling price")]
+    PurchaseAboveRetail,
     #[error("money row does not use the configured platform currency")]
     PlatformCurrencyMismatch,
     #[error("invalid Credits definition, exact quantity, conversion or expiry")]

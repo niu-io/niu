@@ -14,6 +14,8 @@ type CachedIncidentState = {
 
 export default function IncidentNotice({ token }: { token: string }) {
   const path = useLocation().pathname.replace(/\/+$/, '') || '/';
+  // A model's connection state is shown per key on its own provider page.
+  if (/^\/admin\/(providers|suppliers)\/[^/]+$/.test(path)) return null;
   const connectionSections = ['providers', 'suppliers', 'routing', 'pools', 'model-pools', 'route-pools'];
   // Admin Overview renders the single unified live monitoring & incident block directly.
   const visible = path === '/' ||

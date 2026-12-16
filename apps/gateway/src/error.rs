@@ -150,6 +150,9 @@ impl ApiError {
             niu_storage::StoreError::InvalidSupplierHistoryQuery => {
                 Self::invalid_request("Invalid Provider history filters, time range or page size")
             }
+            niu_storage::StoreError::PurchaseAboveRetail => Self::invalid_request(
+                "Cost exceeds a selling price or promotion. Review selling prices before raising cost.",
+            ),
             niu_storage::StoreError::InvalidPrice => {
                 Self::invalid_request("Invalid price, currency or monetary amount")
             }

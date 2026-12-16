@@ -1,6 +1,6 @@
 import ProviderMark from './ProviderMark';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { useLocale } from '@/shell/ui-locale';
 import { useDashboardContext } from '@/shell/dashboard-context';
 import { Badge } from '@/components/ui/badge';
@@ -61,6 +61,7 @@ export default function ProviderConnectDialog({
   onSaved: () => void;
 }) {
   const { t, format } = useLocale();
+  const navigate = useNavigate();
   const { token, organization, refreshWorkspace } = useDashboardContext();
   const [name, setName] = useState(preset.name);
   const [keyAlias, setKeyAlias] = useState('');
@@ -159,6 +160,10 @@ export default function ProviderConnectDialog({
       setKey('');
       setActiveJobOverride(null);
       setResult(res.data);
+      if (res.data.provider_slug && !res.data.deduplicated) {
+        onClose();
+        navigate('/admin/providers/'+encodeURIComponent(res.data.provider_slug));
+      }
       onSaved();
       void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
     } catch (reason) {
@@ -289,8 +294,8 @@ export default function ProviderConnectDialog({
                 </p>
                 <p>
                   {t(
-                    'Publishes verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.',
-                    '为已验证且没有售价的模型按采购价发布，不改变已有售价或客户权限。',
+                    'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Existing prices and access stay unchanged. Review models without a reliable quote separately.',
+                    '直连按厂商报价，其他渠道参考 OpenRouter。初始售价等于成本。已有售价和客户权限不变。没有可靠报价的模型等你确认。',
                   )}
                 </p>
               </div>
@@ -365,6 +370,33 @@ export default function ProviderConnectDialog({
                     </a>
                   </div>
                 </div>
+          {!result && !uncertain && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!canSubmitKey}
+                onClick={() => void submitOnboarding('verify_only')}
+              >
+                {busy && pendingMode === 'verify_only'
+                  ? t('Connecting…')
+                  : t('Verify only', '仅验证，不发布售价')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={!canSubmitKey}
+                onClick={() => void submitOnboarding('discover_only')}
+              >
+                {busy && pendingMode === 'discover_only'
+                  ? t('Connecting…')
+                  : t('Discover & check prices only (free)', '仅查模型与价格（不付费）')}
+              </Button>
+            </div>
+          )}
+
               </details>
             </>
           )}
@@ -429,8 +461,8 @@ export default function ProviderConnectDialog({
                         <p>{format('Platform pays verification cost, up to {0} this run.', [capDisplay])}</p>
                         <p>
                           {t(
-                            'Publishes verified models without a selling price at purchase cost; existing prices and customer access stay unchanged.',
-                            '为已验证且没有售价的模型按采购价发布，不改变已有售价或客户权限。',
+                            'Use direct provider rates or the OpenRouter reference for other channels. New prices start at cost. Existing prices and access stay unchanged. Review models without a reliable quote separately.',
+                            '直连按厂商报价，其他渠道参考 OpenRouter。初始售价等于成本。已有售价和客户权限不变。没有可靠报价的模型等你确认。',
                           )}
                         </p>
                       </div>
@@ -472,33 +504,6 @@ export default function ProviderConnectDialog({
           )}
 
           {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
-
-          {!result && !uncertain && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!canSubmitKey}
-                onClick={() => void submitOnboarding('verify_only')}
-              >
-                {busy && pendingMode === 'verify_only'
-                  ? t('Connecting…')
-                  : t('Verify only', '仅验证，不发布售价')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!canSubmitKey}
-                onClick={() => void submitOnboarding('discover_only')}
-              >
-                {busy && pendingMode === 'discover_only'
-                  ? t('Connecting…')
-                  : t('Discover & check prices only (free)', '仅查模型与价格（不付费）')}
-              </Button>
-            </div>
-          )}
 
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
