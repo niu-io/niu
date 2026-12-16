@@ -1649,6 +1649,42 @@ listSupplierOfferHistory(supplierId: string, offerId: string, page?: {
 }, options?: RequestOptions): Promise<SupplierOfferHistory>;
 ```
 
+### getProviderUsageSummary
+
+```typescript
+/** Platform-only usage and settlement summary without route qualification or request identities. */
+getProviderUsageSummary(providerId: string, days?: 7 | 30 | 90, options?: RequestOptions): Promise<{
+    data: {
+        id: string;
+        name: string;
+        days: number;
+        balances: Array<{
+            currency: string;
+            earned_nanos: string;
+            unpaid_nanos: string;
+            paid_nanos: string;
+        }>;
+        consumption: Array<{
+            model_alias: string;
+            currency: string;
+            requests: string;
+            prompt_tokens: string;
+            completion_tokens: string;
+            amount_nanos: string;
+            unpaid_nanos: string;
+        }>;
+        media_consumption: Array<Record<string, unknown>>;
+        settlements: Array<{
+            id: string;
+            currency: string;
+            amount_nanos: string;
+            payment_reference: string;
+            created_at: string;
+        }>;
+    };
+}>;
+```
+
 ### listProviderEarnings
 
 ```typescript

@@ -657,6 +657,8 @@ describe('Shared UI primitives layout safeguards', () => {
 
 it('keeps the model usage CSV and summary grouped across offer revisions without pooling currencies', () => {
   const source = readFileSync(resolve('app/features/provider-business/admin.tsx'), 'utf8');
+  expect(source).toContain("usageOnly ? '&usage_only=true' : ''");
+  expect(source).toContain('if (controller.signal.aborted) throw reason');
   expect(source.match(/textUsageByModel\(data\)\.map/g)).toHaveLength(2);
   expect(source).toContain('JSON.stringify([model_alias, currency])');
   expect(source).toContain('BigInt(total[k]) + BigInt(row[k])');

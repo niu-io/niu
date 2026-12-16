@@ -83,7 +83,7 @@ type AdminData = {
     created_at: string;
   }[];
 
-  offers: ProviderOffer[];
+  offers?: ProviderOffer[];
   offers_has_more?: boolean;
 };
 // The ledger tracks offer revisions. The model summary and CSV share one
@@ -239,11 +239,13 @@ function Administration({ token }: { token: string }) {
 
   const period =
     section === 'usage' && ['7', '30'].includes(search.get('days') ?? '') ? Number(search.get('days')) : 90;
+  const usageOnly = section === 'usage' || section === 'settlements';
+  const adminPath = `/api/v1/admin/providers/${selected}/administration?days=${period}${usageOnly ? '&usage_only=true' : ''}`;
   const initialAdminData =
     selected && token
       ? (peekCachedGet<{ data: AdminData }>(
           token,
-          `/api/v1/admin/providers/${selected}/administration?days=${period}`,
+          adminPath,
         )?.data ?? null)
       : null;
   const [data, setData] = useState<AdminData | null>(initialAdminData);
@@ -299,14 +301,14 @@ function Administration({ token }: { token: string }) {
       selected && token
         ? (peekCachedGet<{ data: AdminData }>(
             token,
-            `/api/v1/admin/providers/${selected}/administration?days=${period}`,
+            adminPath,
           )?.data ?? null)
         : null;
     setData(cachedAdmin);
     return () => {
       operationScope.current += 1;
     };
-  }, [selected, token, period]);
+  }, [selected, token, adminPath]);
   const dialogOpener = useRef<HTMLElement | null>(null);
   const offerActionButtons = useRef(new Map<string, HTMLButtonElement>());
   const [alias, setAlias] = useState('');
@@ -461,12 +463,21 @@ function Administration({ token }: { token: string }) {
     const controller = new AbortController();
     const force = lastAdminRevision.current !== revision;
     lastAdminRevision.current = revision;
-    const adminPath = `/api/v1/admin/providers/${selected}/administration?days=${period}`;
     const cached = token ? (peekCachedGet<{ data: AdminData }>(token, adminPath)?.data ?? null) : null;
     if (cached && !force) {
       setData(cached);
     }
-    void cachedGet<{ data: AdminData }>(token, adminPath, { signal: controller.signal, force })
+    const read = (refresh: boolean) =>
+      cachedGet<{ data: AdminData }>(token, adminPath, { signal: controller.signal, force: refresh });
+    // Retry only the idempotent summary read once. Never replay a payment.
+    void read(force)
+      .catch(async (reason) => {
+        if (!usageOnly || controller.signal.aborted || !(reason instanceof ProviderRequestError) ||
+            ![502, 503, 504].includes(reason.status)) throw reason;
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+        if (controller.signal.aborted) throw reason;
+        return read(true);
+      })
       .then((result) => {
         if (!controller.signal.aborted) setData(result.data);
       })
@@ -474,7 +485,7 @@ function Administration({ token }: { token: string }) {
         if (!controller.signal.aborted) setError(reason.message);
       });
     return () => controller.abort();
-  }, [token, selected, revision, period]);
+  }, [token, selected, revision, adminPath, usageOnly]);
   async function loadOfferDetails(targetId: string, targetAlias = '', replaceDraft = true, draftAlias = '') {
     offerRequest.current?.abort();
     const controller = new AbortController();
@@ -492,7 +503,7 @@ function Administration({ token }: { token: string }) {
     }));
     setError('');
     try {
-      const result = await request<{ data: AdminData }>(
+      const result = await request<{ data: AdminData & { offers: ProviderOffer[] } }>(
         token,
         `/api/v1/admin/providers/${selected}/administration?days=${period}`,
         'GET',
@@ -602,7 +613,7 @@ function Administration({ token }: { token: string }) {
       void loadOfferDetails(selectedOfferId, '', true, draftAlias);
     }
 
-    setOfferSnapshot(data?.offers.find((item) => item.id === selectedOfferId) ?? null);
+    setOfferSnapshot(data?.offers?.find((item) => item.id === selectedOfferId) ?? null);
     setPaymentSubmitted(false);
     setPaymentKey(crypto.randomUUID());
     setReference('');

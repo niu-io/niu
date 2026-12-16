@@ -211,6 +211,12 @@ fn map_qualification_write_error(error: sqlx::Error) -> StoreError {
     }
 }
 
+enum ProviderSnapshot {
+    Usage,
+    Dashboard,
+    Administration,
+}
+
 impl Store {
     /// Explicit offers require an enabled matching route and current qualification before exposure.
     /// Legacy routes without a Provider offer retain their existing behavior.
@@ -2216,7 +2222,7 @@ impl Store {
     }
 
     pub async fn provider_dashboard(&self, provider: Uuid, days: i32) -> Result<Value, StoreError> {
-        self.provider_dashboard_with_earnings(provider, days, true)
+        self.provider_snapshot(provider, days, ProviderSnapshot::Administration)
             .await
     }
 
@@ -2225,15 +2231,26 @@ impl Store {
         provider: Uuid,
         days: i32,
     ) -> Result<Value, StoreError> {
-        self.provider_dashboard_with_earnings(provider, days, false)
+        self.provider_snapshot(provider, days, ProviderSnapshot::Dashboard)
             .await
     }
 
-    async fn provider_dashboard_with_earnings(
+    /// A usage-only read does not need live offer qualification, raw earning
+    /// identifiers, or the separate traffic and daily analytics series.
+    pub async fn provider_usage_summary(
         &self,
         provider: Uuid,
         days: i32,
-        include_earnings: bool,
+    ) -> Result<Value, StoreError> {
+        self.provider_snapshot(provider, days, ProviderSnapshot::Usage)
+            .await
+    }
+
+    async fn provider_snapshot(
+        &self,
+        provider: Uuid,
+        days: i32,
+        snapshot: ProviderSnapshot,
     ) -> Result<Value, StoreError> {
         if ![7, 30, 90].contains(&days) {
             return Err(StoreError::InvalidPrice);
@@ -2247,6 +2264,19 @@ impl Store {
         .await?
         .ok_or(StoreError::Conflict)?;
         let balances:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('currency',e.currency,'earned_nanos',SUM(e.effective_amount_nanos)::text,'unpaid_nanos',SUM(e.unpaid_amount_nanos)::text,'paid_nanos',SUM(e.paid_amount_nanos)::text,'period_nanos',COALESCE(SUM(e.effective_amount_nanos) FILTER(WHERE e.created_at>=now()-make_interval(days=>$2)),0)::text) FROM provider_effective_payables e WHERE e.provider_id=$1 GROUP BY e.currency ORDER BY e.currency").bind(provider).bind(days).fetch_all(&mut *tx).await?;
+        let settlements:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'currency',currency,'amount_nanos',amount_nanos::text,'payment_reference',payment_reference,'created_at',created_at) FROM provider_settlements WHERE provider_id=$1 ORDER BY created_at DESC,id LIMIT 100").bind(provider).fetch_all(&mut *tx).await?;
+        let consumption: Vec<Value> = sqlx::query_scalar(include_str!("provider_consumption.sql"))
+            .bind(provider)
+            .bind(days)
+            .fetch_all(&mut *tx)
+            .await?;
+        let media_consumption:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('model_alias',o.model_alias,'meter',e.billing_meter,'currency',e.currency,'rate_revision',p.rate_revision,'resolution',p.snapshot->'tariff'->'dimensions'->>'resolution','reference_video',p.snapshot->'tariff'->'dimensions'->'reference_video','amount_units',p.snapshot->'tariff'->>'amount_units','decimal_places',p.snapshot->'tariff'->'decimal_places','per_quantity',p.snapshot->'tariff'->'per_quantity','requests',COUNT(*)::text,'quantity',SUM((e.meter_quantity->>'numerator')::numeric)::text,'quantity_denominator',e.meter_quantity->>'denominator','amount_nanos',SUM(e.effective_amount_nanos)::text,'unpaid_nanos',SUM(e.unpaid_amount_nanos)::text) FROM provider_effective_payables e JOIN supplier_media_attempt_pricing p ON p.attempt_id=e.attempt_id JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id WHERE e.provider_id=$1 AND e.billing_meter<>'text_tokens' AND e.created_at>=now()-make_interval(days=>$2) GROUP BY o.model_alias,e.billing_meter,e.currency,p.rate_revision,p.snapshot,e.meter_quantity->>'denominator' ORDER BY o.model_alias,p.rate_revision,e.meter_quantity->>'denominator'").bind(provider).bind(days).fetch_all(&mut *tx).await?;
+        let mut response = json!({"id":provider,"name":name,"days":days,"balances":balances,
+            "consumption":consumption,"media_consumption":media_consumption,"settlements":settlements});
+        if matches!(snapshot, ProviderSnapshot::Usage) {
+            crate::commit_tx(tx).await?;
+            return Ok(response);
+        }
         let traffic:Value=sqlx::query_scalar("SELECT jsonb_build_object('requests',COUNT(*)::text,'completed',COUNT(*) FILTER(WHERE a.execution='confirmed_completed')::text,'unresolved',COUNT(*) FILTER(WHERE e.attempt_id IS NULL OR e.reconciliation_status IN ('pending_reconciliation','disputed'))::text,'prompt_tokens',COALESCE(SUM(a.prompt_tokens),0)::text,'completion_tokens',COALESCE(SUM(a.completion_tokens),0)::text) FROM provider_attempt_offers b JOIN attempts a ON a.id=b.attempt_id LEFT JOIN provider_effective_payables e ON e.attempt_id=a.id WHERE b.provider_id=$1 AND a.dispatched_at>=now()-make_interval(days=>$2)").bind(provider).bind(days).fetch_one(&mut *tx).await?;
         let daily:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('day',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD'),'currency',currency,'amount_nanos',SUM(effective_amount_nanos)::text) FROM provider_effective_payables e WHERE provider_id=$1 AND created_at>=now()-make_interval(days=>$2) GROUP BY currency, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') ORDER BY to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD')")
             .bind(provider).bind(days).fetch_all(&mut *tx).await?;
@@ -2256,20 +2286,16 @@ impl Store {
                 .ok_or(StoreError::Conflict)?;
         let offers = &offer_page["data"];
         let offers_has_more = !offer_page["next_after"].is_null();
-        let earnings: Option<Vec<Value>> = if include_earnings {
+        let earnings: Option<Vec<Value>> = if matches!(snapshot, ProviderSnapshot::Administration) {
             Some(sqlx::query_scalar("SELECT jsonb_build_object('id',e.attempt_id,'model_alias',o.model_alias,'revision',e.revision_id,'offer_id',o.id,'context_minimum_input_tokens',e.context_minimum_input_tokens::text,'cached_prompt_tokens',e.cached_prompt_tokens::text,'cache_write_prompt_tokens',e.cache_write_prompt_tokens::text,'reasoning_completion_tokens',e.reasoning_completion_tokens::text,'currency',e.currency,'amount_nanos',e.effective_amount_nanos::text,'prompt_tokens',e.prompt_tokens::text,'completion_tokens',e.completion_tokens::text,'billing_meter',e.billing_meter,'meter_quantity',e.meter_quantity,'created_at',e.created_at,'status',CASE WHEN NOT e.is_settled THEN 'accrued' ELSE 'paid' END,'reconciliation_status',COALESCE(e.reconciliation_status,'not_required')) FROM provider_effective_payables e JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id WHERE e.provider_id=$1 AND e.created_at>=now()-make_interval(days=>$2) ORDER BY e.created_at DESC,e.attempt_id LIMIT 100").bind(provider).bind(days).fetch_all(&mut *tx).await?)
         } else {
             None
         };
-        let settlements:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'currency',currency,'amount_nanos',amount_nanos::text,'payment_reference',payment_reference,'created_at',created_at) FROM provider_settlements WHERE provider_id=$1 ORDER BY created_at DESC,id LIMIT 100").bind(provider).fetch_all(&mut *tx).await?;
-        let consumption: Vec<Value> = sqlx::query_scalar(include_str!("provider_consumption.sql"))
-            .bind(provider)
-            .bind(days)
-            .fetch_all(&mut *tx)
-            .await?;
-        let media_consumption:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('model_alias',o.model_alias,'meter',e.billing_meter,'currency',e.currency,'rate_revision',p.rate_revision,'resolution',p.snapshot->'tariff'->'dimensions'->>'resolution','reference_video',p.snapshot->'tariff'->'dimensions'->'reference_video','amount_units',p.snapshot->'tariff'->>'amount_units','decimal_places',p.snapshot->'tariff'->'decimal_places','per_quantity',p.snapshot->'tariff'->'per_quantity','requests',COUNT(*)::text,'quantity',SUM((e.meter_quantity->>'numerator')::numeric)::text,'quantity_denominator',e.meter_quantity->>'denominator','amount_nanos',SUM(e.effective_amount_nanos)::text,'unpaid_nanos',SUM(e.unpaid_amount_nanos)::text) FROM provider_effective_payables e JOIN supplier_media_attempt_pricing p ON p.attempt_id=e.attempt_id JOIN provider_attempt_offers b ON b.attempt_id=e.attempt_id JOIN provider_offers o ON o.id=b.offer_id WHERE e.provider_id=$1 AND e.billing_meter<>'text_tokens' AND e.created_at>=now()-make_interval(days=>$2) GROUP BY o.model_alias,e.billing_meter,e.currency,p.rate_revision,p.snapshot,e.meter_quantity->>'denominator' ORDER BY o.model_alias,p.rate_revision,e.meter_quantity->>'denominator'").bind(provider).bind(days).fetch_all(&mut *tx).await?;
         crate::commit_tx(tx).await?;
-        let mut response = json!({"id":provider,"name":name,"days":days,"balances":balances,"traffic":traffic,"daily":daily,"offers":offers,"offers_has_more":offers_has_more,"consumption":consumption,"media_consumption":media_consumption,"settlements":settlements});
+        response["traffic"] = traffic;
+        response["daily"] = json!(daily);
+        response["offers"] = offers.clone();
+        response["offers_has_more"] = json!(offers_has_more);
         if let Some(earnings) = earnings
             && let Some(obj) = response.as_object_mut()
         {

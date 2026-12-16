@@ -358,3 +358,5 @@ A key action opens its filtered procurement agreement list. Editing starts from 
 For routes created before per-key verification records, show a model as callable only when its enabled, healthy route is available and its exact public ID is callable in the live catalog. Never infer new per-key verification from the public listing. A per-key record takes precedence. Preview OpenRouter advertised base and conditional token rates separately from the total verification budget. Unknown rates stay unknown.
 
 Provider usage summaries and their CSV exports show one text row per model and currency across offer revisions. Sum the recorded amounts at integer precision. Keep revision details available in the ledger and never reprice historical usage at current rates.
+
+Usage and settlement reads must be independent of route qualification and offer inventory. Keep their caches separate by provider and period. A transient summary read may retry once while the same view remains active. Never retry payment submission automatically.

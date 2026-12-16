@@ -61,6 +61,17 @@ Location: **query**. Optional.
 }
 ```
 
+### usage_only
+
+Location: **query**. Optional. Return only identity, period, all-time balances and settlements, and selected-period text and media consumption. Skip live offers, earnings, traffic and daily series.
+
+```json
+{
+  "type": "boolean",
+  "default": false
+}
+```
+
 ## Request body
 
 No request body is declared.
