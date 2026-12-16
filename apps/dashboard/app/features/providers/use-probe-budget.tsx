@@ -14,14 +14,56 @@ export type ProbeLimit = { probeCurrency: 'CNY' | 'USD'; capNanos: number };
 const initial = 2_000_000;
 
 // Authorization covers one run. Changing the denomination never converts a quote.
-export function useProbeBudget() {
+// This suggests the denomination displayed before consent. An accepted quote
+// or manual selection takes priority. Never infer a seller from its protocol.
+function endpointCurrency(base?: string) {
+  if (!base) return;
+  let host: string;
+  try {
+    host = new URL(base).hostname;
+  } catch {
+    return;
+  }
+  switch (host) {
+    case 'maas.qianwenaiapi.com':
+    case 'cn-beijing.maas.qianwenaiapi.com':
+    case 'dashscope.aliyuncs.com':
+    case 'open.bigmodel.cn':
+    case 'api.minimax.cn':
+    case 'api.minimaxi.com':
+    case 'ark.cn-beijing.volces.com':
+    case 'api.qnaigc.com':
+      return 'CNY';
+    case 'maas.qwencloudapi.com':
+    case 'ap-southeast-1.maas.qwencloudapi.com':
+    case 'dashscope-intl.aliyuncs.com':
+    case 'dashscope-us.aliyuncs.com':
+    case 'api.openai.com':
+    case 'generativelanguage.googleapis.com':
+    case 'api.anthropic.com':
+    case 'openrouter.ai':
+    case 'api.z.ai':
+    case 'api.minimax.io':
+    case 'api.typesafe.ai':
+    case 'api.deepseek.com':
+      return 'USD';
+  }
+}
+
+export function useProbeBudget(base?: string) {
   const { currency } = usePlatformCurrency();
   const { t } = useLocale();
   const [override, setOverride] = useState<ProbeLimit>();
   const { probeCurrency, capNanos } = override ?? {
-    probeCurrency: currency === 'CNY' ? 'CNY' : 'USD',
+    probeCurrency: endpointCurrency(base) ?? (currency === 'CNY' ? 'CNY' : 'USD'),
     capNanos: initial,
   };
+  const currencyNotice = currency && currency !== probeCurrency
+    ? t(
+        `Verification uses ${probeCurrency}. New prices in ${probeCurrency} cannot be published automatically in ${currency}.`,
+        `验证使用 ${probeCurrency}。若采购价为 ${probeCurrency}，无法自动发布 ${currency} 售价。`,
+      )
+    : null;
   const capLabel = `${probeCurrency} ${capNanos / 1e9}`;
   const resetBudget = useCallback((quote?: string) => {
     setOverride(quote === 'CNY' || quote === 'USD' ? { probeCurrency: quote, capNanos: initial } : undefined);
@@ -65,8 +107,11 @@ export function useProbeBudget() {
             </DropdownMenu>
           );
         })}
+        {mode === 'run' && currencyNotice && (
+          <p className="w-full text-xs text-muted-foreground">{currencyNotice}</p>
+        )}
       </div>
     );
   }
-  return { probeCurrency, capLabel, capNanos, budgetFields, resetBudget };
+  return { probeCurrency, currencyNotice, capLabel, capNanos, budgetFields, resetBudget };
 }

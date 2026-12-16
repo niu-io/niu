@@ -68,10 +68,10 @@ export function AddChannelModels({
   onAdd,
 }: Props) {
   const { t } = useLocale();
-  const { capLabel, budgetFields, probeCurrency, capNanos } = useProbeBudget();
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
+  const { capLabel, budgetFields, probeCurrency, capNanos } = useProbeBudget(connection?.api_base);
   const [prices, setPrices] = useState<Map<string, Price>>(new Map());
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);

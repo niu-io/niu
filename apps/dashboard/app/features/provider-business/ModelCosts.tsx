@@ -494,7 +494,6 @@ async function configuredModels(token: string, providerId: string, signal: Abort
 
 export default function ModelCosts({ token, providerId, path, catalog }: Props) {
   const { refreshModels } = useDashboardContext();
-  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget();
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const focusKey = params.get('key');
@@ -536,6 +535,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
   }
   const [verify, setVerify] = useState<Candidate | null>(null);
+  const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(keys.find((k) => k.id === verify?.vendor_id)?.api_base);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);

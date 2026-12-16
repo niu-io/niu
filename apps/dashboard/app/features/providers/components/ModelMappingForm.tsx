@@ -73,7 +73,8 @@ export type NativeProtocolQualificationResponse = {
   capabilities: Partial<ModelCapabilities>;
 };
 
-export default function ModelMappingForm({ impactToken, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+export default function ModelMappingForm({ apiBase, impactToken, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+  apiBase?: string;
   impactToken?: string;
   connectionField?: ReactNode;
   ownerFunded?: boolean;
@@ -123,7 +124,7 @@ export default function ModelMappingForm({ impactToken, connectionField, ownerFu
   }, [onSubViewChange, videoEditing, withinModal]);
 
   const [saveError, setSaveError] = useState('');
-  const { capLabel,budgetFields,probeCurrency,capNanos } = useProbeBudget();
+  const { capLabel,budgetFields,probeCurrency,capNanos } = useProbeBudget(apiBase);
   const [qualifyingProtocols, setQualifyingProtocols] = useState(false);
   const [protocolResult, setProtocolResult] = useState<NativeProtocolQualificationResponse | null>(null);
   const [protocolError, setProtocolError] = useState('');

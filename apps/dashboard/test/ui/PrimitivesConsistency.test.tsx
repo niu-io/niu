@@ -955,6 +955,14 @@ describe('Model onboarding decisions', () => {
     }
     expect(directory).toContain('search.set(\'key\'');
   });
+  it('uses the channel endpoint for verification currency while honoring explicit budgets', () => {
+    const budget = feature('providers/use-probe-budget.tsx');
+    expect(budget).toContain('new URL(base).hostname');
+    expect(budget).toContain('override ??');
+    expect(budget).toContain('endpointCurrency(base) ??');
+    expect(feature('provider-business/AddChannelModels.tsx')).toContain('useProbeBudget(connection?.api_base)');
+    expect(feature('providers/components/ProviderConnectDialog.tsx')).toContain('useProbeBudget(base)');
+  });
   it('keeps the requested upstream ID and initial pricing scope across screens', () => {
     const picker = feature('provider-business/AddChannelModels.tsx');
     expect(picker).toContain('requestedModel ? [requestedModel] : []');
