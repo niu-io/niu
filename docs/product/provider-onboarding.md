@@ -60,6 +60,14 @@ Readiness should explain the next connection or model action. Missing or expired
 
 Allow people and agents to revisit, replace or disable a key without losing historical requests or their original ownership and cost attribution. Keep secrets write-only and out of URLs, logs, browser persistence and evidence artifacts.
 
+## Quoted and settlement currencies
+
+On a previously imported route, **Look up rates** requests pricing without a paid inference or publication. When a price is missing, enter the source rates per million tokens. A context tier applies to the entire request starting at its inclusive input threshold. Each tier has its own input, output and optional cache or reasoning rates.
+
+If the source currency differs from the platform currency, use **Confirm settlement** only when the Provider accepts settlement at a fixed rate in the platform currency. Enter the number of platform currency units per source unit, review the converted costs and confirm. Niu keeps the original quote and rate on the agreement. It rounds each converted unit price up to the next whole nano when needed. The verification budget, procurement payables and new selling price use the platform currency. Niu never fetches an exchange rate or revalues existing payables.
+
+For a fixed schedule, send `settlement_quote` instead of `terms` on an active, single-model `custom_net` agreement with `verify_model` enabled. Set the agreement currency to the platform currency. Supply `currency`, `rate` as a positive decimal string with up to nine fractional digits, `confirmed` as true and `bands` as complete token rates in source nanos per million. The first band starts at zero. Use rate `"1"` for same-currency tiers. Publication requires separate consent.
+
 ## Cost evidence
 
 Track usage and Provider-based cost without charging the customer's Niu balance for owner-funded calls. Do not create customer tariffs, settlement liabilities, cash receipts or commercial revenue from this evidence.

@@ -16,7 +16,7 @@ const initial = 2_000_000;
 // Authorization covers one run. Changing the denomination never converts a quote.
 // This suggests the denomination displayed before consent. An accepted quote
 // or manual selection takes priority. Never infer a seller from its protocol.
-function endpointCurrency(base?: string) {
+export function endpointCurrency(base?: string) {
   if (!base) return;
   let host: string;
   try {

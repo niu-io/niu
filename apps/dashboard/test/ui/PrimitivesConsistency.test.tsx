@@ -1016,6 +1016,11 @@ it('keeps model costs structured, percentage-paid and scoped to a single verific
   expect(costs).toContain('enabled && !isolated && !offer && !m.has_text_offer && !m.owner_funded');
   expect(costs).toContain('verify.unpricedImport');
   expect(costs).toContain('verify_model: true');
+  expect(costs).toContain('probe_budget_authorized: !lookup');
+  expect(costs).toContain('settlement_quote:');
+  expect(costs).toContain('fx > 0n && confirmed');
+  expect(costs).toContain('minimum_input_tokens');
+  expect(costs).toContain('setConfirmed(false)');
   expect(costs).toContain('publish_at_cost_consent: publishAtCost');
   expect(costs).toContain('onClick={() => void save(!editing)}');
   expect(costs).toContain('onClick={() => void save()}');

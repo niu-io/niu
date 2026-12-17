@@ -38,6 +38,8 @@ pub struct UpsertAgreementInput {
     #[serde(default)]
     pub verify_model: bool,
     #[serde(default)]
+    settlement_quote: Option<super::settlement_quote::SettlementQuote>,
+    #[serde(default)]
     pub publish_at_cost_consent: bool,
     #[serde(default)]
     pub vendor_id: Option<Uuid>,
@@ -503,6 +505,7 @@ pub async fn list(
 ///               "pricing_wait_status": { "type": "string" },
 ///               "expected_revision": { "type": ["integer", "null"] },
 ///               "publish_at_cost_consent": {"type":"boolean","default":false,"description":"With verify_model, publish a missing standard price at verified cost for this model only. Preserves existing prices and customer access."},
+///               "settlement_quote": {"type":"object","additionalProperties":false,"required":["currency","rate","confirmed","bands"],"description":"Instead of terms, an explicitly confirmed single-model fixed settlement schedule. With verify_model and custom_net, multiply each source rate by target units per source unit and round up to a nano. The agreement currency must match the platform.","properties":{"currency":{"type":"string","enum":["USD","CNY"]},"rate":{"type":"string","description":"Positive decimal, at most nine fractional digits."},"confirmed":{"const":true},"bands":{"type":"array","minItems":1,"maxItems":33,"items":{"type":"object","description":"ContextPriceTier in source nanos per million tokens. The first threshold is 0.","required":["minimum_input_tokens","prompt_rate","completion_rate"],"properties":{"minimum_input_tokens":{"type":"string"},"prompt_rate":{"type":"string"},"completion_rate":{"type":"string"},"cached_prompt_rate":{"type":["string","null"]},"cache_write_prompt_rate":{"type":["string","null"]},"reasoning_completion_rate":{"type":["string","null"]}}}}}},
 ///               "verify_model": {"type":"boolean","default":false,"description":"Authorize one model verification on this credential, capped at 0.002 in the agreement currency (USD or CNY)."},
 ///               "raw_expression": { "type": ["string", "null"] },
 ///               "terms": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
@@ -550,7 +553,7 @@ pub async fn upsert(
     State(state): State<AppState>,
     Path(provider_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(input): Json<UpsertAgreementInput>,
+    Json(mut input): Json<UpsertAgreementInput>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let authorization = state.authorize_platform_headers(&headers).await?;
     let actor = resolve_actor(&authorization);
@@ -620,6 +623,34 @@ pub async fn upsert(
         return Err(ApiError::invalid_request(
             "Verification requires one model and one credential revision priced in USD or CNY.",
         ));
+    }
+    if input.terms.iter().any(|t| {
+        t.metadata.get("settlement_tiers").is_some() || t.metadata.get("settlement_quote").is_some()
+    }) {
+        return Err(ApiError::invalid_request(
+            "Use settlement_quote for a fixed settlement schedule.",
+        ));
+    }
+    if let Some(quote) = &input.settlement_quote {
+        if !input.verify_model
+            || input.basis_kind != "custom_net"
+            || !input.terms.is_empty()
+            || input.raw_expression.is_some()
+            || effective_until.is_some()
+            || input.status != "active"
+            || state
+                .store
+                .platform_currency()
+                .await
+                .map_err(ApiError::from_store)?
+                .as_deref()
+                != Some(currency.as_str())
+        {
+            return Err(ApiError::invalid_request(
+                "Use the platform currency and one active model agreement for settlement.",
+            ));
+        }
+        input.terms = quote.terms(&currency, effective_from)?;
     }
     for term in &input.terms {
         validate_effective_window(
@@ -703,14 +734,23 @@ pub async fn upsert(
 
     match outcome {
         niu_storage::UpsertProcurementAgreementOutcome::Saved(record) => {
+            // An idempotency replay must not re-use a previous settlement
+            // schedule for different amounts or for another credential.
+            if record.provider_id != provider_id
+                || (input.verify_model
+                    && (record.vendor_id != input.vendor_id
+                        || record.vendor_revision != input.vendor_revision
+                        || record.currency != currency
+                        || record.model_aliases != input.model_aliases
+                        || record.terms_json != json!(terms)))
+            {
+                return Err(ApiError::conflict_message(
+                    "The saved agreement differs. Reload the model and review its costs.",
+                ));
+            }
             let resumed_verification_jobs = if input.verify_model
                 && record.status == "active"
                 && record.parse_status == "deterministic"
-                && record.vendor_id == input.vendor_id
-                && record.vendor_revision == input.vendor_revision
-                && record.currency == currency
-                && record.model_aliases == input.model_aliases
-                && record.provider_id == provider_id
             {
                 super::onboarding::trigger_reverify_for_agreement(
                     &state,

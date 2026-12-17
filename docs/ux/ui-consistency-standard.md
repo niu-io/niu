@@ -368,3 +368,5 @@ Usage and settlement reads must be independent of route qualification and offer 
 Provider counts, offer pages and key inventories must agree on configured, isolated and healthy routes. Evaluate serving keys once per scoped inventory read, after applying any page cursor. A failed read must never clear an upstream refusal.
 
 An imported model with no readiness record or offer on an active commercial key needs a pricing action even when its route starts disabled. Preserve paused offers, disabled keys, owner-funded mappings and health isolation.
+
+For imported models, price lookup alone carries no spending authority. Show the source currency, settlement currency, full tier schedule and per-meter settlement amounts before verification. Cross-currency settlement requires a positive operator-supplied fixed rate and fresh confirmation after each change. Never silently reinterpret amounts on a currency switch.
