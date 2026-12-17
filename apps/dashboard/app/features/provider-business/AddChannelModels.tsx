@@ -203,7 +203,7 @@ export function AddChannelModels({
   const [requestKey, setRequestKey] = useState({ id: connections[0]?.id });
   const key = requestKey.id;
   const connection = connections.find((c) => c.id === key);
-  const { capLabel, budgetFields, probeCurrency, capNanos, resetBudget, reviewFirst } = useProbeBudget(connection?.api_base);
+  const { capLabel, budgetFields, probeCurrency, capNanos, resetBudget, reviewFirst, reviewNotice } = useProbeBudget(connection?.api_base);
   const [prices, setPrices] = useState<Map<string, Price>>(new Map());
   const [catalog, setCatalog] = useState<ProviderCatalogModel[] | null>(null);
   const [query, setQuery] = useState(initialQuery);
@@ -267,18 +267,40 @@ export function AddChannelModels({
   function quote(id: string) {
     return <ChannelQuote model={available.find(m => m.id === id)} price={prices.get(id)} />;
   }
-  const { currency: platform } = usePlatformCurrency();
-  const selectedRows = available.filter(m => selected.includes(m.id));
-  const mismatch = selectedRows.some(m => m.public_text_price ? m.public_text_price.currency !== platform : reviewFirst);
-  const wrongBudget = selectedRows.some(m => m.public_text_price && m.public_text_price.currency !== probeCurrency);
-  const timed = selectedRows.some(m => timedRates(prices.get(m.id)));
-  const hourly = selectedRows.some(m => prices.get(m.id)?.rates.some(r => r.meter === 'cache_write_tokens' && r.condition === '1h'));
-  const incomplete = timed || hourly || selectedRows.some(m =>
-    requiresRequestPricing(prices.get(m.id)) || extraMeters(prices.get(m.id)).length > 0 || (m.openrouter_text_price && !m.public_text_price));
+  const { currency: platform, failed: currencyFailed } = usePlatformCurrency();
+  const selectedIds = new Set(selected);
+  const selectedRows = available.filter(m => selectedIds.has(m.id));
+  function reviewReason(m: ProviderCatalogModel) {
+    const price = prices.get(m.id);
+    const direct = m.public_text_price;
+    if (/:batch$/i.test(m.id)) return t('Batch only · check the billing terms', '批处理型号，需单独核价');
+    if (requiresRequestPricing(price)) return t('Review the request fee', '需核对按次计费');
+    if (extraMeters(price).length) return t('Review additional fees', '需核对额外费用');
+    if (timedRates(price)) return t('Review time bands', '需核对计费时段');
+    if (price?.rates?.some(r => r.meter === 'cache_write_tokens' && r.condition === '1h')) {
+      return t('Review cache duration', '需核对缓存时长');
+    }
+    if (!direct) {
+      if (m.openrouter_text_price) return t('Reference only · confirm direct cost', '仅有参考价，需补直连成本');
+      const { input, output } = tokenPrices(price);
+      if (!input || !output) return t('Enter missing costs', '需补采购报价');
+    } else if (!direct.bands.length) return t('Enter missing costs', '需补采购报价');
+    if (currencyFailed || !platform) return t('Check settlement currency', '需确认结算币种');
+    if ((direct?.currency ?? 'USD') !== platform) return t('Review currency conversion', '需核对币种换算');
+    if (!direct && reviewFirst) return t('Check the verification currency', '需核对验证币种');
+    return '';
+  }
+  const reasons = new Map(available.map(m => [m.id, reviewReason(m)]));
+  const needsReview = selectedRows.filter(m => reasons.get(m.id)).length;
+  const priced = selectedRows.length - needsReview;
+  const wrongBudget = selectedRows.some(m => (m.public_text_price?.currency ?? 'USD') !== probeCurrency);
   const [review, setReview] = useState(false);
   const picking = !exact && !confirming;
-  const withoutPrice = selectedRows.filter(m => !m.public_text_price && !prices.has(m.id)).length;
-  const lookup = review || mismatch || incomplete || withoutPrice > 0;
+  const lookup = review || needsReview > 0;
+  // Removing the last exception must never turn a free review into a paid submission.
+  useEffect(() => {
+    if (!picking && needsReview > 0) setReview(true);
+  }, [picking, needsReview]);
   async function save() {
     if (changed || !connection || busy || !selected.length || !catalog || (!lookup && wrongBudget)) return;
     setBusy(true);
@@ -318,7 +340,8 @@ export function AddChannelModels({
         </DialogHeader>
         {confirming && !exact ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm">
-            <span role="status">{!withoutPrice ? t(`${selected.length} selected`, `已选 ${selected.length} 个模型`) : t(`${selected.length} selected · ${withoutPrice} without a full quote`, `已选 ${selected.length} 个 · ${withoutPrice} 个缺完整报价`)}</span>
+            <span role="status">{t(`${selected.length} selected`, `已选 ${selected.length} 个`)}
+              {!changed && selected.length > 1 && t(` · ${priced} priced · ${needsReview} to review`, ` · ${priced} 个可按报价验证 · ${needsReview} 个待核价`)}</span>
             <Button size="sm" variant="link" disabled={busy} onClick={()=>setConfirming(false)}>{t('Change selection','修改选择')}</Button>
           </div>
         ) : exact ? (
@@ -429,6 +452,7 @@ export function AddChannelModels({
                       {m.name && m.name !== m.id && (
                         <span className="block text-xs text-muted-foreground">{m.id}</span>
                       )}
+                      {reasons.get(m.id) && <span className="mt-1 block text-xs text-amber-800 dark:text-amber-300">{reasons.get(m.id)}</span>}
                     </span>
                   </Label>
                 ))}
@@ -479,7 +503,10 @@ export function AddChannelModels({
                   </div>
                 )}
                 {available.some((m) => m.id === id) ? (
-                  quote(id)
+                  <>
+                    {reasons.get(id) && <p className="mb-1 text-xs font-medium text-amber-800 dark:text-amber-300">{reasons.get(id)}</p>}
+                    {quote(id)}
+                  </>
                 ) : (
                   <p className="text-destructive">{t('No longer available to add', '已添加或已下架')}</p>
                 )}
@@ -488,7 +515,7 @@ export function AddChannelModels({
           </div>
         )}
         {!picking && !changed && catalog && <div className="space-y-3 rounded-lg border p-3 text-sm">
-          {!mismatch && !incomplete && !withoutPrice && (
+          {!needsReview && (
             <Label className="items-start">
               <Checkbox checked={review} disabled={busy} onCheckedChange={value => setReview(value === true)} />
               {t('Review costs and discounts before verification', '先核对成本或设置折扣')}
@@ -496,18 +523,16 @@ export function AddChannelModels({
           )}
 
           {lookup ? (
-            <p>
-              {withoutPrice > 0
-                ? t('Import the selected models to confirm missing costs.', '缺少可核实的采购报价。导入后只需确认缺失的费用。')
-                : mismatch
-                ? t('The currencies differ. Confirm the settlement cost after import.', '币种不一致，导入后请确认结算成本。')
-                : timed
-                  ? t('Time-based rates vary. Confirm the applicable cost before verification.', '分时价格会变动，验证前请先确认适用成本。')
-                : incomplete
-                  ? t('Some provider prices need confirmation.', '部分渠道报价需要确认。')
-                  : t('You can adjust rates after import.', '导入后可以调整单价。')}
-              {' '}{t('No paid calls or price publication.', '本次不发起付费调用，也不发布售价。')}
-            </p>
+            <div className="space-y-1">
+              {(!platform || currencyFailed) ? <p>{reviewNotice}</p> : <>
+                <p>{needsReview
+                  ? priced
+                    ? t('Import the full selection for free. Review the priced models first, then fill in the others.', '免费导入全部所选模型。可先处理有报价的模型，其余留待补价。')
+                    : t('Import to review the marked costs before verification.', '导入后按标注核对成本，再决定是否验证。')
+                  : t('After import, apply a discount or edit individual rates.', '导入后可设置折扣或逐项调整单价。')}</p>
+                <p>{t('No paid calls or price publication.', '本次不发起付费调用，也不发布售价。')}</p>
+              </>}
+            </div>
           ) : <>
           <p>
             {t(

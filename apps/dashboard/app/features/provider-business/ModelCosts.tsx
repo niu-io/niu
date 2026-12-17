@@ -1002,7 +1002,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const comparison = useLocation().state?.comparison;
+  const location = useLocation();
+  const comparison = location.state?.comparison;
   const { currency: platform } = usePlatformCurrency();
   const focusKey = params.get('key');
   const scopedKey = params.has('scope') ? focusKey : null;
@@ -1015,7 +1016,35 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [job, setJob] = useState<{ lookup?: boolean; id: string; key: string; models: string[] } | null>(
     null,
   );
-  const [recent, setRecent] = useState<{ lookup?: boolean; key: string; models: string[] } | null>(null);
+  // Only the display filter travels with this history entry. Prices, progress and
+  // permissions always come from a fresh read of this provider's inventory.
+  type Selection = { lookup?: boolean; key: string; models: string[] };
+  const batch: Selection | undefined = location.state?.providerSelection;
+  const restored = batch?.key && Array.isArray(batch.models) && batch.models.length > 1 &&
+    batch.models.every(id => typeof id === 'string') && location.state?.providerPath === path
+    ? batch : null;
+  const [singleResult, setRecent] = useState<Selection | null>(null);
+  const recent = restored ?? singleResult;
+  function keepSelection(key: string, models: string[], lookup: boolean) {
+    const label = keys.find(c => c.id === key)?.identity?.short_label;
+    const parent = recent?.key === key && models.every(id => recent.models.includes(id)) ? recent : null;
+    const providerSelection = parent ?? { key, models, lookup };
+    if (providerSelection.models.length < 2) {
+      setQuery('', scopedKey !== label);
+      return;
+    }
+    changeQuery('');
+    setView('all');
+    setExpanded(true);
+    lookupReview.current = null;
+    setRecent(null);
+    // An already tracked job owns polling. A reload will resume from this key.
+    resumedKey.current = key;
+    setParams(label ? { key: label, scope: '1' } : {}, {
+      replace: true,
+      state: { providerSelection, providerPath: path },
+    });
+  }
   const lookupReview = useRef<string | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [query, changeQuery] = useState(params.get('q') ?? '');
@@ -1023,7 +1052,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     lookupReview.current = null;
     setRecent(null);
     changeQuery(value);
-    if (params.has('q') || params.has('key') || params.has('add') || (clearScope && params.has('scope'))) {
+    if (restored || params.has('q') || params.has('key') || params.has('add') || (clearScope && params.has('scope'))) {
       setParams(scopedKey && !clearScope ? { key: scopedKey, scope: '1' } : {}, { replace: true });
     }
   }
@@ -1329,7 +1358,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           setJob(null);
           lookupReview.current = job.lookup && job.models.length === 1 && !['failed', 'cancelled'].includes(state.status)
             ? job.models[0] : null;
-          setRecent(job.models.length ? { lookup: job.lookup, key: job.key, models: job.models } : null);
+          setRecent(!restored && job.models.length === 1 ? { lookup: job.lookup, key: job.key, models: job.models } : null);
           saved(
             state.status === 'failed' || state.status === 'cancelled'
               ? t(
@@ -1368,7 +1397,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [job, token, t, saved]);
+  }, [job, token, t, saved, restored]);
   async function start(
     key: string,
     rev: number,
@@ -1396,7 +1425,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setVerify(null);
     setError('');
     setNotice('');
-    setQuery('', scopedKey !== keys.find(c => c.id === key)?.identity?.short_label);
+    keepSelection(key, models, lookup);
     setExpanded(true);
     setView('all');
     setJob({ key, id: data.id, models, lookup });
@@ -1416,7 +1445,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       }
       setEditor(null);
       setView('all');
-      setQuery('');
+      if (restored) changeQuery('');
+      else setQuery('');
       setExpanded(true);
       saved(editor.model && editor.model.upstream_model !== input.upstream_model
         ? t('Upstream model changed. Review the new price and verify availability.', '已更换实际型号。请核对新型号的报价并验证可用性。')
@@ -1507,7 +1537,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-lg font-semibold">
-            {recent ? (recent.lookup ? t('Price lookup results','本次查价结果') : t('Verification results','本次验证结果'))
+            {restored ? t('Selected models', '本次选择的模型') : recent ? (recent.lookup ? t('Price lookup results','本次查价结果') : t('Verification results','本次验证结果'))
               : inventoryRows?.length ? t(`${ready} available · ${inventoryRows.length - ready} need attention`, `${ready} 个可调用 · ${inventoryRows.length - ready} 个待处理`) : t('Models and costs', '模型与成本')}
           </h2>
           <p className="text-sm text-muted-foreground" role="status">
@@ -1562,6 +1592,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       {recent && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
           <span className="text-sm">
+            {restored && t(`${restored.models.length} selected. `, `已选 ${restored.models.length} 个。`)}
             {t('Only this selection is shown. Other models are outside these counts.', '仅统计本次选择的模型，其他模型未计入。')}
           </span>
           <Button
@@ -1612,13 +1643,14 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 placeholder={t('Search models', '搜索模型')}
                 value={query}
                 onChange={(e) => {
-                  setQuery(e.target.value);
+                  if (recent) changeQuery(e.target.value);
+                  else setQuery(e.target.value);
                   setExpanded(false);
                 }}
               />
             )}
           </div>
-          {!recent && (
+          {(!recent || (inventoryRows?.length ?? 0) > 1 || view !== 'all') && (
             <div className="flex flex-wrap items-center gap-1">
               {(['all', 'quoted', 'review', 'ready'] as const).filter(v => v !== 'quoted' || quoted || view === v).map((v) => (
                 <Button
@@ -1976,7 +2008,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               );
             })}
           </div>
-          {recent && !filtered.length && (
+          {recent && !filtered.length && (!!query || view !== 'all') && (
+            <div className="space-y-2 text-sm">
+              <p>{t('No matches in this selection.', '本次选择中没有符合条件的模型。')}</p>
+              <Button variant="outline" onClick={() => { changeQuery(''); setView('all'); }}>
+                {t('Clear filters', '清空筛选')}
+              </Button>
+            </div>
+          )}
+          {recent && !filtered.length && !query && view === 'all' && (
             <Button variant="outline" onClick={reload}>
               {t('Refresh results', '重新读取验证结果')}
             </Button>
@@ -2163,6 +2203,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             if (jobId) {
               setEdit(null);
               setNotice('');
+              if (restored) keepSelection(edit.model.vendor_id, [edit.model.upstream_model], false);
               setJob({ id: jobId, key: edit.model.vendor_id, models: [edit.model.upstream_model] });
               return;
             }

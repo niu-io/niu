@@ -1188,7 +1188,7 @@ it('retains upstream comparison and separates selection from quote approval', ()
   expect(read('ModelDirectory')).toContain('ChannelQuote');
   expect(read('AddChannelModels')).toContain('hiddenSelectionCount');
   expect(read('AddChannelModels')).toContain('setConfirming(true)');
-  expect(read('AddChannelModels')).toContain('lookup = review || mismatch || incomplete || withoutPrice > 0');
+  expect(read('AddChannelModels')).toContain('lookup = review || needsReview > 0');
   expect(read('ModelCosts')).toContain('Higher than current cost');
   expect(read('ModelCosts')).not.toContain('Additional discount on current cost');
 });
@@ -1228,7 +1228,8 @@ it('shows time windows and cache duration before approving channel rates', () =>
   expect(picker).toContain('rule.utc_days');
   expect(picker).toContain("priceFor('cache_write_tokens', '1h')");
   expect(picker).toContain('rule.input_cache_write_1h');
-  expect(picker).toContain('const incomplete = timed || hourly');
+  expect(picker).toContain("if (timedRates(price)) return");
+  expect(picker).toContain("r.condition === '1h'");
   expect(picker).not.toContain("t('Conditional rate'");
   expect(picker).toContain('direct.currency === router.currency');
   expect(read('RateDifference')).toContain("skipWrite && k === 'cache_write_prompt_rate'");
@@ -1257,4 +1258,18 @@ it('separates display names, upstream replacements and price review', () => {
   expect(costs).toContain('input.upstream_model === editor.model.upstream_model');
   expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias && r.offer?.id === offerId');
   expect(costs).toContain('displayName || m.upstream_model');
+});
+
+it('keeps mixed price reviews free and follows the original selection while resolving one row', () => {
+  const read = (name: string) => readFileSync(resolve(`app/features/provider-business/${name}.tsx`), 'utf8');
+  const picker = read('AddChannelModels');
+  expect(picker).toContain('if (!picking && needsReview > 0) setReview(true)');
+  expect(picker).toContain('if (!input || !output)');
+  expect(picker).toContain('needsReview = selectedRows.filter');
+  expect(picker).toContain('capNanos: lookup ? 0 : capNanos');
+  const costs = read('ModelCosts');
+  expect(costs).toContain('recent?.key === key && models.every(id => recent.models.includes(id))');
+  expect(costs).toContain('location.state?.providerPath === path');
+  expect(costs).toContain('if (recent) changeQuery(e.target.value)');
+  expect(costs).toContain('if (restored) keepSelection(edit.model.vendor_id');
 });
