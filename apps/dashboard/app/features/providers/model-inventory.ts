@@ -158,6 +158,13 @@ export function awaitingInitialPrice(c: ProviderConnection, m: ProviderModel, ha
     !hasOffer && !m.has_text_offer && !m.owner_funded && !m.capabilities.video_schema;
 }
 
+// Older routes may publish the channel alias even when a canonical ID is configured.
+// Match complete callable IDs only. A similar name or an upstream ID is insufficient.
+export function publishedModelId(model: ProviderModel, publicIds?: readonly string[] | null) {
+  if (model.public_model_id && publicIds?.includes(model.public_model_id)) return model.public_model_id;
+  return publicIds?.includes(model.alias) ? model.alias : undefined;
+}
+
 // Before per-key onboarding records existed, callable status was recorded
 // against the public model. Require both route health and the exact public ID.
 export function publishedRoute(
@@ -173,7 +180,7 @@ export function publishedRoute(
     model.available === true &&
     !model.upstream_isolated &&
     (model.configured_enabled ?? model.enabled) &&
-    publicIds?.includes(model.public_model_id || model.alias),
+    publishedModelId(model, publicIds),
   );
 }
 
