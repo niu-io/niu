@@ -392,3 +392,5 @@ Pool size describes endpoint membership. Never report it as the number of health
 A nonzero or unresolved per-request fee must be visible in the model picker even if both token rates are zero. Keep the entire selection in free review and exclude such prices from token-only retail defaults, including conditional fees.
 
 Model discovery and subsequent cost review must display the same request or song fee. A stored non-token quote cannot lead to a token-only cost form. Show applicable cache write and reasoning prices alongside cache reads and disclose upward rounding of fractional nanounits.
+
+Display unpriced dimensions in the model picker, cost review and individual verification dialog. A warning about additional fees must route selection to free review without preauthorizing a paid call or publication.

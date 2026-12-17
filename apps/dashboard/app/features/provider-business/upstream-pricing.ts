@@ -28,6 +28,12 @@ export type AdapterModelPrice = {
   unsupported_dimensions?: readonly string[] | null;
 };
 
+export function extraMeters(price?: AdapterModelPrice | null): string[] {
+  return Array.isArray(price?.unsupported_dimensions)
+    ? price.unsupported_dimensions.filter(d => d !== 'conditional_overrides_require_explicit_selection')
+    : [];
+}
+
 export function requiresRequestPricing(price?: AdapterModelPrice) {
   const zero = (amount: unknown) => typeof amount === 'string' && /^0+(?:\.0+)?$/.test(amount);
   return Boolean((Array.isArray(price?.unsupported_dimensions) && price.unsupported_dimensions.includes('request')) ||
@@ -124,6 +130,7 @@ export function extractUpstreamStandardPrices(response: AdapterPricingResponse |
 
   for (const item of body.prices ?? []) {
     if (!item.model || !Array.isArray(item.rates) || requiresRequestPricing(item)) continue;
+    if (body.source === 'https://openrouter.ai/api/v1/models' && extraMeters(item).length) continue;
     // Exclude asynchronous batch rates from synchronous standard pricing extraction.
     const syncRates = item.rates.filter(r => !r.condition || !r.condition.includes('batch'));
     const unconditional = syncRates.filter(r => !r.condition);

@@ -14,7 +14,7 @@ import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/pr
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
-import { AddChannelModels, PublicQuote, RequestQuote } from './AddChannelModels';
+import { AddChannelModels, ExtraMeterNotice, PublicQuote, RequestQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
 import { Link, useSearchParams } from 'react-router';
 import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
@@ -432,6 +432,7 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        <ExtraMeterNotice price={published ?? m.pricing_details} />
         {newQuote && published.source_rules?.source?.startsWith('https://') && (
           <a href={published.source_rules.source} target="_blank" rel="noopener noreferrer" className="text-sm underline">
             {t('Review public price', '查看公开报价')}
@@ -1493,6 +1494,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                               ? t('Selling price below cost', '售价低于成本')
                               : q?.probe_skip_reason === 'verification_currency_mismatch'
                                 ? t('Use the quoted currency for verification', '请按采购币种验证')
+                                : q?.probe_skip_reason === 'review_extra_meters'
+                                  ? t('Review additional charges', '待核对额外费用')
                                 : !cost && !needsReview
                                   ? ref
                                     ? t('Confirm the direct rate', '待确认直连报价')
@@ -1630,6 +1633,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </p>
                     )}
                     <CostDifference costs={rates} model={m} currency={currency} />
+                    {router && <ExtraMeterNotice price={baseline} />}
                     {source?.nano_ceiling && (
                       <p className="text-xs text-muted-foreground">
                         {t('Rates rounded up to 9 decimal places per million tokens.', '每百万 Token 单价向上取整至小数点后 9 位。')}
@@ -1952,6 +1956,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               </DialogDescription>
             </DialogHeader>
             <p className="text-sm break-all">{verify.upstream_model}</p>
+            <ExtraMeterNotice price={verify.pricing_details?.public_reference ?? verify.pricing_details} />
             {lookingUp ? (
               <p role="status">{t('Reading provider prices…', '正在读取渠道报价…')}</p>
             ) : previewModel && (publicPrice || previewModel.openrouter_text_price) ? (

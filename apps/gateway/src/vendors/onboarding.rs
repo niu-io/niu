@@ -4546,6 +4546,25 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
             );
         }
 
+        // A key-wide action does not establish consent to use a partial
+        // OpenRouter token schedule. Leave it for individual cost review.
+        // Explicit contracts and credential rotation keep their own terms.
+        let review_extra_meters = !is_rotation
+            && pricing_status == "verified_official"
+            && use_router
+            && !(job.probe_budget_authorized
+                && selected
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.len() == 1))
+            && pricing_details["unsupported_dimensions"]
+                .as_array()
+                .is_some_and(|dims| {
+                    dims.iter()
+                        .any(|d| d != "conditional_overrides_require_explicit_selection")
+                });
+        if review_extra_meters && hard_cap.is_some() {
+            pricing_details["probe_skip_reason"] = json!("review_extra_meters");
+        }
         let eligible_for_probe = entry.supports_generate
             && job.probe_budget_authorized
             && verified_rates.is_some()
@@ -4556,7 +4575,7 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
         let (probe_status, probe_response_model, probe_usage, probe_http_status, probe_cost) =
             if !entry.supports_generate {
                 ("not_run", None, None, None, 0)
-            } else if !job.probe_budget_authorized {
+            } else if !job.probe_budget_authorized || review_extra_meters {
                 ("skipped_no_budget", None, None, None, 0)
             } else if verified_rates.is_none() {
                 ("skipped_missing_pricing", None, None, None, 0)

@@ -30,7 +30,7 @@ import {
   type ProviderConnection,
 } from '@/features/providers/api';
 
-import { requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
+import { extraMeters, requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
 
 type Price = ProviderPriceEvidence['prices'][number];
 
@@ -53,6 +53,28 @@ function tokenPrices(p?: AdapterModelPrice) {
       )?.amount,
     );
   return { priceFor, input: priceFor('input_tokens'), output: priceFor('output_tokens') };
+}
+
+export function ExtraMeterNotice({price}: {price?: AdapterModelPrice | null}) {
+  const { t } = useLocale();
+  const meters = extraMeters(price);
+  if (!meters.length) return null;
+  const labels = new Map([
+    ['image', t('image input', '图片输入')],
+    ['image_output', t('image output', '图片输出')],
+    ['audio', t('audio input', '音频输入')],
+    ['audio_output', t('audio output', '音频输出')],
+    ['input_audio_cache', t('audio cache', '音频缓存')],
+    ['internal_reasoning', t('reasoning', '推理')],
+    ['web_search', t('web search', '联网搜索')],
+  ]);
+  const names = [...new Set(meters.map(m => labels.get(m) ?? t('other charges', '其他费用')))].join(t(', ', '、'));
+  return (
+    <p className="text-xs text-muted-foreground">
+      {t(`Token prices exclude separate charges for ${names}. Confirm the terms before publishing.`,
+        `Token 报价未包含${names}的单独费用。发布前请核对渠道条款。`)}
+    </p>
+  );
 }
 
 export function RequestQuote({price}: {price: AdapterModelPrice}) {
@@ -210,9 +232,7 @@ export function AddChannelModels({
               </p>
             );
           })}
-        {p.unsupported_dimensions.some((d) => d !== 'conditional_overrides_require_explicit_selection') && (
-          <p>{t('Other meters may apply. Review before publishing.', '另有计费项，请核价后再发布。')}</p>
-        )}
+        <ExtraMeterNotice price={p} />
       </div>
     );
   }
@@ -221,7 +241,7 @@ export function AddChannelModels({
   const mismatch = selectedRows.some(m => m.public_text_price ? m.public_text_price.currency !== platform : reviewFirst);
   const wrongBudget = selectedRows.some(m => m.public_text_price && m.public_text_price.currency !== probeCurrency);
   const incomplete = selectedRows.some(m =>
-    requiresRequestPricing(prices.get(m.id)) || (m.openrouter_text_price && !m.public_text_price));
+    requiresRequestPricing(prices.get(m.id)) || extraMeters(prices.get(m.id)).length > 0 || (m.openrouter_text_price && !m.public_text_price));
   const [review, setReview] = useState(false);
   const lookup = review || mismatch || incomplete;
   async function save() {
