@@ -29362,6 +29362,11 @@ Content type: `application/json`.
       "pattern": "^[0-9]+$",
       "description": "Currency nanounits per million tokens; maximum 1000000000000000."
     },
+    "purchase_request_fee_nanos": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "description": "Net fixed fee in currency nanounits per completed provider attempt. Include it when editing an existing fee. Zero removes the fee."
+    },
     "cache_write_prompt_rate": {
       "type": [
         "string",
@@ -30879,6 +30884,10 @@ Content type: `application/json`.
             ],
             "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
           },
+          "purchase_request_fee_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
           "cache_write_prompt_rate": {
             "type": [
               "string",
@@ -32028,6 +32037,11 @@ Content type: `application/json`.
       ],
       "description": "Instead of terms, an explicitly confirmed single-model fixed settlement schedule. With verify_model and custom_net, multiply each source rate by target units per source unit and round up to a nano. The agreement currency must match the platform.",
       "properties": {
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "Source nanounits per completed provider attempt, converted independently from token rates."
+        },
         "currency": {
           "type": "string",
           "enum": [
@@ -60948,6 +60962,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "pattern": "^[0-9]+$",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
         },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
         "cache_write_prompt_rate": {
           "type": [
             "string",
@@ -61063,6 +61081,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
           "type": "null",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
         },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
         "cache_write_prompt_rate": {
           "type": "null",
           "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured Provider rate prices it separately; missing quantity remains unresolved."
@@ -61134,6 +61156,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
           ],
           "pattern": "^[0-9]+$",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+        },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "cache_write_prompt_rate": {
           "type": [
@@ -61245,6 +61271,10 @@ Local `#/components/schemas/…` references resolve to these definitions.
         "reasoning_completion_rate": {
           "type": "null",
           "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
+        },
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "cache_write_prompt_rate": {
           "type": "null",

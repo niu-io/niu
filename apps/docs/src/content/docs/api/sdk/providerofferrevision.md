@@ -10,6 +10,7 @@ description: "Generated TypeScript declaration for ProviderOfferRevision"
 ```typescript
 /** Immutable procurement quote; media prices are in the separate media rate card. */
 export type ProviderOfferRevision = {
+    purchase_request_fee_nanos?: string;
     revision: string;
     model_alias: string;
     created_at: string;

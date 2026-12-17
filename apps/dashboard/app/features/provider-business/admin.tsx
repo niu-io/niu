@@ -695,6 +695,7 @@ function Administration({ token }: { token: string }) {
           completion_rate: nanos(outputRate),
           ...(currentOffer
             ? {
+                purchase_request_fee_nanos: currentOffer.purchase_request_fee_nanos,
                 reasoning_completion_rate: currentOffer.reasoning_completion_rate,
                 cache_write_prompt_rate: currentOffer.cache_write_prompt_rate,
                 context_tiers: currentOffer.context_tiers,
@@ -1654,6 +1655,8 @@ function Administration({ token }: { token: string }) {
                     {uiT('Input / 1M tokens')}: {money(offerSnapshot.prompt_rate, offerSnapshot.currency)} ·{' '}
                     {uiT('Output / 1M tokens')}:{' '}
                     {money(offerSnapshot.completion_rate, offerSnapshot.currency)}
+                    {offerSnapshot.purchase_request_fee_nanos && offerSnapshot.purchase_request_fee_nanos !== '0' &&
+                      ` · ${uiT('Request fee', '请求费')} ${money(offerSnapshot.purchase_request_fee_nanos, offerSnapshot.currency)}`}
                   </p>
                 )}
                 {dialog === 'offer-enable' &&

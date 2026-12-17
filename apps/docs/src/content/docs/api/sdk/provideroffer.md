@@ -10,6 +10,7 @@ description: "Generated TypeScript declaration for ProviderOffer"
 ```typescript
 /** `qualified` is a compatibility readiness field, not proof of evidence review or live access. */
 export type ProviderOffer = {
+    purchase_request_fee_nanos?: string;
     context_tiers?: ContextPriceTier[];
     id: string;
     model_alias: string;

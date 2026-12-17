@@ -158,6 +158,11 @@ Location: **path**. **Required.**
       ],
       "description": "Instead of terms, an explicitly confirmed single-model fixed settlement schedule. With verify_model and custom_net, multiply each source rate by target units per source unit and round up to a nano. The agreement currency must match the platform.",
       "properties": {
+        "purchase_request_fee_nanos": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "Source nanounits per completed provider attempt, converted independently from token rates."
+        },
         "currency": {
           "type": "string",
           "enum": [

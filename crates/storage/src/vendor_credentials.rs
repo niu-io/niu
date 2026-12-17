@@ -438,6 +438,7 @@ pub struct PlatformProbeExpenseRecord {
 
 #[derive(Clone, Debug)]
 pub struct ExistingVendorContractRate {
+    pub purchase_request_fee_nanos: i64,
     pub offer_id: Uuid,
     pub rate_revision: Uuid,
     pub cache_write_rate: Option<i64>,
@@ -451,6 +452,7 @@ pub struct ExistingVendorContractRate {
 }
 
 pub struct ActivateOnboardingModelInput<'a> {
+    pub purchase_request_fee_nanos: i64,
     pub job_id: Uuid,
     pub lease_owner: &'a str,
     pub claim_generation: i64,
@@ -670,6 +672,7 @@ fn apply_margin_bps_ceil(cost_nanos: i64, margin_bps: i32) -> Result<i64, StoreE
 
 #[derive(Clone, Debug)]
 pub(crate) struct EffectivePurchaseSchedule {
+    pub(crate) request_fee: i64,
     pub(crate) currency: String,
     pub(crate) prompt: i64,
     pub(crate) completion: i64,
@@ -686,6 +689,9 @@ pub(crate) fn text_retail_below_purchase_cost(
     retail: &crate::NormalizedTextRetailRates,
     purchase: &EffectivePurchaseSchedule,
 ) -> bool {
+    if retail.request_fee_nanos < purchase.request_fee {
+        return true;
+    }
     let mut thresholds: BTreeSet<i64> = BTreeSet::new();
     thresholds.insert(0);
     for t in &purchase.tiers {
@@ -1941,7 +1947,7 @@ impl Store {
                         SELECT 1 FROM unnest(ARRAY['currency','prompt_rate_per_1m_nanos',
                             'completion_rate_per_1m_nanos','cached_prompt_rate_per_1m_nanos',
                             'cache_write_prompt_rate_per_1m_nanos','reasoning_completion_rate_per_1m_nanos',
-                            'context_tiers','effective_until_epoch','agreement_id','agreement_revision',
+                            'purchase_request_fee_nanos','context_tiers','effective_until_epoch','agreement_id','agreement_revision',
                             'settlement_quote','missing_meters']) AS f(k)
                         WHERE NULLIF(r.pricing_details->k,'null'::jsonb)
                            IS DISTINCT FROM NULLIF(($6::jsonb)->k,'null'::jsonb)
@@ -2745,7 +2751,8 @@ impl Store {
         &self,
         input: ActivateOnboardingModelInput<'_>,
     ) -> Result<OnboardingActivationOutcome, StoreError> {
-        if input.prompt_rate_nanos < 0
+        if input.purchase_request_fee_nanos < 0
+            || input.prompt_rate_nanos < 0
             || input.completion_rate_nanos < 0
             || input.cached_prompt_rate_nanos.is_some_and(|v| v < 0)
             || input.cache_write_prompt_rate_nanos.is_some_and(|v| v < 0)
@@ -3112,11 +3119,12 @@ impl Store {
             Option<i64>,
             Option<i64>,
             Option<Value>,
+            Option<i64>,
         );
         let existing_offer: Option<ExistingOfferRow> = sqlx::query_as(
             "SELECT o.id, o.provider_id, o.vendor_id, o.active, o.current_revision,
                     r.currency, r.prompt_rate, r.completion_rate, r.cached_prompt_rate,
-                    r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers, r.id
+                    r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers, r.purchase_request_fee_nanos
              FROM provider_offers o
              LEFT JOIN provider_offer_revisions r ON r.id = o.current_revision
              WHERE o.model_alias = $1
@@ -3143,6 +3151,7 @@ impl Store {
                 cur_cache_write,
                 cur_reasoning,
                 cur_tiers_val,
+                cur_fee,
             )) => {
                 if owner_pid != pid || bound_vid != input.vendor_id {
                     return Ok(OnboardingActivationOutcome::Held {
@@ -3218,7 +3227,8 @@ impl Store {
                 // change date passed) and live official rates differ from the existing
                 // active offer revision, refuse to silently continue under stale rates.
                 if input.pricing_status == "verified_official"
-                    && (cur_prompt != Some(input.prompt_rate_nanos)
+                    && (cur_fee != Some(input.purchase_request_fee_nanos)
+                        || cur_prompt != Some(input.prompt_rate_nanos)
                         || cur_completion != Some(input.completion_rate_nanos)
                         || cur_cached != input.cached_prompt_rate_nanos
                         || cur_cache_write != input.cache_write_prompt_rate_nanos
@@ -3238,6 +3248,7 @@ impl Store {
                 (
                     Some(oid),
                     EffectivePurchaseSchedule {
+                        request_fee: cur_fee.ok_or(StoreError::Conflict)?,
                         currency: cur_currency.ok_or(StoreError::Conflict)?,
                         prompt: cur_prompt.ok_or(StoreError::Conflict)?,
                         completion: cur_completion.ok_or(StoreError::Conflict)?,
@@ -3251,6 +3262,7 @@ impl Store {
             None => (
                 None,
                 EffectivePurchaseSchedule {
+                    request_fee: input.purchase_request_fee_nanos,
                     currency: input.currency.to_owned(),
                     prompt: input.prompt_rate_nanos,
                     completion: input.completion_rate_nanos,
@@ -3412,7 +3424,11 @@ impl Store {
                     .transpose()?
                     .map(|v| v.to_string()),
                 minimum_charge_nanos: "0".to_owned(),
-                request_fee_nanos: "0".to_owned(),
+                request_fee_nanos: apply_margin_bps_ceil(
+                    effective_purchase.request_fee,
+                    auto_publish_retail_margin_bps,
+                )?
+                .to_string(),
                 context_tiers: retail_tiers,
             };
             text_sched.canonicalize()?;
@@ -3524,8 +3540,8 @@ impl Store {
             sqlx::query(
                 "INSERT INTO provider_offer_revisions(
                     id, offer_id, currency, prompt_rate, completion_rate,
-                    cached_prompt_rate, reasoning_completion_rate, cache_write_prompt_rate, context_tiers, resolved_agreement_id
-                 ) VALUES($1, $2, $3, $4, $5, $6, $8, $9, $7, $10)",
+                    cached_prompt_rate, reasoning_completion_rate, cache_write_prompt_rate, context_tiers, resolved_agreement_id,purchase_request_fee_nanos
+                 ) VALUES($1, $2, $3, $4, $5, $6, $8, $9, $7, $10,$11)",
             )
             .bind(rev_id)
             .bind(offer_id)
@@ -3537,6 +3553,7 @@ impl Store {
             .bind(effective_purchase.reasoning_completion)
             .bind(effective_purchase.cache_write_prompt)
             .bind(input.resolved_agreement_id)
+            .bind(effective_purchase.request_fee)
             .execute(&mut *tx)
             .await?;
 
@@ -3898,12 +3915,13 @@ impl Store {
             Option<i64>,
             Option<i64>,
             bool,
+            i64,
         );
         let rows: Vec<OfferRateRow> = sqlx::query_as(
             "SELECT o.model_alias, o.id, r.id, r.currency,
                     r.prompt_rate, r.completion_rate,
                     r.cached_prompt_rate, COALESCE(r.context_tiers, '[]'::jsonb),
-                    r.cache_write_prompt_rate,r.reasoning_completion_rate,o.active
+                    r.cache_write_prompt_rate,r.reasoning_completion_rate,o.active,r.purchase_request_fee_nanos
              FROM provider_offers o
              JOIN provider_offer_revisions r ON r.id = o.current_revision
              WHERE o.vendor_id = $1
@@ -3925,6 +3943,7 @@ impl Store {
             cache_write_rate,
             reasoning_rate,
             active,
+            purchase_request_fee_nanos,
         ) in rows
         {
             let context_tiers: Vec<crate::ContextPriceTier> =
@@ -3932,6 +3951,7 @@ impl Store {
             map.insert(
                 alias,
                 ExistingVendorContractRate {
+                    purchase_request_fee_nanos,
                     offer_id,
                     rate_revision,
                     currency,
@@ -4849,10 +4869,11 @@ impl Store {
             Option<i64>,
             Value,
             Uuid,
+            i64,
         );
         let offer_row: Option<VerifiedOfferPricingRow> = sqlx::query_as(
             "SELECT o.provider_id, r.currency, r.prompt_rate, r.completion_rate,
-                    r.cached_prompt_rate, r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers, r.id
+                    r.cached_prompt_rate, r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers, r.id,r.purchase_request_fee_nanos
              FROM provider_offers o
              JOIN provider_offer_revisions r ON r.id = o.current_revision
              WHERE o.model_alias = $2
@@ -4876,9 +4897,11 @@ impl Store {
             reasoning_completion_rate,
             tiers,
             offer_revision,
+            purchase_request_fee_nanos,
         )) = offer_row
         {
             return Ok(Some(VerifiedProtocolProbePricing {
+                purchase_request_fee_nanos,
                 provider_id: Some(provider_id),
                 currency,
                 prompt_rate,
@@ -4930,6 +4953,8 @@ impl Store {
             )?;
             if pricing_status == "verified_free" {
                 return Ok(Some(VerifiedProtocolProbePricing {
+                    purchase_request_fee_nanos: parse_opt_i64("purchase_request_fee_nanos")
+                        .unwrap_or_default(),
                     provider_id,
                     currency: currency.unwrap_or("USD").to_owned(),
                     prompt_rate: 0,
@@ -4952,6 +4977,8 @@ impl Store {
                 (currency, prompt_rate, completion_rate)
             {
                 return Ok(Some(VerifiedProtocolProbePricing {
+                    purchase_request_fee_nanos: parse_opt_i64("purchase_request_fee_nanos")
+                        .unwrap_or_default(),
                     provider_id,
                     currency: currency.to_owned(),
                     prompt_rate,
@@ -5363,6 +5390,7 @@ pub enum HealthProbeJobStart {
 
 #[derive(Clone, Debug)]
 pub struct VerifiedProtocolProbePricing {
+    pub purchase_request_fee_nanos: i64,
     pub offer_revision: Option<Uuid>,
     pub provider_id: Option<Uuid>,
     pub currency: String,

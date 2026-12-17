@@ -925,6 +925,7 @@ pub struct AttemptProcurementSettlementInput<'a> {
     pub cached_input_tokens: Option<i64>,
     pub cache_write_input_tokens: Option<i64>,
     pub reasoning_output_tokens: Option<i64>,
+    pub base_request_fee_nanos: i64,
     pub base_prompt_rate: i64,
     pub base_completion_rate: i64,
     pub base_cached_rate: Option<i64>,
@@ -1313,6 +1314,24 @@ pub fn evaluate_attempt_procurement_settlement(
         push_line("reasoning_tokens", "TEXT", reasoning, reasoning_rate)?;
     }
 
+    // A net fee is due once for this completed provider attempt. It is
+    // independent of token counts, cache categories and context thresholds.
+    let fee = input.base_request_fee_nanos;
+    if fee < 0 {
+        return Err(StoreError::InvalidPrice);
+    }
+    if fee > 0 {
+        let exact = i128::from(fee) * 1_000_000;
+        base_exact_sum = base_exact_sum
+            .checked_add(exact)
+            .ok_or(StoreError::AggregateOverflow)?;
+        settled_exact_sum = settled_exact_sum
+            .checked_add(exact)
+            .ok_or(StoreError::AggregateOverflow)?;
+        supported_lines.push(json!({"dimension":"requests","quantity":1,"unit":"request",
+            "amount_nanos":fee.to_string(),"applied_term_kind":"net_request_fee"}));
+    }
+
     // 2. Period-level / time-window / deferred contract clauses -> mark pending_reconciliation explicitly.
     for term in input.active_terms {
         match term.term_kind.as_str() {
@@ -1576,6 +1595,28 @@ impl Store {
         {
             crate::commit_tx(tx).await?;
             return Ok(UpsertProcurementAgreementOutcome::Saved(existing));
+        }
+
+        if let Some(fee) = input
+            .terms
+            .iter()
+            .find_map(|term| term.metadata["purchase_request_fee_nanos"].as_i64())
+        {
+            // A credential-specific agreement cannot silently raise the
+            // request fee above an already approved shared route.
+            let above: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM provider_offers o JOIN provider_offer_revisions r ON r.id=o.current_revision
+                 WHERE o.provider_id=$1 AND o.model_alias=ANY($2) AND o.active
+                   AND (r.currency <> $3 OR r.purchase_request_fee_nanos < $4))")
+                 .bind(input.provider_id)
+            .bind(input.model_aliases)
+            .bind(input.currency)
+            .bind(fee)
+            .fetch_one(&mut *tx)
+            .await?;
+            if above {
+                return Err(StoreError::PurchaseAboveRetail);
+            }
         }
 
         // Derive authoritative status against clock_timestamp() for non-draft agreements so
@@ -2298,6 +2339,7 @@ mod tests {
         // Non-text VIDEO output tokens MUST mark uncertain pending verification rather than flattening into text output!
         let video_out =
             evaluate_attempt_procurement_settlement(&AttemptProcurementSettlementInput {
+                base_request_fee_nanos: 0,
                 prompt_tokens: 100,
                 completion_tokens: 50,
                 cached_input_tokens: None,
@@ -2322,6 +2364,42 @@ mod tests {
             .expect("evaluate video output");
         assert_eq!(video_out.settlement_certainty, "uncertain");
         assert_eq!(video_out.settled_payable_nanos, None);
+    }
+
+    #[test]
+    fn fixed_request_charge_is_once_even_with_zero_token_rates() {
+        let data = json!({});
+        let mut input = AttemptProcurementSettlementInput {
+            base_request_fee_nanos: 500000,
+            prompt_tokens: 45,
+            completion_tokens: 3,
+            cached_input_tokens: None,
+            cache_write_input_tokens: None,
+            reasoning_output_tokens: None,
+            base_prompt_rate: 0,
+            base_completion_rate: 0,
+            base_cached_rate: None,
+            base_cache_write_rate: None,
+            base_reasoning_rate: None,
+            context_minimum_input_tokens: None,
+            modality_details: &[],
+            active_terms: &[],
+            modality_rates_json: &data,
+            time_window_band: "standard",
+        };
+        assert_eq!(
+            evaluate_attempt_procurement_settlement(&input)
+                .unwrap()
+                .settled_payable_nanos,
+            Some(500000)
+        );
+        input.base_prompt_rate = 100000000;
+        input.base_completion_rate = 400000000;
+        let priced = evaluate_attempt_procurement_settlement(&input).unwrap();
+        assert_eq!(priced.settled_payable_nanos, Some(505700));
+        assert_eq!(priced.supported_dimensions[2]["dimension"], "requests");
+        input.base_request_fee_nanos = i64::MAX;
+        assert!(evaluate_attempt_procurement_settlement(&input).is_err());
     }
 
     #[test]

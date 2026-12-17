@@ -1133,6 +1133,7 @@ pub async fn set_member(
 ///                 "pattern": "^[0-9]+$",
 ///                 "description": "Currency nanounits per million tokens; maximum 1000000000000000."
 ///               },
+///               "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$","description":"Net fixed fee in currency nanounits per completed provider attempt. Include it when editing an existing fee. Zero removes the fee."},
 ///               "cache_write_prompt_rate": {
 ///                 "type": [
 ///                   "string",
@@ -1236,6 +1237,7 @@ pub async fn publish_offer(
         expected_revision: input.expected_revision,
     };
     let schedule = niu_storage::ProviderOfferSchedule {
+        purchase_request_fee_nanos: input.purchase_request_fee_nanos.as_deref(),
         cached_prompt_rate: cached,
         reasoning_completion_rate: input
             .reasoning_completion_rate
@@ -1414,6 +1416,7 @@ pub async fn publish_offer(
 ///               "pattern": "^[0-9]+$",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": [
 ///                 "string",
@@ -1525,6 +1528,7 @@ pub async fn publish_offer(
 ///               "type": "null",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": "null",
 ///               "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured Provider rate prices it separately; missing quantity remains unresolved."
@@ -2723,6 +2727,7 @@ pub struct OfferHistoryQuery {
 ///               "pattern": "^[0-9]+$",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": [
 ///                 "string",
@@ -2838,6 +2843,7 @@ pub struct OfferHistoryQuery {
 ///               "type": "null",
 ///               "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///             },
+///             "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///             "cache_write_prompt_rate": {
 ///               "type": "null",
 ///               "description": "Reported cache-write input is a disjoint subset of aggregate input. A configured Provider rate prices it separately; missing quantity remains unresolved."
@@ -3453,6 +3459,7 @@ pub struct CurrentOfferPage {
 ///                         ],
 ///                         "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
 ///                       },
+///                       "purchase_request_fee_nanos": {"type":"string","pattern":"^[0-9]+$"},
 ///                       "cache_write_prompt_rate": {
 ///                         "type": [
 ///                           "string",

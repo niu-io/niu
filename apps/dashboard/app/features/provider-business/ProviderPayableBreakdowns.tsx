@@ -106,6 +106,8 @@ function humanDimensionName(
   t: (en: string, zh?: string) => string,
 ): string {
   switch (dimension) {
+    case 'requests':
+      return t('Request fee', '请求费');
     case 'input_tokens':
       return modality === 'IMAGE'
         ? t('Image input', '图像输入')

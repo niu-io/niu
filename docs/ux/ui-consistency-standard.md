@@ -394,3 +394,7 @@ A nonzero or unresolved per-request fee must be visible in the model picker even
 Model discovery and subsequent cost review must display the same request or song fee. A stored non-token quote cannot lead to a token-only cost form. Show applicable cache write and reasoning prices alongside cache reads and disclose upward rounding of fractional nanounits.
 
 Display unpriced dimensions in the model picker, cost review and individual verification dialog. A warning about additional fees must route selection to free review without preauthorizing a paid call or publication.
+
+A fixed charge per completed text request is a separate currency amount. Show it independently of per-million token prices in cost review, selling price, activation and payable details. Never infer a free request from zero token prices. When verification would exceed its consented cap, preserve the quote, show the required amount and leave the next limit choice to the operator.
+
+When opening a workspace model trial, respect an explicitly requested key. If a draft restores a key scoped to another model, reuse an authorized key from the current workspace before offering to create a new one.

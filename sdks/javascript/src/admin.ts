@@ -1207,6 +1207,7 @@ export type WorkspaceSpendingLimitRevision = {
 };
 /** Agreed Provider rates in currency nanounits per million tokens. */
 export type ProviderRateInput = {
+  purchase_request_fee_nanos?: string;
   context_tiers?: ContextPriceTier[];
   model_alias: string; currency: string; prompt_rate: string; completion_rate: string;
   expected_revision: string | null;
@@ -1220,7 +1221,7 @@ export type ContextPriceTier = {
   minimum_input_tokens: string; prompt_rate: string; completion_rate: string;
   cached_prompt_rate?: string | null; cache_write_prompt_rate?: string | null; reasoning_completion_rate?: string | null;
 };
-export type CustomerTariffInput = ProviderRateInput & { discount_baseline_revision?: string | null; minimum_charge_nanos?: string; request_fee_nanos?: string };
+export type CustomerTariffInput = Omit<ProviderRateInput, 'purchase_request_fee_nanos'> & { discount_baseline_revision?: string | null; minimum_charge_nanos?: string; request_fee_nanos?: string };
 export type CustomerTariff = Omit<CustomerTariffInput, 'expected_revision'> & {
   revision: string;
   /** Present on effective billing/model prices; publication history can omit it. */
@@ -1472,6 +1473,7 @@ export type CustomerBilling = {
 };
 /** `qualified` is a compatibility readiness field, not proof of evidence review or live access. */
 export type ProviderOffer = {
+  purchase_request_fee_nanos?: string;
   context_tiers?: ContextPriceTier[];
   id: string; model_alias: string; public_model_id?: string | null; revision: string; active: boolean; qualified: boolean; route_ready: boolean;
   route_configured_enabled?: boolean;
@@ -1485,6 +1487,7 @@ export type ProviderOffer = {
 export type SupplierOffer = ProviderOffer;
 /** Immutable procurement quote; media prices are in the separate media rate card. */
 export type ProviderOfferRevision = {
+  purchase_request_fee_nanos?: string;
   revision: string; model_alias: string; created_at: string;
 } & ({ rate_kind: 'text'; currency: string; prompt_rate: string; completion_rate: string; cached_prompt_rate: string | null; reasoning_completion_rate: string | null; cache_write_prompt_rate: string | null; context_tiers: ContextPriceTier[] }
   | { rate_kind: 'media'; currency: null; prompt_rate: null; completion_rate: null; cached_prompt_rate: null; reasoning_completion_rate: null; cache_write_prompt_rate: null });
@@ -2262,7 +2265,7 @@ export type ProcurementAgreementRecord = {
 };
 export type UpsertProcurementAgreementInput = {
   verify_model?: boolean;
-  settlement_quote?: { currency: 'CNY' | 'USD'; rate: string; confirmed: true; bands: ContextPriceTier[] };
+  settlement_quote?: { purchase_request_fee_nanos?: string; currency: 'CNY' | 'USD'; rate: string; confirmed: true; bands: ContextPriceTier[] };
   publish_at_cost_consent?: boolean;
   vendor_id?: string | null;
   vendor_revision?: number | null;

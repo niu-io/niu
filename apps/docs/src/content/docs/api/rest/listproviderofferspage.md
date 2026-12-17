@@ -203,6 +203,10 @@ Content type: `application/json`.
             ],
             "description": "Reported reasoning output is a subset of total completion tokens. A configured rate prices that subset separately; missing quantity remains unresolved."
           },
+          "purchase_request_fee_nanos": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
           "cache_write_prompt_rate": {
             "type": [
               "string",
