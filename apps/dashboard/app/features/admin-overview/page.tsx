@@ -19,7 +19,7 @@ import { request } from '@/features/providers/api';
 import ProviderConnectDialog from '@/features/providers/components/ProviderConnectDialog';
 import ProviderMark from '@/features/providers/components/ProviderMark';
 import { providerPreset, type ProviderPreset } from '@/features/providers/provider-presets';
-import type { ProviderSetup } from '@/features/providers/provider-setup';
+import { replacementHref, type ProviderSetup } from '@/features/providers/provider-setup';
 import { money as formatMoney } from '@/lib/money';
 import { invalidateForMutation } from '@/lib/query-cache';
 import { useDashboardContext } from '@/shell/dashboard-context';
@@ -366,16 +366,17 @@ export default function AdminOverviewPage() {
     }
     for (const job of overview?.active_onboarding_jobs ?? []) {
       if (job.status === 'waiting_confirmation') {
-        const providerSlug = job.provider_slug || job.provider_id || '';
+        const providerSlug = job.provider_slug;
+        const keyLabel = formatCredentialName(job, t('API key', 'API 密钥'));
         decisions.push({
           id: `decision-rotate-${job.job_id}`,
-          title: format('{0} key replacement awaits confirmation', [job.provider_name || formatCredentialName(job, t('API key', 'API 密钥'))]),
+          title: format('{0} key replacement awaits confirmation', [job.provider_name ? `${job.provider_name} · ${keyLabel}` : keyLabel]),
           detail: t(
             'The replacement key has different model coverage or account scope. Confirm before switching.',
             '待切换的新密钥在模型覆盖或账户范围上存在变化，需要您确认后才会生效。',
           ),
-          actionLabel: t('Review change', '确认切换'),
-          to: providerSlug ? `/admin/providers/${encodeURIComponent(providerSlug)}/keys` : '/admin/providers',
+          actionLabel: t('Review replacement', '核对换钥'),
+          to: providerSlug ? replacementHref(providerSlug, job.short_label) : '/admin/providers',
         });
       }
     }
@@ -717,7 +718,9 @@ export default function AdminOverviewPage() {
                   </div>
                   {job.provider_slug && (
                     <Button asChild variant="ghost" size="sm">
-                      <Link to={`/admin/providers/${encodeURIComponent(job.provider_slug)}`}>{t('Inspect', '查看')}</Link>
+                      <Link to={job.job_kind === 'rotate_candidate'
+                        ? replacementHref(job.provider_slug, job.short_label)
+                        : `/admin/providers/${encodeURIComponent(job.provider_slug)}`}>{t('Inspect', '查看')}</Link>
                     </Button>
                   )}
                 </div>

@@ -1028,6 +1028,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
   }
   const [edit, setEdit] = useState<Row | null>(null);
+  const changedSource = useRef<{ key: string; alias: string; upstream: string; offerId: string } | null>(null);
   const reviewRevision = useRef<string | null>(null);
   const [reviewRow, setReviewRow] = useState<Row | null>(null);
   const resumeOffer = reviewRow?.offer;
@@ -1242,6 +1243,17 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           return false;
         });
         setRows(routes);
+        if (changedSource.current) {
+          const { key, alias, upstream, offerId } = changedSource.current;
+          changedSource.current = null;
+          const match = next.find(r => r.model.vendor_id === key && r.model.model_alias === alias && r.offer?.id === offerId && r.model.upstream_model === upstream);
+          if (match?.offer && !match.offer.active) {
+            setReviewRow(match);
+            setNotice(t('Model saved. The price stays paused until confirmed.', '模型已保存。确认启用报价前，此来源仍会停用。'));
+          } else if (!match) {
+            setNotice(t('Model saved. Check the latest price and availability.', '模型已保存，请核对最新报价及可用状态。'));
+          }
+        }
         if (reviewRevision.current) {
           const match = next.find(r=>r.offer?.revision === reviewRevision.current && !r.offer?.active);
           reviewRevision.current = null;
@@ -1399,10 +1411,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     setBusy(true);
     try {
       await request(token, `${api}/connections/${editor.connectionId}/models`, 'POST', input);
+      if (editor.model && editor.activeOfferId && input.enabled && input.upstream_model === editor.model.upstream_model) {
+        changedSource.current = { key: editor.connectionId, alias: editor.model.alias, upstream: input.upstream_model, offerId: editor.activeOfferId };
+      }
       setEditor(null);
+      setView('all');
       setQuery('');
       setExpanded(true);
-      saved(t('Model saved.', '模型已保存。'));
+      saved(editor.model && editor.model.upstream_model !== input.upstream_model
+        ? t('Upstream model changed. Review the new price and verify availability.', '已更换实际型号。请核对新型号的报价并验证可用性。')
+        : t('Model saved.', '模型已保存。'));
     } finally {
       setBusy(false);
     }
@@ -1472,6 +1490,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       ({ model }) => (!model.configuredOnly && model.callable_ready) || model.probe_status === 'verified',
     ).length ?? 0;
   const ready = inventoryRows?.filter((r) => r.model.callable_ready).length ?? 0;
+  const bySource = new Map(entries.map(entry => [`${entry.c.id}/${entry.m.alias}`, entry]));
   const filtered = (inventoryRows || []).filter(
     ({ model: m, offer }) =>
       (view === 'all' || (view === 'quoted' ? quotedForReview({model:m,offer}) : (view === 'ready') === m.callable_ready)) &&
@@ -1479,7 +1498,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         m.model_alias,
         m.upstream_model,
         m.short_label,
-
+        bySource.get(`${m.vendor_id}/${m.model_alias}`)?.m.capabilities.catalog?.name,
       ].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
   );
 
@@ -1585,7 +1604,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 '每百万 Token 的输入价 / 输出价。调整采购成本不会更改客户售价。',
               )}
             </p>
-            {(rows.length > 5 || query) && (
+            {(rows.length > 1 || query) && (
               <Input
                 type="search"
                 className="sm:max-w-64"
@@ -1626,7 +1645,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <div className="divide-y border-y">
             {filtered.slice(0, expanded ? undefined : 50).map((row) => {
               const { model: m, offer } = row;
-              const mapping = entries.find((e) => e.c.id === m.vendor_id && e.m.alias === m.model_alias);
+              const mapping = bySource.get(`${m.vendor_id}/${m.model_alias}`);
+              const displayName = mapping?.m.capabilities.catalog?.name?.trim();
               const rates = schedule(row);
               const cost = rates[0];
               const q = m.pricing_details;
@@ -1733,7 +1753,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   className="grid items-center gap-3 py-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)]"
                 >
                   <div className="min-w-0 space-y-1">
-                    <h3 className="break-all text-sm font-semibold">{m.upstream_model}</h3>
+                    <h3 className="break-all text-sm font-semibold">{displayName || m.upstream_model}</h3>
+                    {displayName && displayName !== m.upstream_model && <p className="break-all text-xs text-muted-foreground">{m.upstream_model}</p>}
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <span>
                         {m.short_label} {m.key_last4 ? `••••${m.key_last4}` : ''}
@@ -1870,7 +1891,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                         variant="outline"
                         size="sm"
                         disabled={!!job}
-                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m })}
+                        onClick={() => openEditor({ connectionId: m.vendor_id, model: mapping.m, activeOfferId: offer?.active && !row.sharedOwner ? offer.id : undefined })}
                       >
                         {t('Edit model', '编辑模型')}
                       </Button>

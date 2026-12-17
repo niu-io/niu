@@ -39,3 +39,9 @@ export function providerAvailability(provider: ProviderSetup, _operatingMode?: s
   return { label: 'No models active', detail: 'Enable priced models or configure model access.', usable: false, isolated: false, action: 'Configure', section: 'config' };
 }
 export const supplierAvailability = providerAvailability;
+
+// A bookmark identifies a human-readable key, never a mutation or a secret.
+export function replacementHref(slug: string, label?: string | null) {
+  const path = `/admin/providers/${encodeURIComponent(slug)}/keys`;
+  return label ? `${path}?${new URLSearchParams({replacement:label})}` : path;
+}

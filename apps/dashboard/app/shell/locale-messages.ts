@@ -1,5 +1,9 @@
 /** System copy only. Customer names and persisted API values stay unchanged. */
 export const UI_MESSAGES_ZH: Record<string, string> = {
+  "Replacement cancelled. Current active key remains in service.": "已取消本次替换，原密钥继续提供服务。",
+  "Replacement API key verified and switched into service.": "替换密钥已核验并切换生效。",
+  "No pending replacement could be matched to this link. Check the current key list.": "找不到待处理的换钥。请在下方查看密钥的当前状态。",
+  "No replacement is pending for this key.": "这把密钥已没有待处理的换钥。",
   "No managed Provider price is available for this route comparison.": "该线路暂无采购报价。",
   "The selling and purchase prices use different billing meters.": "售价和采购价使用不同的计量单位。",
   "Configure a Provider price before dispatch.": "尚未配置采购价。",
