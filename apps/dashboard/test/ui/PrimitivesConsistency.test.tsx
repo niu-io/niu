@@ -1200,3 +1200,14 @@ it('offers catalog retry without treating a previous selection as a verified quo
   expect(read('ModelCosts')).toContain('replace:true, state: { comparison }');
   expect(read('ModelDirectory')).toContain('Last reviewed · availability unconfirmed');
 });
+
+it('carries discounted source rates into precise edits and checks selling limits before submission', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain("mode === 'discount' && !exceptions.has(i + k)");
+  expect(costs).toContain('const value = sourceRates[i][k]');
+  expect(costs).toContain('setFeeDraft(decimal(sourceFee))');
+  expect(costs).toContain('keepException(i + k)');
+  expect(costs).toContain('prices.get(m.model_alias)');
+  expect(costs).toContain('!aboveSale.length');
+  expect(costs).toContain('inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key)');
+});

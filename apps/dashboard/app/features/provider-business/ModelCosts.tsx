@@ -1,3 +1,4 @@
+import { fetchAllStandardTextPrices } from '@/features/retail-pricing/api';
 import { Check, ChevronDown } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -88,7 +89,7 @@ type Candidate = {
   key_last4?: string;
   model_alias: string;
   upstream_model: string;
-  selling_price?: Rates & { currency: string; request_fee_nanos?: string };
+  selling_price?: Rates & { currency: string; request_fee_nanos?: string; context_tiers?: Rates[] };
   probe_status: string;
   pricing_status: string;
   callable_ready: boolean;
@@ -285,26 +286,27 @@ function EditCost({
   const newQuote = !editing && fixedSource && !!published && !agreed && !missing.length;
   const [mode, setMode] = useState<'discount' | 'detail'>(comparable || newQuote ? 'discount' : 'detail');
   const [percent, setPercent] = useState(newQuote ? '100' : '');
-  const [detailDraft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
+  const [draft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
     editing || fixedSource || missing.length > 0
       ? current.map((r) => ({
           rowKey: r.minimum_input_tokens ?? 'base',
+          minimum_input_tokens: r.minimum_input_tokens,
           ...Object.fromEntries(fields.map((k) => [k, r[k] != null ? decimal(r[k]) : null])),
         }))
       : [{ rowKey: 'base', prompt_rate: '', completion_rate: '' }],
   );
-  const draft: typeof detailDraft = mode === 'discount' && newQuote
-    ? current.map(r => ({
-        rowKey: r.minimum_input_tokens ?? 'base',
-        ...Object.fromEntries(fields.map(k => [k, r[k] != null ? decimal(r[k]) : null])),
-      }))
-    : detailDraft;
+  const [exceptions, setExceptions] = useState<Set<string>>(() => new Set());
+  function keepException(key: string) {
+    setExceptions(keys => new Set(keys).add(key));
+    setConfirmed(false);
+    setError('');
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [id] = useState(() => crypto.randomUUID());
   const [start] = useState(() => new Date().toISOString());
   const bps = /^\d{1,3}(\.\d{1,2})?$/.test(percent) ? Math.round(Number(percent) * 100) : -1;
-  const sourceFee = mode === 'discount'
+  const sourceFee = mode === 'discount' && !exceptions.has('fee')
     ? bps >= 0 && bps <= 10000 ? ((BigInt(referenceFee) * BigInt(bps) + 9999n) / 10000n).toString() : null
     : exact(feeDraft);
   const fee = sourceFee == null ? null : (BigInt(sourceFee) * fx + 999999999n) / 1000000000n;
@@ -314,7 +316,7 @@ function EditCost({
     for (const k of fields) {
       const n = original[i]?.[k];
       result[k] =
-        mode === 'discount'
+        mode === 'discount' && !exceptions.has(i + k)
           ? n != null && bps >= 0 && bps <= 10000
             ? ((BigInt(n) * BigInt(bps) + 9999n) / 10000n).toString()
             : null
@@ -324,6 +326,23 @@ function EditCost({
     }
     return result;
   });
+  // Copy source units before conversion. A later discount changes only untouched meters.
+  function changeMode(next: 'discount' | 'detail') {
+    if (next === mode) return;
+    if (next === 'detail' && bps >= 0 && bps <= 10000) {
+      setDraft(draft.map((row, i) => ({
+        ...row,
+        ...Object.fromEntries(fields.map(k => {
+          const value = sourceRates[i][k];
+          return [k, exceptions.has(i + k) || value == null ? row[k] : decimal(value)];
+        })),
+      })));
+      if (!exceptions.has('fee') && sourceFee != null) setFeeDraft(decimal(sourceFee));
+    }
+    setConfirmed(false);
+    setError('');
+    setMode(next);
+  }
   const rates = sourceRates.map((band) => {
     const result = { ...band };
     for (const k of fields) {
@@ -345,7 +364,58 @@ function EditCost({
       (/^[1-9]\d{0,14}$/.test(band.minimum_input_tokens ?? '') &&
         Number(band.minimum_input_tokens) > Number(rates[i - 1].minimum_input_tokens ?? 0)),
   );
+  const [sale, setSale] = useState(m.selling_price);
+  const [checkingSale, setCheckingSale] = useState(!m.selling_price);
+  const [saleError, setSaleError] = useState(false);
+  const [saleRefresh, setSaleRefresh] = useState(0);
+  const returningFromPricing = useRef(false);
+  useEffect(() => {
+    function refreshOnReturn() {
+      if (!returningFromPricing.current) return;
+      returningFromPricing.current = false;
+      setSaleRefresh(n=>n+1);
+    }
+    window.addEventListener('focus', refreshOnReturn);
+    return () => window.removeEventListener('focus', refreshOnReturn);
+  }, []);
+  useEffect(() => {
+    if (m.selling_price && !saleRefresh) return;
+    const controller = new AbortController();
+    setCheckingSale(true);
+    setSaleError(false);
+    fetchAllStandardTextPrices(token, controller.signal).then(prices => {
+      if (controller.signal.aborted) return;
+      const item = prices.get(m.model_alias);
+      if (item?.schedule.kind === 'text') setSale({ ...item.schedule, currency: item.currency });
+      else if (saleRefresh) setSaleError(true);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSaleError(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setCheckingSale(false);
+    });
+    return () => controller.abort();
+  }, [token, m.model_alias, m.selling_price, saleRefresh]);
+  const aboveSale: string[] = [];
+  if (sale && sale.currency === currency && ordered && rates.length && (!converting || fx > 0n)) {
+    const selling = [sale, ...(sale.context_tiers ?? [])];
+    const threshold = (band: Rates) => Number(band.minimum_input_tokens ?? 0);
+    const starts = [...new Set([...rates, ...selling].map(threshold))].sort((a,b)=>a-b);
+    for (const start of starts) {
+      const at = (bands: Rates[]) => bands.reduce((previous, band) => threshold(band) <= start ? band : previous);
+      const cost = at(rates);
+      const price = at(selling);
+      for (const k of fields) {
+        if (cost[k] == null || price[k] == null || BigInt(cost[k]) <= BigInt(price[k])) continue;
+        const label = meterLabel(k,t);
+        aboveSale.push(starts.length === 1 ? label : t(`${label} at ${start} tokens`, `${start} Token 档的${label}`));
+      }
+    }
+  }
+  if (sale && sale.currency === currency && fee != null && fee > BigInt(sale.request_fee_nanos ?? '0')) {
+    aboveSale.push(t('Request fee','请求费'));
+  }
   const valid =
+    !checkingSale && !aboveSale.length && (mode !== 'discount' || (bps >= 0 && bps <= 10000)) &&
     ordered && fee != null && fee <= 1000000000000000n &&
     !!currency &&
     !overflow &&
@@ -355,21 +425,6 @@ function EditCost({
     rates.every((r, i) => fields.every((k) => draft[i][k] == null || r[k] != null));
   async function save(publishAtCost = false) {
     if (!valid || busy || fee == null || (publishAtCost && row.sharedOwner)) return;
-    const sale = m.selling_price;
-    if (
-      sale &&
-      sale.currency === currency &&
-      (fee > BigInt(sale.request_fee_nanos ?? '0') ||
-        fields.some((k) => sale[k] != null && rates[0][k] != null && BigInt(rates[0][k]) > BigInt(sale[k])))
-    ) {
-      setError(
-        t(
-          'Cost exceeds the standard selling price. Check the rates before saving.',
-          '采购成本高于标准售价，请核对单价后再保存。',
-        ),
-      );
-      return;
-    }
     setBusy(true);
     setError('');
     try {
@@ -530,6 +585,7 @@ function EditCost({
                           setSource(unit);
                           setConfirmed(false);
                           setFactor('');
+                          setFeeDraft(value => value === '0' ? '0' : '');
                           setDraft(
                             draft.map((band) => ({
                               rowKey: band.rowKey,
@@ -610,8 +666,7 @@ function EditCost({
                 aria-pressed={mode === k}
                 disabled={busy}
                 onClick={() => {
-                  setConfirmed(false);
-                  setMode(k);
+                  changeMode(k);
                 }}
               >
                 {k === 'discount' ? t('Discount', '快捷折扣') : t('Edit rates', '逐项改价')}
@@ -653,6 +708,26 @@ function EditCost({
                 placeholder={t('Other %', '自定比例 %')}
               />
             </div>
+          </div>
+        )}
+        {(comparable || newQuote) && exceptions.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span role="status">{t(`${exceptions.size} manual overrides stay fixed when changing discounts.`, `${exceptions.size} 项手动改价，调整折扣时保持不变。`)}</span>
+            {mode === 'discount' && (
+              <Button size="sm" variant="outline" disabled={busy || bps < 0 || bps > 10000}
+                onClick={() => {
+                  setExceptions(new Set());
+                  setConfirmed(false);
+                  setDraft(current.map((row, i) => ({
+                    rowKey: draft[i].rowKey,
+                    minimum_input_tokens: row.minimum_input_tokens,
+                    ...Object.fromEntries(fields.map(k => [k, row[k] == null ? null : decimal(row[k])])),
+                  })));
+                  setFeeDraft(decimal(currentFee));
+                }}>
+                {t('Apply discount to all', '全部按折扣计算')}
+              </Button>
+            )}
           </div>
         )}
         <div className="space-y-4">
@@ -727,7 +802,9 @@ function EditCost({
                         ? `grid ${mode === 'discount' ? 'grid-cols-4' : 'grid-cols-3'} items-center gap-2 text-right text-sm tabular-nums [overflow-wrap:anywhere]`
                         : 'grid grid-cols-[1fr_auto_minmax(6rem,1fr)] items-center gap-3 text-sm tabular-nums'}
                     >
-                      <Label htmlFor={i + k}>{meterLabel(k, t)}</Label>
+                      <Label className="flex-wrap" htmlFor={i + k}>{meterLabel(k, t)}
+                        {(comparable || newQuote) && exceptions.has(i + k) && <span className="text-xs text-muted-foreground">{t('Manual','手动')}</span>}
+                      </Label>
                       {editing && mode === 'discount' && (
                         <span className="text-muted-foreground">{original[i][k] != null ? money(original[i][k],currency || '') : '—'}</span>
                       )}
@@ -748,7 +825,7 @@ function EditCost({
                           inputMode="decimal"
                           value={r[k] ?? ''}
                           onChange={(e) => {
-                            setConfirmed(false);
+                            keepException(i + k);
                             setDraft(draft.map((v, j) => (j === i ? { ...v, [k]: e.target.value } : v)));
                           }}
                         />
@@ -770,7 +847,7 @@ function EditCost({
                       disabled={busy}
                       size="sm"
                       onClick={() => {
-                        setConfirmed(false);
+                        keepException(i + k);
                         setDraft(
                           draft.map((v, j) => (j === i ? { ...v, [k]: r[k] == null ? '' : null } : v)),
                         );
@@ -788,16 +865,16 @@ function EditCost({
         {increased.length > 0 && <p role="status" className="text-sm font-medium text-amber-800 dark:text-amber-300">
           {t('Higher than current cost','高于当前成本')} · {increased.join(t(', ', '、'))}
         </p>}
-        {(mode === 'detail' || referenceFee !== '0') && (
+        {(mode === 'detail' || referenceFee !== '0' || exceptions.has('fee')) && (
           <div className="space-y-2">
             <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
             {mode === 'detail' && (
               <Input id="cost-request-fee" inputMode="decimal" value={feeDraft} disabled={busy}
-                onChange={e => {setConfirmed(false); setFeeDraft(e.target.value);}} />
+                onChange={e => {keepException('fee'); setFeeDraft(e.target.value);}} />
             )}
             <p className="text-xs text-muted-foreground">
               {mode === 'detail' ? t('Added once to token costs. Enter zero for token pricing only.', '每次请求收取一次，另计 Token 成本。只按 Token 收费时填 0。')
-                : t('Discounted fee per request', '折后每次请求费用')}
+                : exceptions.has('fee') ? t('Manual fee per request','手动设置的请求费') : t('Discounted fee per request', '折后每次请求费用')}
               {fee != null && currency && (converting || mode === 'discount') && ` · ${money(fee.toString(),currency)}`}
             </p>
             {!editing && fee != null && fee >= 2000000n && (
@@ -817,6 +894,37 @@ function EditCost({
           >
             {t('Add a context tier', '添加长上下文阶梯')}
           </Button>
+        )}
+        {(!sale || checkingSale || saleError) && <p className="text-xs text-muted-foreground" role="status">
+          {checkingSale ? t('Checking the standard selling price…', '正在核对标准售价…')
+            : saleError ? t('Could not refresh the standard price.', '未能更新标准售价。')
+            : t('No confirmed standard selling price to compare.', '未取得可核对的标准售价。')}
+        </p>}
+        {sale && (
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>{t('Standard selling price', '标准售价')} · {sale.currency} / {t('1M tokens','百万 Token')}</p>
+            <p>{fields.flatMap(k => sale[k] == null ? [] : [`${meterLabel(k,t)} ${money(sale[k],sale.currency)}`]).join(' · ')}</p>
+            {sale.context_tiers?.map(tier => <p key={tier.minimum_input_tokens}>
+              {t(`From ${tier.minimum_input_tokens} tokens`, `输入达到 ${tier.minimum_input_tokens} Token`)} · {fields.flatMap(k => tier[k] == null ? [] : [`${meterLabel(k,t)} ${money(tier[k],sale.currency)}`]).join(' · ')}
+            </p>)}
+            {sale.request_fee_nanos != null && sale.request_fee_nanos !== '0' && <p>{t('Per request','每次请求')} {money(sale.request_fee_nanos,sale.currency)}</p>}
+          </div>
+        )}
+        {aboveSale.length > 0 && <p role="alert" className="text-sm text-destructive">
+          {t('Cost exceeds the standard selling price. Check these rates before saving.', '采购成本高于标准售价，请调整后再保存。')} {aboveSale.join(t(', ', '、'))}
+        </p>}
+        {(aboveSale.length > 0 || saleError) && (
+          <div className="flex flex-wrap gap-3">
+            <Button size="sm" variant="link" className="h-auto p-0" asChild>
+              <Link to={`/admin/pricing?model=${encodeURIComponent(m.model_alias)}&publish=text`}
+                onClick={() => {returningFromPricing.current = true;}} target="_blank" rel="noopener noreferrer">
+                {t('Review selling price in new tab', '在新标签页核对售价')}
+              </Link>
+            </Button>
+            <Button size="sm" variant="link" className="h-auto p-0" disabled={checkingSale || busy} onClick={() => setSaleRefresh(n=>n+1)}>
+              {t('Refresh selling price','刷新售价')}
+            </Button>
+          </div>
         )}
         {ordered && (!converting || fx > 0n) && <CostDifference costs={rates} model={m} currency={currency} />}
         {!ordered && (
@@ -951,9 +1059,11 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     null,
   );
   const [recent, setRecent] = useState<{ lookup?: boolean; key: string; models: string[] } | null>(null);
+  const lookupReview = useRef<string | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [query, changeQuery] = useState(params.get('q') ?? '');
   function setQuery(value: string, clearScope = false) {
+    lookupReview.current = null;
     setRecent(null);
     changeQuery(value);
     if (params.has('q') || params.has('key') || params.has('add')) {
@@ -1248,6 +1358,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
         const state = [data.latest_job, ...(data.recent_jobs ?? [])].find((j) => j?.id === job.id);
         if (state && !['running', 'queued'].includes(state.status)) {
           setJob(null);
+          lookupReview.current = job.lookup && job.models.length === 1 && !['failed', 'cancelled'].includes(state.status)
+            ? job.models[0] : null;
           setRecent(job.models.length ? { lookup: job.lookup, key: job.key, models: job.models } : null);
           saved(
             state.status === 'failed' || state.status === 'cancelled'
@@ -1382,6 +1494,20 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     Number(!!b.offer?.active) - Number(!!a.offer?.active) ||
     Number(!!b.offer) - Number(!!a.offer) ||
     Number(quotedForReview(b)) - Number(quotedForReview(a)));
+  useEffect(() => {
+    if (!lookupReview.current || !recent?.lookup || !inventoryRows) return;
+    const target = lookupReview.current;
+    lookupReview.current = null;
+    if (job || edit || verify || health || reviewRow || editor || autoAdd || adding || busy) return;
+    const matches = inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key);
+    if (matches.length !== 1) return;
+    const [row] = matches;
+    const details = row.model.pricing_details;
+    if (quotedForReview(row) && !row.model.paused_at && details?.public_reference && !details.agreement_id &&
+        !details.activation_held_reason && !details.missing_meters?.length && !requiresRequestPricing(details)) {
+      setEdit(row);
+    }
+  }, [recent, inventoryRows, job, edit, verify, health, reviewRow, editor, autoAdd, adding, busy]);
   const quoted = inventoryRows?.filter(quotedForReview).length ?? 0;
   const priced = inventoryRows?.filter((r) => r.offer).length ?? 0;
   const verified =
