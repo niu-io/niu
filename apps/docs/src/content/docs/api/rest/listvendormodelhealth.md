@@ -64,6 +64,57 @@ Content type: `application/json`.
     "data"
   ],
   "properties": {
+    "recovery": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "version",
+        "active",
+        "currency",
+        "cap_nanos",
+        "allocated_nanos",
+        "expires_at"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "USD",
+            "CNY",
+            null
+          ]
+        },
+        "cap_nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "allocated_nanos": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "expires_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
     "data": {
       "type": "array",
       "items": {

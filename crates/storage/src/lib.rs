@@ -331,6 +331,7 @@ mod provider_offer_history;
 mod provider_settlement_history;
 pub use ledger_history::LedgerHistoryQuery;
 pub use provider_settlement_history::ProviderSettlementQuery;
+mod rate_recovery;
 mod topups;
 mod vendor_cooldown;
 pub use vendor_cooldown::{

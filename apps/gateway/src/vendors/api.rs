@@ -3450,9 +3450,21 @@ pub struct ClearModelHealthQuery {
 ///     "operationId": "listVendorModelHealth",
 ///     "summary": "List per-model upstream health observations for a Provider connection",
 ///     "description": "Platform administration required. Returns recorded per-model health entries (refused 403, region_unavailable 451/403, rate_limited 429, not_found 404, or verified healthy) for this upstream API-key connection, including cooldown/backoff vs awaiting_verification status and automatic recovery state. Credentials are never returned.",
-///     "security": [{"bearerAuth": []}],
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
 ///     "parameters": [
-///       {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+///       {
+///         "name": "id",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
 ///     ],
 ///     "responses": {
 ///       "200": {
@@ -3461,20 +3473,81 @@ pub struct ClearModelHealthQuery {
 ///           "application/json": {
 ///             "schema": {
 ///               "type": "object",
-///               "required": ["data"],
+///               "required": [
+///                 "data"
+///               ],
 ///               "properties": {
+///                 "recovery": {
+///                   "type": [
+///                     "object",
+///                     "null"
+///                   ],
+///                   "required": [
+///                     "version",
+///                     "active",
+///                     "currency",
+///                     "cap_nanos",
+///                     "allocated_nanos",
+///                     "expires_at"
+///                   ],
+///                   "properties": {
+///                     "version": {
+///                       "type": "integer",
+///                       "minimum": 0
+///                     },
+///                     "active": {
+///                       "type": "boolean"
+///                     },
+///                     "currency": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "enum": [
+///                         "USD",
+///                         "CNY",
+///                         null
+///                       ]
+///                     },
+///                     "cap_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "allocated_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "expires_at": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "format": "date-time"
+///                     }
+///                   }
+///                 },
 ///                 "data": {
 ///                   "type": "array",
-///                   "items": {"$ref": "#/components/schemas/VendorModelHealthEntry"}
+///                   "items": {
+///                     "$ref": "#/components/schemas/VendorModelHealthEntry"
+///                   }
 ///                 }
 ///               }
 ///             }
 ///           }
 ///         }
 ///       },
-///       "401": {"description": "Invalid or expired administrative credential."},
-///       "403": {"description": "Platform administration permission required."},
-///       "404": {"description": "Provider connection does not exist."}
+///       "401": {
+///         "description": "Invalid or expired administrative credential."
+///       },
+///       "403": {
+///         "description": "Platform administration permission required."
+///       },
+///       "404": {
+///         "description": "Provider connection does not exist."
+///       }
 ///     },
 ///     "x-niu-implementation": "implemented"
 ///   },
@@ -3496,24 +3569,103 @@ pub struct ClearModelHealthQuery {
 ///         "auto_recheck_state"
 ///       ],
 ///       "properties": {
-///         "vendor_id": {"type": "string", "format": "uuid"},
-///         "model_alias": {"type": "string"},
-///         "status": {"type": "string", "enum": ["healthy", "refused", "not_found", "region_unavailable", "rate_limited"]},
-///         "http_status": {"type": ["integer", "null"]},
-///         "consecutive_failures": {"type": "integer", "minimum": 0},
-///         "last_checked_at": {"type": "string", "format": "date-time"},
-///         "last_failure_at": {"type": ["string", "null"], "format": "date-time"},
-///         "unhealthy_until": {"type": ["string", "null"], "format": "date-time"},
-///         "retry_after_seconds": {"type": ["integer", "null"], "minimum": 1},
-///         "retry_after_until": {"type": ["string", "null"], "format": "date-time"},
-///         "retry_after_remaining_seconds": {"type": ["integer", "null"], "minimum": 1},
-///         "active_unhealthy": {"type": "boolean"},
-///         "cooling_down": {"type": "boolean"},
-///         "awaiting_verification": {"type": "boolean"},
-///         "recovered_at": {"type": ["string", "null"], "format": "date-time"},
-///         "recovery_evidence_source": {"type": ["string", "null"]},
-///         "auto_recheck_state": {"type": "string"},
-///         "auto_recheck_blocked_reason": {"type": ["string", "null"]}
+///         "vendor_id": {
+///           "type": "string",
+///           "format": "uuid"
+///         },
+///         "model_alias": {
+///           "type": "string"
+///         },
+///         "status": {
+///           "type": "string",
+///           "enum": [
+///             "healthy",
+///             "refused",
+///             "not_found",
+///             "region_unavailable",
+///             "rate_limited"
+///           ]
+///         },
+///         "http_status": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ]
+///         },
+///         "consecutive_failures": {
+///           "type": "integer",
+///           "minimum": 0
+///         },
+///         "last_checked_at": {
+///           "type": "string",
+///           "format": "date-time"
+///         },
+///         "last_failure_at": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "unhealthy_until": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "retry_after_seconds": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ],
+///           "minimum": 1
+///         },
+///         "retry_after_until": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "retry_after_remaining_seconds": {
+///           "type": [
+///             "integer",
+///             "null"
+///           ],
+///           "minimum": 1
+///         },
+///         "active_unhealthy": {
+///           "type": "boolean"
+///         },
+///         "cooling_down": {
+///           "type": "boolean"
+///         },
+///         "awaiting_verification": {
+///           "type": "boolean"
+///         },
+///         "recovered_at": {
+///           "type": [
+///             "string",
+///             "null"
+///           ],
+///           "format": "date-time"
+///         },
+///         "recovery_evidence_source": {
+///           "type": [
+///             "string",
+///             "null"
+///           ]
+///         },
+///         "auto_recheck_state": {
+///           "type": "string"
+///         },
+///         "auto_recheck_blocked_reason": {
+///           "type": [
+///             "string",
+///             "null"
+///           ]
+///         }
 ///       }
 ///     }
 ///   }
@@ -3536,7 +3688,214 @@ pub async fn list_model_health(
         .list_vendor_model_health(id)
         .await
         .map_err(ApiError::from_store)?;
-    Ok(Json(json!({ "data": data })))
+    let recovery = state
+        .store
+        .rate_recovery(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({ "data": data, "recovery":recovery })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RateRecoveryInput {
+    expected_revision: i64,
+    expected_version: i64,
+    authorize_rate_recovery: bool,
+    currency: super::onboarding::ProbeCurrency,
+    cap_nanos: i64,
+}
+
+/// ```openapi
+/// {
+///   "path": "/api/v1/admin/providers/connections/{id}/recovery",
+///   "method": "put",
+///   "operation": {
+///     "operationId": "setProviderRateRecovery",
+///     "x-niu-implementation": "implemented",
+///     "summary": "Authorize or revoke bounded HTTP 429 recovery for one Provider key",
+///     "description": "Platform administrators only. Authorize a separate 24-hour total of reserved verification bounds across enabled models on this credential revision. Only after rate-limit waits. Use the version from GET health. Set authorize_rate_recovery false and cap_nanos zero to revoke future reservations. No automatic renewal or reuse of single-run budgets.",
+///     "security": [
+///       {
+///         "bearerAuth": []
+///       }
+///     ],
+///     "parameters": [
+///       {
+///         "name": "id",
+///         "in": "path",
+///         "required": true,
+///         "schema": {
+///           "type": "string",
+///           "format": "uuid"
+///         }
+///       }
+///     ],
+///     "requestBody": {
+///       "required": true,
+///       "content": {
+///         "application/json": {
+///           "schema": {
+///             "type": "object",
+///             "required": [
+///               "expected_revision",
+///               "expected_version",
+///               "authorize_rate_recovery",
+///               "currency",
+///               "cap_nanos"
+///             ],
+///             "properties": {
+///               "expected_revision": {
+///                 "type": "integer",
+///                 "minimum": 1
+///               },
+///               "expected_version": {
+///                 "type": "integer",
+///                 "minimum": 0
+///               },
+///               "authorize_rate_recovery": {
+///                 "type": "boolean"
+///               },
+///               "currency": {
+///                 "type": "string",
+///                 "enum": [
+///                   "USD",
+///                   "CNY"
+///                 ]
+///               },
+///               "cap_nanos": {
+///                 "type": "integer",
+///                 "minimum": 0,
+///                 "maximum": 50000000
+///               }
+///             }
+///           }
+///         }
+///       }
+///     },
+///     "responses": {
+///       "200": {
+///         "description": "Current recovery decision",
+///         "content": {
+///           "application/json": {
+///             "schema": {
+///               "type": "object",
+///               "required": [
+///                 "data"
+///               ],
+///               "properties": {
+///                 "data": {
+///                   "type": "object",
+///                   "required": [
+///                     "version",
+///                     "active",
+///                     "currency",
+///                     "cap_nanos",
+///                     "allocated_nanos",
+///                     "expires_at"
+///                   ],
+///                   "properties": {
+///                     "version": {
+///                       "type": "integer",
+///                       "minimum": 0
+///                     },
+///                     "active": {
+///                       "type": "boolean"
+///                     },
+///                     "currency": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "enum": [
+///                         "USD",
+///                         "CNY",
+///                         null
+///                       ]
+///                     },
+///                     "cap_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "allocated_nanos": {
+///                       "type": "integer",
+///                       "minimum": 0,
+///                       "maximum": 50000000
+///                     },
+///                     "expires_at": {
+///                       "type": [
+///                         "string",
+///                         "null"
+///                       ],
+///                       "format": "date-time"
+///                     }
+///                   }
+///                 }
+///               }
+///             }
+///           }
+///         }
+///       },
+///       "400": {
+///         "description": "Invalid authorization or limit"
+///       },
+///       "401": {
+///         "description": "Authentication required"
+///       },
+///       "403": {
+///         "description": "Platform administrator required"
+///       },
+///       "409": {
+///         "description": "Key or decision changed, or key not eligible"
+///       }
+///     }
+///   }
+/// }
+/// ```
+pub async fn set_rate_recovery(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let actor = match state.authorize_platform_headers(&headers).await? {
+        crate::state::AdminAuthorization::Operator(op) => {
+            niu_storage::OperatorAuditActor::Operator(op.id)
+        }
+        crate::state::AdminAuthorization::Installation => {
+            niu_storage::OperatorAuditActor::Installation
+        }
+    };
+    let input: RateRecoveryInput = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::invalid_request("Invalid recovery authorization"))?;
+    if !(0..=MAX_PROTOCOL_PROBE_BUDGET_CAP_NANOS).contains(&input.cap_nanos)
+        || input.authorize_rate_recovery != (input.cap_nanos > 0)
+        || input.expected_version < 0
+        || input.expected_revision < 1
+    {
+        return Err(ApiError::invalid_request(
+            "Invalid recovery limit or decision",
+        ));
+    }
+    state
+        .store
+        .set_rate_recovery(
+            id,
+            input.expected_revision,
+            input.expected_version,
+            input.currency.code(),
+            input.cap_nanos,
+            actor,
+        )
+        .await
+        .map_err(ApiError::from_store)?;
+    let data = state
+        .store
+        .rate_recovery(id)
+        .await
+        .map_err(ApiError::from_store)?;
+    Ok(Json(json!({"data":data})))
 }
 
 /// ```openapi
@@ -4275,16 +4634,20 @@ const PROTOCOL_PROBE_MAX_OUTPUT_TOKENS: i64 = 32;
 fn protocol_probe_upper_bound_nanos(
     pricing: &niu_storage::VerifiedProtocolProbePricing,
 ) -> Option<i64> {
-    let worst_input_rate = pricing
-        .prompt_rate
-        .max(pricing.cached_prompt_rate.unwrap_or(0))
-        .max(pricing.cache_write_prompt_rate.unwrap_or(0));
-    let worst_output_rate = pricing
-        .completion_rate
-        .max(pricing.reasoning_completion_rate.unwrap_or(0));
-    let exact = i128::from(PROTOCOL_PROBE_MAX_INPUT_TOKENS) * i128::from(worst_input_rate)
-        + i128::from(PROTOCOL_PROBE_MAX_OUTPUT_TOKENS) * i128::from(worst_output_rate);
-    i64::try_from((exact + 999_999) / 1_000_000).ok()
+    super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(pricing)
+        .conservative_probe_bound_nanos(&super::onboarding::ProbeHardCap {
+            max_prompt_tokens: PROTOCOL_PROBE_MAX_INPUT_TOKENS,
+            max_output_tokens: PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
+            max_thinking_tokens: 0,
+            gemini_disable_thinking: false,
+        })
+}
+
+fn protocol_reasoning(usage: &Value) -> Option<i64> {
+    usage
+        .pointer("/output_tokens_details/reasoning_tokens")
+        .or_else(|| usage.pointer("/completion_tokens_details/reasoning_tokens"))
+        .and_then(Value::as_i64)
 }
 
 fn protocol_probe_actual_cost_nanos(
@@ -4292,18 +4655,15 @@ fn protocol_probe_actual_cost_nanos(
     prompt_tokens: i64,
     completion_tokens: i64,
     cached_tokens: Option<i64>,
+    usage: &Value,
 ) -> Option<i64> {
-    let rates = niu_storage::TokenRates {
-        prompt: pricing.prompt_rate,
-        completion: pricing.completion_rate,
-    };
-    let cached = match (cached_tokens, pricing.cached_prompt_rate) {
-        (Some(c), Some(rate)) => Some((c.min(prompt_tokens), rate)),
-        _ => None,
-    };
-    rates
-        .charge_with_cache_write(prompt_tokens, completion_tokens, cached, None, None)
-        .ok()
+    super::onboarding::VerifiedProbeRates::from_verified_protocol_pricing(pricing).protocol_cost(
+        prompt_tokens,
+        completion_tokens,
+        cached_tokens.unwrap_or(0),
+        protocol_reasoning(usage).unwrap_or(0),
+        usage,
+    )
 }
 
 fn protocol_probe_slot_alias(alias: &str, suffix: &str) -> String {
@@ -4715,8 +5075,10 @@ async fn run_budgeted_protocol_probe(
             Some((p, c, ca, u)) => (Some(p), Some(c), ca, Some(u)),
             None => (None, None, None, None),
         };
-        let actual_cost = match (prompt_tokens, completion_tokens) {
-            (Some(p), Some(c)) => protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens),
+        let actual_cost = match (prompt_tokens, completion_tokens, usage_json.as_ref()) {
+            (Some(p), Some(c), Some(u)) => {
+                protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens, u)
+            }
             _ => None,
         };
         let (new_state, settlement_status) = match (verified, actual_cost.is_some()) {
@@ -4738,7 +5100,7 @@ async fn run_budgeted_protocol_probe(
                 prompt_tokens,
                 cached_input_tokens: cached_tokens,
                 completion_tokens,
-                reasoning_tokens: None,
+                reasoning_tokens: usage_json.as_ref().and_then(protocol_reasoning),
                 actual_cost_nanos: actual_cost,
             })
             .await;
@@ -4814,8 +5176,10 @@ async fn run_budgeted_protocol_probe(
         Some((p, c, ca, u)) => (Some(p), Some(c), ca, Some(u)),
         None => (None, None, None, None),
     };
-    let actual_cost = match (prompt_tokens, completion_tokens) {
-        (Some(p), Some(c)) => protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens),
+    let actual_cost = match (prompt_tokens, completion_tokens, usage_json.as_ref()) {
+        (Some(p), Some(c), Some(u)) => {
+            protocol_probe_actual_cost_nanos(pricing, p, c, cached_tokens, u)
+        }
         _ => None,
     };
     let (new_state, settlement_status) = match (verified, actual_cost.is_some()) {
@@ -4837,7 +5201,7 @@ async fn run_budgeted_protocol_probe(
             prompt_tokens,
             cached_input_tokens: cached_tokens,
             completion_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: usage_json.as_ref().and_then(protocol_reasoning),
             actual_cost_nanos: actual_cost,
         })
         .await;
@@ -5205,6 +5569,7 @@ pub async fn qualify_model_protocols(
         "cached_prompt_rate": pricing.cached_prompt_rate,
         "cache_write_prompt_rate": pricing.cache_write_prompt_rate,
         "reasoning_completion_rate": pricing.reasoning_completion_rate,
+        "context_tiers": pricing.context_tiers,
         "bound_input_tokens": PROTOCOL_PROBE_MAX_INPUT_TOKENS,
         "bound_output_tokens": PROTOCOL_PROBE_MAX_OUTPUT_TOKENS,
     });

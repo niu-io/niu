@@ -23,7 +23,7 @@ pub use api::{
     asset_management_configuration, assign_personal_owner, associate_supplier, catalog,
     check_model, clear_model_health, configure_asset_management, create, import_models, list,
     list_model_health, list_models, probe_model_health, qualify_model_protocols, refresh_catalog,
-    retire, revoke_asset_management, supplier, update, upsert_model,
+    retire, revoke_asset_management, set_rate_recovery, supplier, update, upsert_model,
 };
 pub(crate) use bootstrap::collect_seeds_from_env;
 #[cfg(test)]

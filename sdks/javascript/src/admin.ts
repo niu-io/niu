@@ -772,6 +772,21 @@ export type ProviderCooldown = {
   qualifying_failures: number;
 };
 export type VendorCooldown = ProviderCooldown;
+export type ProviderRateRecovery = {
+  version: number;
+  active: boolean;
+  expires_at: string | null;
+  currency: 'USD' | 'CNY' | null;
+  cap_nanos: number;
+  allocated_nanos: number;
+};
+export type ProviderRateRecoveryInput = {
+  expected_revision: number;
+  expected_version: number;
+  authorize_rate_recovery: boolean;
+  currency: 'USD' | 'CNY';
+  cap_nanos: number;
+};
 export type VendorModelHealthEntry = {
   vendor_id: string;
   model_alias: string;
@@ -4483,8 +4498,11 @@ export class NiuAdminClient {
     return this.clearProviderCooldown(vendorId, options);
   }
   /** Platform-only per-model upstream health observations for a Provider connection. */
-  listVendorModelHealth(vendorId: string, options?: RequestOptions): Promise<{ data: VendorModelHealthEntry[] }> {
+  listVendorModelHealth(vendorId: string, options?: RequestOptions): Promise<{ data: VendorModelHealthEntry[]; recovery?: ProviderRateRecovery | null }> {
     return this.request(`/admin/providers/connections/${uuid(vendorId)}/health`, undefined, options);
+  }
+  setProviderRateRecovery(vendorId: string, input: ProviderRateRecoveryInput, options?: RequestOptions): Promise<{ data: ProviderRateRecovery }> {
+    return this.request(`/admin/providers/connections/${uuid(vendorId)}/recovery`, input, options, 'PUT');
   }
   /** Platform-only single-run budgeted live health verification probe with explicit authorization and idempotency key. */
   probeVendorModelHealth(

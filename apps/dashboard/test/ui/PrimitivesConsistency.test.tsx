@@ -1090,3 +1090,12 @@ it('keeps provider model recovery scoped to one alias and its original currency'
   expect(health).toContain('summary.currency');
   expect(health).not.toContain('formatProbeSpendUsd');
 });
+
+it('separates a key-wide expiring 429 authorization from one-time verification', () => {
+  const source = readFileSync(resolve('app/features/providers/components/ConnectionModelHealth.tsx'), 'utf8');
+  expect(source).toContain('authorize_rate_recovery: allow');
+  expect(source).toContain('expected_version: recovery.version');
+  expect(source).toContain('cap_nanos: allow ? capNanos : 0');
+  expect(source).toContain('recovery.cap_nanos - recovery.allocated_nanos');
+  expect(source).toContain('撤销授权');
+});

@@ -1,7 +1,9 @@
 import { useProbeBudget } from '@/features/providers/use-probe-budget';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { IconHeartbeat, IconRefresh } from '@tabler/icons-react';
 import type {
+  ProviderRateRecovery,
+  ProviderRateRecoveryInput,
   ProbeVendorModelHealthInput,
   ProbeVendorModelHealthResult,
   VendorModelHealthEntry,
@@ -194,6 +196,97 @@ function entryDetailLine(
   return null;
 }
 
+function RateRecovery({
+  token, vendorId, revision, apiBase, recovery, refresh, busy,
+}: {
+  token: string;
+  vendorId: string;
+  revision: number;
+  apiBase?: string;
+  recovery: ProviderRateRecovery;
+  refresh: () => Promise<void>;
+  busy: boolean;
+}) {
+  const { t } = useUILocale();
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { budgetFields, capNanos, probeCurrency, capLabel, resetBudget } = useProbeBudget(apiBase);
+  const remaining = (recovery.cap_nanos - recovery.allocated_nanos) / 1e9;
+  const active = recovery.active && Date.parse(recovery.expires_at ?? '') > Date.now();
+  async function save(allow: boolean) {
+    if (busy || saving || (allow && !editing)) return;
+    setSaving(true);
+    setFailed(false);
+    const input: ProviderRateRecoveryInput = {
+      expected_revision: revision,
+      expected_version: recovery.version,
+      authorize_rate_recovery: allow,
+      currency: allow ? probeCurrency : recovery.currency ?? probeCurrency,
+      cap_nanos: allow ? capNanos : 0,
+    };
+    try {
+      await request(token, `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/recovery`, 'PUT', input);
+      setEditing(false);
+      await refresh();
+    } catch {
+      setFailed(true);
+      setEditing(false);
+      await refresh();
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <section className="mt-3 space-y-2 border-t pt-3 text-sm">
+      <h4 className="font-medium">{t('Automatic checks after rate limits', '限流后自动验证')}</h4>
+      {active ? (
+        <>
+          <p role="status">
+            {t('Remaining', '剩余')} {recovery.currency} {remaining} / {recovery.cap_nanos / 1e9}
+            {' · '}{t('Expires', '到期时间')} {formatDateTime(recovery.expires_at)}
+          </p>
+          <p className="text-muted-foreground">{t(
+            'Only after a 429 wait. If the remaining limit cannot cover a check, it stops. Revoking stops new reservations.',
+            '仅在 429 等待结束后验证。余额不足以覆盖验证上限时停止。撤销后不再预留新费用。',
+          )}</p>
+          <Button type="button" size="sm" variant="outline" disabled={busy || saving} onClick={() => void save(false)}>
+            {t('Revoke authorization', '撤销授权')}
+          </Button>
+        </>
+      ) : editing ? (
+        <>
+          <p>{t(
+            'After an HTTP 429 wait, the platform may pay for verification across enabled models on this key. Each check uses its full estimated upper bound from this limit. Actual charges are recorded separately. Expires after 24 hours or a key revision change. No renewal.',
+            '上游 429 等待结束后，平台可为这把密钥下已启用的模型付费验证。每次按预计费用上限扣减授权额度，实际费用单独记录。24 小时后或密钥版本变化时失效，不自动续期。',
+          )}</p>
+          {budgetFields(busy || saving, 'recovery')}
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" disabled={busy || saving} onClick={() => void save(true)}>
+              {t(`Authorize up to ${capLabel}`, `授权总额 ${capLabel}`)}
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setEditing(false)}>
+              {t('Cancel', '取消')}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="text-muted-foreground">{t('Paid recovery is off. A one-time check never enables automatic spending.', '自动付费验证已关闭。单次验证不会开启自动扣费。')}</p>
+          <Button type="button" size="sm" variant="outline" disabled={busy || saving} onClick={() => {
+            resetBudget();
+            setEditing(true);
+            setFailed(false);
+          }}>
+            {t('Set a 24-hour limit', '设置 24 小时额度')}
+          </Button>
+        </>
+      )}
+      {failed && <p role="alert">{t('Could not confirm the change. Refresh and check the current authorization.', '未能确认变更，请刷新核对当前授权。')}</p>}
+    </section>
+  );
+}
+
 export default function ConnectionModelHealth({
   apiBase,
   token,
@@ -215,6 +308,8 @@ export default function ConnectionModelHealth({
   const { probeCurrency, capLabel, capNanos, resetBudget, budgetFields } = useProbeBudget(apiBase);
   const isZh = locale === 'zh-CN';
   const endpoint = `/api/v1/admin/providers/connections/${encodeURIComponent(vendorId)}/health`;
+  const [showRecovery, setShowRecovery] = useState(modelAlias === undefined);
+  const [recovery, setRecovery] = useState<ProviderRateRecovery | null>(null);
   const [entries, setEntries] = useState<VendorModelHealthEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmingProbe, setConfirmingProbe] = useState(false);
@@ -223,11 +318,11 @@ export default function ConnectionModelHealth({
   const [error, setError] = useState('');
 
   const loadHealth = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoading(true);
+    async (signal?: AbortSignal, passive = false) => {
+      if (!passive) setLoading(true);
       setError('');
       try {
-        const { data } = await request<{ data: VendorModelHealthEntry[] }>(
+        const { data, recovery: decision } = await request<{ data: VendorModelHealthEntry[]; recovery?: ProviderRateRecovery | null }>(
           token,
           endpoint,
           'GET',
@@ -235,8 +330,11 @@ export default function ConnectionModelHealth({
           signal,
         );
         if (!signal?.aborted) {
+          setRecovery(decision ?? null);
           const rows = Array.isArray(data) ? data : [];
-          setEntries(modelAlias === undefined ? rows : rows.filter((row) => row.model_alias === modelAlias));
+          const visible = modelAlias === undefined ? rows : rows.filter((row) => row.model_alias === modelAlias);
+          if (visible.some(row => row.status === 'rate_limited')) setShowRecovery(true);
+          setEntries(visible);
         }
       } catch (cause) {
         if (!signal?.aborted) {
@@ -273,8 +371,41 @@ export default function ConnectionModelHealth({
 
   const scoped = modelAlias !== undefined;
   const entry = scoped ? entries[0] : undefined;
-  const canVerify = !loading && !probing && !allIsolatedBlockedByRetryAfter &&
+  const pending = entries.filter(row => row.status === 'rate_limited' && row.active_unhealthy &&
+    (row.auto_recheck_state === 'scheduled' || row.auto_recheck_state === 'in_progress'));
+  const automatic = !!recovery?.active && pending.length > 0;
+  const canVerify = !loading && !probing && !allIsolatedBlockedByRetryAfter && !automatic &&
     (!scoped || (!!modelAlias && !!entry?.active_unhealthy && expectedRevision != null));
+  const refreshCount = useRef(0);
+  const wasRecovering = useRef(false);
+  const retryDelay = entry?.retry_after_remaining_seconds;
+  useEffect(() => {
+    if (!automatic) {
+      refreshCount.current = 0;
+      if (wasRecovering.current && !entries.some(row => row.active_unhealthy && row.status === 'rate_limited')) {
+        wasRecovering.current = false;
+        onChanged?.();
+      }
+    } else {
+      wasRecovering.current = true;
+    }
+  }, [automatic, entries, onChanged]);
+
+  // Read just this key's health, never the full inventory while awaiting recovery.
+  useEffect(() => {
+    if (loading || error || probing || confirmingProbe || (!automatic && !retryDelay)) return;
+    if (refreshCount.current >= 18) return;
+    const controller = new AbortController();
+    const delay = retryDelay ? Math.min((retryDelay + 1) * 1000, 86400000) : 5000;
+    const timer = window.setTimeout(() => {
+      refreshCount.current += 1;
+      void loadHealth(controller.signal, true);
+    }, delay);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [entries, automatic, retryDelay, loadHealth, loading, probing, confirmingProbe, error]);
 
   async function runAuthorizedProbe() {
     if (!canVerify || !confirmingProbe) return;
@@ -318,9 +449,13 @@ export default function ConnectionModelHealth({
                   {healthBadge(entry, uiT)}
                   <span className="text-xs text-muted-foreground">{formatDateTime(entry.last_checked_at)}</span>
                 </div>
-                <p>{nextStep(entry, uiT)}</p>
+                <p>{automatic
+                  ? uiT('Automatic verification scheduled. No manual retry needed.', '已安排自动验证，无需手动重试。')
+                  : entry.status === 'rate_limited' && recovery?.active && entry.auto_recheck_state === 'budget_required'
+                    ? uiT('Automatic check stopped. Check the currency and remaining limit.', '自动验证已停止，请核对报价币种和剩余额度。')
+                    : nextStep(entry, uiT)}</p>
                 {allIsolatedBlockedByRetryAfter && (
-                  <p>{uiT('Refresh after the wait ends', '等待结束后请刷新')} · {formatDurationCompact(entry.retry_after_remaining_seconds ?? 0, isZh)}</p>
+                  <p>{uiT('Upstream wait', '上游要求等待')} · {formatDurationCompact(entry.retry_after_remaining_seconds ?? 0, isZh)}</p>
                 )}
               </div>
             ) : !error && <p>{uiT('Refresh the model list to check current access.', '请刷新模型列表，核对当前访问状态。')}</p>
@@ -379,14 +514,14 @@ export default function ConnectionModelHealth({
             variant="ghost"
             size="sm"
             disabled={loading || probing}
-            onClick={() => void loadHealth()}
+            onClick={() => { refreshCount.current = 0; void loadHealth(); }}
           >
             {uiT('Refresh')}
           </Button>
         </div>
       </div>
 
-      {confirmingProbe && !allIsolatedBlockedByRetryAfter && (
+      {confirmingProbe && !automatic && !allIsolatedBlockedByRetryAfter && (
         <div
           className="mt-3 rounded-lg border border-border/70 bg-background/85 p-3 text-xs space-y-2"
           data-testid="health-probe-confirm"
@@ -437,6 +572,18 @@ export default function ConnectionModelHealth({
         </p>
       )}
 
+      {recovery && expectedRevision != null && showRecovery && (
+        <RateRecovery
+          key={recovery.version}
+          token={token}
+          vendorId={vendorId}
+          revision={expectedRevision}
+          apiBase={apiBase}
+          recovery={recovery}
+          refresh={loadHealth}
+          busy={loading || probing || confirmingProbe}
+        />
+      )}
       {!scoped && !loading && entries.length > 0 && (
         <div className="mt-3 max-h-56 overflow-y-auto rounded-md border bg-background/70">
           <Table aria-label={uiT('Per-model health status', '单模型健康状态')}>

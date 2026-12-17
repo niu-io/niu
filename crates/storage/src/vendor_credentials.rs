@@ -1512,8 +1512,8 @@ impl Store {
             return Err(StoreError::InvalidPrice);
         }
         let mut tx = self.begin_bounded_recording().await?;
-        let job_row: Option<(bool, i64, i64, String, String)> = sqlx::query_as(
-            "SELECT probe_budget_authorized, probe_budget_cap_nanos, probe_spent_nanos, probe_payer, probe_budget_currency
+        let job_row: Option<(bool, i64, i64, String, String, bool)> = sqlx::query_as(
+            "SELECT probe_budget_authorized, probe_budget_cap_nanos, probe_spent_nanos, probe_payer, probe_budget_currency, job_kind='auto_recovery'
              FROM vendor_onboarding_jobs
              WHERE id = $1
                AND lease_owner = $2
@@ -1527,7 +1527,9 @@ impl Store {
         .bind(input.claim_generation)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((authorized, cap_nanos, spent_nanos, probe_payer, denomination)) = job_row else {
+        let Some((authorized, cap_nanos, spent_nanos, probe_payer, denomination, automatic)) =
+            job_row
+        else {
             return Err(StoreError::Conflict);
         };
 
@@ -1591,6 +1593,9 @@ impl Store {
             return Ok(ProbeDispatchDecision::BudgetExhausted);
         }
 
+        if automatic && input.reserved_bound_nanos > 0 {
+            crate::rate_recovery::reserve_rate_recovery(&mut tx, &input).await?;
+        }
         // Persist `dispatched_uncertain` + platform probe expense reserve BEFORE any external HTTP call!
         sqlx::query(
             "INSERT INTO vendor_onboarding_job_probes (
@@ -3024,7 +3029,7 @@ impl Store {
         let existing_offer: Option<ExistingOfferRow> = sqlx::query_as(
             "SELECT o.id, o.provider_id, o.vendor_id, o.active, o.current_revision,
                     r.currency, r.prompt_rate, r.completion_rate, r.cached_prompt_rate,
-                    r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers
+                    r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers, r.id
              FROM provider_offers o
              LEFT JOIN provider_offer_revisions r ON r.id = o.current_revision
              WHERE o.model_alias = $1
@@ -4702,10 +4707,12 @@ impl Store {
             Option<i64>,
             Option<i64>,
             Option<i64>,
+            Value,
+            Uuid,
         );
         let offer_row: Option<VerifiedOfferPricingRow> = sqlx::query_as(
             "SELECT o.provider_id, r.currency, r.prompt_rate, r.completion_rate,
-                    r.cached_prompt_rate, r.cache_write_prompt_rate, r.reasoning_completion_rate
+                    r.cached_prompt_rate, r.cache_write_prompt_rate, r.reasoning_completion_rate, r.context_tiers, r.id
              FROM provider_offers o
              JOIN provider_offer_revisions r ON r.id = o.current_revision
              WHERE o.model_alias = $2
@@ -4727,6 +4734,8 @@ impl Store {
             cached_prompt_rate,
             cache_write_prompt_rate,
             reasoning_completion_rate,
+            tiers,
+            offer_revision,
         )) = offer_row
         {
             return Ok(Some(VerifiedProtocolProbePricing {
@@ -4737,6 +4746,8 @@ impl Store {
                 cached_prompt_rate,
                 cache_write_prompt_rate,
                 reasoning_completion_rate,
+                offer_revision: Some(offer_revision),
+                context_tiers: probe_tiers(tiers)?,
                 source: "provider_offer".to_owned(),
             }));
         }
@@ -4771,6 +4782,12 @@ impl Store {
                 .get("currency")
                 .and_then(Value::as_str)
                 .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()));
+            let context_tiers = probe_tiers(
+                details
+                    .get("context_tiers")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )?;
             if pricing_status == "verified_free" {
                 return Ok(Some(VerifiedProtocolProbePricing {
                     provider_id,
@@ -4780,13 +4797,17 @@ impl Store {
                     cached_prompt_rate: Some(0),
                     cache_write_prompt_rate: Some(0),
                     reasoning_completion_rate: Some(0),
+                    offer_revision: None,
+                    context_tiers,
                     source: "readiness_verified_free".to_owned(),
                 }));
             }
-            let prompt_rate =
-                parse_opt_i64("prompt_rate_nanos").or_else(|| parse_opt_i64("prompt_rate"));
-            let completion_rate =
-                parse_opt_i64("completion_rate_nanos").or_else(|| parse_opt_i64("completion_rate"));
+            let prompt_rate = parse_opt_i64("prompt_rate_per_1m_nanos")
+                .or_else(|| parse_opt_i64("prompt_rate_nanos"))
+                .or_else(|| parse_opt_i64("prompt_rate"));
+            let completion_rate = parse_opt_i64("completion_rate_per_1m_nanos")
+                .or_else(|| parse_opt_i64("completion_rate_nanos"))
+                .or_else(|| parse_opt_i64("completion_rate"));
             if let (Some(currency), Some(prompt_rate), Some(completion_rate)) =
                 (currency, prompt_rate, completion_rate)
             {
@@ -4795,12 +4816,19 @@ impl Store {
                     currency: currency.to_owned(),
                     prompt_rate,
                     completion_rate,
-                    cached_prompt_rate: parse_opt_i64("cached_prompt_rate_nanos")
+                    cached_prompt_rate: parse_opt_i64("cached_prompt_rate_per_1m_nanos")
+                        .or_else(|| parse_opt_i64("cached_prompt_rate_nanos"))
                         .or_else(|| parse_opt_i64("cached_prompt_rate")),
-                    cache_write_prompt_rate: parse_opt_i64("cache_write_prompt_rate_nanos")
+                    cache_write_prompt_rate: parse_opt_i64("cache_write_prompt_rate_per_1m_nanos")
+                        .or_else(|| parse_opt_i64("cache_write_prompt_rate_nanos"))
                         .or_else(|| parse_opt_i64("cache_write_prompt_rate")),
-                    reasoning_completion_rate: parse_opt_i64("reasoning_completion_rate_nanos")
-                        .or_else(|| parse_opt_i64("reasoning_completion_rate")),
+                    reasoning_completion_rate: parse_opt_i64(
+                        "reasoning_completion_rate_per_1m_nanos",
+                    )
+                    .or_else(|| parse_opt_i64("reasoning_completion_rate_nanos"))
+                    .or_else(|| parse_opt_i64("reasoning_completion_rate")),
+                    offer_revision: None,
+                    context_tiers,
                     source: "readiness_verified".to_owned(),
                 }));
             }
@@ -4995,6 +5023,30 @@ impl Store {
         &self,
         input: BeginHealthProbeJobInput<'_>,
     ) -> Result<HealthProbeJobStart, StoreError> {
+        self.begin_health_job(input, None).await
+    }
+
+    /// Separate from one-time health checks. The grant is also checked and
+    /// debited inside the expense reservation transaction before dispatch.
+    pub async fn begin_rate_recovery_job(
+        &self,
+        input: BeginHealthProbeJobInput<'_>,
+        recovery_lease: &str,
+    ) -> Result<HealthProbeJobStart, StoreError> {
+        if input.job_kind != "auto_recovery"
+            || input.probe_payer != "platform"
+            || recovery_lease.is_empty()
+        {
+            return Err(StoreError::InvalidPrice);
+        }
+        self.begin_health_job(input, Some(recovery_lease)).await
+    }
+
+    async fn begin_health_job(
+        &self,
+        input: BeginHealthProbeJobInput<'_>,
+        recovery_lease: Option<&str>,
+    ) -> Result<HealthProbeJobStart, StoreError> {
         if !matches!(input.job_kind, "health_probe" | "auto_recovery")
             || !input.probe_budget_authorized
             || input.probe_budget_cap_nanos < 0
@@ -5005,7 +5057,10 @@ impl Store {
         }
         // Structural authorization boundary: background automatic recovery NEVER spends
         // paid budget without dedicated standing authorization (verified-free $0 only).
-        if input.job_kind == "auto_recovery" && input.probe_budget_cap_nanos > 0 {
+        if input.job_kind == "auto_recovery"
+            && input.probe_budget_cap_nanos > 0
+            && recovery_lease.is_none()
+        {
             return Err(StoreError::InvalidPrice);
         }
         let mut tx = self.begin_bounded_recording().await?;
@@ -5086,9 +5141,29 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let (actor_kind, actor_op) = input.actor.kind_and_id();
+        let recovery_version = if recovery_lease.is_some() {
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT version FROM provider_rate_recovery WHERE vendor_id=$1
+                 AND version=(SELECT max(version) FROM provider_rate_recovery WHERE vendor_id=$1)
+                 AND vendor_revision=$2 AND currency=$3 AND expires_at>clock_timestamp()
+                 AND cap_nanos-allocated_nanos >= $4",
+                )
+                .bind(input.vendor_id)
+                .bind(current_revision)
+                .bind(input.probe_budget_currency)
+                .bind(input.probe_budget_cap_nanos)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(StoreError::Conflict)?,
+            )
+        } else {
+            None
+        };
         let policy_meta = json!({
             "request_fingerprint": input.request_fingerprint,
-            "scope": if input.job_kind == "auto_recovery" { "free_auto_recovery" } else { "single_run_health_probe" },
+            "recovery_version":recovery_version, "recovery_lease":recovery_lease,
+            "scope": if recovery_version.is_some() { "authorized_rate_recovery" } else if input.job_kind == "auto_recovery" { "free_auto_recovery" } else { "single_run_health_probe" },
         });
         let insert_query = format!(
             "INSERT INTO vendor_onboarding_jobs (
@@ -5148,6 +5223,7 @@ pub enum HealthProbeJobStart {
 
 #[derive(Clone, Debug)]
 pub struct VerifiedProtocolProbePricing {
+    pub offer_revision: Option<Uuid>,
     pub provider_id: Option<Uuid>,
     pub currency: String,
     pub prompt_rate: i64,
@@ -5155,7 +5231,15 @@ pub struct VerifiedProtocolProbePricing {
     pub cached_prompt_rate: Option<i64>,
     pub cache_write_prompt_rate: Option<i64>,
     pub reasoning_completion_rate: Option<i64>,
+    pub context_tiers: Vec<crate::ContextPriceTier>,
     pub source: String,
+}
+
+fn probe_tiers(value: Value) -> Result<Vec<crate::ContextPriceTier>, StoreError> {
+    let mut tiers: Vec<crate::ContextPriceTier> =
+        serde_json::from_value(value).map_err(|_| StoreError::InvalidPrice)?;
+    crate::normalize_context_tiers(&mut tiers)?;
+    Ok(tiers)
 }
 
 pub struct BeginProtocolQualificationJobInput<'a> {

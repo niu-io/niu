@@ -2637,11 +2637,13 @@ impl VerifiedProbeRates {
             prompt_rate_per_1m_nanos: pricing.prompt_rate,
             completion_rate_per_1m_nanos: pricing.completion_rate,
             cached_prompt_rate_per_1m_nanos: pricing.cached_prompt_rate,
-            context_tiers: Vec::new(),
+            context_tiers: pricing.context_tiers.clone(),
             effective_from_epoch: None,
             effective_until_epoch: None,
             rate_snapshot: json!({
                 "source": pricing.source,
+                "context_tiers":pricing.context_tiers,
+                "offer_revision":pricing.offer_revision,
                 "currency": pricing.currency,
                 "prompt_rate": pricing.prompt_rate,
                 "completion_rate": pricing.completion_rate,
@@ -2694,6 +2696,23 @@ impl VerifiedProbeRates {
 
     /// Exact actual post-usage probe cost in currency nanounits computed from
     /// provider-reported token usage and verified applicable rates.
+    pub(super) fn protocol_cost(
+        &self,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+        cached_input_tokens: i64,
+        reasoning_tokens: i64,
+        raw_usage: &Value,
+    ) -> Option<i64> {
+        self.actual_cost_nanos(&ExtractedProbeUsage {
+            prompt_tokens,
+            completion_tokens,
+            cached_input_tokens,
+            reasoning_tokens,
+            raw_usage: raw_usage.clone(),
+        })
+    }
+
     fn actual_cost_nanos(&self, usage: &ExtractedProbeUsage) -> Option<i64> {
         if usage.prompt_tokens < 0
             || usage.cached_input_tokens < 0
@@ -2726,7 +2745,7 @@ impl VerifiedProbeRates {
             "/prompt_tokens_details/cache_write_tokens",
         ]
         .iter()
-        .find_map(|path| usage.raw_usage.pointer(path))
+        .find_map(|path| usage.raw_usage.pointer(path).filter(|v| !v.is_null()))
         .map_or(Some(0), Value::as_i64)?;
         let standard_input = usage
             .prompt_tokens
@@ -5366,9 +5385,8 @@ pub async fn execute_onboarding_job(state: &AppState, job_id: Uuid) {
 ///   1. Free read-only checks (`GET /models`), and
 ///   2. Verified-free `$0` models (`bound_nanos == 0`) with verifiable hard cap and
 ///      zero unresolved `dispatched_uncertain` probes on the current revision.
-/// - Paid models (`bound_nanos > 0`) ALWAYS transition to `budget_required`
-///   (`explicit_paid_probe_authorization_required`) with ZERO paid upstream calls,
-///   surfacing the explicit single-run budgeted verification entry (`POST /health`).
+/// - Paid models require a separate expiring HTTP 429 authorization.
+///   Other paid recovery needs explicit single-run consent.
 /// - Respects upstream `Retry-After` in full (including values > 1 hour) and
 ///   exponential backoff (`30s -> 2m -> 10m -> 60m`) on deterministic refusals.
 /// - Only recovers on `confirmed_verified` execution evidence dispatched strictly
@@ -5589,10 +5607,8 @@ async fn execute_single_model_health_recovery(
         return false;
     };
 
-    // Strict authorization boundary: background automatic recovery NEVER spends
-    // paid budget (never reuses historical single-run onboarding/probe budgets).
-    // Paid models move cleanly to `budget_required` for explicit single-run verification.
-    if bound_nanos > 0 {
+    // A paid 429 retry needs its own grant. Never use previous probe budgets.
+    if bound_nanos > 0 && row.status != "rate_limited" {
         let _ = state
             .store
             .mark_model_health_recheck_blocked(
@@ -5611,24 +5627,29 @@ async fn execute_single_model_health_recovery(
         "auto_recovery:{}:{}:{}",
         row.vendor_id, row.vendor_revision, row.model_alias
     );
-    let job = match state
-        .store
-        .begin_health_probe_job(niu_storage::BeginHealthProbeJobInput {
-            vendor_id: row.vendor_id,
-            provider_id: pricing.provider_id,
-            job_kind: "auto_recovery",
-            expected_vendor_revision: Some(row.vendor_revision),
-            probe_budget_authorized: true,
-            probe_budget_cap_nanos: 0,
-            probe_budget_currency: "USD",
-            probe_payer: "platform",
-            lease_owner: &job_lease,
-            idempotency_key: Uuid::new_v4(),
-            request_fingerprint: &fp,
-            actor: niu_storage::OperatorAuditActor::Installation,
-        })
-        .await
-    {
+    let input = niu_storage::BeginHealthProbeJobInput {
+        vendor_id: row.vendor_id,
+        provider_id: pricing.provider_id,
+        job_kind: "auto_recovery",
+        expected_vendor_revision: Some(row.vendor_revision),
+        probe_budget_authorized: true,
+        probe_budget_cap_nanos: bound_nanos,
+        probe_budget_currency: &rates.currency,
+        probe_payer: "platform",
+        lease_owner: &job_lease,
+        idempotency_key: Uuid::new_v4(),
+        request_fingerprint: &fp,
+        actor: niu_storage::OperatorAuditActor::Installation,
+    };
+    let start = if bound_nanos > 0 {
+        state
+            .store
+            .begin_rate_recovery_job(input, lease_owner)
+            .await
+    } else {
+        state.store.begin_health_probe_job(input).await
+    };
+    let job = match start {
         Ok(niu_storage::HealthProbeJobStart::Created(job)) => job,
         Ok(niu_storage::HealthProbeJobStart::Existing(_)) | Err(_) => {
             let _ = state
@@ -5657,7 +5678,7 @@ async fn execute_single_model_health_recovery(
             model_alias: &row.model_alias,
             upstream_model: &row.upstream_model,
             currency: &rates.currency,
-            reserved_bound_nanos: 0,
+            reserved_bound_nanos: bound_nanos,
             rate_snapshot: &rates.rate_snapshot,
         })
         .await
@@ -6320,6 +6341,39 @@ pub(crate) fn spawn_due_rechecks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_reserves_and_settles_the_applicable_context_band() {
+        let pricing = niu_storage::VerifiedProtocolProbePricing {
+            provider_id: None,
+            offer_revision: None,
+            currency: "USD".into(),
+            prompt_rate: 98000000,
+            completion_rate: 196000000,
+            cached_prompt_rate: None,
+            cache_write_prompt_rate: None,
+            reasoning_completion_rate: None,
+            context_tiers: vec![niu_storage::ContextPriceTier {
+                minimum_input_tokens: "10".into(),
+                prompt_rate: "294000000".into(),
+                completion_rate: "392000000".into(),
+                cached_prompt_rate: None,
+                cache_write_prompt_rate: None,
+                reasoning_completion_rate: None,
+            }],
+            source: "provider_offer".into(),
+        };
+        let rates = VerifiedProbeRates::from_verified_protocol_pricing(&pricing);
+        let cap = ProbeHardCap {
+            max_prompt_tokens: 64,
+            max_output_tokens: 8,
+            max_thinking_tokens: 0,
+            gemini_disable_thinking: false,
+        };
+        assert_eq!(rates.conservative_probe_bound_nanos(&cap), Some(21952));
+        assert_eq!(rates.protocol_cost(33, 2, 0, 0, &json!({})), Some(10486));
+        assert_eq!(rates.protocol_cost(9, 2, 0, 0, &json!({})), Some(1274));
+    }
 
     #[test]
     fn seller_and_public_bands_require_exact_matches() {

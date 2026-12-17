@@ -1685,6 +1685,10 @@ fn vendor_and_observability_routes(app: Router<AppState>) -> Router<AppState> {
             axum::routing::post(crate::vendors::check_model),
         )
         .route(
+            "/api/v1/admin/providers/connections/{id}/recovery",
+            axum::routing::put(crate::vendors::set_rate_recovery),
+        )
+        .route(
             "/api/v1/admin/providers/connections/{id}/health",
             get(crate::vendors::list_model_health)
                 .post(crate::vendors::probe_model_health)

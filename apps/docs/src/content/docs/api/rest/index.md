@@ -204,6 +204,7 @@ The contract includes endpoints with explicit limitations or stub status. Read t
 - [`POST /api/v1/admin/providers/connections/{id}/pause` — Pause a Provider credential immediately while preserving in-flight settlement](/docs/api/rest/pauseproviderconnection/)
 - [`PUT /api/v1/admin/providers/connections/{id}/personal-owner` — Assign a configured personal credential to its account](/docs/api/rest/assignpersonalcredentialowner/)
 - [`POST /api/v1/admin/providers/connections/{id}/protocols` — Live-verify native Messages and Responses support on a Provider model under bounded probe authorization](/docs/api/rest/qualifyprovidermodelprotocols/)
+- [`PUT /api/v1/admin/providers/connections/{id}/recovery` — Authorize or revoke bounded HTTP 429 recovery for one Provider key](/docs/api/rest/setproviderraterecovery/)
 - [`POST /api/v1/admin/providers/connections/{id}/resume` — Re-verify and resume a paused Provider credential](/docs/api/rest/resumeproviderconnection/)
 - [`POST /api/v1/admin/providers/connections/{id}/retire` — Retire a Provider API-key connection without deleting history](/docs/api/rest/retirevendorconnection/)
 - [`POST /api/v1/admin/providers/connections/{id}/rotate` — Stage and verify a candidate replacement key before atomic cutover](/docs/api/rest/startproviderconnectionrotation/)
