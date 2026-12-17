@@ -73,9 +73,10 @@ export type NativeProtocolQualificationResponse = {
   capabilities: Partial<ModelCapabilities>;
 };
 
-export default function ModelMappingForm({ apiBase, impactToken, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
+export default function ModelMappingForm({ apiBase, impactToken, activeOffer, connectionField, ownerFunded = false, accessScope, adapter, initialAlias = "", model, catalog, catalogLoading, catalogError, disabled, withinModal = false, onSubViewChange, onCancel, onSave, onRetryCatalog, onQualifyProtocols }: {
   apiBase?: string;
   impactToken?: string;
+  activeOffer?: boolean;
   connectionField?: ReactNode;
   ownerFunded?: boolean;
   accessScope?: 'commercial' | 'personal' | 'internal';
@@ -101,6 +102,7 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
   function suggestAlias(id: string) {
     if (!model && !customAlias) setAlias(id.replace(/[^A-Za-z0-9._/-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 200));
   }
+  const [confirmedTarget, setConfirmedTarget] = useState('');
   const [alias, setAlias] = useState(model?.alias ?? initialAlias);
   const [upstreamModel, setUpstreamModel] = useState(model?.upstream_model ?? '');
   const [publicCatalog, setPublicCatalog] = useState(model?.public_catalog ?? internalShared);
@@ -134,6 +136,7 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
 
   useEffect(() => {
     setAlias(model?.alias ?? initialAlias);
+    setConfirmedTarget('');
     setUpstreamModel(model?.upstream_model ?? '');
     setPublicCatalog(model?.public_catalog ?? internalShared);
     setEnabled(model?.configured_enabled ?? model?.enabled ?? true);
@@ -167,6 +170,7 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
   }
 
   function chooseProviderModel(item: ProviderCatalogModel) {
+    setConfirmedTarget('');
     setUpstreamModel(item.id);
     setCapabilities(current =>
       model
@@ -233,6 +237,9 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
     });
   }
 
+  const changingTarget = !!model && upstreamModel.trim() !== model.upstream_model;
+  const priceAtRisk = model && activeOffer && enabled && (changingTarget || JSON.stringify(capabilities) !== JSON.stringify(model.capabilities));
+  const targetNeedsReview = changingTarget && confirmedTarget !== upstreamModel.trim();
   const stopping=Boolean(model && (model.configured_enabled??model.enabled) && !enabled);
   const [impact,setImpact]=useState<ReturnType<typeof alternateSources>|null>(null);
   useEffect(()=>{
@@ -247,7 +254,11 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
   },[stopping,model,personal,impactToken]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if ((stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
+    if (targetNeedsReview || (stopping&&!stopConfirmed) || disabled || !alias.trim() || !upstreamModel.trim()) return;
+    if (model && capabilities.catalog?.name && !capabilities.catalog.name.trim()) {
+      setSaveError(uiT('Enter a name or clear the field to use the model ID.', '请输入显示名称，或清空后使用模型 ID。'));
+      return;
+    }
     setSaveError('');
     await onSave({
       alias: alias.trim(),
@@ -301,6 +312,7 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
             {catalogQuery.trim() && !catalog.some(item => item.id === catalogQuery.trim()) && <>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => {
+                setConfirmedTarget('');
                 setUpstreamModel(catalogQuery.trim());
                 suggestAlias(catalogQuery.trim());
                 setCapabilities(current => ({ ...current, catalog: undefined }));
@@ -318,9 +330,29 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
       </div>}
 
     </div>
+    {changingTarget && model && <div className="space-y-2 break-all border-l-2 border-amber-500 pl-3 text-sm">
+      <p>{uiT('Current model', '当前型号')} · {model.upstream_model}</p>
+      <p>{uiT('New model', '新型号')} · {upstreamModel}</p>
+      <p>{uiT('Callers keep the same model ID. Check the new model’s cost and capabilities before using it. To keep both versions, add a separate model.', '调用方仍使用原模型 ID。请核对新型号的成本和能力。如需保留两个版本，请另行添加模型。')}</p>
+      <Label><Checkbox checked={!targetNeedsReview} disabled={disabled} onCheckedChange={v => setConfirmedTarget(v === true ? upstreamModel.trim() : '')} />
+        {uiT('Replace the model for this source', '确认更换此来源的实际型号')}
+      </Label>
+    </div>}
+    {model && <div className="min-w-0 space-y-1.5">
+      <Label htmlFor="model-display-name">{uiT('Model display name', '模型显示名称')}</Label>
+      <Input id="model-display-name" disabled={disabled} maxLength={120} value={capabilities.catalog?.name ?? ''}
+        placeholder={upstreamModel} onChange={event => {
+          const name = event.target.value;
+          setCapabilities(current => ({ ...current, catalog: { ...current.catalog, name: name || null } }));
+        }} />
+      <p className="break-all text-xs text-muted-foreground">{uiT('Renaming keeps the API model ID', '改名不改变调用时使用的模型 ID')} · {model.public_model_id || model.alias}</p>
+    </div>}
+    {priceAtRisk && <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
+      {uiT('Saving may pause this price, even for a name change. New calls through this source can stop until you confirm the price again.', '保存可能会暂停这项报价，改名也会触发。暂停后，此来源将停止接收新请求，直到你重新确认报价。')}
+    </p>}
     <div className="model-route-switches">
-      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => {setEnabled(value === true);setStopConfirmed(false)}} /><span><strong>{uiT("Enable route", "启用路由")}</strong><small>{uiT("Disabled mappings remain in the directory.")}</small></span></Label>
-      {personal ? <p className="text-sm text-muted-foreground">{uiT("Private model. Available only to the account that owns this API key.")}</p> : <Label className="model-switch"><Checkbox checked={publicCatalog} disabled={disabled} onCheckedChange={value => setPublicCatalog(value === true)} /><span><strong>{uiT("Show in public catalog")}</strong><small>{internalShared ? uiT("Shared with internal workspaces; also publish this alias in the unauthenticated model list.") : uiT("Publish this alias in the unauthenticated model list once pricing is ready.")}</small></span></Label>}
+      <Label className="model-switch"><Checkbox checked={enabled} disabled={disabled} onCheckedChange={value => {setEnabled(value === true);setStopConfirmed(false)}} /><span><strong>{uiT("Use this source", "启用此来源")}</strong><small>{uiT("Turn off to stop new calls through this key for this model.", "关闭后，此模型不再通过这把密钥接收新请求。")}</small></span></Label>
+      {personal ? <p className="text-sm text-muted-foreground">{uiT("Private model. Available only to the account that owns this API key.")}</p> : <Label className="model-switch"><Checkbox checked={publicCatalog} disabled={disabled} onCheckedChange={value => setPublicCatalog(value === true)} /><span><strong>{uiT("Show in public catalog")}</strong><small>{uiT("Visitors can see the listing once priced. This does not grant workspace access.", "定价后访客可见。此选项不改变工作空间的调用权限。")}</small></span></Label>}
     </div>
     {model&&stopping&&<div className="space-y-2 rounded-lg border p-3 text-sm">
       <p className="break-all font-medium">{model.public_model_id||model.alias} · {model.upstream_model}</p>
@@ -347,7 +379,8 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
     <fieldset className="model-capabilities" disabled={disabled}>
       <legend>{uiT("Model capabilities & overrides", "模型能力与覆盖开关")}</legend>
       <p>{uiT("Standard Chat capabilities (function tools, streaming tools, structured output) are enabled by default for OpenAI-compatible Chat models. Uncheck only to disable a broken or unsupported upstream feature.", "OpenAI 兼容对话模型默认启用标准能力（函数工具、流式工具与结构化输出）；仅在上游不支持或存在故障时取消勾选以主动关闭。")}</p>
-      {model && onQualifyProtocols && (adapter === 'openai' || adapter === 'openrouter' || adapter === 'anthropic') && !capabilities.supports_embeddings && !capabilities.video_schema && (
+      {changingTarget && onQualifyProtocols && <p>{uiT("Save the new model before testing its protocols.", "请先保存新型号，再验证它支持的协议。")}</p>}
+      {model && !changingTarget && onQualifyProtocols && (adapter === 'openai' || adapter === 'openrouter' || adapter === 'anthropic') && !capabilities.supports_embeddings && !capabilities.video_schema && (
         <div className="space-y-2 rounded-md border border-border/70 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 space-y-0.5">
@@ -422,7 +455,7 @@ export default function ModelMappingForm({ apiBase, impactToken, connectionField
     </div>
     <DialogFooter className="shrink-0">
         <Button type="button" variant="outline" disabled={disabled} onClick={onCancel}>{uiT("Cancel")}</Button>
-        <Button type="submit" disabled={disabled || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : model ? uiT("Save changes") : uiT("Add model")}</Button>
+        <Button type="submit" disabled={disabled || targetNeedsReview || (stopping&&!stopConfirmed) || !alias.trim() || !upstreamModel.trim()}>{disabled ? uiT("Saving…") : changingTarget ? uiT("Change upstream model", "更换实际型号") : priceAtRisk ? uiT("Save and review pricing", "保存并核对报价") : model ? uiT("Save changes") : uiT("Add model")}</Button>
     </DialogFooter>
   </form>
   {videoEditing && <VideoSchemaEditor inline={withinModal} modelAlias={alias.trim()} upstreamModel={upstreamModel.trim()} schema={capabilities.video_schema} onClose={() => setVideoEditing(false)} onApply={schema => { setCapabilities(current => { const next = {...current}; if (schema) next.video_schema = schema; else delete next.video_schema; return next; }); setVideoEditing(false); }} />}

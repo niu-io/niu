@@ -1246,3 +1246,15 @@ it('targets a unique pending provider replacement without granting authority fro
   expect(keys).toContain('setAllowUnprovenDeactivation(false)');
   expect(keys).toContain('force: !!requestedReplacement');
 });
+
+it('separates display names, upstream replacements and price review', () => {
+  const form = readFileSync(resolve('app/features/providers/components/ModelMappingForm.tsx'), 'utf8');
+  expect(form).toContain('id="model-display-name"');
+  expect(form).toContain('confirmedTarget !== upstreamModel.trim()');
+  expect(form).toContain('if (targetNeedsReview ||');
+  expect(form).toContain('priceAtRisk && <p role="alert"');
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  expect(costs).toContain('input.upstream_model === editor.model.upstream_model');
+  expect(costs).toContain('r.model.vendor_id === key && r.model.model_alias === alias && r.offer?.id === offerId');
+  expect(costs).toContain('displayName || m.upstream_model');
+});
