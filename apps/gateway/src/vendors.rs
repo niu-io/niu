@@ -16,6 +16,7 @@ mod models;
 pub(crate) mod onboarding;
 pub(crate) mod publication;
 pub(crate) mod route_pools;
+mod settlement_quote;
 mod startup;
 
 pub use api::{

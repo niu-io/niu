@@ -10,6 +10,12 @@ description: "Generated TypeScript declaration for UpsertProcurementAgreementInp
 ```typescript
 export type UpsertProcurementAgreementInput = {
     verify_model?: boolean;
+    settlement_quote?: {
+        currency: 'CNY' | 'USD';
+        rate: string;
+        confirmed: true;
+        bands: ContextPriceTier[];
+    };
     publish_at_cost_consent?: boolean;
     vendor_id?: string | null;
     vendor_revision?: number | null;

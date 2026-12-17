@@ -2487,7 +2487,17 @@ impl VerifiedProbeRates {
         official_base: Option<&VerifiedProbeRates>,
     ) -> Option<Self> {
         if let (Some(p), Some(c)) = (ag.prompt_rate_per_1m_nanos, ag.completion_rate_per_1m_nanos) {
-            let rate_snapshot = json!({
+            let evidence = ag
+                .terms
+                .iter()
+                .find(|t| t.metadata.get("settlement_quote").is_some());
+            let context_tiers: Vec<niu_storage::ContextPriceTier> = match evidence {
+                Some(term) => {
+                    serde_json::from_value(term.metadata["settlement_tiers"].clone()).ok()?
+                }
+                None => vec![],
+            };
+            let mut rate_snapshot = json!({
                 "basis": "verified_contract",
                 "agreement_id": ag.agreement_id,
                 "agreement_revision": ag.agreement_revision,
@@ -2500,6 +2510,10 @@ impl VerifiedProbeRates {
                 "effective_from_epoch": ag.effective_from_epoch,
                 "effective_until_epoch": ag.effective_until_epoch,
             });
+            if let Some(term) = evidence {
+                rate_snapshot["settlement_quote"] = term.metadata["settlement_quote"].clone();
+                rate_snapshot["context_tiers"] = json!(context_tiers);
+            }
             return Some(Self {
                 currency: ag.currency.clone(),
                 unit: "token".to_owned(),
@@ -2507,7 +2521,7 @@ impl VerifiedProbeRates {
                 prompt_rate_per_1m_nanos: p,
                 completion_rate_per_1m_nanos: c,
                 cached_prompt_rate_per_1m_nanos: ag.cached_prompt_rate_per_1m_nanos,
-                context_tiers: vec![],
+                context_tiers,
                 effective_from_epoch: ag.effective_from_epoch,
                 effective_until_epoch: ag.effective_until_epoch,
                 rate_snapshot,
