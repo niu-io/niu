@@ -2,7 +2,7 @@ import { useLocale as useUILocale } from '@/shell/ui-locale';
 import IntegrationSettings from '@/features/providers/components/IntegrationSettings';
 import { resolveProvider, useProviderParams } from '@/shell/provider-route';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import { ChevronDown } from 'lucide-react';
 import { providerLogoPresets, providerLogoSource, providerLogoIsMonochrome } from '@/features/providers/provider-logos';
 import ProviderLogo from '@/components/ProviderLogo';
@@ -234,17 +234,17 @@ export default function ProviderSettings() {
   }
   return <section className="supplier-settings space-y-4" aria-label={uiT("Business profile")}>
     {loading && !profile ? <FormSectionSkeleton fields={3} label={uiT("Loading provider details…")} /> : !profile ? <div className="space-y-2"><p role="alert" className="text-sm text-destructive">{uiT(error)}</p><Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>{uiT("Retry")}</Button></div> :
-      <div className="space-y-4 rounded-[var(--radius-panel)] bg-card p-5">
+      <div className="space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <h2 className="text-[15px] font-semibold">{uiT("Business profile")}</h2>
-            <p className="text-sm text-muted-foreground">{uiT("Manage this provider’s identity, website, and default upstream integration.")}</p>
+            <p className="text-sm text-muted-foreground">{uiT("Edit the display name, website and description here. Changing the name keeps your keys and prices.", "在这里维护显示名称、官网和简介。改名不会更换密钥或改变报价。")}</p>
           </div>
           <Button ref={editBtnRef} type="button" variant="outline" size="sm" onClick={openEditDialog}>
             {uiT('Edit profile', '编辑资料')}
           </Button>
         </div>
-        <div className="flex flex-wrap items-start gap-5">
+        <div className="flex flex-wrap items-start gap-5 border-y py-5">
           <div className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted" aria-label={uiT("Provider logo preview")}>
             {profile.logo_url && /^https?:\/\//i.test(profile.logo_url) && !savedLogoBroken ? (
               <img src={providerLogoSource(profile.logo_url)} alt={uiT("Provider logo")} className={`size-full object-contain${providerLogoIsMonochrome(profile.logo_url) ? ' dark:invert' : ''}`} referrerPolicy="no-referrer" onError={() => setSavedLogoBroken(true)} />
@@ -269,6 +269,17 @@ export default function ProviderSettings() {
             </div>
           </dl>
         </div>
+        {profile.slug && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-medium">{uiT('Connection details','连接信息')}</h3>
+              <p className="text-sm text-muted-foreground">{uiT('Manage the API endpoint and credentials for each key.', '接口地址和密钥按连接分别管理。')}</p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <Link to={`/admin/providers/${encodeURIComponent(profile.slug)}/keys`}>{uiT('Manage keys','管理密钥')}</Link>
+            </Button>
+          </div>
+        )}
         {saved && <p role="status" className="text-sm text-muted-foreground">{uiT(savedNotice || "Provider details saved.")}</p>}
         {canManageIntegration && (
           <IntegrationSettings

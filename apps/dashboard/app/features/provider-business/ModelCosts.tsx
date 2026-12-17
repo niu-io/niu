@@ -13,12 +13,12 @@ import { useDashboardContext } from '@/shell/dashboard-context';
 import { endpointCurrency, useProbeBudget, type ProbeLimit } from '@/features/providers/use-probe-budget';
 import { PricingCurrencyNotice } from './PricingCurrencyNotice';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
+import { extractUpstreamStandardPrices, requiresRequestPricing, type AdapterModelPrice } from './upstream-pricing';
 import { AddChannelModels, ExtraMeterNotice, PublicQuote, RequestQuote } from './AddChannelModels';
 import { ProviderModelEditorDialog, type ModelEditorTarget } from './ProviderModelEditorDialog';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useSearchParams, useNavigate } from 'react-router';
 import { IconCheck, IconRefresh, IconPlus } from '@tabler/icons-react';
-import type { ProviderOffer } from '@niu-io/sdk/admin';
+import type { ProviderOffer, ProviderPriceEvidence } from '@niu-io/sdk/admin';
 import {
   request,
   VendorRequestError,
@@ -208,13 +208,43 @@ function EditCost({
   token: string;
   providerId: string;
   onClose: () => void;
-  onSaved: (jobId?: string) => void;
+  onSaved: (jobId?: string, pausedRevision?: string) => void;
 }) {
   const { t } = useLocale();
   const { currency: platform } = usePlatformCurrency();
   const { model: m, offer } = row;
   const current = schedule(row);
-  const published = m.pricing_details?.public_reference;
+  const [listedPrice, setListedPrice] = useState<Quote | null>();
+  const published = m.pricing_details?.public_reference ?? listedPrice;
+  // Only request a catalogue when the administrator opens a price without
+  // a saved basis. A different vendor's reference cannot price this channel.
+  const needsBasis = !!offer && !m.pricing_details?.public_reference && !m.pricing_details?.agreement_reference &&
+    !m.pricing_details?.agreement_id && m.vendor_enabled && !m.paused_at;
+  useEffect(() => {
+    if (!needsBasis) return;
+    const controller = new AbortController();
+    async function loadList() {
+      const result = await request<{data: ProviderCatalogModel[]; pricing?: ProviderPriceEvidence}>(
+        token, `${api}/connections/${encodeURIComponent(m.vendor_id)}/catalog`, 'GET', undefined, controller.signal);
+      const direct = result.data.find(item=>item.id===m.upstream_model)?.public_text_price;
+      if (direct?.bands.length && !direct.write_ceiling) return quoteFromPreview(direct);
+      const evidence = result.pricing;
+      if (evidence?.source !== 'https://openrouter.ai/api/v1/models' || evidence.basis !== 'advertised') return null;
+      const price = evidence.prices.find(p=>p.model===m.upstream_model);
+      if (!price || (Array.isArray(price.source_rules) && price.source_rules.length) || price.rates.some(r=>!!r.condition)) return null;
+      const item = extractUpstreamStandardPrices({data:{source:evidence.source, prices:[price]}}).get(m.upstream_model);
+      if (!item) return null;
+      return {
+        currency:item.currency, source_rules:{source:evidence.source},
+        prompt_rate_per_1m_nanos:item.inputPer1MNanos, completion_rate_per_1m_nanos:item.outputPer1MNanos,
+        cached_prompt_rate_per_1m_nanos:item.cachedInputPer1MNanos ?? undefined,
+        cache_write_prompt_rate_per_1m_nanos:item.cacheWriteInputPer1MNanos ?? undefined,
+        reasoning_completion_rate_per_1m_nanos:item.reasoningOutputPer1MNanos ?? undefined,
+      };
+    }
+    void loadList().catch(()=>null).then(value=>{if (!controller.signal.aborted) setListedPrice(value);});
+    return ()=>controller.abort();
+  },[token,needsBasis,m.vendor_id,m.upstream_model]);
   const agreed =
     m.pricing_details?.agreement_reference ?? (m.pricing_details?.agreement_id ? m.pricing_details : null);
   const baseline = published && published.currency === offer?.currency ? published : agreed;
@@ -225,6 +255,7 @@ function EditCost({
   const comparable =
     !!offer &&
     baseline?.currency === offer.currency &&
+    (BigInt(offer.purchase_request_fee_nanos ?? '0') === 0n || baseline.purchase_request_fee_nanos != null) &&
     quoted.length === current.length &&
     current.every(
       (r, i) =>
@@ -252,7 +283,7 @@ function EditCost({
   const supported =
     (currency === 'USD' || currency === 'CNY') && (inputCurrency === 'USD' || inputCurrency === 'CNY');
   const newQuote = !editing && fixedSource && !!published && !agreed && !missing.length;
-  const [mode, setMode] = useState<'discount' | 'detail'>(editing || newQuote ? 'discount' : 'detail');
+  const [mode, setMode] = useState<'discount' | 'detail'>(comparable || newQuote ? 'discount' : 'detail');
   const [percent, setPercent] = useState(newQuote ? '100' : '');
   const [detailDraft, setDraft] = useState<(Rates & { rowKey: string })[]>(() =>
     editing || fixedSource || missing.length > 0
@@ -301,6 +332,12 @@ function EditCost({
     }
     return result;
   });
+  const increased = editing ? fields.filter(field=>rates.some((band,i)=>{
+    const before = current[i]?.[field];
+    const after = band[field];
+    return before != null && after != null && BigInt(after) > BigInt(before);
+  })).map(field=>meterLabel(field,t)) : [];
+  if (editing && fee != null && fee > BigInt(currentFee)) increased.push(t('Request fee', '请求费'));
   const overflow = rates.some((r) => fields.some((k) => r[k] != null && BigInt(r[k]) > 1000000000000000n));
   const ordered = rates.every(
     (band, i) =>
@@ -338,7 +375,7 @@ function EditCost({
     try {
       const [base, ...tiers] = rates;
       if (editing) {
-        await request(token, `${api}/${providerId}/offers`, 'POST', {
+        const posted = await request<{data:{revision:string}}>(token, `${api}/${providerId}/offers`, 'POST', {
           model_alias: m.model_alias,
           currency,
           ...base,
@@ -347,6 +384,10 @@ function EditCost({
           expected_revision: offer.revision,
           activate: offer.active,
         });
+        if (!offer.active) {
+          onSaved(undefined, posted.data.revision);
+          return;
+        }
       } else {
         const terms = [
           'input_tokens',
@@ -445,6 +486,11 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        {offer && !offer.active && (
+          <p className="text-sm text-muted-foreground">
+            {t('Saving keeps this price paused. Review the updated rates before enabling it.', '保存后报价仍停用。请核对新报价，再确认启用。')}
+          </p>
+        )}
         <ExtraMeterNotice price={published ?? m.pricing_details} />
         {newQuote && published.source_rules?.source?.startsWith('https://') && (
           <a href={published.source_rules.source} target="_blank" rel="noopener noreferrer" className="text-sm underline">
@@ -547,7 +593,14 @@ function EditCost({
             )}
           </div>
         )}
-        {(editing || newQuote) && (
+        {editing && !comparable && (
+          <p className="text-xs text-muted-foreground" role="status">
+            {needsBasis && listedPrice === undefined
+              ? t('Looking up the original rates for discounts…', '正在查找可用于打折的原价…')
+              : t('No matching base price. Enter your agreed rates directly. Discounts will not stack on the current cost.', '缺少同口径的原价，请直接填写协议单价。不会在当前成本上重复打折。')}
+          </p>
+        )}
+        {(comparable || newQuote) && (
           <div className="flex gap-2">
             {(['discount', 'detail'] as const).map((k) => (
               <Button
@@ -569,11 +622,9 @@ function EditCost({
         {mode === 'discount' && (
           <div className="space-y-2">
             <Label htmlFor="cost-discount">
-              {comparable || newQuote
-                ? newQuote || baseline === published
-                  ? t('Pay this percentage of public price', '采购成本占公开报价（%，90 表示九折）')
-                  : t('Pay this percentage of agreed price', '采购成本占约定报价（%，90 表示九折）')
-                : t('Additional discount on current cost (%)', '按当前成本继续打折（%，会叠加已有折扣）')}
+              {newQuote || baseline === published
+                ? t('Share of list price paid (%)', '按公开原价支付（%）')
+                : t('Share of agreed base rate paid (%)', '按协议基准价支付（%）')}
             </Label>
             <div className="flex gap-2 flex-wrap">
               {['100', '95', '90', '80'].map((v) => (
@@ -657,16 +708,31 @@ function EditCost({
                   </>
                 )}
               </div>
+              {editing && (
+                <div className={mode === 'discount'
+                  ? 'grid grid-cols-4 gap-2 text-right text-xs text-muted-foreground'
+                  : 'grid grid-cols-3 gap-2 text-right text-xs text-muted-foreground'}>
+                  <span className="text-left">{t('Meter','计费项')}</span>
+                  {mode === 'discount' && <span>{baseline === published ? t('List','公价') : t('Base','基准价')}</span>}
+                  <span>{t('Current','当前成本')}</span>
+                  <span>{t('New','新成本')}</span>
+                </div>
+              )}
               {fields.map(
                 (k) =>
                   r[k] != null && (
                     <div
                       key={k}
-                      className="grid grid-cols-[1fr_auto_minmax(6rem,1fr)] items-center gap-3 text-sm tabular-nums"
+                      className={editing
+                        ? `grid ${mode === 'discount' ? 'grid-cols-4' : 'grid-cols-3'} items-center gap-2 text-right text-sm tabular-nums [overflow-wrap:anywhere]`
+                        : 'grid grid-cols-[1fr_auto_minmax(6rem,1fr)] items-center gap-3 text-sm tabular-nums'}
                     >
                       <Label htmlFor={i + k}>{meterLabel(k, t)}</Label>
+                      {editing && mode === 'discount' && (
+                        <span className="text-muted-foreground">{original[i][k] != null ? money(original[i][k],currency || '') : '—'}</span>
+                      )}
                       <span className="text-muted-foreground">
-                        {converting
+                        {editing && current[i]?.[k] != null ? money(current[i][k],currency || '') : converting
                           ? fx > 0n && rates[i][k] != null
                             ? money(rates[i][k], currency)
                             : '—'
@@ -719,6 +785,9 @@ function EditCost({
             </div>
           ))}
         </div>
+        {increased.length > 0 && <p role="status" className="text-sm font-medium text-amber-800 dark:text-amber-300">
+          {t('Higher than current cost','高于当前成本')} · {increased.join(t(', ', '、'))}
+        </p>}
         {(mode === 'detail' || referenceFee !== '0') && (
           <div className="space-y-2">
             <Label htmlFor="cost-request-fee">{t('Fixed charge per completed request', '每次完成请求的固定费用')} · {inputCurrency}</Label>
@@ -813,7 +882,7 @@ function EditCost({
             {busy
               ? t('Saving…', '保存中…')
               : editing
-                ? t('Save cost', '保存成本')
+                ? offer.active ? t('Save cost', '保存成本') : t('Save and review', '保存并核对')
                 : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify and publish at cost', '验证并按成本价发布')}
           </Button>
         </DialogFooter>
@@ -867,6 +936,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const { refreshModels } = useDashboardContext();
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const { currency: platform } = usePlatformCurrency();
   const focusKey = params.get('key');
   const scopedKey = params.has('scope') ? focusKey : null;
@@ -890,7 +960,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
   }
   const [edit, setEdit] = useState<Row | null>(null);
-  const [resumeOffer, setResumeOffer] = useState<ProviderOffer | null>(null);
+  const reviewRevision = useRef<string | null>(null);
+  const [reviewRow, setReviewRow] = useState<Row | null>(null);
+  const resumeOffer = reviewRow?.offer;
   async function enableOffer() {
     if (!resumeOffer || busy) return;
     setBusy(true);
@@ -899,7 +971,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       await request(token, `${api}/${providerId}/offers/${resumeOffer.id}/authorization`, 'PUT', {
         rate_revision: resumeOffer.revision,
       });
-      setResumeOffer(null);
+      setReviewRow(null);
       saved(t('Price enabled. Check model availability below.', '报价已启用，请查看模型可用状态。'));
     } catch {
       setError(
@@ -943,7 +1015,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
   const [notice, setNotice] = useState('');
   const checking = !!job;
   const [expanded, setExpanded] = useState(false);
-  const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready'>('all');
+  const [view, setView] = useState<'all' | 'review' | 'quoted' | 'ready'>(params.get('status') === 'review' ? 'review' : 'all');
   useEffect(() => {
     if (!notice || recent) return;
     const timer = window.setTimeout(() => setNotice(''), 4500);
@@ -1102,6 +1174,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           return false;
         });
         setRows(routes);
+        if (reviewRevision.current) {
+          const match = next.find(r=>r.offer?.revision === reviewRevision.current && !r.offer?.active);
+          reviewRevision.current = null;
+          if (match) setReviewRow(match);
+          else setNotice(t('The price changed. Check the latest offer before enabling.', '报价已有变化，请刷新核对后再启用。'));
+        }
         setError(
           !inventory
             ? t(
@@ -1146,6 +1224,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     );
   const autoAdd =
     params.get('add') === '1' && eligible.some((c) => !focusKey || c.identity?.short_label === focusKey);
+  function cancelAdd() {
+    if (params.has('compare')) {
+      const back = new URLSearchParams({source:'upstream', q: params.get('compare') ?? ''});
+      navigate(`/admin/routing?${back}`, { replace:true });
+    } else closeAdd();
+  }
   function closeAdd() {
     setAdding(false);
     if (params.has('add')) setQuery('');
@@ -1319,7 +1403,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold">{t('Models and costs', '模型与成本')}</h2>
+          <h2 className="text-lg font-semibold">
+            {inventoryRows?.length ? t(`${ready} available · ${inventoryRows.length - ready} need attention`, `${ready} 个可调用 · ${inventoryRows.length - ready} 个待处理`) : t('Models and costs', '模型与成本')}
+          </h2>
           <p className="text-sm text-muted-foreground" role="status">
             {inventoryRows?.length
               ? inventoryRows.every((row) => row.model.configuredOnly)
@@ -1342,20 +1428,16 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           <Button size="sm" variant="outline" onClick={reload} aria-label={t('Refresh', '刷新')}>
             <IconRefresh size={16} />
           </Button>
-          <Button asChild size="sm" variant="outline">
-            <Link to={`${path}/keys`}>{t('Manage keys', '管理密钥')}</Link>
-          </Button>
+          {!eligible.length && rows && <Button size="sm" asChild>
+            <Link to={`${path}/keys`}>{t('Check API keys', '检查密钥')}</Link>
+          </Button>}
           {eligible.length > 0 && (
             <Button size="sm" disabled={!!job} onClick={() => setAdding(true)}>
               <IconPlus size={16} />
               {t('Add models', '添加模型')}
             </Button>
           )}
-          {ready > 0 && (
-            <Button asChild size="sm" variant="outline">
-              <Link to={catalog}>{t('Use a model', '使用模型')}</Link>
-            </Button>
-          )}
+
         </div>
       </div>
       {notice && (
@@ -1444,7 +1526,6 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                   onClick={() => {
                     setView(v);
                     setExpanded(false);
-                    setQuery('');
                   }}
                 >
                   {v === 'all'
@@ -1565,7 +1646,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
               return (
                 <article
                   key={m.vendor_id + m.model_alias}
-                  className="grid items-center gap-3 py-4 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_auto]"
+                  className="grid items-center gap-3 py-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)]"
                 >
                   <div className="min-w-0 space-y-1">
                     <h3 className="break-all text-sm font-semibold">{m.upstream_model}</h3>
@@ -1611,7 +1692,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                     {requestPrice ? <RequestQuote price={requestPrice} /> : cost?.prompt_rate && cost.completion_rate && currency ? (
                       <>
                         <p className="font-medium tabular-nums">
-                          {money(cost.prompt_rate, currency)} / {money(cost.completion_rate, currency)}{' '}
+                          <span className="text-xs text-muted-foreground">{t('Input','输入')}</span> {money(cost.prompt_rate, currency)}{' '}
+                          <span className="text-xs text-muted-foreground">{t('Output','输出')}</span> {money(cost.completion_rate, currency)}{' '}
                           <span className="text-xs text-muted-foreground">{currency}</span>
                         </p>
                         <p className="text-xs text-muted-foreground">
@@ -1689,7 +1771,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                       </p>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 md:justify-end">
+                  <div className="flex flex-wrap items-center gap-2 lg:justify-end">
                     {m.callable_ready && (
                       <Button asChild size="sm" variant="outline">
                         <Link
@@ -1737,7 +1819,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           variant="outline"
                           onClick={() => {
                             setError('');
-                            setResumeOffer(offer);
+                            setReviewRow(row);
                           }}
                         >
                           {t('Review paused offer', '核对已停用的报价')}
@@ -1834,7 +1916,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           requestedModel={autoAdd && focusKey ? (params.get('q') ?? undefined) : undefined}
           connections={eligible}
           existing={(rows ?? []).flatMap((r) => [r.model, ...(r.alsoDiscovered ?? []).map(other => other.model)])}
-          onClose={closeAdd}
+          onClose={cancelAdd}
           onManual={(id) => openEditor({ connectionId: id, model: null })}
           onAdd={(c, models, publish, limit, lookup) => start(c.id, c.revision, models, publish, limit, lookup)}
         />
@@ -1879,15 +1961,15 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           open
           onOpenChange={(open) => {
             if (!open && !busy) {
-              setResumeOffer(null);
+              setReviewRow(null);
               setError('');
             }
           }}
         >
-          <DialogContent>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('Enable this purchase price?', '启用此采购报价？')}</DialogTitle>
-              <DialogDescription>{resumeOffer.model_alias}</DialogDescription>
+              <DialogDescription className="break-words">{reviewRow?.model.short_label} · {resumeOffer.model_alias}</DialogDescription>
             </DialogHeader>
             {resumeOffer.rate_kind !== 'media' && (
               <div className="space-y-2">
@@ -1938,12 +2020,25 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 variant="outline"
                 disabled={busy}
                 onClick={() => {
-                  setResumeOffer(null);
+                  setReviewRow(null);
                   setError('');
                 }}
               >
                 {t('Cancel', '取消')}
               </Button>
+              {resumeOffer.rate_kind !== 'media' && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('');
+                    setEdit(reviewRow);
+                    setReviewRow(null);
+                  }}
+                >
+                  {t('Adjust cost', '调整成本')}
+                </Button>
+              )}
               <Button disabled={busy} onClick={() => void enableOffer()}>
                 {t('Enable price', '确认启用')}
               </Button>
@@ -1958,7 +2053,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           token={token}
           providerId={providerId}
           onClose={() => setEdit(null)}
-          onSaved={(jobId) => {
+          onSaved={(jobId, pausedRevision) => {
+            reviewRevision.current = pausedRevision ?? null;
             if (jobId) {
               setEdit(null);
               setNotice('');
@@ -1967,7 +2063,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             }
             saved(
               edit.offer
-                ? t('Cost updated. Selling price unchanged.', '采购成本已更新，售价不变。')
+                ? edit.offer.active
+                  ? t('Cost updated. Selling price unchanged.', '采购成本已更新，售价不变。')
+                  : t('Cost saved. The offer stays paused until confirmed.', '新报价已保存，确认启用前仍保持停用。')
                 : t('Cost saved. Start verification to continue.', '成本已保存，请继续验证。'),
             );
           }}

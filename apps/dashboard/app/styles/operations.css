@@ -361,3 +361,51 @@ body:has(.niu-workspace-sidebar-mobile[data-state="open"]) > [data-slot="sheet-o
   .commercial-position-table th { white-space: normal; }
   .commercial-position-table td:first-child { overflow-wrap: anywhere; }
 }
+
+/* Keep one request and its charge together on smaller screens. */
+@media (max-width: 960px) {
+  table.provider-usage-rows,
+  .provider-usage-rows tbody,
+  .provider-usage-rows tr {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .provider-usage-rows thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .provider-usage-rows tbody tr {
+    padding-block: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .provider-usage-rows tbody td {
+    display: block;
+    padding: 4px 0;
+    border: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-variant-numeric: tabular-nums;
+  }
+  .provider-usage-rows tbody td:first-child {
+    text-align: left;
+    font-weight: 600;
+    padding-bottom: 8px;
+  }
+  .provider-usage-rows td:not(:first-child)::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-size: 12px;
+    float: left;
+    padding-right: 12px;
+  }
+  .provider-usage-rows tbody td::after {
+    content: "";
+    display: block;
+    clear: both;
+  }
+}

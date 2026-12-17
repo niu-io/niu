@@ -434,11 +434,11 @@ export default function ProviderPayableBreakdowns({
     <div className="provider-admin-block space-y-3">
       <div className="provider-admin-section-heading flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2>{t('Itemized payable breakdowns & reconciliation', '应付分项与对账核销')}</h2>
+          <h2>{t('Cost per request', '每次请求的采购费用')}</h2>
           <p className="text-xs text-muted-foreground">
             {t(
-              'Per-request procurement breakdowns with supported vs. unsupported dimensions. Uncertain payables stay unconfirmed (never $0) until reconciled against supplier billing evidence.',
-              '按请求记录采购分项及已支持/未支持计费维度；金额不确定的记录保持待核状态（绝不按 0 计入），核对确认后自动同步报表与未付总额。',
+              'Check pending amounts against provider invoices. Unknown charges stay pending until confirmed.',
+              '待核金额请对照供应商账单确认。费用不明时保留待核状态，不按零元计算。',
             )}
           </p>
         </div>
@@ -502,7 +502,7 @@ export default function ProviderPayableBreakdowns({
         </Empty>
       ) : (
         <div className="table-wrap">
-          <Table aria-label={t('Itemized payable breakdowns', '应付分项明细')}>
+          <Table className="provider-usage-rows" aria-label={t('Itemized payable breakdowns', '应付分项明细')}>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('Model & time', '模型与时间')}</TableHead>
@@ -523,14 +523,14 @@ export default function ProviderPayableBreakdowns({
                 const varianceBig = parseExactInt64String(row.variance_nanos);
                 return (
                   <TableRow key={row.attempt_id}>
-                    <TableCell className="align-top whitespace-normal">
+                    <TableCell data-label={t('Model & time', '模型与时间')} className="align-top whitespace-normal">
                       <div className="font-medium">{row.model_alias}</div>
                       <div className="text-xs text-muted-foreground tabular-nums">
                         {formatDateTime(row.created_at)} · {humanTimeBand(row.applied_time_band, t)} (
                         {row.timezone})
                       </div>
                     </TableCell>
-                    <TableCell className="align-top">
+                    <TableCell data-label={t('Status','状态')} className="align-top">
                       <div className="space-y-1">
                         {statusBadge(row)}
                         {row.variance_reason && (
@@ -540,7 +540,7 @@ export default function ProviderPayableBreakdowns({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="align-top whitespace-normal text-xs">
+                    <TableCell data-label={t('Dimensions','计费项')} className="align-top whitespace-normal text-xs">
                       {supported.length > 0 && (
                         <ul className="space-y-0.5 text-muted-foreground">
                           {withUniqueLabels(`sup:${row.attempt_id}`, supported).map(({ key, label }) => (
@@ -559,10 +559,10 @@ export default function ProviderPayableBreakdowns({
                         </ul>
                       )}
                     </TableCell>
-                    <TableCell className="text-right align-top tabular-nums">
+                    <TableCell data-label={t('Reserved bound','预留上界')} className="text-right align-top tabular-nums">
                       {reservedBig !== null ? money(reservedBig.toString(), row.currency) : '—'}
                     </TableCell>
-                    <TableCell className="text-right align-top tabular-nums">
+                    <TableCell data-label={t('Effective payable','生效应付')} className="text-right align-top tabular-nums">
                       {effectiveBig !== null ? (
                         <div>
                           <div className="font-medium">{money(effectiveBig.toString(), row.currency)}</div>
@@ -580,7 +580,7 @@ export default function ProviderPayableBreakdowns({
                         </span>
                       )}
                     </TableCell>
-                    <TableCell className="text-right align-top">
+                    <TableCell data-label={t('Action','操作')} className="text-right align-top">
                       <Button
                         type="button"
                         variant="outline"
