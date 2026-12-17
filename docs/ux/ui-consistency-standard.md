@@ -398,3 +398,5 @@ Display unpriced dimensions in the model picker, cost review and individual veri
 A fixed charge per completed text request is a separate currency amount. Show it independently of per-million token prices in cost review, selling price, activation and payable details. Never infer a free request from zero token prices. When verification would exceed its consented cap, preserve the quote, show the required amount and leave the next limit choice to the operator.
 
 When opening a workspace model trial, respect an explicitly requested key. If a draft restores a key scoped to another model, reuse an authorized key from the current workspace before offering to create a new one.
+
+After a key change, keep a direct path from the key to its paused models even if all probes succeeded. Let administrators correct text costs while a price remains paused. Saving a correction must preserve the pause and customer price. Show the revised rates before explicit activation, and authorize only the revision reviewed.

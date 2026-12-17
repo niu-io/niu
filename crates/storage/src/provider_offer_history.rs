@@ -63,6 +63,7 @@ pub(crate) async fn read_offer_page(
     let result: Option<(bool, Value)> = sqlx::query_as(concat!(
         include_str!("provider_offer_scope.sql"),
         include_str!("provider_model_health.sql"),
+        include_str!("provider_offer_state.sql"),
         include_str!("provider_offer_page.sql"),
     ))
     .bind(provider)

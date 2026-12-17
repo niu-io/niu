@@ -1321,6 +1321,7 @@ impl Store {
         Ok(sqlx::query_scalar::<_, Value>(concat!(
             "WITH model_scope AS MATERIALIZED (SELECT alias FROM vendor_models WHERE vendor_id=$1)",
             include_str!("provider_model_health.sql"),
+            include_str!("provider_offer_state.sql"),
             "SELECT jsonb_build_object(
                 'alias',m.alias,'vendor_id',m.vendor_id,'upstream_model',m.upstream_model,
                 'public_model_id',CASE WHEN NOT EXISTS (SELECT 1 FROM personal_vendor_ownership WHERE vendor_id=v.id)
@@ -1344,8 +1345,9 @@ impl Store {
                 'health_issue',CASE WHEN m.enabled AND h.has_key AND NOT h.healthy THEN h.isolation_reason END,
                 'available',m.enabled AND h.healthy
                     AND (EXISTS (SELECT 1 FROM personal_vendor_ownership o WHERE o.vendor_id=v.id)
-                         OR niu_supplier_model_route_available(m.alias)))
+                         OR (state.id IS NULL OR (state.active AND state.qualified AND state.vendor_id=m.vendor_id))))
              FROM vendor_models m JOIN model_health h ON h.alias=m.alias JOIN vendors v ON v.id=m.vendor_id
+             LEFT JOIN offer_state state ON state.model_alias=m.alias
              WHERE m.vendor_id=$1 ORDER BY m.alias",
         ))
         .bind(id)
