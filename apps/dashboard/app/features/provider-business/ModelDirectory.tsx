@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useSearchParams, useLocation } from 'react-router';
 import { IconPlus, IconRefresh } from '@tabler/icons-react';
 import { loadPublicCatalogModels } from '@/features/models/public-catalog';
 import { workspaceModelsHref } from '@/shell/workspace-route';
@@ -28,6 +28,7 @@ export default function ModelDirectory() {
   const q = params.get('q') ?? '';
   const query = q.trim().toLowerCase();
   const discover = params.get('source') === 'upstream';
+  const comparison = useLocation().state?.comparison;
   const [refresh, setRefresh] = useState(0);
   const [publicIds, setPublicIds] = useState<string[] | null>();
   const [showAllPublic, setShowAllPublic] = useState(false);
@@ -116,6 +117,14 @@ export default function ModelDirectory() {
     .map((item) => (item.connection.provider ?? item.connection.supplier)?.name)
     .filter(Boolean);
 
+  // Retain the last reviewed identifier only. A failed read never restores a price or authorization.
+  const interrupted = discover && comparison?.query === q && typeof comparison?.id === 'string' &&
+    data.find(({connection, failed, catalog, models}) =>
+      failed && !catalog && connection.enabled && !connection.identity?.paused_at &&
+      connection.identity?.short_label === comparison.key &&
+      !!comparison.slug && providerDirectory?.some(provider => provider.slug === comparison.slug &&
+        provider.id === (connection.provider ?? connection.supplier)?.id) &&
+      !models?.some(model => model.upstream_model === comparison.id));
   const failed = error || providerDirectoryError || data.some((i) => i.failed);
   return (
     <div className="space-y-5">
@@ -298,6 +307,16 @@ export default function ModelDirectory() {
           </Button>
         </div>
       )}
+      {interrupted && (
+        <div className="space-y-1 border-l-2 pl-3 text-sm" role="status">
+          <p>{t('Last reviewed · availability unconfirmed', '刚才查看的模型 · 暂时无法确认是否可用')}</p>
+          <p className="break-all">{comparison.id}</p>
+          <p className="text-muted-foreground">{(interrupted.connection.provider ?? interrupted.connection.supplier)?.name} · {interrupted.connection.identity?.short_label}</p>
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => setRefresh(n=>n+1)}>
+            {t('Retry lookup', '重新查询')}
+          </Button>
+        </div>
+      )}
       {discover && !!visible.length && (
         <p className="text-sm text-muted-foreground">
           {t('Compare the same version and billing unit. Batch processing and live calls are separate options.', '先核对版本、币种和计费单位。批处理和实时调用分别报价。')}
@@ -352,7 +371,9 @@ export default function ModelDirectory() {
               </Badge>}
               {path && (
                 <Button asChild size="sm" variant="outline">
-                  <Link to={`${path}?${search}`}>
+                  <Link to={`${path}?${search}`} state={model ? undefined : {
+                    comparison: { query: q, id, key, slug: providerDirectory?.find(p => p.id === provider?.id)?.slug },
+                  }}>
                     {!model
                       ? t('Review and add', '核对并添加')
                       : paused

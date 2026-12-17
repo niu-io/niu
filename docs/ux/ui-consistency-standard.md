@@ -404,3 +404,5 @@ After a key change, keep a direct path from the key to its paused models even if
 Provider onboarding defaults to catalog and price discovery across presets, custom endpoints and additional keys. Enter submits the displayed action. Verification requires a visible spending limit and explicit authorization. Publishing a missing price and widening workspace access are separate decisions.
 
 Keep the search and upstream results available after canceling a candidate. Identify batch variants before comparison. Keep selected models visible across filters and distinguish missing quotes from free usage. Compare any discount with both its original basis and current costs, showing increases before saving. On narrow screens associate usage labels and amounts directly with the model.
+
+Catalog errors must offer a retry within the current review, preserving the selected identifiers. When returning to comparison, a failed lookup of the reviewed channel must distinguish the prior model from confirmed candidates. Never restore a stale quote or imply availability from navigation history.
