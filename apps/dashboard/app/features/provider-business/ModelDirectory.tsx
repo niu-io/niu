@@ -450,7 +450,11 @@ export default function ModelDirectory() {
           }
           if (key) {
             search.set('key', key);
-            if (model) search.set('scope', '1');
+            if (model) {
+              search.set('scope', '1');
+              search.set('model', model.alias);
+              search.delete('q');
+            }
           }
           return (
             <article

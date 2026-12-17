@@ -1286,8 +1286,20 @@ it('compares configured sources with candidates using the same cost inventory an
   expect(directory).toContain('model.capabilities.catalog?.name');
   expect(directory).toContain('compare || !item.model');
   expect(directory).toContain('item.offers?.get(model.alias)');
-  expect(directory).toContain("if (model) search.set('scope', '1')");
+  expect(directory).toContain("search.set('scope', '1')");
   expect(directory).toContain('sameCurrency ?');
   expect(directory).toContain('interrupted && !interrupted.catalogFailed');
   expect(directory).toContain('await comparisonCatalog(token, key, controller.signal)');
+});
+
+it('keeps free discovery and the first pricing decision scoped to the selected credential and model', () => {
+  const read = (file: string) => readFileSync(resolve(`app/features/${file}.tsx`), 'utf8');
+  const connect = read('providers/components/ProviderConnectDialog');
+  expect(connect).toContain('row.vendor_id === vendorId');
+  expect(connect).toContain('encodeURIComponent(row.model_alias)');
+  expect(connect).not.toContain('continueVerification(');
+  expect(connect).toContain("setIntent('discover_only')");
+  expect(read('providers/ProviderList')).toContain('profileOnly');
+  expect(read('provider-business/ModelDirectory')).toContain("search.set('model', model.alias)");
+  expect(read('provider-business/ModelCosts')).toContain('!exactAlias || model.model_alias === exactAlias');
 });

@@ -424,3 +424,7 @@ Model search accepts display names, readable fragments and exact IDs. In a provi
 When one upstream catalog fails during comparison, keep the query, the last reviewed identifier and unaffected results. Offer one source-specific retry, never a second retry for the same interrupted review. Show repeated failure without restoring an old quote or granting new authority.
 
 When a Provider edits a synchronized catalog name, show that an upstream refresh can overwrite it and keep the stable API model ID visible. Do not advertise a permanent alias unless it is stored independently of catalog refreshes.
+
+### Provider discovery and first model selection
+
+Default new credentials to free discovery across presets, custom connections and additional keys. Make profile-only creation explicit. Distinguish catalog visibility, credential authentication and successful model verification. Disclose the scope and spending limit of automatic verification before consent. Clear that choice when the credential or destination changes. Carry the selected connection and exact model alias through pricing, including counts and available actions. Let administrators deliberately return to all models on that key or across the provider.

@@ -95,6 +95,11 @@ export default function ProviderList() {
   const [customAdapter, setCustomAdapter] = useState<ProviderAdapter>('openai');
   const [customApiBase, setCustomApiBase] = useState('');
   const { probeCurrency, capLabel, capNanos, resetBudget, connectionBudget, reviewFirst, reviewNotice } = useProbeBudget(customApiBase);
+  const [profileOnly, setProfileOnly] = useState(false);
+  function resetConsent() {
+    setCustomProbeAuthorized(false);
+    setCustomPublishAtCost(false);
+  }
   const [customApiKey, setCustomApiKey] = useState('');
   const [customProbeAuthorized, setCustomProbeAuthorized] = useState(false);
   const [customPublishAtCost, setCustomPublishAtCost] = useState(false);
@@ -164,7 +169,7 @@ export default function ProviderList() {
   function open(action: typeof dialog, provider: ProviderSummary | null = null) {
     setError(''); setSelected(provider); setName(provider?.name ?? '');
     setCustomAdapter('openai'); setCustomApiBase(''); setCustomApiKey('');
-    resetBudget(); setCustomProbeAuthorized(false); setCustomPublishAtCost(false);
+    resetBudget(); resetConsent(); setProfileOnly(false);
     setDescription(''); setWebsite(''); setLogo(''); setDialog(action);
   }
 
@@ -174,7 +179,8 @@ export default function ProviderList() {
     event.preventDefault(); if (busy || (dialog === 'delete' && deletionBlocked)) return;
     setBusy(true); setError('');
     try {
-      if (dialog === 'add' && customApiBase.trim() && customApiKey.trim()) {
+      if (dialog === 'add' && !profileOnly) {
+        if (!customApiBase.trim() || !customApiKey.trim()) return;
         const authorized = !reviewFirst && customProbeAuthorized;
         const autoPublish = authorized && customPublishAtCost;
         const onboarded = await request<{ data: OnboardProviderCredentialResult }>(
@@ -230,6 +236,7 @@ export default function ProviderList() {
     } catch (reason) {
       if (dialog === 'add' && writeMayHaveCommitted(reason)) {
         setDialog('');
+        setCustomApiKey('');
         setError('Provider creation could not be confirmed. Refresh the list before adding another Provider; the previous request may have saved it.');
       } else {
         setError(
@@ -530,7 +537,7 @@ export default function ProviderList() {
         )}
       </div>
 
-      <Dialog open={Boolean(dialog)} onOpenChange={nextOpen => { if (!nextOpen && !busy) setDialog(''); }}>
+      <Dialog open={Boolean(dialog)} onOpenChange={nextOpen => { if (!nextOpen && !busy) { setCustomApiKey(''); setDialog(''); } }}>
         <DialogContent
           className="niu-modal max-h-[calc(100dvh-2rem)] overflow-y-auto"
           onCloseAutoFocus={event => {
@@ -547,7 +554,9 @@ export default function ProviderList() {
                 ? deletionBlocked
                   ? uiT('This Provider has API keys or models and cannot be deleted. Audit history is retained.')
                   : uiT('Deleting the Provider retains its audit history.', '删除供应商后仍保留审计记录。')
-                : uiT(
+                : profileOnly
+                  ? uiT('Save a provider profile now and connect an API key later.', '先保存供应商资料，之后再添加密钥。')
+                  : uiT(
                     'Enter the endpoint and API key. The host name is used by default.',
                     '填写接口地址和 API 密钥即可接入，默认使用主机名。',
                   )}
@@ -556,25 +565,15 @@ export default function ProviderList() {
           <form onSubmit={event => void save(event)} className="space-y-5">
             {dialog !== 'delete' && (
               <fieldset disabled={busy} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="supplier-name">{uiT('Provider name (optional)','供应商名称（可选）')}</Label>
-                  <Input
-                    id="supplier-name"
-                    maxLength={100}
-                    required={!customApiKey.trim()}
-                    value={name}
-                    onChange={event => setName(event.target.value)}
-                    placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
-                  />
-                </div>
+                {!profileOnly && <>
                 <div className="space-y-2">
                   <Label htmlFor="custom-provider-base">{uiT('API base URL', 'API 接口地址')}</Label>
                   <Input
-                    id="custom-provider-base" autoFocus
+                    id="custom-provider-base" autoFocus required
                     type="url"
                     maxLength={2048}
                     value={customApiBase}
-                    onChange={event => { setCustomApiBase(event.target.value); resetBudget(); }}
+                    onChange={event => { setCustomApiBase(event.target.value); resetBudget(); resetConsent(); }}
                     placeholder="https://api.example.com/v1"
                   />
                 </div>
@@ -588,7 +587,7 @@ export default function ProviderList() {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start">
-                      <DropdownMenuRadioGroup value={customAdapter} onValueChange={val => setCustomAdapter(val as ProviderAdapter)}>
+                      <DropdownMenuRadioGroup value={customAdapter} onValueChange={val => { setCustomAdapter(val as ProviderAdapter); resetConsent(); }}>
                         {(['openai', 'anthropic', 'gemini', 'openrouter', 'ark'] as const).map(adapter => (
                           <DropdownMenuRadioItem key={adapter} value={adapter}>{uiT(providerAdapterApiLabels[adapter])}</DropdownMenuRadioItem>
                         ))}
@@ -599,23 +598,21 @@ export default function ProviderList() {
                 <div className="space-y-2">
                   <Label htmlFor="custom-provider-key">{uiT('Provider API key', '供应商 API 密钥')}</Label>
                   <Input
-                    id="custom-provider-key"
+                    id="custom-provider-key" required
                     type="password"
                     autoComplete="new-password"
                     maxLength={8192}
                     value={customApiKey}
-                    onChange={event => setCustomApiKey(event.target.value)}
+                    onChange={event => { setCustomApiKey(event.target.value); resetConsent(); }}
                     placeholder={uiT('Paste your API key', '粘贴您的 API 密钥')}
                   />
                 </div>
-                {customApiBase.trim() && !customApiKey.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the key to connect, or clear the endpoint to save only the provider name.', '填写 API 密钥即可接入。只保存供应商名称时，请清空接口地址。')}</p>}
-                {customApiKey.trim() && !customApiBase.trim() && <p className="text-sm text-muted-foreground">{uiT('Enter the API base URL to connect.', '请填写 API 接口地址。')}</p>}
+                {!customProbeAuthorized && !reviewFirst && <p className="text-sm text-muted-foreground">
+                  {uiT('Check models and prices for free. Select a model before testing or publishing.', '接入后先免费查询模型和报价。你可以选定型号后再试通或发布。')}
+                </p>}
                 {customApiBase.trim() && customApiKey.trim() && (
-                  <div className="space-y-2.5 rounded-[var(--radius-panel)] border border-border/70 p-3 text-sm">
-                    {reviewFirst ? <>
-                      <p>{reviewNotice}</p>
-                      {connectionBudget(busy, false)}
-                    </> : <>
+                  <div className="space-y-2.5 border-y py-3 text-sm">
+                    {reviewFirst ? <p>{reviewNotice}</p> : <>
                     <div className="flex items-start gap-2.5">
                       <Checkbox
                         id="custom-probe-auth"
@@ -630,8 +627,8 @@ export default function ProviderList() {
                       />
                       <Label htmlFor="custom-probe-auth" className="cursor-pointer text-xs leading-snug">
                         {uiT(
-                          `Platform pays verification cost, up to ${capLabel} this run.`,
-                          `由平台支付验证费用，本次最多 ${capLabel}。`,
+                          `Automatically test eligible models on this key. Platform pays up to ${capLabel} in total.`,
+                          `从这把密钥下自动选择已核价模型试通，平台合计最多支付 ${capLabel}。`,
                         )}
                       </Label>
                     </div>
@@ -656,7 +653,19 @@ export default function ProviderList() {
                     </>}
                   </div>
                 )}
-                <details>
+                </>}
+                <div className="space-y-2">
+                  <Label htmlFor="supplier-name">{profileOnly ? uiT('Provider name','供应商名称') : uiT('Provider name (optional)','供应商名称（可选）')}</Label>
+                  <Input
+                    id="supplier-name"
+                    maxLength={100}
+                    required={profileOnly}
+                    value={name}
+                    onChange={event => setName(event.target.value)}
+                    placeholder={uiT('e.g. Custom Gateway', '例如：自建网关')}
+                  />
+                </div>
+                {profileOnly && <details>
                   <summary className="cursor-pointer text-sm text-muted-foreground">{uiT('Optional profile details', '可选品牌资料')}</summary>
                   <div className="mt-3 space-y-4">
                     <div className="space-y-2"><Label htmlFor="provider-create-website">{uiT('Website (optional)')}</Label><Input id="provider-create-website" type="url" maxLength={2048} value={website} onChange={event => setWebsite(event.target.value)} placeholder="https://example.com" /></div>
@@ -676,15 +685,24 @@ export default function ProviderList() {
                       <p id="provider-create-logo-help" className="text-sm text-muted-foreground">{uiT('Choose a preset or enter a public image URL. Leave empty to use the default logo.')}</p>
                     </div>
                   </div>
-                </details>
+                </details>}
+                {(!customApiBase && !customApiKey || profileOnly) && <Label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={profileOnly} onCheckedChange={value => {
+                    setProfileOnly(value === true);
+                    resetConsent();
+                    setCustomApiKey('');
+                    setError('');
+                  }} />
+                  {uiT('Save a profile without connecting', '仅保存资料，暂不接入')}
+                </Label>}
               </fieldset>
             )}
             {error && <p role="alert" className="text-destructive">{error}</p>}
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => setDialog('')}>{uiT('Cancel')}</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => { setDialog(''); setCustomApiKey(''); }}>{uiT('Cancel')}</Button>
               <Button
                 variant={dialog === 'delete' ? 'destructive' : 'default'}
-                disabled={busy || (dialog === 'delete' ? deletionBlocked : customApiKey.trim() ? !customApiBase.trim() : !name.trim() || Boolean(customApiBase.trim()))}
+                disabled={busy || (dialog === 'delete' ? deletionBlocked : profileOnly ? !name.trim() : !customApiKey.trim() || !customApiBase.trim())}
               >
                 {busy
                   ? dialog === 'delete'
@@ -692,9 +710,9 @@ export default function ProviderList() {
                     : uiT('Adding…')
                   : dialog === 'delete'
                     ? uiT('Delete Provider')
-                    : customApiBase.trim() && customApiKey.trim()
-                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect and review prices','接入并核价') : customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect Provider', '接入供应商')
-                      : uiT('Add Provider')}
+                    : !profileOnly
+                      ? reviewFirst || !customProbeAuthorized ? uiT('Connect and check prices','接入并查价') : customPublishAtCost ? uiT('Connect and publish prices','接入并发布售价') : uiT('Connect and verify', '接入并试通')
+                      : uiT('Save profile', '保存资料')}
               </Button>
             </DialogFooter>
           </form>

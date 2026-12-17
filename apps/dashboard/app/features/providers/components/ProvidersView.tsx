@@ -1739,14 +1739,14 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   spellCheck={false}
                   disabled={busy}
                   value={quickAddSecret}
-                  onChange={event => setQuickAddSecret(event.target.value)}
+                  onChange={event => { setQuickAddSecret(event.target.value); setVerifyNewKey(false); }}
                   placeholder={uiT("Paste a provider key")}
                 />
                 <QwenTokenPlanKeyHint apiKey={quickAddSecret} apiBase={keyTarget.api_base} integrationOrPresetId={resolvedBrand} />
               </div>
               {!reviewFirst && <Label className="flex items-center gap-2">
                 <Checkbox checked={verifyNewKey} disabled={busy} onCheckedChange={v => setVerifyNewKey(v === true)} />
-                {uiT(`Also verify models for up to ${capLabel} total`, `同时试通模型，平台合计最多支付 ${capLabel}`)}
+                {uiT(`Auto-select and test models on this key for up to ${capLabel} total`, `自动选择这把密钥下的模型试通，平台合计最多支付 ${capLabel}`)}
               </Label>}
               {connectionBudget(busy, verifyNewKey)}
               <div className="grid gap-2">
