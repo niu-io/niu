@@ -374,3 +374,5 @@ For imported models, price lookup alone carries no spending authority. Show the 
 ### Provider model recovery
 
 Keep the model and key in context when reviewing upstream access. Show the provider response category, the next action, and any mandatory wait before requesting consent. Opening or refreshing a status view is read-only. A model action must send exactly one alias and the displayed credential revision. Only a separate key action can request multiple models. Report the submitted run's currency even after the next limit changes. Use one page-level primary action, with secondary controls for repeated rows. Unknown meters must never inherit a known meter label.
+
+Keep one-time verification and automatic rate-limit recovery separate. Show the affected key, shared limit, currency, duration, non-renewal and reservation basis before authorization. Show remaining authorization and expiry next to revocation. Refreshing or dismissing the panel cannot authorize spending.

@@ -3193,6 +3193,15 @@ clearVendorCooldown(vendorId: string, options?: RequestOptions): Promise<{
 /** Platform-only per-model upstream health observations for a Provider connection. */
 listVendorModelHealth(vendorId: string, options?: RequestOptions): Promise<{
     data: VendorModelHealthEntry[];
+    recovery?: ProviderRateRecovery | null;
+}>;
+```
+
+### setProviderRateRecovery
+
+```typescript
+setProviderRateRecovery(vendorId: string, input: ProviderRateRecoveryInput, options?: RequestOptions): Promise<{
+    data: ProviderRateRecovery;
 }>;
 ```
 

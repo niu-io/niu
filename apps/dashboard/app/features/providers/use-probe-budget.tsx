@@ -68,13 +68,13 @@ export function useProbeBudget(base?: string) {
   const resetBudget = useCallback((quote?: string) => {
     setOverride(quote === 'CNY' || quote === 'USD' ? { probeCurrency: quote, capNanos: initial } : undefined);
   }, []);
-  function budgetFields(disabled: boolean, mode: 'currency' | 'protocol' | 'run' = 'run') {
+  function budgetFields(disabled: boolean, mode: 'currency' | 'protocol' | 'run' | 'recovery' = 'run') {
     return (
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {(['currency', 'cap'] as const).map((field) => {
           const money = field === 'currency';
           if (!money && mode === 'currency') return null;
-          const label = money ? t('Verification currency', '验证币种') : t('Run limit', '本次上限');
+          const label = money ? t('Verification currency', '验证币种') : mode === 'recovery' ? t('24-hour total', '24 小时总额') : t('Run limit', '本次上限');
           const current = money ? probeCurrency : capNanos;
           const format = (v: string | number) => (typeof v === 'string' ? v : String(v / 1e9));
           const options = money
