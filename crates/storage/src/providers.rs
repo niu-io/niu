@@ -344,6 +344,7 @@ impl Store {
                 JOIN provider_businesses p ON p.id=own.provider_id AND p.deleted_at IS NULL
             )",
             include_str!("provider_model_health.sql"),
+            include_str!("provider_offer_state.sql"),
             include_str!("provider_businesses.sql"),
         ))
         .fetch_all(&self.pool)

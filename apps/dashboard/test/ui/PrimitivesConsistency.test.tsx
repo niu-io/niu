@@ -1168,3 +1168,13 @@ it('separates provider request fees, retail fees and verification consent', () =
   expect(page).toContain('busy || lookingUp || invalidLimit');
   expect(page).toContain('probe_bound_nanos');
 });
+
+it('keeps a purchase rate paused while the admin corrects costs after rotation', () => {
+  const costs = readFileSync(resolve('app/features/provider-business/ModelCosts.tsx'), 'utf8');
+  const keys = readFileSync(resolve('app/features/providers/components/ProvidersView.tsx'), 'utf8');
+  expect(keys).toContain('pendingModels.length > 0 || (connection.enabled && disabledModels.length > 0)');
+  expect(costs).toContain('setEdit(reviewRow)');
+  expect(costs).toContain('activate: offer.active');
+  expect(costs).toContain('Save and keep paused');
+  expect(costs).toContain('rate_revision: resumeOffer.revision');
+});

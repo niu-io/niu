@@ -15,6 +15,21 @@ fn older_routing_snapshot_without_authorization_still_deserializes() {
     assert_eq!(serde_json::to_value(offer).unwrap(), old);
 }
 
+async fn assert_inventory_qualification(pool: &PgPool, offer: Uuid) {
+    let (inventory, canonical): (bool, bool) = sqlx::query_as(concat!(
+        "WITH model_scope AS MATERIALIZED (SELECT model_alias AS alias FROM provider_offers WHERE id=$1)",
+        include_str!("../src/provider_model_health.sql"),
+        include_str!("../src/provider_offer_state.sql"),
+        "SELECT s.qualified, niu_offer_qualification_current(o.provider_id,o.id,o.current_revision)
+         FROM offer_state s JOIN provider_offers o ON o.id=s.id WHERE s.id=$1",
+    ))
+    .bind(offer)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(inventory, canonical);
+}
+
 #[sqlx::test]
 #[ignore = "requires PostgreSQL"]
 async fn commercial_authorization_pins_revision_and_fails_closed_on_invalidation(pool: PgPool) {
@@ -147,6 +162,7 @@ async fn commercial_authorization_pins_revision_and_fails_closed_on_invalidation
         .execute(&pool)
         .await
         .unwrap();
+    assert_inventory_qualification(&pool, offer).await;
     // An authorized but paused offer does not expose sellable supply.
     assert!(
         !store
@@ -207,6 +223,7 @@ async fn commercial_authorization_pins_revision_and_fails_closed_on_invalidation
             .await
             .unwrap();
     assert_eq!(pointer, None);
+    assert_inventory_qualification(&pool, offer).await;
     let dispatch = sqlx::query(
         "UPDATE attempts SET execution='may_have_executed',dispatched_at=now() WHERE id=$1",
     )

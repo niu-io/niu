@@ -860,7 +860,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
       window.dispatchEvent(new Event('niu:provider-profile-updated'));
       window.dispatchEvent(new Event('niu:provider-connections-updated'));
       await reloadConnections(signal, true);
-      setNotice(uiT('Replacement API key confirmed and switched into service.', '已确认并切换至新密钥。'));
+      setNotice(allowUnprovenDeactivation
+        ? uiT('Key replaced. Review the paused prices before re-enabling the affected models.', '密钥已替换。请核对已停用的报价，再启用受影响的模型。')
+        : uiT('Replacement API key confirmed and switched into service.', '已确认并切换至新密钥。'));
       void refreshWorkspace().catch(() => { /* workspace catalog refresh is non-blocking */ });
     }).catch(() => { /* mutate handler records and displays error */ });
   }
@@ -1481,11 +1483,12 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                   )}
                 </div>
               )}
-              {!needsKey && pendingModels.length > 0 && (
+              {!needsKey && (pendingModels.length > 0 || (connection.enabled && disabledModels.length > 0)) && (
                 <div className="rounded-lg border border-border/60 bg-muted/20 px-3.5 py-2.5 text-xs space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
-                      {uiF('Discovered {0} model(s) awaiting pricing or verification (not callable yet)', [pendingModels.length])}
+                      {pendingModels.length > 0 && uiF('Discovered {0} model(s) awaiting pricing or verification (not callable yet)', [pendingModels.length])}
+                      {disabledModels.length > 0 && <span className="block">{uiT(`Paused models · ${disabledModels.length}`, `${disabledModels.length} 个模型已停用`)}</span>}
                     </span>
                     {(providerSlug || providerId) && (
                       <Button asChild size="xs" variant="outline">
@@ -1498,7 +1501,9 @@ export default function ProvidersView({ token, session, refreshWorkspace, catalo
                     )}
                   </div>
                   <p className="text-muted-foreground">
-                    {quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
+                    {!pendingModels.length
+                      ? uiT('Check the rates for this key before enabling a paused model.', '启用前请核对当前密钥的采购成本。')
+                      : quotedCount ? uiT(`${quotedCount} with prices. Review costs and verify the models you need.`, `其中 ${quotedCount} 个已有报价。请核对成本并验证要启用的模型。`) : uiT('Review missing rates or enter your agreed cost.', '请查找缺失报价或填写约定成本。')}
                   </p>
                 </div>
               )}

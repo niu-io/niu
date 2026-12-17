@@ -445,6 +445,11 @@ function EditCost({
                 t('Only this model on this key. Effective immediately.', '仅当前密钥的此模型，即时生效。')}
           </DialogDescription>
         </DialogHeader>
+        {offer && !offer.active && (
+          <p className="text-sm text-muted-foreground">
+            {t('Saving keeps this price paused. Review the updated rates before enabling it.', '保存后报价仍停用。请核对新报价，再确认启用。')}
+          </p>
+        )}
         <ExtraMeterNotice price={published ?? m.pricing_details} />
         {newQuote && published.source_rules?.source?.startsWith('https://') && (
           <a href={published.source_rules.source} target="_blank" rel="noopener noreferrer" className="text-sm underline">
@@ -813,7 +818,7 @@ function EditCost({
             {busy
               ? t('Saving…', '保存中…')
               : editing
-                ? t('Save cost', '保存成本')
+                ? offer.active ? t('Save cost', '保存成本') : t('Save and keep paused', '保存并保持停用')
                 : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify and publish at cost', '验证并按成本价发布')}
           </Button>
         </DialogFooter>
@@ -890,7 +895,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     }
   }
   const [edit, setEdit] = useState<Row | null>(null);
-  const [resumeOffer, setResumeOffer] = useState<ProviderOffer | null>(null);
+  const [reviewRow, setReviewRow] = useState<Row | null>(null);
+  const resumeOffer = reviewRow?.offer;
   async function enableOffer() {
     if (!resumeOffer || busy) return;
     setBusy(true);
@@ -899,7 +905,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       await request(token, `${api}/${providerId}/offers/${resumeOffer.id}/authorization`, 'PUT', {
         rate_revision: resumeOffer.revision,
       });
-      setResumeOffer(null);
+      setReviewRow(null);
       saved(t('Price enabled. Check model availability below.', '报价已启用，请查看模型可用状态。'));
     } catch {
       setError(
@@ -1737,7 +1743,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                           variant="outline"
                           onClick={() => {
                             setError('');
-                            setResumeOffer(offer);
+                            setReviewRow(row);
                           }}
                         >
                           {t('Review paused offer', '核对已停用的报价')}
@@ -1879,12 +1885,12 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           open
           onOpenChange={(open) => {
             if (!open && !busy) {
-              setResumeOffer(null);
+              setReviewRow(null);
               setError('');
             }
           }}
         >
-          <DialogContent>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{t('Enable this purchase price?', '启用此采购报价？')}</DialogTitle>
               <DialogDescription>{resumeOffer.model_alias}</DialogDescription>
@@ -1938,12 +1944,25 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
                 variant="outline"
                 disabled={busy}
                 onClick={() => {
-                  setResumeOffer(null);
+                  setReviewRow(null);
                   setError('');
                 }}
               >
                 {t('Cancel', '取消')}
               </Button>
+              {resumeOffer.rate_kind !== 'media' && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('');
+                    setEdit(reviewRow);
+                    setReviewRow(null);
+                  }}
+                >
+                  {t('Adjust cost', '调整成本')}
+                </Button>
+              )}
               <Button disabled={busy} onClick={() => void enableOffer()}>
                 {t('Enable price', '确认启用')}
               </Button>
@@ -1967,7 +1986,9 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
             }
             saved(
               edit.offer
-                ? t('Cost updated. Selling price unchanged.', '采购成本已更新，售价不变。')
+                ? edit.offer.active
+                  ? t('Cost updated. Selling price unchanged.', '采购成本已更新，售价不变。')
+                  : t('Cost saved. Choose “Review paused offer” to confirm and enable the new rates.', '采购成本已保存。请点击“核对已停用的报价”，确认后启用新价格。')
                 : t('Cost saved. Start verification to continue.', '成本已保存，请继续验证。'),
             );
           }}

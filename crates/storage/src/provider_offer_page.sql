@@ -1,6 +1,6 @@
 , qualified_page AS MATERIALIZED (
-    SELECT o.*, niu_offer_qualification_current(o.provider_id,o.id,o.current_revision) AS qualified
-    FROM page o
+    SELECT o.*, state.qualified
+    FROM page o JOIN offer_state state ON state.id=o.id
 )
 SELECT ($2::text IS NULL OR EXISTS(SELECT 1 FROM anchor)),
     jsonb_build_object(
