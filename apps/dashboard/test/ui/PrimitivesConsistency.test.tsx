@@ -1211,3 +1211,12 @@ it('carries discounted source rates into precise edits and checks selling limits
   expect(costs).toContain('!aboveSale.length');
   expect(costs).toContain('inventoryRows.filter(row => row.model.upstream_model === target && row.model.vendor_id === recent.key)');
 });
+
+it('keeps first-run discovery free and resumes model pricing after currency setup', () => {
+  const read = (name: string) => readFileSync(resolve(`app/${name}.tsx`), 'utf8');
+  expect(read('features/providers/components/ProviderConnectDialog')).toContain('activeJob?.probe_budget_authorized === false');
+  expect(read('features/provider-business/ModelCosts')).toContain("t('Verification results','本次验证结果')");
+  expect(read('features/provider-business/ModelCosts')).toContain("t('Back to models','返回模型列表')");
+  expect(read('features/platform-settings/platform-currency')).toContain('notifyCurrencySaved();');
+  expect(read('shell/platform-currency')).toContain("channel.postMessage('refresh')");
+});

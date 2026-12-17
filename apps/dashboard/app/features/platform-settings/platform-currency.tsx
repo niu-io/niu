@@ -2,7 +2,7 @@ import { readLocale, useLocale as useUILocale } from '@/shell/ui-locale';
 import { useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { FormSectionSkeleton } from '@/components/PageSkeletons';
-import { usePlatformCurrency } from '@/shell/platform-currency';
+import { notifyCurrencySaved, usePlatformCurrency } from '@/shell/platform-currency';
 import { currencySymbol } from '@/lib/money';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -41,6 +41,7 @@ export function PlatformCurrencySetting({ token }: { token: string }) {
     setError('');
     try {
       await request(token, '/api/v1/admin/currency', 'PUT', { currency: draft });
+      notifyCurrencySaved();
       setSaved(draft);
       setOpen(false);
       reload();

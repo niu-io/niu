@@ -552,7 +552,14 @@ function EditCost({
             {t('Review public price', '查看公开报价')}
           </a>
         )}
-        {!currency && <PricingCurrencyNotice />}
+        {!currency ? (
+          <>
+            <PricingCurrencyNotice />
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose}>{t('Back to models','返回模型列表')}</Button>
+            </DialogFooter>
+          </>
+        ) : <>
         {editing && settlement && settlement.currency !== currency && (
           <p className="text-xs text-muted-foreground">
             {t('Original agreed rate', '原约定汇率')} · 1 {settlement.currency} = {settlement.rate} {currency}
@@ -994,6 +1001,7 @@ function EditCost({
                 : row.sharedOwner ? t('Save cost and verify', '保存成本并验证') : t('Verify and publish at cost', '验证并按成本价发布')}
           </Button>
         </DialogFooter>
+        </>}
       </DialogContent>
     </Dialog>
   );
@@ -1066,7 +1074,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
     lookupReview.current = null;
     setRecent(null);
     changeQuery(value);
-    if (params.has('q') || params.has('key') || params.has('add')) {
+    if (params.has('q') || params.has('key') || params.has('add') || (clearScope && params.has('scope'))) {
       setParams(scopedKey && !clearScope ? { key: scopedKey, scope: '1' } : {}, { replace: true });
     }
   }
@@ -1531,7 +1539,8 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-lg font-semibold">
-            {inventoryRows?.length ? t(`${ready} available · ${inventoryRows.length - ready} need attention`, `${ready} 个可调用 · ${inventoryRows.length - ready} 个待处理`) : t('Models and costs', '模型与成本')}
+            {recent ? (recent.lookup ? t('Price lookup results','本次查价结果') : t('Verification results','本次验证结果'))
+              : inventoryRows?.length ? t(`${ready} available · ${inventoryRows.length - ready} need attention`, `${ready} 个可调用 · ${inventoryRows.length - ready} 个待处理`) : t('Models and costs', '模型与成本')}
           </h2>
           <p className="text-sm text-muted-foreground" role="status">
             {inventoryRows?.length
@@ -1572,6 +1581,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
           {notice}
         </p>
       )}
+      {!platform && !edit && !adding && !autoAdd && !verify && <PricingCurrencyNotice />}
       {focusKey && params.has('scope') && !recent && (
         <div className="flex items-center gap-2 text-sm">
           {t('Discovered with', '仅显示此密钥发现的模型')}{' '}
@@ -1584,9 +1594,7 @@ export default function ModelCosts({ token, providerId, path, catalog }: Props) 
       {recent && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
           <span className="text-sm">
-            {recent.lookup
-              ? t('Showing this price lookup', '下方只显示本次查价的模型')
-              : t('Showing only this verification', '下方只显示本次验证的模型')}
+            {t('Only this selection is shown. Other models are outside these counts.', '仅统计本次选择的模型，其他模型未计入。')}
           </span>
           <Button
             variant="outline"
