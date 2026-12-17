@@ -604,9 +604,9 @@ export function AddChannelModels({
   );
 }
 
-export function PublicQuote({ model }: { model: ProviderCatalogModel }) {
+export function PublicQuote({ model, imported = false }: { model: ProviderCatalogModel; imported?: boolean }) {
   const { t } = useLocale();
-  const direct = model.public_text_price;
+  const direct = model.public_text_price?.bands.length ? model.public_text_price : undefined;
   const router = model.openrouter_text_price;
   function bands(list: NonNullable<ProviderCatalogModel['public_text_price']>, reference: boolean) {
       const amount = (n: string) => {
@@ -644,7 +644,9 @@ export function PublicQuote({ model }: { model: ProviderCatalogModel }) {
   return (
     <div className="space-y-2">
       {direct ? bands(direct, false) : (
-        <p className="text-sm">{t('Missing provider price. Import to enter your agreed rates.', '渠道报价不完整，导入后可填协议价。')}</p>
+        <p className="text-sm">{imported
+          ? t('No complete provider quote. Enter the rates agreed with this provider.', '未查到完整的渠道报价。请按此渠道的价单填写采购成本。')
+          : t('Missing provider price. Import to enter your agreed rates.', '渠道报价不完整，导入后可填协议价。')}</p>
       )}
       {router && bands(router, true)}
       {direct && router && direct.currency === router.currency && (
